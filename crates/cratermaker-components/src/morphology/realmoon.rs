@@ -260,14 +260,14 @@ pub fn realmoon_profile(
     // The parts of the basic profile at the warped radii, evaluated once and combined as needed
     let parts = basicmoon_parts(warped.view(), &basic);
     let zeros = Array1::<f64>::zeros(warped.len());
-    let mut h = combine_profile(warped.view(), reference_elevations, &basic, &parts, include_crater, include_ejecta)?;
+    let mut h = combine_profile(warped.view(), reference_elevations, &parts, include_crater, include_ejecta)?;
     // The basic profile's height and its ejecta part, which set the ejecta's share of the field
     let (total, ejecta) = if include_crater && include_ejecta {
         (Array1::<f64>::zeros(0), Array1::<f64>::zeros(0)) // the whole field is included, so its split does not matter
     } else {
         (
-            combine_profile(warped.view(), zeros.view(), &basic, &parts, true, true)?,
-            combine_profile(warped.view(), zeros.view(), &basic, &parts, false, true)?,
+            combine_profile(warped.view(), zeros.view(), &parts, true, true)?,
+            combine_profile(warped.view(), zeros.view(), &parts, false, true)?,
         )
     };
     let add: Vec<f64> = (0..rho.len())
@@ -304,7 +304,7 @@ pub fn realmoon_profile(
     }
     if include_crater && let Some(wall) = &data.wall {
         let scarp = if varying_scarp { Some(data.scarp_radius) } else { None };
-        let base = combine_profile(warped.view(), zeros.view(), &basic, &parts, true, false)?;
+        let base = combine_profile(warped.view(), zeros.view(), &parts, true, false)?;
         let delta = wall_delta(radial_distances, bearings, &basic, wall, &base, scarp, data.n_theta())?;
         h.iter_mut().zip(delta.iter()).for_each(|(v, d)| *v += d);
     }
@@ -447,6 +447,9 @@ mod tests {
             peak_center_bearing: 0.0,
             peak_elongation: 1.0,
             peak_elongation_bearing: 0.0,
+            floor_tilt: 0.0,
+            floor_tilt_bearing: 0.0,
+            level_floor: false,
             peak_seed: 0,
             scarp_radius: 0.0,
             scarp_height: 0.0,

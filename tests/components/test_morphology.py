@@ -41,6 +41,56 @@ class TestMorphology(unittest.TestCase):
         self.assertEqual(nominal[0].rim_height, nominal[1].rim_height)
         self.assertEqual(nominal[0].floor_elevation, nominal[1].floor_elevation)
 
+    def test_low_rim_crater_forms(self):
+        """
+        Craters with no rim or a very low one form, without NaNs. Ejecta thinner at the rim than the surface's smallest length is
+        not part of the crater (scaling it to conserve volume used to pile the excavated volume onto the faces at the rim, and
+        the diffusion of that pile did not finish).
+        """
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            for rim_height in (0.0, 1e-10, 1e-2, 1.0):
+                sim = Simulation(
+                    simdir=simdir, surface="hireslocal", morphology="basicmoon", pix=200.0, local_radius=15e3,
+                    local_location=(0, 0), ask_overwrite=False, reset=True, rng_seed=1, save_observed=False,
+                    save_emplaced=False,
+                )
+                sim.emplace(diameter=9.5e3, location=(0, 0), rim_height=rim_height, floor_elevation=-1873.0, rim_width=98.0,
+                            floor_radius=1000.0, wall_curvature=0.5, floor_blend=0.5)
+                elevation = np.asarray(sim.surface.face_elevation)
+                with self.subTest(rim_height=rim_height):
+                    self.assertFalse(np.any(np.isnan(elevation)))
+                    self.assertLess(np.min(elevation), -1500.0)
+
+    def test_floor_tilt(self):
+        """The floor tilt is drawn unless given, kept on copies, zero for nominal craters, and tilts the floor as given."""
+        morphology = Morphology.maker("basicmoon", rng_seed=2)
+        drawn = [morphology.Crater.maker(final_diameter=50e3, morphology=morphology).floor_tilt for _ in range(500)]
+        self.assertAlmostEqual(np.median(drawn), 0.43, delta=0.05)
+        given = morphology.Crater.maker(final_diameter=50e3, morphology=morphology, floor_tilt=2.0, floor_tilt_bearing=90.0)
+        copy = type(given)(crater=given)
+        self.assertEqual((copy.floor_tilt, copy.floor_tilt_bearing), (2.0, 90.0))
+        self.assertEqual(morphology.Crater.maker(final_diameter=50e3, morphology=morphology, monte_carlo=False).floor_tilt, 0.0)
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                simdir=simdir, surface="hireslocal", morphology="basicmoon", pix=500.0, local_radius=60e3, local_location=(0, 0),
+                ask_overwrite=False, reset=True, rng_seed=3, save_observed=False, save_emplaced=False,
+            )
+            sim.morphology.do_slope_collapse = False
+            sim.emplace(diameter=50e3, location=(0, 0), peak_height=0.0, floor_tilt=2.0, floor_tilt_bearing=90.0)
+            local = sim.surface.local
+            # East and north of the crater center (at 0, 0)
+            radius = sim.surface.radius
+            lat = np.radians(np.asarray(local.face_lat))
+            x = radius * np.cos(lat) * np.radians(np.asarray(local.face_lon))
+            y = radius * lat
+            z = np.asarray(local.face_elevation)
+            floor = np.hypot(x, y) < 10e3
+            a, b, _ = np.linalg.lstsq(np.column_stack([x[floor], y[floor], np.ones(floor.sum())]), z[floor], rcond=None)[0]
+            # Descending eastward at 2 degrees
+            self.assertAlmostEqual(np.degrees(np.arctan(-a)), 2.0, delta=0.2)
+            self.assertAlmostEqual(b, 0.0, delta=0.005)
+
     def test_model_registration(self):
         models = Morphology.available()
         self.assertIn("basicmoon", models)

@@ -642,3 +642,24 @@ class TestHiResLocalGrid(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestGeoTiffExport(unittest.TestCase):
+    def test_export_geotiff(self):
+        """Exporting a hireslocal surface to GeoTIFF writes the face elevation of the local region."""
+        import rasterio
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                simdir=simdir, surface="hireslocal", pix=200.0, local_radius=10e3, local_location=(0, 0), ask_overwrite=False,
+                reset=True, rng_seed=1, save_observed=False, save_emplaced=False,
+            )
+            sim.emplace(diameter=5e3, location=(0, 0))
+            sim.save()
+            sim.surface.export(driver="GeoTIFF", ask_overwrite=False)
+            files = list(Path(simdir).rglob("*.tif"))
+            self.assertEqual(len(files), 1)
+            with rasterio.open(files[0]) as src:
+                elevation = src.read(1)
+            self.assertGreater(np.sum(np.isfinite(elevation)), 1000)
+            self.assertLess(np.nanmin(elevation), -100.0)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -20,6 +21,15 @@ from cratermaker.utils.general_utils import format_large_units, parameter
 
 _EJPROFILE = -3.0
 _FRAC_EJRIM = 0.3
+# The standard deviation of each horizontal component of the tilt of a crater's floor from level (degrees), as a power law of the
+# crater diameter: _FLOOR_TILT_SIGMA[0] (D / _FLOOR_TILT_SIGMA[2])^_FLOOR_TILT_SIGMA[1]. The flat floors of fresh lunar complex
+# craters (25-137 km) tilt by a few tenths of a degree: they differ from the tilt of their surroundings by 0.43 degrees in the
+# median at 50 km, less in larger craters (as D^-0.38), a Rayleigh-distributed magnitude (28 craters, isolated and overlapping
+# older ones). Their surroundings do not predict the tilt (a floor tilted with a plane fitted to the surroundings misses it by
+# as much as a level floor), so floors are level with this random tilt (Lunar_Morphometry_Revisited, floor_tilt.py).
+_FLOOR_TILT_SIGMA = (0.366, -0.380, 50e3)
+# A crater at least this many faces across that is not formed (as it removes no net volume) is reported
+_SKIP_WARNING_FACES = 10
 # The correlation between the scatter of the rim height and that of the floor depth about their size relations, by fit category:
 # the intrinsic correlation of the fresh craters, with their measurement errors (including the reference plane, which moves the
 # rim and floor together) removed (Lunar_Morphometry_Revisited, rim_floor_correlation.py, data/rim_floor_correlation.json). In
@@ -223,6 +233,9 @@ _PROFILE_PARAMETERS = (
     "peak_center_bearing",
     "peak_elongation",
     "peak_elongation_bearing",
+    "floor_tilt",
+    "floor_tilt_bearing",
+    "level_floor",
     "peak_seed",
     "scarp_radius",
     "scarp_height",
@@ -291,6 +304,10 @@ class BasicMoonCraterFixed(CraterFixed):
     """Bearing of the long axis of the central peak in degrees clockwise from north (used by realmoon)."""
     peak_seed: int | None = None
     """Seed of the noise of the central peak or peak ring (used by realmoon)."""
+    floor_tilt: float | None = None
+    """Tilt of the crater floor from level in degrees (relative to the level of the crater's reference plane at its center)."""
+    floor_tilt_bearing: float | None = None
+    """Bearing the crater floor descends towards in degrees clockwise from north."""
     hfield_seed: int | None = None
     """Seed of the rim outline, field of variation, wall levels and ring scarp variation of the crater (used by realmoon)."""
     ray_seed: int | None = None
@@ -378,6 +395,8 @@ class BasicMoonCrater(MorphologyCrater):
         peak_seed: int | None = None,
         hfield_seed: int | None = None,
         ray_seed: int | None = None,
+        floor_tilt: float | None = None,
+        floor_tilt_bearing: float | None = None,
         scarp_radius: float | None = None,
         scarp_height: float | None = None,
         scarp_width: float | None = None,
@@ -431,6 +450,12 @@ class BasicMoonCrater(MorphologyCrater):
         peak_elongation_bearing : float, optional
             Bearing of the long axis of the central peak (degrees, clockwise from north). The basicmoon profile ignores it
             (default 0); realmoon draws it if it is None.
+        floor_tilt : float, optional
+            Tilt of the crater floor from level (degrees): the floor is level at the level of the crater's reference plane at its
+            center (see `form_crater`), tilted by this amount. Drawn if it is None (see _FLOOR_TILT_SIGMA); 0 for nominal
+            craters.
+        floor_tilt_bearing : float, optional
+            Bearing the crater floor descends towards (degrees, clockwise from north). Drawn if it is None.
         peak_seed : int, optional
             Seed of the noise of the central peak or peak ring (where its massifs stand and how steep their flanks are). The
             basicmoon profile ignores it (default 0); realmoon draws it if it is None.
@@ -488,6 +513,8 @@ class BasicMoonCrater(MorphologyCrater):
             peak_elongation = crater.peak_elongation if peak_elongation is None else peak_elongation
             peak_elongation_bearing = crater.peak_elongation_bearing if peak_elongation_bearing is None else peak_elongation_bearing
             peak_seed = crater.peak_seed if peak_seed is None else peak_seed
+            floor_tilt = crater.floor_tilt if floor_tilt is None else floor_tilt
+            floor_tilt_bearing = crater.floor_tilt_bearing if floor_tilt_bearing is None else floor_tilt_bearing
             hfield_seed = crater.hfield_seed if hfield_seed is None else hfield_seed
             ray_seed = crater.ray_seed if ray_seed is None else ray_seed
             scarp_radius = crater.scarp_radius if scarp_radius is None else scarp_radius
@@ -793,6 +820,22 @@ class BasicMoonCrater(MorphologyCrater):
         args["peak_seed"] = 0 if peak_seed is None else int(peak_seed)
         args["hfield_seed"] = None if hfield_seed is None else int(hfield_seed)
         args["ray_seed"] = None if ray_seed is None else int(ray_seed)
+        # The floor is level (at the level of the crater's reference plane at its center), tilted by a random amount in a random
+        # direction: a two-dimensional normal deviate with a standard deviation in each horizontal direction that falls with the
+        # crater diameter (see _FLOOR_TILT_SIGMA). Nominal craters have a level floor, and simple craters, whose floor follows
+        # the local topography (see `level_floor`), have no tilt.
+        if floor_tilt is None or floor_tilt_bearing is None:
+            if compute_nominal or crater.morphology_type == "simple":
+                east, north = 0.0, 0.0
+            else:
+                sigma = _FLOOR_TILT_SIGMA[0] * (crater.diameter / _FLOOR_TILT_SIGMA[2]) ** _FLOOR_TILT_SIGMA[1]
+                east, north = sigma * rng.standard_normal(2)
+            if floor_tilt is None:
+                floor_tilt = float(np.hypot(east, north))
+            if floor_tilt_bearing is None:
+                floor_tilt_bearing = float(np.degrees(np.arctan2(east, north)) % 360.0)
+        args["floor_tilt"] = float(floor_tilt)
+        args["floor_tilt_bearing"] = float(floor_tilt_bearing)
 
         if wall_curvature is None:
             wall_curvature = min(
@@ -1019,6 +1062,25 @@ class BasicMoonCrater(MorphologyCrater):
         return self._fixed.peak_elongation_bearing
 
     @property
+    def level_floor(self) -> bool:
+        """
+        Whether the crater's floor is level (tilted by `floor_tilt`) rather than following its reference plane.
+
+        True for craters with a flat floor (all but simple craters); a simple crater (a bowl) follows the local topography.
+        """
+        return self.morphology_type != "simple"
+
+    @property
+    def floor_tilt(self) -> float | None:
+        """Tilt of the crater floor from level in degrees (relative to the level of its reference plane at its center)."""
+        return self._fixed.floor_tilt
+
+    @property
+    def floor_tilt_bearing(self) -> float | None:
+        """Bearing the crater floor descends towards in degrees clockwise from north."""
+        return self._fixed.floor_tilt_bearing
+
+    @property
     def peak_seed(self) -> int | None:
         """Seed of the noise of the central peak or peak ring (used by realmoon)."""
         return self._fixed.peak_seed
@@ -1186,6 +1248,12 @@ class BasicMoonMorphology(Morphology):
             if not crater.emplaceable:
                 continue
 
+            # Ejecta thinner at the rim than the smallest length the surface represents (as from a vanishingly low rim) is not
+            # part of the crater: the crater's region does not reach it (see `rmax`), and scaling it to conserve volume would
+            # pile the excavated volume onto the faces just outside the rim
+            if crater.frac_ejrim * crater.rim_height < self.surface.smallest_length:
+                crater.frac_ejrim = 0.0
+
             region = crater.crater_region
             crater_area = math.pi * region.radius**2
 
@@ -1237,8 +1305,16 @@ class BasicMoonMorphology(Morphology):
             critical_slope=float(np.tan(np.deg2rad(self._CRITICAL_SLOPE_ANGLE))) if self.do_slope_collapse else None,
         )
 
-        for crater, (_, conservation_factor) in zip(formed, results, strict=True):
-            # A crater that removes no net volume on the mesh (one the mesh barely resolves) is not formed, and is not recorded
+        for crater, region, (excavated_volume, conservation_factor) in zip(formed, regions, results, strict=True):
+            # A crater that removes no net volume on the mesh is not formed, and is not recorded. This is expected of a crater the
+            # mesh barely resolves; for one it resolves (as a crater formed on a ridge, whose shape relative to its reference plane
+            # stands above much of the surface), it is reported
+            if conservation_factor is None and crater.diameter >= _SKIP_WARNING_FACES * math.sqrt(self.surface.face_area[crater.face_index]):
+                warnings.warn(
+                    f"A crater {crater.diameter / 1e3:.3g} km across at {crater.location} was not formed: its shape relative to "
+                    f"its reference plane removes no net volume ({excavated_volume:.3g} m3), so its ejecta could not balance it",
+                    stacklevel=2,
+                )
             if conservation_factor is not None:
                 self._scale_ejecta_rim(crater, conservation_factor)
                 # Record the crater to the counting layer, in emplacement order. This does not depend on the surface elevation

@@ -3482,27 +3482,12 @@ class LocalSurface(CratermakerBase):
         variable_name : str, optional
             The name of the variable to rasterize. Default is "face_elevation".
         """
-        import matplotlib.pyplot as plt
         import rasterio as rio
-        from cartopy import crs as ccrs
 
         def _write_dataset(uxda, output_filename, **kwargs):
-            if self.is_global:
-                projection = ccrs.PlateCarree()
-            else:
-                projection = ccrs.AzimuthalEquidistant(central_longitude=self.location[0], central_latitude=self.location[1])
-
-            raster, extent, transform, crs = self.to_raster(uxda, **kwargs)
+            raster, _, transform, crs = self.to_raster(variable_name=variable_name, uxda=uxda, **kwargs)
 
             H, W = raster.shape
-
-            fig = plt.figure(figsize=(W, H), dpi=1)
-
-            ax = fig.add_axes([0, 0, 1, 1], projection=projection)
-            ax.set_axis_off()
-            fig.subplots_adjust(left=0, right=1, bottom=0, top=1)
-            ax.set_extent(extent, crs=projection)
-
             profile = {
                 "driver": "GTiff",
                 "height": H,

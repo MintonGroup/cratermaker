@@ -3,7 +3,9 @@
 //! A morphology model supplies its crater and ejecta profiles through the [`CraterProfile`] trait, and [`form_crater`] runs the
 //! full sequence of surface changes for one crater on a local region of the mesh:
 //!
-//! 1. Fit a reference plane to the pre-impact surface and compute the crater shape relative to it.
+//! 1. Fit a reference plane robustly to the pre-impact surface and compute the crater shape relative to it, with a level floor
+//!    (tilted by the crater's floor tilt) blending into the plane up the wall. The rim uplift is scaled by the support of the
+//!    pre-existing surface under it (see [`form_crater`]).
 //! 2. Compute the excavated volume. A crater that does not excavate any net volume on the mesh (which can happen when the
 //!    mesh barely resolves it) is not formed, because its ejecta could not balance it.
 //! 3. Clear any existing ejecta from the crater interior.
@@ -23,11 +25,12 @@ use crate::morphology::basicmoon::{
 use crate::morphology::central_peak::{CentralPeak, central_peak, PeakModel};
 use crate::morphology::realmoon::{RealMoonField, realmoon_profile};
 use crate::surface::{
-    LocalSurfaceView, apply_diffusion, interpolate_node_elevation_from_faces, reference_surface,
+    LocalSurfaceView, apply_diffusion, fit_reference_plane, interpolate_node_elevation_from_faces,
     slope_collapse,
 };
 use numpy::ndarray::concatenate;
 use numpy::ndarray::prelude::*;
+use numpy::ndarray::Zip;
 
 /// Scaling factor of the ejecta burial degradation, `k = EJECTA_SOFTEN_FACTOR * thickness^2`.
 const EJECTA_SOFTEN_FACTOR: f64 = 1.50;
@@ -45,6 +48,20 @@ pub trait CraterProfile: Sync {
 
     /// Final crater radius (m).
     fn radius(&self) -> f64;
+
+    /// Rim height above the reference surface (m). Sets the support of the rim by the pre-existing surface (see
+    /// [`form_crater`]).
+    fn rim_height(&self) -> f64;
+
+    /// Radius of the crater floor (m), inside which the floor follows its own level (see [`form_crater`]).
+    fn floor_radius(&self) -> f64;
+
+    /// Whether the crater's floor is level (tilted by its floor tilt) rather than following the reference plane (see
+    /// [`form_crater`]).
+    fn level_floor(&self) -> bool;
+
+    /// Gradient (dz/dx east, dz/dy north) of the crater's floor relative to level (see [`form_crater`]).
+    fn floor_gradient(&self) -> (f64, f64);
 
     /// Elevations of the crater and/or ejecta profile at each point.
     ///
@@ -115,6 +132,22 @@ impl CraterProfile for BasicMoonModel<'_> {
         self.crater.radius
     }
 
+    fn rim_height(&self) -> f64 {
+        self.crater.rim_height
+    }
+
+    fn floor_radius(&self) -> f64 {
+        self.crater.floor_radius
+    }
+
+    fn level_floor(&self) -> bool {
+        self.crater.level_floor
+    }
+
+    fn floor_gradient(&self) -> (f64, f64) {
+        self.crater.floor_gradient()
+    }
+
     fn profile(
         &self,
         radial_distances: ArrayView1<'_, f64>,
@@ -152,6 +185,22 @@ impl CraterProfile for RealMoonModel<'_> {
 
     fn radius(&self) -> f64 {
         self.crater.radius
+    }
+
+    fn rim_height(&self) -> f64 {
+        self.crater.rim_height
+    }
+
+    fn floor_radius(&self) -> f64 {
+        self.crater.floor_radius
+    }
+
+    fn level_floor(&self) -> bool {
+        self.crater.level_floor
+    }
+
+    fn floor_gradient(&self) -> (f64, f64) {
+        self.crater.floor_gradient()
     }
 
     fn profile(
@@ -387,34 +436,70 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
         state.node_elevation.view()
     ];
 
-    // 1. Crater shape relative to a reference plane fitted to the surface within one crater diameter
+    // 1. Crater shape relative to a reference plane fitted robustly to the surface within one crater diameter (see
+    // `fit_reference_plane`), so that the rims and cavities of older craters do not drag it
     let reference_radius = model.diameter();
-    let mut reference_elevation = if region.node_distance.iter().any(|&d| d <= reference_radius) {
-        let x = concatenate![Axis(0), region.face_proj_x, region.node_proj_x];
-        let y = concatenate![Axis(0), region.face_proj_y, region.node_proj_y];
-        reference_surface(
-            x.view(),
-            y.view(),
-            original_elevation.view(),
-            distance.view(),
-            reference_radius,
-        )?
+    let x = concatenate![Axis(0), region.face_proj_x, region.node_proj_x];
+    let y = concatenate![Axis(0), region.face_proj_y, region.node_proj_y];
+    let plane = if region.node_distance.iter().any(|&d| d <= reference_radius) {
+        fit_reference_plane(x.view(), y.view(), original_elevation.view(), distance.view(), reference_radius)
     } else {
-        original_elevation.clone()
+        None
     };
+    let mut reference_elevation = match plane {
+        Some((a, b, c)) => Array1::from_shape_fn(distance.len(), |i| {
+            if distance[i] <= reference_radius { a * x[i] + b * y[i] + c } else { original_elevation[i] }
+        }),
+        None => original_elevation.clone(),
+    };
+    // The support of the rim by the pre-existing surface: 1 where the surface is at the level of the reference plane or above
+    // it, falling to 0 where it lies a rim height or more below the plane (over an older crater's cavity, where a rim is not
+    // held up, as on the side of a fresh crater towards an older crater it overlaps). Beyond the plane's region (one crater
+    // diameter) the reference is the surface itself, so the support is 1. Only the rim uplift is scaled: the ejecta keeps its
+    // profile, so that volume conservation does not pile the excavated volume onto the few faces where the support is
+    // high (where most of the surroundings lie below the plane, or the rim is very low).
+    let rim_height = model.rim_height();
+    let support: Array1<f64> = if rim_height > 0.0 {
+        Zip::from(&reference_elevation)
+            .and(&original_elevation)
+            .map_collect(|&plane, &surface| (1.0_f64 - (plane - surface).max(0.0) / rim_height).clamp(0.0, 1.0))
+    } else {
+        Array1::ones(distance.len())
+    };
+    // Outside the rim the reference is the surface itself. Inside it, a crater with a flat floor (transitional and complex) has
+    // a level floor (at the plane's level at the crater center, as the flat floors of fresh lunar complex craters are nearly
+    // level, rather than tilted with the surface around them), tilted by the crater's own floor tilt, and the reference blends
+    // from the floor to the plane up the wall (a smoothstep from the floor radius to the rim), so that the rim follows the
+    // plane. A simple crater (a bowl) follows the plane, as simple craters on the walls of larger craters follow the slope.
     let radius = model.radius();
+    let (gx, gy) = model.floor_gradient();
+    let floor_radius = model.floor_radius().clamp(0.0, radius);
     for i in 0..distance.len() {
         if distance[i] > radius {
             reference_elevation[i] = original_elevation[i];
+        } else if let (true, Some((_, _, c))) = (model.level_floor(), plane) {
+            let floor = c + gx * x[i] + gy * y[i];
+            let t = if radius > floor_radius { ((distance[i] - floor_radius) / (radius - floor_radius)).clamp(0.0, 1.0) } else { 1.0 };
+            let w = t * t * (3.0 - 2.0 * t);
+            reference_elevation[i] = floor + w * (reference_elevation[i] - floor);
         }
     }
-    let new_elevation = model.profile(
+    let mut new_elevation = model.profile(
         distance.view(),
         bearing.view(),
         reference_elevation.view(),
         true,
         false,
     )?;
+    // The rim uplift (where the crater shape stands above its reference) is scaled by the support
+    Zip::from(&mut new_elevation)
+        .and(&reference_elevation)
+        .and(&support)
+        .for_each(|h, &base, &f| {
+            if *h > base {
+                *h = base + (*h - base) * f;
+            }
+        });
     let mut elevation_change = &new_elevation - &original_elevation;
 
     // 2. Excavated volume
@@ -451,7 +536,8 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
     thickness.mapv_inplace(|t| t.max(0.0));
 
     let ejecta_volume = face_volume(thickness.slice(s![..nf]), region.face_area);
-    let factor = if conserve {
+    // A crater whose profile has no ejecta has none to scale
+    let factor = if conserve && ejecta_volume > 0.0 {
         (-excavated_volume / ejecta_volume).max(0.0)
     } else {
         1.0

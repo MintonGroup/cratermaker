@@ -320,7 +320,14 @@ class MorphologyCrater(Crater):
         This is extracted from the morphology's associated Surface object based on the location of the crater and a radius that extends by a `_RIM_BUFFER_FACTOR` constant times the crater radius. If the crater region cannot be extracted (e.g. if it is smaller than a single face of the mesh) this property will be set to None and the crater will be marked as not emplaceable.
         """
         if self._var._crater_region is None and self._has_initialized_surface_data:
-            region_radius = self.morphology.rmax(self, minimum_thickness=self.morphology.surface.smallest_length, feature="crater")
+            # The region holds the crater's profile and its ejecta (which normally reach the threshold at the same radius; the ejecta
+            # reaches farther where the rim is all ejecta and too low for the profile to reach it, which would leave the ejecta
+            # outside the faces the crater is formed on)
+            minimum_thickness = self.morphology.surface.smallest_length
+            region_radius = max(
+                self.morphology.rmax(self, minimum_thickness=minimum_thickness, feature="crater"),
+                self.morphology.rmax(self, minimum_thickness=minimum_thickness, feature="ejecta"),
+            )
             self._var._crater_region = self.morphology.surface.extract_region(location=self.location, region_radius=region_radius)
         return self._var._crater_region
 
@@ -703,9 +710,7 @@ class Morphology(ComponentBase):
         conservation_factor : float
             The factor the ejecta thickness was multiplied by.
         """
-        ejrim = crater.frac_ejrim * crater.rim_height
-        ejrim *= conservation_factor
-        crater.frac_ejrim = min(ejrim / crater.rim_height, 1.0)
+        crater.frac_ejrim = min(crater.frac_ejrim * conservation_factor, 1.0)
 
     def _init_queue_manager(self) -> None:
         """

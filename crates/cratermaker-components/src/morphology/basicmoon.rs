@@ -44,6 +44,12 @@ pub struct BasicMoonCrater {
     pub peak_elongation_bearing: f64,
     /// Seed of the noise of the realmoon peak model (the columns of the peak and the variation of their critical angle).
     pub peak_seed: u64,
+    /// Tilt of the crater floor from level (degrees) and the bearing it descends towards (degrees, clockwise from north).
+    pub floor_tilt: f64,
+    pub floor_tilt_bearing: f64,
+    /// Whether the crater has a flat floor that is level (tilted by `floor_tilt`) rather than following the reference plane:
+    /// true for transitional and complex craters, false for simple craters, which follow the local topography.
+    pub level_floor: bool,
     /// Radius of the crest of the ring scarp (m); 0 for no scarp.
     pub scarp_radius: f64,
     /// Height of the crest of the ring scarp above the rest of the profile (m).
@@ -53,6 +59,13 @@ pub struct BasicMoonCrater {
 }
 
 impl BasicMoonCrater {
+    /// Gradient (dz/dx east, dz/dy north) of the floor: descending at `floor_tilt` degrees towards `floor_tilt_bearing`.
+    pub fn floor_gradient(&self) -> (f64, f64) {
+        let slope = self.floor_tilt.to_radians().tan();
+        let bearing = self.floor_tilt_bearing.to_radians();
+        (-slope * bearing.sin(), -slope * bearing.cos())
+    }
+
     /// Whether the crater has a ring scarp (the nested ring fault of a multiring basin).
     pub fn has_scarp(&self) -> bool {
         self.scarp_radius > 0.0
@@ -86,7 +99,7 @@ pub fn basicmoon_profile(
     include_ejecta: bool,
 ) -> ArrayResult {
     let parts = basicmoon_parts(radial_distances, crater);
-    combine_profile(radial_distances, reference_elevations, crater, &parts, include_crater, include_ejecta)
+    combine_profile(radial_distances, reference_elevations, &parts, include_crater, include_ejecta)
 }
 
 /// The crater part (with the ring scarp) and the ejecta part of the basic profile at each radial distance (see
@@ -103,47 +116,24 @@ pub fn basicmoon_parts(radial_distances: ArrayView1<'_, f64>, crater: &BasicMoon
 }
 
 /// The basic profile from its parts (`basicmoon_parts`): the reference plus the included parts (the reference where that is
-/// not a number), and inside the rim no lower than the mean reference there plus the floor elevation.
+/// not a number). The whole crater, its floor included, follows the reference: on a tilted reference plane the floor is tilted
+/// with it, as the flat floors of fresh lunar complex craters tilt with their surroundings (Lunar_Morphometry_Revisited,
+/// floor_tilt.py).
 pub fn combine_profile(
     radial_distances: ArrayView1<'_, f64>,
     reference_elevations: ArrayView1<'_, f64>,
-    crater: &BasicMoonCrater,
     parts: &(Array1<f64>, Array1<f64>),
     include_crater: bool,
     include_ejecta: bool,
 ) -> ArrayResult {
     assert_eq!(radial_distances.len(), reference_elevations.len());
     assert_eq!(radial_distances.len(), parts.0.len());
-
-    // Compute the weighted elevation profile relative to the reference plane
-    let ninc = radial_distances
-        .iter()
-        .filter(|&&x| x <= crater.radius)
-        .count();
-    let meanref = if ninc == 0 {
-        *radial_distances
-            .iter()
-            .zip(reference_elevations)
-            .min_by(|&(&radius_a, _), &(&radius_b, _)| radius_a.partial_cmp(&radius_b).unwrap())
-            .unwrap()
-            .1
-    } else {
-        radial_distances
-            .iter()
-            .zip(reference_elevations)
-            .filter(|&(&r, _)| r <= crater.radius)
-            .map(|(_, &e)| e)
-            .sum::<f64>()
-            / ninc as f64
-    };
-    let min_elevation = meanref + crater.floor_elevation;
     Ok(Array1::from_iter((0..radial_distances.len()).map(|i| {
         let href = reference_elevations[i];
         let crater_part = if include_crater { parts.0[i] } else { 0.0 };
         let ejecta_part = if include_ejecta { parts.1[i] } else { 0.0 };
         let value = href + crater_part + ejecta_part;
-        let h = if value.is_nan() { href } else { value };
-        if radial_distances[i] <= crater.radius { h.max(min_elevation) } else { h }
+        if value.is_nan() { href } else { value }
     })))
 }
 
@@ -1057,6 +1047,9 @@ mod tests {
             peak_center_bearing: 0.0,
             peak_elongation: 1.0,
             peak_elongation_bearing: 0.0,
+            floor_tilt: 0.0,
+            floor_tilt_bearing: 0.0,
+            level_floor: false,
             peak_seed: 0,
             scarp_radius: 0.0,
             scarp_height: 0.0,
