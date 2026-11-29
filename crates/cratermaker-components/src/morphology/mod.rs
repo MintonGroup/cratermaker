@@ -2,6 +2,16 @@ pub mod basicmoon;
 pub mod central_peak;
 pub mod form_crater;
 pub mod realmoon;
+pub mod realmoon_texture;
+
+use rand::RngExt;
+use rand_distr::StandardNormal;
+
+/// A standard normal deviate (the ziggurat method of rand_distr).
+#[inline]
+pub fn standard_normal<R: rand::Rng + ?Sized>(rng: &mut R) -> f64 {
+    rng.sample::<f64, _>(StandardNormal)
+}
 
 // The second-order smootherstep function of Ken Perlin.
 //

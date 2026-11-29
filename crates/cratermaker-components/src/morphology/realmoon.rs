@@ -76,7 +76,7 @@ pub struct WallLevels<'a> {
 }
 
 /// The mean and standard deviation of the sum of octaves of |simplex noise| (see `WallLevels`), sampled once.
-fn turbulence_moments() -> (f64, f64) {
+pub(crate) fn turbulence_moments() -> (f64, f64) {
     static MOMENTS: OnceLock<(f64, f64)> = OnceLock::new();
     *MOMENTS.get_or_init(|| {
         let gens: Vec<SuperSimplex> = (0..WALL_TURBULENCE_OCTAVES).map(SuperSimplex::new).collect();
@@ -89,7 +89,7 @@ fn turbulence_moments() -> (f64, f64) {
 }
 
 #[inline]
-fn raw_turbulence(gens: &[SuperSimplex], x: f64, y: f64) -> f64 {
+pub(crate) fn raw_turbulence(gens: &[SuperSimplex], x: f64, y: f64) -> f64 {
     let mut value = 0.0;
     let mut amplitude = 1.0;
     let mut scale = 1.0;

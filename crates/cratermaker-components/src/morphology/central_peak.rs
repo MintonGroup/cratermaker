@@ -37,7 +37,7 @@
 
 use crate::ArrayResult;
 use crate::morphology::form_crater::CraterRegionView;
-use crate::morphology::smootherstep;
+use crate::morphology::{smootherstep, standard_normal};
 use crate::surface::{slope_limited_envelope, turbulence_noise};
 use numpy::ndarray::prelude::*;
 use rand::prelude::*;
@@ -180,7 +180,7 @@ pub fn central_peak(region: &CraterRegionView<'_>, peak: &CentralPeak, model: &P
             let (sb, cb) = bearing.to_radians().sin_cos();
             (distance * sb, distance * cb)
         }
-        None => (model.offset_sigma * peak.width * normal(&mut rng), model.offset_sigma * peak.width * normal(&mut rng)),
+        None => (model.offset_sigma * peak.width * standard_normal(&mut rng), model.offset_sigma * peak.width * standard_normal(&mut rng)),
     };
     // Peak rings stay circular: the elongation fades out as the peak opens into a ring (its offset moves the ring's center)
     let round = smootherstep(peak.ring_radius / (2.0 * peak.width));
@@ -189,9 +189,9 @@ pub fn central_peak(region: &CraterRegionView<'_>, peak: &CentralPeak, model: &P
         None => {
             // A half-normal deviate of ln(ratio), truncated at ln(max_elongation) (drawn again above it)
             let limit = model.max_elongation.max(1.0).ln();
-            let mut log_ratio = model.elongation_sigma * normal(&mut rng).abs();
+            let mut log_ratio = model.elongation_sigma * standard_normal(&mut rng).abs();
             while log_ratio > limit {
-                log_ratio = model.elongation_sigma * normal(&mut rng).abs();
+                log_ratio = model.elongation_sigma * standard_normal(&mut rng).abs();
             }
             (log_ratio.exp(), rng.random_range(0.0..180.0))
         }
@@ -313,13 +313,6 @@ impl AxisFunction {
     fn at(&self, x: f64) -> f64 {
         self.terms.iter().map(|&(k, phase, a)| a * (k * x + phase).cos()).sum()
     }
-}
-
-/// A standard normal deviate (Box-Muller).
-fn normal(rng: &mut ChaCha8Rng) -> f64 {
-    let u1: f64 = rng.random_range(f64::MIN_POSITIVE..1.0);
-    let u2: f64 = rng.random_range(0.0..1.0);
-    (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
 }
 
 /// Turbulence noise at the given faces (at the given planar coordinates), normalized to zero mean and unit standard

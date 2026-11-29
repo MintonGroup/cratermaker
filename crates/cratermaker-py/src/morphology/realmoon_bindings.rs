@@ -3,6 +3,8 @@ use cratermaker_components::morphology::central_peak::{CentralPeak, PeakModel};
 use cratermaker_components::morphology::basicmoon::BasicMoonCrater;
 use cratermaker_components::morphology::form_crater::RealMoonModel;
 use cratermaker_components::morphology::realmoon::{RealMoonField, WallLevels};
+use cratermaker_components::morphology::realmoon_texture::{TextureSpec, finish_texture as finish_texture_impl};
+use numpy::PyArray2;
 use numpy::ndarray::ArrayView1;
 use numpy::{PyArray1, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3};
 use pyo3::exceptions::PyValueError;
@@ -251,4 +253,89 @@ fn wall_view<'a>(
         wavelength: params[1],
         seed: params[2] as u32,
     }))
+}
+
+/// Finishes the texture of a realmoon crater's drawn field (see `realmoon_texture.rs` and `RealMoonMorphology.hfield_data`).
+///
+/// # Arguments
+///
+/// * `field` - The drawn field (units of the relief), n_theta x n_rho, on bearings (i + 1/2) 360 / n_theta degrees clockwise
+///   from north and the warped radii `rho` (rim radii, evenly spaced from 0).
+/// * `seed` - The seed of the random draws.
+/// * The remaining arguments are the parameters of `TextureSpec`; `floor_blend` is None for craters without wall levels.
+///
+/// # Returns
+///
+/// * The finished field, n_theta x n_rho.
+#[pyfunction]
+#[pyo3(signature = (field, rho, seed, kmin, texture_kmin, texture_slope, floor_blend, floor_slope, ejecta_blend, ejecta_rms,
+    ejecta_kappa_min, ejecta_slope, envelope_sigma, envelope_wavelength, floor_rho, floor_amplitude, island_kappa_min,
+    island_slope, island_threshold, island_edge, noise_kappa_min, noise_slope, noise_fade))]
+#[allow(clippy::too_many_arguments)]
+pub fn finish_texture<'py>(
+    py: Python<'py>,
+    field: PyReadonlyArray2<'py, f64>,
+    rho: PyReadonlyArray1<'py, f64>,
+    seed: u64,
+    kmin: usize,
+    texture_kmin: usize,
+    texture_slope: f64,
+    floor_blend: Option<PyReadonlyArray1<'py, f64>>,
+    floor_slope: f64,
+    ejecta_blend: PyReadonlyArray1<'py, f64>,
+    ejecta_rms: PyReadonlyArray1<'py, f64>,
+    ejecta_kappa_min: f64,
+    ejecta_slope: f64,
+    envelope_sigma: PyReadonlyArray1<'py, f64>,
+    envelope_wavelength: f64,
+    floor_rho: f64,
+    floor_amplitude: f64,
+    island_kappa_min: f64,
+    island_slope: f64,
+    island_threshold: f64,
+    island_edge: f64,
+    noise_kappa_min: f64,
+    noise_slope: f64,
+    noise_fade: f64,
+) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let x = field.as_array();
+    let rho = rho.as_array();
+    let n_rho = x.ncols();
+    let floor_blend = floor_blend.as_ref().map(|a| a.as_array());
+    let (ejecta_blend, ejecta_rms, envelope_sigma) = (ejecta_blend.as_array(), ejecta_rms.as_array(), envelope_sigma.as_array());
+    for (name, len) in [
+        ("rho", rho.len()),
+        ("ejecta_blend", ejecta_blend.len()),
+        ("ejecta_rms", ejecta_rms.len()),
+        ("envelope_sigma", envelope_sigma.len()),
+        ("floor_blend", floor_blend.map_or(n_rho, |a| a.len())),
+    ] {
+        if len != n_rho {
+            return Err(PyValueError::new_err(format!("{name} has {len} values, but the field has {n_rho} radii")));
+        }
+    }
+    let spec = TextureSpec {
+        kmin,
+        texture_kmin,
+        texture_slope,
+        floor_blend,
+        floor_slope,
+        ejecta_blend,
+        ejecta_rms,
+        ejecta_kappa_min,
+        ejecta_slope,
+        envelope_sigma,
+        envelope_wavelength,
+        floor_rho,
+        floor_amplitude,
+        island_kappa_min,
+        island_slope,
+        island_threshold,
+        island_edge,
+        noise_kappa_min,
+        noise_slope,
+        noise_fade,
+    };
+    let out = py.detach(|| finish_texture_impl(x, rho, &spec, seed));
+    Ok(PyArray2::from_owned_array(py, out))
 }

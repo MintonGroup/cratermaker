@@ -2,7 +2,6 @@ use crate::morphology::form_crater_bindings::run_form_craters;
 use cratermaker_components::morphology::basicmoon::BasicMoonCrater;
 use cratermaker_components::morphology::form_crater::BasicMoonModel;
 use numpy::ndarray::{Array1, Array2};
-use rayon::prelude::*;
 use numpy::{PyArray1, PyArray2, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -185,10 +184,11 @@ pub fn volume_integrand_fracs<'py>(
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
     let r = radial_distances.as_array();
     let fracs: Vec<f64> = fracs.as_array().to_vec();
-    // The rows are independent, so they are evaluated in parallel (each exactly as a single call would)
+    // The rows are evaluated in turn: each takes some microseconds, and handing them to the thread pool cost more (in waking
+    // threads) than it saved
     let rows: Vec<Array1<f64>> = py.detach(|| {
         fracs
-            .par_iter()
+            .iter()
             .map(|&frac| {
                 let trial = BasicMoonCrater { frac_ejrim: frac, ..crater };
                 cratermaker_components::morphology::basicmoon::volume_integrand(r, &trial, include_crater, include_ejecta)

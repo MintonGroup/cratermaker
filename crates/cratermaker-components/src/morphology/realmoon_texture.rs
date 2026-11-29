@@ -1,0 +1,441 @@
+//! The texture of a realmoon crater's field: the steps that finish the field drawn from the H-field model (see
+//! `RealMoonMorphology.hfield_data` in realmoon.py, which holds the parameters and their calibration).
+//!
+//! The field is given on a polar grid: `n_theta` bearings (i + 1/2) 360 / n_theta degrees clockwise from north, by the warped
+//! radii `rho` (in rim radii, evenly spaced from 0), in units of the crater's relief. In order:
+//!
+//! 1. Its texture (azimuthal wavenumbers k >= `kmin`) is replaced by an isotropic Gaussian random field in the plane of the
+//!    crater with the same rms at each rho, so that its features do not narrow towards the center and line up as spokes
+//!    ([`isotropic_texture`]). Where `floor_blend` is given (craters with wall levels), the floor's texture is drawn as that of
+//!    a crater without wall levels (from `texture_kmin`, with the floor's spectral slope) and blended in with that weight.
+//! 2. Beyond the rim it blends (weight `ejecta_blend` at each rho) into the texture of the proximal ejecta: an isotropic field
+//!    with rms `ejecta_rms` at each rho.
+//! 3. Its texture is made patchy by a turbulence envelope, exp(`envelope_sigma` g), g the turbulence of the wall levels in the
+//!    plane of the crater, normalized at each rho to a mean square of 1 ([`texture_envelope`]).
+//! 4. Its floor (rho < `floor_rho`) is made flat (its texture removed, fading out over the outer `noise_fade` of the floor) with
+//!    islands of roughness standing up from it: the magnitude of fine isotropic noise, where a smoother isotropic noise exceeds
+//!    a threshold, with rms `floor_amplitude` over the floor ([`floor_roughness`]).
+//!
+//! The isotropic fields are drawn on a square grid in the plane (in rim radii, at the field's azimuthal spacing at the rim) with
+//! a 2-D power spectrum ~ kappa^-(slope + 1) above kappa_min (cycles per rim radius), and sampled bilinearly at the polar grid
+//! points. All random draws come from one generator seeded by `seed`.
+
+use crate::morphology::realmoon::{WALL_TURBULENCE_OCTAVES, raw_turbulence, turbulence_moments};
+use crate::morphology::standard_normal;
+use noise::SuperSimplex;
+use numpy::ndarray::prelude::*;
+use rand::prelude::*;
+use rand_chacha::ChaCha8Rng;
+use rustfft::num_complex::Complex;
+use rustfft::{Fft, FftPlanner};
+use std::cell::RefCell;
+use std::f64::consts::{PI, TAU};
+use std::sync::Arc;
+
+thread_local! {
+    // The FFT plans are cached per thread: the same few sizes recur from crater to crater
+    static PLANNER: RefCell<FftPlanner<f64>> = RefCell::new(FftPlanner::new());
+}
+
+fn plan(n: usize, inverse: bool) -> Arc<dyn Fft<f64>> {
+    PLANNER.with(|p| {
+        let mut p = p.borrow_mut();
+        if inverse { p.plan_fft_inverse(n) } else { p.plan_fft_forward(n) }
+    })
+}
+
+/// The parameters of the texture (see the module documentation).
+pub struct TextureSpec<'a> {
+    /// The lowest azimuthal wavenumber of the field's texture.
+    pub kmin: usize,
+    /// The lowest azimuthal wavenumber of the texture of a crater without wall levels (and of the floor's).
+    pub texture_kmin: usize,
+    /// The spectral slope of the isotropic texture.
+    pub texture_slope: f64,
+    /// The weight of the floor's own texture at each rho (craters with wall levels), or None.
+    pub floor_blend: Option<ArrayView1<'a, f64>>,
+    /// The spectral slope of the floor's texture.
+    pub floor_slope: f64,
+    /// The weight of the ejecta texture at each rho.
+    pub ejecta_blend: ArrayView1<'a, f64>,
+    /// The rms of the ejecta texture at each rho.
+    pub ejecta_rms: ArrayView1<'a, f64>,
+    /// The lowest wavenumber (cycles per rim radius) and the spectral slope of the ejecta texture.
+    pub ejecta_kappa_min: f64,
+    pub ejecta_slope: f64,
+    /// The strength of the turbulence envelope at each rho.
+    pub envelope_sigma: ArrayView1<'a, f64>,
+    /// The largest wavelength of the envelope's turbulence (rim radii).
+    pub envelope_wavelength: f64,
+    /// The radius of the floor (rim radii) and the rms of its islands of roughness (units of the relief).
+    pub floor_rho: f64,
+    pub floor_amplitude: f64,
+    /// The lowest wavenumber (cycles per rim radius) and the spectral slope of the island noise, its threshold and the rise
+    /// above it to full strength (standard deviations).
+    pub island_kappa_min: f64,
+    pub island_slope: f64,
+    pub island_threshold: f64,
+    pub island_edge: f64,
+    /// The lowest wavenumber (cycles per rim radius) and the spectral slope of the islands' fine noise.
+    pub noise_kappa_min: f64,
+    pub noise_slope: f64,
+    /// The fraction of the floor radius over which the floor's flattening and islands fade out at its edge.
+    pub noise_fade: f64,
+}
+
+/// Finish the texture of a drawn field (n_theta x n_rho; see the module documentation).
+pub fn finish_texture(x: ArrayView2<'_, f64>, rho: ArrayView1<'_, f64>, spec: &TextureSpec<'_>, seed: u64) -> Array2<f64> {
+    let (n_theta, n_rho) = x.dim();
+    if n_theta == 0 || n_rho == 0 {
+        return x.to_owned();
+    }
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    // 1. The isotropic texture (and the floor's own, for craters with wall levels)
+    let mut field = isotropic_texture(&mut rng, x, rho, spec.kmin, spec.texture_slope);
+    let mut envelope_kmin = spec.kmin;
+    if let Some(blend) = spec.floor_blend
+        && blend.iter().any(|&w| w > 0.0)
+    {
+        let floor = isotropic_texture(&mut rng, x, rho, spec.texture_kmin, spec.floor_slope);
+        for j in 0..n_rho {
+            let w = blend[j];
+            for i in 0..n_theta {
+                field[[i, j]] = w * floor[[i, j]] + (1.0 - w) * field[[i, j]];
+            }
+        }
+        envelope_kmin = spec.texture_kmin;
+    }
+    // 2. The ejecta texture
+    let ejecta = isotropic_plane(&mut rng, n_theta, rho, spec.ejecta_kappa_min, spec.ejecta_slope);
+    for j in 0..n_rho {
+        let (w, rms) = (spec.ejecta_blend[j], spec.ejecta_rms[j]);
+        for i in 0..n_theta {
+            field[[i, j]] = (1.0 - w) * field[[i, j]] + w * rms * ejecta[[i, j]];
+        }
+    }
+    // 3. The turbulence envelope
+    texture_envelope(&mut rng, &mut field, rho, envelope_kmin, spec.envelope_sigma, spec.envelope_wavelength);
+    // 4. The floor
+    floor_roughness(&mut rng, &mut field, rho, spec);
+    field
+}
+
+/// A vector of standard normal deviates.
+fn normals(rng: &mut ChaCha8Rng, n: usize) -> Vec<f64> {
+    (0..n).map(|_| standard_normal(rng)).collect()
+}
+
+/// The part of the field at azimuthal wavenumbers |k| < kmin (its broad structure), column by column.
+fn broad_part(x: ArrayView2<'_, f64>, kmin: usize) -> Array2<f64> {
+    let (n_theta, n_rho) = x.dim();
+    let forward = plan(n_theta, false);
+    let inverse = plan(n_theta, true);
+    let mut out = Array2::<f64>::zeros((n_theta, n_rho));
+    let mut buffer = vec![Complex::new(0.0, 0.0); n_theta];
+    for j in 0..n_rho {
+        for i in 0..n_theta {
+            buffer[i] = Complex::new(x[[i, j]], 0.0);
+        }
+        forward.process(&mut buffer);
+        for (i, b) in buffer.iter_mut().enumerate() {
+            let k = if i <= n_theta / 2 { i } else { n_theta - i };
+            if k >= kmin {
+                *b = Complex::new(0.0, 0.0);
+            }
+        }
+        inverse.process(&mut buffer);
+        for i in 0..n_theta {
+            out[[i, j]] = buffer[i].re / n_theta as f64;
+        }
+    }
+    out
+}
+
+/// The inverse 2-D FFT (unnormalized) of a row-major rows x cols array, returned transposed (row-major cols x rows): the rows
+/// are transformed, the array transposed, and its new rows transformed, so that both passes run over contiguous memory.
+fn ifft2_transposed(data: &mut [Complex<f64>], rows: usize, cols: usize) -> Vec<Complex<f64>> {
+    let row_plan = plan(cols, true);
+    let mut scratch = vec![Complex::new(0.0, 0.0); row_plan.get_inplace_scratch_len()];
+    for r in data.chunks_exact_mut(cols) {
+        row_plan.process_with_scratch(r, &mut scratch);
+    }
+    let mut t = vec![Complex::new(0.0, 0.0); rows * cols];
+    for r in 0..rows {
+        for c in 0..cols {
+            t[c * rows + r] = data[r * cols + c];
+        }
+    }
+    let col_plan = plan(rows, true);
+    let mut scratch = vec![Complex::new(0.0, 0.0); col_plan.get_inplace_scratch_len()];
+    for c in t.chunks_exact_mut(rows) {
+        col_plan.process_with_scratch(c, &mut scratch);
+    }
+    t
+}
+
+/// The signed frequency of index i of an FFT of length n (as numpy.fft.fftfreq(n) * n).
+fn freq(i: usize, n: usize) -> f64 {
+    if i < n.div_ceil(2) { i as f64 } else { i as f64 - n as f64 }
+}
+
+/// An isotropic Gaussian random field in the plane of the crater, sampled bilinearly at the polar grid points (n_theta
+/// bearings x the radii rho), with its arbitrary scale (see the module documentation).
+fn plane_field(rng: &mut ChaCha8Rng, n_theta: usize, rho: ArrayView1<'_, f64>, kappa_min: f64, slope: f64) -> Array2<f64> {
+    let n_rho = rho.len();
+    let rho_max = rho.iter().cloned().fold(0.0, f64::max);
+    let h = TAU / n_theta as f64;
+    let n = ((2.0 * rho_max / h + 2.0).log2().ceil().exp2() as usize).max(2);
+    let draws = normals(rng, 2 * n * n);
+    let exponent = -(slope + 1.0) / 2.0;
+    let mut data = vec![Complex::new(0.0, 0.0); n * n];
+    for a in 0..n {
+        let kx = freq(a, n) / (n as f64 * h);
+        for b in 0..n {
+            let ky = freq(b, n) / (n as f64 * h);
+            let kappa = kx.hypot(ky);
+            if kappa >= kappa_min && kappa > 0.0 {
+                let amp = kappa.powf(exponent);
+                let idx = a * n + b;
+                data[idx] = Complex::new(amp * draws[2 * idx], amp * draws[2 * idx + 1]);
+            }
+        }
+    }
+    let plane = ifft2_transposed(&mut data, n, n);
+    // Sample at the grid points (bearing theta clockwise from north: x east, y north), bilinearly, the plane's first axis x
+    let centre = (n as f64 - 1.0) / 2.0;
+    let mut out = Array2::<f64>::zeros((n_theta, n_rho));
+    for i in 0..n_theta {
+        let theta = (i as f64 + 0.5) * TAU / n_theta as f64;
+        let (s, c) = theta.sin_cos();
+        for j in 0..n_rho {
+            let px = rho[j] * s / h + centre;
+            let py = rho[j] * c / h + centre;
+            let (x0, y0) = (px.floor(), py.floor());
+            let (fx, fy) = (px - x0, py - y0);
+            let wrap = |v: f64| -> usize { (v as i64).rem_euclid(n as i64) as usize };
+            let (a0, a1, b0, b1) = (wrap(x0), wrap(x0 + 1.0), wrap(y0), wrap(y0 + 1.0));
+            let v = |a: usize, b: usize| plane[b * n + a].re;
+            out[[i, j]] = (1.0 - fx) * ((1.0 - fy) * v(a0, b0) + fy * v(a0, b1)) + fx * ((1.0 - fy) * v(a1, b0) + fy * v(a1, b1));
+        }
+    }
+    out
+}
+
+/// The mean and standard deviation of each column.
+fn column_moments(x: &Array2<f64>) -> Vec<(f64, f64)> {
+    let n = x.nrows() as f64;
+    x.columns()
+        .into_iter()
+        .map(|c| {
+            let mean = c.sum() / n;
+            let var = c.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n;
+            (mean, var.sqrt())
+        })
+        .collect()
+}
+
+/// The isotropic field of `plane_field` with its mean around each circle removed and scaled to unit rms on each circle (0
+/// where it does not vary).
+fn isotropic_plane(rng: &mut ChaCha8Rng, n_theta: usize, rho: ArrayView1<'_, f64>, kappa_min: f64, slope: f64) -> Array2<f64> {
+    let mut sampled = plane_field(rng, n_theta, rho, kappa_min, slope);
+    let moments = column_moments(&sampled);
+    for (j, mut col) in sampled.columns_mut().into_iter().enumerate() {
+        let (mean, sd) = moments[j];
+        col.mapv_inplace(|v| if sd > 0.0 { (v - mean) / sd } else { 0.0 });
+    }
+    sampled
+}
+
+/// The field with its texture (k >= kmin) replaced by an isotropic one with the same rms at each rho; its broad structure is
+/// kept.
+pub fn isotropic_texture(rng: &mut ChaCha8Rng, x: ArrayView2<'_, f64>, rho: ArrayView1<'_, f64>, kmin: usize, slope: f64) -> Array2<f64> {
+    let (n_theta, _) = x.dim();
+    let low = broad_part(x, kmin);
+    let texture = &x - &low;
+    let target = column_moments(&texture);
+    let sampled = isotropic_plane(rng, n_theta, rho, kmin as f64 / TAU, slope);
+    let mut out = low;
+    for (j, mut col) in out.columns_mut().into_iter().enumerate() {
+        let sd = target[j].1;
+        col.zip_mut_with(&sampled.column(j), |o, s| *o += s * sd);
+    }
+    out
+}
+
+/// Modulate the texture (k >= kmin) of the field by exp(sigma(rho) g), normalized at each rho to a mean square of 1; the broad
+/// structure is kept. g is the turbulence of the wall levels (realmoon.rs: `raw_turbulence`, `WALL_TURBULENCE_OCTAVES` octaves
+/// of |simplex noise|, standardized by `turbulence_moments`) in the plane of the crater, with largest wavelength `wavelength`
+/// rim radii.
+fn texture_envelope(
+    rng: &mut ChaCha8Rng,
+    field: &mut Array2<f64>,
+    rho: ArrayView1<'_, f64>,
+    kmin: usize,
+    sigma: ArrayView1<'_, f64>,
+    wavelength: f64,
+) {
+    let (n_theta, n_rho) = field.dim();
+    let low = broad_part(field.view(), kmin);
+    let seed: u32 = rng.random();
+    let gens: Vec<SuperSimplex> = (0..WALL_TURBULENCE_OCTAVES).map(|o| SuperSimplex::new(seed.wrapping_add(o))).collect();
+    let (t_mean, t_sd) = turbulence_moments();
+    let bearings: Vec<(f64, f64)> = (0..n_theta).map(|i| ((i as f64 + 0.5) * TAU / n_theta as f64).sin_cos()).collect();
+    for j in 0..n_rho {
+        let env: Vec<f64> = bearings
+            .iter()
+            .map(|&(s, c)| {
+                let g = (raw_turbulence(&gens, rho[j] * s / wavelength, rho[j] * c / wavelength) - t_mean) / t_sd;
+                (sigma[j] * g).exp()
+            })
+            .collect();
+        let norm = (env.iter().map(|e| e * e).sum::<f64>() / n_theta as f64).sqrt();
+        for i in 0..n_theta {
+            let texture = field[[i, j]] - low[[i, j]];
+            field[[i, j]] = low[[i, j]] + texture * env[i] / norm;
+        }
+    }
+}
+
+/// The floor (rho < floor_rho) made flat, with islands of roughness standing up from it (see the module documentation).
+fn floor_roughness(rng: &mut ChaCha8Rng, field: &mut Array2<f64>, rho: ArrayView1<'_, f64>, spec: &TextureSpec<'_>) {
+    let n_theta = field.nrows();
+    let inside: Vec<usize> = (0..rho.len()).filter(|&j| rho[j] < spec.floor_rho).collect();
+    if spec.floor_rho <= 0.0 || inside.len() < 2 || rho.len() < 2 {
+        return;
+    }
+    let r = Array1::from_iter(inside.iter().map(|&j| rho[j]));
+    let half_step = 0.5 * (rho[1] - rho[0]);
+    let area: Vec<f64> = r.iter().map(|&v| v.max(half_step)).collect();
+    let total_area = area.iter().sum::<f64>() * n_theta as f64;
+    let fade: Vec<f64> = r
+        .iter()
+        .map(|&v| {
+            let t = ((spec.floor_rho - v) / (spec.noise_fade * spec.floor_rho)).clamp(0.0, 1.0);
+            0.5 * (1.0 - (PI * t).cos())
+        })
+        .collect();
+    // The floor is flat: it keeps only the broad structure of the field (k < texture_kmin)
+    let sub = field.select(Axis(1), &inside);
+    let low = broad_part(sub.view(), spec.texture_kmin);
+    for (c, &j) in inside.iter().enumerate() {
+        for i in 0..n_theta {
+            field[[i, j]] = low[[i, c]] + (sub[[i, c]] - low[[i, c]]) * (1.0 - fade[c]);
+        }
+    }
+    if !(spec.floor_amplitude > 0.0) {
+        return;
+    }
+    // The islands
+    let z = plane_field(rng, n_theta, r.view(), spec.island_kappa_min, spec.island_slope);
+    let weighted = |f: &dyn Fn(usize, usize) -> f64| -> f64 {
+        let mut s = 0.0;
+        for c in 0..r.len() {
+            for i in 0..n_theta {
+                s += area[c] * f(i, c);
+            }
+        }
+        s / total_area
+    };
+    let mean = weighted(&|i, c| z[[i, c]]);
+    let sd = weighted(&|i, c| (z[[i, c]] - mean).powi(2)).sqrt();
+    let sd = if sd > 0.0 { sd } else { 1.0 };
+    // Their roughness stands up from the flat floor and never dips below it: the magnitude of the fine noise
+    let fine = plane_field(rng, n_theta, r.view(), spec.noise_kappa_min, spec.noise_slope);
+    let mut noise = Array2::<f64>::zeros((n_theta, r.len()));
+    for c in 0..r.len() {
+        for i in 0..n_theta {
+            let mask = (((z[[i, c]] - mean) / sd - spec.island_threshold) / spec.island_edge).clamp(0.0, 1.0);
+            noise[[i, c]] = fade[c] * mask * fine[[i, c]].abs();
+        }
+    }
+    let rms = weighted(&|i, c| noise[[i, c]].powi(2)).sqrt();
+    if rms > 0.0 {
+        for (c, &j) in inside.iter().enumerate() {
+            for i in 0..n_theta {
+                field[[i, j]] += spec.floor_amplitude * noise[[i, c]] / rms;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec<'a>(zeros: &'a Array1<f64>, ones: &'a Array1<f64>) -> TextureSpec<'a> {
+        TextureSpec {
+            kmin: 8,
+            texture_kmin: 8,
+            texture_slope: 3.0,
+            floor_blend: None,
+            floor_slope: 2.0,
+            ejecta_blend: zeros.view(),
+            ejecta_rms: zeros.view(),
+            ejecta_kappa_min: 0.5,
+            ejecta_slope: 2.5,
+            envelope_sigma: ones.view(),
+            envelope_wavelength: 2.1,
+            floor_rho: 0.3,
+            floor_amplitude: 0.01,
+            island_kappa_min: 4.0,
+            island_slope: 3.0,
+            island_threshold: 0.0,
+            island_edge: 1.0,
+            noise_kappa_min: 1.0 / 0.3,
+            noise_slope: 3.0,
+            noise_fade: 0.3,
+        }
+    }
+
+    #[test]
+    fn texture_keeps_broad_structure_and_rms() {
+        let (n_theta, n_rho) = (64, 41);
+        let rho = Array1::linspace(0.0, 2.0, n_rho);
+        let zeros = Array1::<f64>::zeros(n_rho);
+        let mut s = spec(&zeros, &zeros);
+        s.floor_rho = 0.0;
+        // A field with broad structure (k = 2) and texture (k = 12)
+        let x = Array2::from_shape_fn((n_theta, n_rho), |(i, j)| {
+            let t = (i as f64 + 0.5) * TAU / n_theta as f64;
+            0.1 * (2.0 * t).cos() + 0.01 * rho[j] * (12.0 * t).sin()
+        });
+        let y = finish_texture(x.view(), rho.view(), &s, 7);
+        // The new texture (all of the field less its old broad structure) has the rms of the old texture on each ring
+        let low_x = broad_part(x.view(), 8);
+        let old = column_moments(&(&x - &low_x));
+        let new = column_moments(&(&y - &low_x));
+        for j in 1..n_rho {
+            assert!((new[j].1 - old[j].1).abs() < 1e-9 * (1.0 + old[j].1), "rho {}: {} vs {}", rho[j], new[j].1, old[j].1);
+            assert!(new[j].0.abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn floor_islands_stand_up_from_the_floor() {
+        let (n_theta, n_rho) = (128, 81);
+        let rho = Array1::linspace(0.0, 2.0, n_rho);
+        let zeros = Array1::<f64>::zeros(n_rho);
+        let s = spec(&zeros, &zeros);
+        let x = Array2::<f64>::zeros((n_theta, n_rho));
+        let y = finish_texture(x.view(), rho.view(), &s, 3);
+        // On a flat field, the floor is flat with islands above it, and nothing changes outside it
+        assert!(y.iter().all(|&v| v >= -1e-12));
+        assert!(y.iter().any(|&v| v > 0.0));
+        for j in 0..n_rho {
+            if rho[j] >= s.floor_rho {
+                assert!(y.column(j).iter().all(|&v| v == 0.0));
+            }
+        }
+    }
+
+    #[test]
+    fn deterministic_for_a_seed() {
+        let (n_theta, n_rho) = (32, 21);
+        let rho = Array1::linspace(0.0, 2.0, n_rho);
+        let zeros = Array1::<f64>::zeros(n_rho);
+        let ones = Array1::<f64>::ones(n_rho) * 0.3;
+        let s = spec(&zeros, &ones);
+        let x = Array2::from_shape_fn((n_theta, n_rho), |(i, j)| ((i * 7 + j * 3) % 11) as f64 * 1e-3);
+        assert_eq!(finish_texture(x.view(), rho.view(), &s, 5), finish_texture(x.view(), rho.view(), &s, 5));
+    }
+}

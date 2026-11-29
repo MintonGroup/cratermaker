@@ -36,7 +36,7 @@ mod cratermaker {
     #[pymodule]
     mod realmoon_bindings {
         #[pymodule_export]
-        use crate::morphology::realmoon_bindings::{central_peak, form_craters, realmoon_profile};
+        use crate::morphology::realmoon_bindings::{central_peak, finish_texture, form_craters, realmoon_profile};
     }
 
     #[pymodule]
