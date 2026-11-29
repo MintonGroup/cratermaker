@@ -709,8 +709,11 @@ class TestRaster(unittest.TestCase):
             region.update_elevation(np.linspace(-100.0, 100.0, region.n_face), overwrite=True)
             mesh = region.to_vtk_dual_mesh()
             self.assertEqual(mesh.n_points, region.n_face)
-            self.assertGreater(mesh.n_cells, region.n_face)
-            self.assertTrue(np.all(mesh.faces.reshape(-1, 4)[:, 0] == 3))
+            # Every face of the region is a corner of some polygon of the dual (the faces around each interior node)
+            corners = mesh.irregular_faces if hasattr(mesh, "irregular_faces") else None
+            used = np.unique(np.concatenate(corners)) if corners is not None else np.unique(mesh.faces)
+            self.assertGreater(len(used), 0.95 * region.n_face)
+            self.assertGreater(mesh.n_cells, 0.9 * region.n_face)
             radius = np.linalg.norm(mesh.points, axis=1)
             face_radius = np.linalg.norm(np.c_[region.face_x, region.face_y, region.face_z], axis=1)
             np.testing.assert_allclose(radius - face_radius, region.face_elevation, atol=1e-6)

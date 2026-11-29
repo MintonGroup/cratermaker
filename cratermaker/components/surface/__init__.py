@@ -85,6 +85,57 @@ def _unit_vectors(lon: ArrayLike, lat: ArrayLike) -> NDArray[np.float64]:
     lat = np.deg2rad(np.asarray(lat, dtype=np.float64))
     return np.column_stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
 
+# Nodes of a new grid closer together than this fraction of the face size are merged (see _merge_coincident_nodes)
+_COINCIDENT_NODE_TOLERANCE = 1e-6
+
+
+def _merge_coincident_nodes(uxgrid: uxr.Grid, tolerance: float) -> uxr.Grid:
+    """
+    The grid with its coincident nodes merged.
+
+    The Voronoi tessellation of a set of points has a node at the circumcenter of each of their Delaunay triangles. Where four
+    or more points lie on a circle, as the points of a square lattice do (the faces of a hireslocal surface's local region),
+    their Delaunay triangles share a circumcenter, and the tessellation has two or more nodes there, joined by edges of zero
+    length. The nodes of such a group take different values when averaged from the faces around them, so the mesh drawn from
+    them is creased, and the faces' centers (computed from their nodes, with the repeated corners counted twice) are pulled off
+    the points they were generated from (by about 15% of the face size in a square lattice). Each group of nodes closer than
+    `tolerance` (radians) is replaced by one node, and the repeated corners of the faces are dropped.
+    """
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+    from uxarray.constants import INT_FILL_VALUE
+
+    lon, lat = np.radians(uxgrid.node_lon.values), np.radians(uxgrid.node_lat.values)
+    xyz = np.c_[np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)]
+    pairs = cKDTree(xyz).query_pairs(r=tolerance, output_type="ndarray")
+    if len(pairs) == 0:
+        return uxgrid
+    n_node = len(xyz)
+    graph = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n_node, n_node))
+    _, group = connected_components(graph, directed=False)
+    # Each group keeps its first node, in the original order
+    keep = np.sort(np.unique(group, return_index=True)[1])
+    representative = np.empty(group.max() + 1, dtype=np.int64)
+    representative[group[keep]] = np.arange(len(keep))
+    new_index = representative[group]
+
+    conn = np.asarray(uxgrid.face_node_connectivity.values)
+    valid = conn >= 0
+    mapped = np.where(valid, new_index[np.where(valid, conn, 0)], -1)
+    # Drop each corner that repeats the one before it (cyclically, the first one comparing with the last)
+    n_valid = valid.sum(axis=1)
+    previous = np.roll(mapped, 1, axis=1)
+    previous[:, 0] = mapped[np.arange(len(mapped)), n_valid - 1]
+    kept = valid & (mapped != previous)
+    order = np.argsort(~kept, axis=1, kind="stable")
+    compact = np.take_along_axis(np.where(kept, mapped, INT_FILL_VALUE), order, axis=1)
+    compact = compact[:, : kept.sum(axis=1).max()].astype(conn.dtype)
+    merged = uxr.Grid.from_topology(uxgrid.node_lon.values[keep], uxgrid.node_lat.values[keep], compact, fill_value=INT_FILL_VALUE)
+    merged.attrs.update(uxgrid.attrs)
+    return merged
+
+
 # The number of values that depend only on a mesh (the pixel-to-face maps of rasters, the duals of meshes) kept by a surface
 # (see LocalSurface._surface_cache_get)
 _SURFACE_CACHE_SIZE = 6
@@ -1343,6 +1394,7 @@ class Surface(ComponentBase):
 
         threshold = min(10 ** np.floor(np.log10(self.pix / self.radius)), 1e-15)
         uxgrid = uxr.Grid.from_points(points, method="spherical_voronoi", threshold=threshold)
+        uxgrid = _merge_coincident_nodes(uxgrid, tolerance=_COINCIDENT_NODE_TOLERANCE * self.pix / self.radius)
 
         uxgrid.attrs["_id"] = self._id
         self._write_grid_file(uxgrid=uxgrid)
@@ -1622,7 +1674,8 @@ class Surface(ComponentBase):
         The hash id of the grid. This is used for determining if the grid needs to be regridded.
         """
         combined = ":".join(str(v) for v in self._hashvars)
-        combined += ":v2026.2.0"  # Add version number because of API changes
+        # The version of the grid geometry (2026.11.1: coincident nodes merged; see _merge_coincident_nodes)
+        combined += ":v2026.11.1"
         hash_object = hashlib.sha256(combined.encode())
         return hash_object.hexdigest()
 
@@ -3200,11 +3253,11 @@ class LocalSurface(CratermakerBase):
 
     def to_vtk_dual_mesh(self, uxds: UxDataset | None = None, interval: int | None = None) -> pv.PolyData:
         """
-        The dual of the mesh as a PyVista mesh, for display: one triangle for each node, joining the centers of the faces around
+        The dual of the mesh as a PyVista mesh, for display: one polygon for each node, joining the centers of the faces around
         it (uxarray's `Grid.get_dual`), each raised by its face's elevation, with the face variables as its point data.
 
         The mesh itself is drawn from its nodes, whose elevations are averages of the faces around them, so its surface is
-        smoothed by about a face; the dual shows each face at its own elevation. The dual's triangles depend only on the mesh,
+        smoothed by about a face; the dual shows each face at its own elevation. The dual's polygons depend only on the mesh,
         and are cached on the surface (see `_surface_cache_get`).
 
         Parameters
@@ -3223,16 +3276,21 @@ class LocalSurface(CratermakerBase):
         if uxds is None:
             uxds = self.uxds if interval is None else self.read_saved_output(interval=interval, reset=False).isel(interval=0)
         key = ("dual", *self._grid_key(self.uxgrid))
-        triangles = self._surface_cache_get(key)
-        if triangles is None:
+        polygons = self._surface_cache_get(key)
+        if polygons is None:
+            # The dual's faces (one around each node of the mesh: triangles, and squares where four faces of a square lattice
+            # meet), as VTK polygons [n, i_1, ..., i_n]
             conn = np.asarray(self.uxgrid.get_dual().face_node_connectivity.values)
-            conn = conn[(conn >= 0).sum(axis=1) == 3, :3]
-            triangles = np.column_stack([np.full(len(conn), 3), conn]).ravel()
-            self._surface_cache_set(key, triangles)
+            n = (conn >= 0).sum(axis=1)
+            rows = n >= 3
+            conn, n = conn[rows], n[rows]
+            cells = np.column_stack([n, np.where(conn >= 0, conn, 0)])
+            polygons = cells[np.arange(cells.shape[1])[None, :] <= n[:, None]]
+            self._surface_cache_set(key, polygons)
         face_xyz = np.c_[self.face_x, self.face_y, self.face_z]
         up = face_xyz / np.linalg.norm(face_xyz, axis=1)[:, None]
         points = face_xyz + (np.asarray(uxds["face_elevation"].data)[:, None] * up if "face_elevation" in uxds else 0.0)
-        mesh = pv.PolyData(points, triangles)
+        mesh = pv.PolyData(points, polygons)
         for v in uxds.data_vars:
             if uxds[v].dtype != np.dtype("bool") and uxds[v].ndim > 0 and uxds[v].shape[0] == self.n_face:
                 mesh.point_data[v] = uxds[v].data
