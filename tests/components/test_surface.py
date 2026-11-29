@@ -718,3 +718,15 @@ class TestRaster(unittest.TestCase):
             face_radius = np.linalg.norm(np.c_[region.face_x, region.face_y, region.face_z], axis=1)
             np.testing.assert_allclose(radius - face_radius, region.face_elevation, atol=1e-6)
             np.testing.assert_array_equal(mesh.point_data["face_elevation"], region.face_elevation)
+
+
+class TestNoise(unittest.TestCase):
+    def test_noise_height(self):
+        """The relief applied by apply_noise is of the order of noise_height, in meters."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(simdir=simdir, surface="icosphere", gridlevel=5, ask_overwrite=False, reset=True, rng_seed=1)
+            sim.surface.apply_noise(noise_width=500e3, noise_height=10e3)
+            elevation = np.asarray(sim.surface.face_elevation)
+            self.assertGreater(elevation.std(), 1e3)
+            self.assertLess(np.abs(elevation).max(), 3 * 10e3)
+            self.assertAlmostEqual(np.sum(elevation * sim.surface.face_area) / np.sum(sim.surface.face_area), 0.0, delta=1e-6 * 10e3)

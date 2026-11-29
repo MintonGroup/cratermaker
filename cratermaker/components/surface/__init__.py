@@ -2749,7 +2749,7 @@ class LocalSurface(CratermakerBase):
                 x=x,
                 y=y,
                 z=z,
-                noise_height=noise_height / self.surface.radius,
+                noise_height=noise_height,
                 noise_width=noise_width / self.surface.radius,
                 freq=2.0,
                 pers=0.5,
