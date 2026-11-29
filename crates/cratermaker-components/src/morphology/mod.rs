@@ -13,6 +13,13 @@ pub fn standard_normal<R: rand::Rng + ?Sized>(rng: &mut R) -> f64 {
     rng.sample::<f64, _>(StandardNormal)
 }
 
+/// A cosine ramp: 0 at x <= x0, 1 at x >= x1 (or the reverse, if x1 < x0), 0.5 (1 - cos(pi t)) between, t = (x - x0) / (x1 - x0).
+#[inline]
+pub fn cosine_step(x: f64, x0: f64, x1: f64) -> f64 {
+    let t = ((x - x0) / (x1 - x0)).clamp(0.0, 1.0);
+    0.5 * (1.0 - (std::f64::consts::PI * t).cos())
+}
+
 // The second-order smootherstep function of Ken Perlin.
 //
 //

@@ -21,7 +21,7 @@
 //! points. All random draws come from one generator seeded by `seed`.
 
 use crate::morphology::realmoon::{WALL_TURBULENCE_OCTAVES, raw_turbulence, turbulence_moments};
-use crate::morphology::standard_normal;
+use crate::morphology::{cosine_step, standard_normal};
 use noise::SuperSimplex;
 use numpy::ndarray::prelude::*;
 use rand::prelude::*;
@@ -29,8 +29,15 @@ use rand_chacha::ChaCha8Rng;
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 use std::cell::RefCell;
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::TAU;
 use std::sync::Arc;
+
+/// The radius (rim radii) out to which the ejecta texture is drawn at the field's azimuthal spacing at the rim, and the range
+/// over which it blends into the coarser texture beyond (see `ejecta_plane`).
+const EJECTA_NEAR_RHO: f64 = 2.2;
+const EJECTA_FAR_BLEND: (f64, f64) = (1.9, 2.2);
+/// The points per wavelength of the grid the envelope's turbulence is evaluated on (see `texture_envelope`).
+const ENVELOPE_POINTS_PER_WAVELENGTH: f64 = 20.0;
 
 thread_local! {
     // The FFT plans are cached per thread: the same few sizes recur from crater to crater
@@ -109,7 +116,7 @@ pub fn finish_texture(x: ArrayView2<'_, f64>, rho: ArrayView1<'_, f64>, spec: &T
         envelope_kmin = spec.texture_kmin;
     }
     // 2. The ejecta texture
-    let ejecta = isotropic_plane(&mut rng, n_theta, rho, spec.ejecta_kappa_min, spec.ejecta_slope);
+    let ejecta = ejecta_plane(&mut rng, n_theta, rho, spec.ejecta_kappa_min, spec.ejecta_slope);
     for j in 0..n_rho {
         let (w, rms) = (spec.ejecta_blend[j], spec.ejecta_rms[j]);
         for i in 0..n_theta {
@@ -181,47 +188,81 @@ fn freq(i: usize, n: usize) -> f64 {
     if i < n.div_ceil(2) { i as f64 } else { i as f64 - n as f64 }
 }
 
-/// An isotropic Gaussian random field in the plane of the crater, sampled bilinearly at the polar grid points (n_theta
-/// bearings x the radii rho), with its arbitrary scale (see the module documentation).
-fn plane_field(rng: &mut ChaCha8Rng, n_theta: usize, rho: ArrayView1<'_, f64>, kappa_min: f64, slope: f64) -> Array2<f64> {
-    let n_rho = rho.len();
-    let rho_max = rho.iter().cloned().fold(0.0, f64::max);
-    let h = TAU / n_theta as f64;
-    let n = ((2.0 * rho_max / h + 2.0).log2().ceil().exp2() as usize).max(2);
-    let draws = normals(rng, 2 * n * n);
-    let exponent = -(slope + 1.0) / 2.0;
-    let mut data = vec![Complex::new(0.0, 0.0); n * n];
-    for a in 0..n {
-        let kx = freq(a, n) / (n as f64 * h);
-        for b in 0..n {
-            let ky = freq(b, n) / (n as f64 * h);
-            let kappa = kx.hypot(ky);
-            if kappa >= kappa_min && kappa > 0.0 {
-                let amp = kappa.powf(exponent);
-                let idx = a * n + b;
-                data[idx] = Complex::new(amp * draws[2 * idx], amp * draws[2 * idx + 1]);
+/// A square grid of values in the plane of the crater: n x n points with spacing h (rim radii), centered on the crater, the
+/// value at the point (ix, iy) (x east, y north) at `values[iy * n + ix]`.
+struct PlaneGrid {
+    values: Vec<f64>,
+    n: usize,
+    h: f64,
+}
+
+impl PlaneGrid {
+    /// The power-of-two size of a grid of spacing h that holds the disk of radius rho_max with a point to spare.
+    fn size_for(rho_max: f64, h: f64) -> usize {
+        ((2.0 * rho_max / h + 2.0).log2().ceil().exp2() as usize).max(2)
+    }
+
+    /// An isotropic Gaussian random field with a 2-D power spectrum ~ kappa^-(slope + 1) for kappa >= kappa_min (cycles per
+    /// rim radius), with its arbitrary scale.
+    fn gaussian(rng: &mut ChaCha8Rng, n: usize, h: f64, kappa_min: f64, slope: f64) -> Self {
+        let draws = normals(rng, 2 * n * n);
+        let exponent = -(slope + 1.0) / 2.0;
+        let mut data = vec![Complex::new(0.0, 0.0); n * n];
+        for a in 0..n {
+            let kx = freq(a, n) / (n as f64 * h);
+            for b in 0..n {
+                let ky = freq(b, n) / (n as f64 * h);
+                let kappa = kx.hypot(ky);
+                if kappa >= kappa_min && kappa > 0.0 {
+                    let amp = kappa.powf(exponent);
+                    let idx = a * n + b;
+                    data[idx] = Complex::new(amp * draws[2 * idx], amp * draws[2 * idx + 1]);
+                }
             }
         }
+        // The transform of the array indexed [x][y] comes back transposed, indexed [y][x]
+        let values = ifft2_transposed(&mut data, n, n).iter().map(|c| c.re).collect();
+        Self { values, n, h }
     }
-    let plane = ifft2_transposed(&mut data, n, n);
-    // Sample at the grid points (bearing theta clockwise from north: x east, y north), bilinearly, the plane's first axis x
-    let centre = (n as f64 - 1.0) / 2.0;
-    let mut out = Array2::<f64>::zeros((n_theta, n_rho));
-    for i in 0..n_theta {
-        let theta = (i as f64 + 0.5) * TAU / n_theta as f64;
-        let (s, c) = theta.sin_cos();
-        for j in 0..n_rho {
-            let px = rho[j] * s / h + centre;
-            let py = rho[j] * c / h + centre;
-            let (x0, y0) = (px.floor(), py.floor());
-            let (fx, fy) = (px - x0, py - y0);
-            let wrap = |v: f64| -> usize { (v as i64).rem_euclid(n as i64) as usize };
-            let (a0, a1, b0, b1) = (wrap(x0), wrap(x0 + 1.0), wrap(y0), wrap(y0 + 1.0));
-            let v = |a: usize, b: usize| plane[b * n + a].re;
-            out[[i, j]] = (1.0 - fx) * ((1.0 - fy) * v(a0, b0) + fy * v(a0, b1)) + fx * ((1.0 - fy) * v(a1, b0) + fy * v(a1, b1));
+
+    /// The grid's values sampled bilinearly at the polar grid points (n_theta bearings (i + 1/2) 360 / n_theta degrees
+    /// clockwise from north, x the radii rho).
+    fn sample(&self, n_theta: usize, rho: ArrayView1<'_, f64>) -> Array2<f64> {
+        let (n, h) = (self.n, self.h);
+        let centre = (n as f64 - 1.0) / 2.0;
+        let wrap = |v: f64| -> usize { (v as i64).rem_euclid(n as i64) as usize };
+        let v = |ix: usize, iy: usize| self.values[iy * n + ix];
+        let mut out = Array2::<f64>::zeros((n_theta, rho.len()));
+        for i in 0..n_theta {
+            let (s, c) = ((i as f64 + 0.5) * TAU / n_theta as f64).sin_cos();
+            for (j, &r) in rho.iter().enumerate() {
+                let (px, py) = (r * s / h + centre, r * c / h + centre);
+                let (x0, y0) = (px.floor(), py.floor());
+                let (fx, fy) = (px - x0, py - y0);
+                let (a0, a1, b0, b1) = (wrap(x0), wrap(x0 + 1.0), wrap(y0), wrap(y0 + 1.0));
+                out[[i, j]] = (1.0 - fx) * ((1.0 - fy) * v(a0, b0) + fy * v(a0, b1)) + fx * ((1.0 - fy) * v(a1, b0) + fy * v(a1, b1));
+            }
         }
+        out
     }
-    out
+}
+
+/// An isotropic Gaussian random field in the plane of the crater, drawn at the field's azimuthal spacing at the rim and
+/// sampled at the polar grid points (n_theta bearings x the radii rho), with its arbitrary scale (see the module
+/// documentation).
+fn plane_field(rng: &mut ChaCha8Rng, n_theta: usize, rho: ArrayView1<'_, f64>, kappa_min: f64, slope: f64) -> Array2<f64> {
+    let h = TAU / n_theta as f64;
+    let rho_max = rho.iter().cloned().fold(0.0, f64::max);
+    PlaneGrid::gaussian(rng, PlaneGrid::size_for(rho_max, h), h, kappa_min, slope).sample(n_theta, rho)
+}
+
+/// Remove the mean of each column (circle) and scale it to unit rms (0 where it does not vary).
+fn normalize_rings(x: &mut Array2<f64>) {
+    let moments = column_moments(x);
+    for (j, mut col) in x.columns_mut().into_iter().enumerate() {
+        let (mean, sd) = moments[j];
+        col.mapv_inplace(|v| if sd > 0.0 { (v - mean) / sd } else { 0.0 });
+    }
 }
 
 /// The mean and standard deviation of each column.
@@ -241,12 +282,34 @@ fn column_moments(x: &Array2<f64>) -> Vec<(f64, f64)> {
 /// where it does not vary).
 fn isotropic_plane(rng: &mut ChaCha8Rng, n_theta: usize, rho: ArrayView1<'_, f64>, kappa_min: f64, slope: f64) -> Array2<f64> {
     let mut sampled = plane_field(rng, n_theta, rho, kappa_min, slope);
-    let moments = column_moments(&sampled);
-    for (j, mut col) in sampled.columns_mut().into_iter().enumerate() {
-        let (mean, sd) = moments[j];
-        col.mapv_inplace(|v| if sd > 0.0 { (v - mean) / sd } else { 0.0 });
-    }
+    normalize_rings(&mut sampled);
     sampled
+}
+
+/// The isotropic field of the ejecta texture (as `isotropic_plane`). Out to EJECTA_NEAR_RHO it is drawn at the field's
+/// azimuthal spacing at the rim; beyond, where the polar grid is coarser, on a plane of the same size spanning the whole field
+/// (coarser in proportion), blended in over EJECTA_FAR_BLEND and normalized on each circle again.
+fn ejecta_plane(rng: &mut ChaCha8Rng, n_theta: usize, rho: ArrayView1<'_, f64>, kappa_min: f64, slope: f64) -> Array2<f64> {
+    let rho_max = rho.iter().cloned().fold(0.0, f64::max);
+    if rho_max <= EJECTA_NEAR_RHO {
+        return isotropic_plane(rng, n_theta, rho, kappa_min, slope);
+    }
+    let n_near = rho.iter().take_while(|&&r| r <= EJECTA_NEAR_RHO).count();
+    let near = plane_field(rng, n_theta, rho.slice(s![..n_near]), kappa_min, slope);
+    let h = TAU / n_theta as f64;
+    let h_far = h * rho_max / EJECTA_NEAR_RHO;
+    let mut out = PlaneGrid::gaussian(rng, PlaneGrid::size_for(rho_max, h_far), h_far, kappa_min, slope).sample(n_theta, rho);
+    let mut near = near;
+    normalize_rings(&mut near);
+    normalize_rings(&mut out);
+    for j in 0..n_near {
+        let w = cosine_step(rho[j], EJECTA_FAR_BLEND.0, EJECTA_FAR_BLEND.1);
+        for i in 0..n_theta {
+            out[[i, j]] = (1.0 - w) * near[[i, j]] + w * out[[i, j]];
+        }
+    }
+    normalize_rings(&mut out);
+    out
 }
 
 /// The field with its texture (k >= kmin) replaced by an isotropic one with the same rms at each rho; its broad structure is
@@ -282,15 +345,27 @@ fn texture_envelope(
     let seed: u32 = rng.random();
     let gens: Vec<SuperSimplex> = (0..WALL_TURBULENCE_OCTAVES).map(|o| SuperSimplex::new(seed.wrapping_add(o))).collect();
     let (t_mean, t_sd) = turbulence_moments();
-    let bearings: Vec<(f64, f64)> = (0..n_theta).map(|i| ((i as f64 + 0.5) * TAU / n_theta as f64).sin_cos()).collect();
-    for j in 0..n_rho {
-        let env: Vec<f64> = bearings
-            .iter()
-            .map(|&(s, c)| {
-                let g = (raw_turbulence(&gens, rho[j] * s / wavelength, rho[j] * c / wavelength) - t_mean) / t_sd;
-                (sigma[j] * g).exp()
-            })
+    let turbulence = |x: f64, y: f64| (raw_turbulence(&gens, x / wavelength, y / wavelength) - t_mean) / t_sd;
+    // The turbulence varies on scales of no less than a quarter of its wavelength (its finest octave): it is evaluated on a
+    // square grid ENVELOPE_POINTS_PER_WAVELENGTH points per wavelength, and sampled bilinearly, where that grid is smaller than
+    // the polar grid (as it is far out, where the polar grid is fine radially but its turbulence varies slowly)
+    let rho_max = rho.iter().cloned().fold(0.0, f64::max);
+    let spacing = wavelength / ENVELOPE_POINTS_PER_WAVELENGTH;
+    let n_grid = (2.0 * rho_max / spacing).ceil() as usize + 3;
+    let g = if n_grid * n_grid < n_theta * n_rho {
+        let centre = (n_grid as f64 - 1.0) / 2.0;
+        let values = (0..n_grid * n_grid)
+            .map(|k| turbulence((((k % n_grid) as f64) - centre) * spacing, (((k / n_grid) as f64) - centre) * spacing))
             .collect();
+        PlaneGrid { values, n: n_grid, h: spacing }.sample(n_theta, rho)
+    } else {
+        Array2::from_shape_fn((n_theta, n_rho), |(i, j)| {
+            let (s, c) = ((i as f64 + 0.5) * TAU / n_theta as f64).sin_cos();
+            turbulence(rho[j] * s, rho[j] * c)
+        })
+    };
+    for j in 0..n_rho {
+        let env: Vec<f64> = (0..n_theta).map(|i| (sigma[j] * g[[i, j]]).exp()).collect();
         let norm = (env.iter().map(|e| e * e).sum::<f64>() / n_theta as f64).sqrt();
         for i in 0..n_theta {
             let texture = field[[i, j]] - low[[i, j]];
@@ -312,10 +387,7 @@ fn floor_roughness(rng: &mut ChaCha8Rng, field: &mut Array2<f64>, rho: ArrayView
     let total_area = area.iter().sum::<f64>() * n_theta as f64;
     let fade: Vec<f64> = r
         .iter()
-        .map(|&v| {
-            let t = ((spec.floor_rho - v) / (spec.noise_fade * spec.floor_rho)).clamp(0.0, 1.0);
-            0.5 * (1.0 - (PI * t).cos())
-        })
+        .map(|&v| cosine_step(v, spec.floor_rho, (1.0 - spec.noise_fade) * spec.floor_rho))
         .collect();
     // The floor is flat: it keeps only the broad structure of the field (k < texture_kmin)
     let sub = field.select(Axis(1), &inside);

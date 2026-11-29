@@ -482,7 +482,10 @@ class TestRealMoon(unittest.TestCase):
             rim, field, rho_max = crater.hfield
             copy = type(crater)(crater=crater)
             np.testing.assert_array_equal(copy.hfield[1], field)
-            self.assertEqual(rho_max, 2.0)
+            # The field extends beyond the model (rho = 2), where the ejecta texture fades out with the ejecta thickness
+            self.assertGreater(rho_max, 2.0)
+            self.assertTrue(np.allclose(field[:, -1], 0.0))
+            self.assertGreater(np.std(field[:, int(field.shape[1] * 2.2 / rho_max)]), 0.0)
             self.assertTrue(np.all(rim > 0))
             self.assertGreater(np.std(field), 0.0)
             sim.emplace(crater)

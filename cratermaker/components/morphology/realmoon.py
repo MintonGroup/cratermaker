@@ -574,6 +574,18 @@ class RealMoonMorphology(BasicMoonMorphology):
         return values * (rms / sd) if sd > 0 else values
 
     @staticmethod
+    def _ejecta_thickness(crater: RealMoonCrater, rho: NDArray[np.float64]) -> NDArray[np.float64]:
+        """The thickness of the crater's ejecta (basicmoon's ejecta profile, m) at the radii rho (rim radii)."""
+        r = np.ascontiguousarray(rho * crater.radius, dtype=np.float64)
+        zeros = np.zeros(len(r))
+        return np.asarray(
+            basicmoon_bindings.basicmoon_profile(
+                radial_distances=r, bearings=zeros, reference_elevations=zeros, crater=crater, include_crater=False,
+                include_ejecta=True,
+            )
+        )
+
+    @staticmethod
     def _ejecta_thickness_fade(crater: RealMoonCrater, rho: NDArray[np.float64]) -> NDArray[np.float64]:
         """
         The fading of the ejecta texture with the ejecta thickness beyond the last radius of _EJECTA_TEXTURE (1 inside it; see
@@ -582,12 +594,14 @@ class RealMoonMorphology(BasicMoonMorphology):
         nodes, _ = _EJECTA_TEXTURE.get(crater.morphology_type, _EJECTA_TEXTURE["complex"])
         fade = np.ones(len(rho))
         outer = np.flatnonzero(rho > nodes[-1])
-        t_last = basicmoon_bindings.ejecta_profile_function(crater, nodes[-1] * crater.radius)
-        if len(outer) == 0 or not t_last > 0:
+        if len(outer) == 0:
+            return fade
+        t = RealMoonMorphology._ejecta_thickness(crater, np.concatenate(([nodes[-1]], rho[outer])))
+        t_last, t = t[0], t[1:]
+        if not t_last > 0:
             fade[outer] = 0.0
             return fade
         t_end = _EJECTA_TEXTURE_FADE * t_last
-        t = np.array([basicmoon_bindings.ejecta_profile_function(crater, r * crater.radius) for r in rho[outer]])
         fade[outer] = np.clip((t - t_end) / (t_last - t_end), 0.0, 1.0)
         return fade
 
