@@ -85,6 +85,8 @@ def _unit_vectors(lon: ArrayLike, lat: ArrayLike) -> NDArray[np.float64]:
     lat = np.deg2rad(np.asarray(lat, dtype=np.float64))
     return np.column_stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
 
+# The height (inches, for a figure 1 inch wide) added to a plot for its colorbar (see LocalSurface.plot)
+_COLORBAR_HEIGHT = 0.22
 # Nodes of a new grid closer together than this fraction of the face size are merged (see _merge_coincident_nodes)
 _COINCIDENT_NODE_TOLERANCE = 1e-6
 
@@ -3908,10 +3910,13 @@ class LocalSurface(CratermakerBase):
         if minimum_plot_width is not None:
             dpi = max(minimum_plot_width, W)
 
-        # Plot with (1, 1) inch figure and dpi=resolution for exact pixel size
+        # Plot with a figure 1 inch wide, as tall as the raster's aspect ratio (2:1 for a global map), plus room for the
+        # colorbar beneath it, and dpi=resolution for exact pixel size
         ax_width_inches = 1.0
         if ax is None:
-            _, ax = plt.subplots(figsize=(1, 1), dpi=dpi, frameon=False, layout="constrained")
+            raster_height, raster_width = np.shape(cvals)[:2]
+            fig_height = raster_height / raster_width + (_COLORBAR_HEIGHT if colorbar else 0.0)
+            _, ax = plt.subplots(figsize=(1, fig_height), dpi=dpi, frameon=False, layout="constrained")
         else:
             # An axes supplied by the caller can be any size, so scale the text and line elements to its actual width
             ax_width_inches = ax.get_position().width * ax.figure.get_figwidth()

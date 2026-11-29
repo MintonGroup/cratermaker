@@ -28,8 +28,7 @@ _FRAC_EJRIM = 0.3
 # older ones). Their surroundings do not predict the tilt (a floor tilted with a plane fitted to the surroundings misses it by
 # as much as a level floor), so floors are level with this random tilt (Lunar_Morphometry_Revisited, floor_tilt.py).
 _FLOOR_TILT_SIGMA = (0.366, -0.380, 50e3)
-# A crater at least this many faces across that is not formed (as it removes no net volume) is reported
-_SKIP_WARNING_FACES = 10
+_SKIP_WARNING_FACES = 50
 # The correlation between the scatter of the rim height and that of the floor depth about their size relations, by fit category:
 # the intrinsic correlation of the fresh craters, with their measurement errors (including the reference plane, which moves the
 # rim and floor together) removed (Lunar_Morphometry_Revisited, rim_floor_correlation.py, data/rim_floor_correlation.json). In
@@ -1309,7 +1308,9 @@ class BasicMoonMorphology(Morphology):
             # A crater that removes no net volume on the mesh is not formed, and is not recorded. This is expected of a crater the
             # mesh barely resolves; for one it resolves (as a crater formed on a ridge, whose shape relative to its reference plane
             # stands above much of the surface), it is reported
-            if conservation_factor is None and crater.diameter >= _SKIP_WARNING_FACES * math.sqrt(self.surface.face_area[crater.face_index]):
+            if conservation_factor is None and crater.diameter >= _SKIP_WARNING_FACES * math.sqrt(
+                self.surface.face_area[crater.face_index]
+            ):
                 warnings.warn(
                     f"A crater {crater.diameter / 1e3:.3g} km across at {crater.location} was not formed: its shape relative to "
                     f"its reference plane removes no net volume ({excavated_volume:.3g} m3), so its ejecta could not balance it",

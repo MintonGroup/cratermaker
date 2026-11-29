@@ -3,9 +3,10 @@
 //! A morphology model supplies its crater and ejecta profiles through the [`CraterProfile`] trait, and [`form_crater`] runs the
 //! full sequence of surface changes for one crater on a local region of the mesh:
 //!
-//! 1. Fit a reference plane robustly to the pre-impact surface and compute the crater shape relative to it, with a level floor
-//!    (tilted by the crater's floor tilt) blending into the plane up the wall. The rim uplift is scaled by the support of the
-//!    pre-existing surface under it (see [`form_crater`]).
+//! 1. Fit a reference plane robustly to the pre-impact surface and compute the crater shape relative to a reference that starts
+//!    from a level floor (tilted by the crater's floor tilt; for a simple crater, from the plane) and blends up the wall into
+//!    the pre-existing surface at the rim. The rim uplift is scaled by the support of the pre-existing surface under it (see
+//!    [`form_crater`]).
 //! 2. Compute the excavated volume. A crater that does not excavate any net volume on the mesh (which can happen when the
 //!    mesh barely resolves it) is not formed, because its ejecta could not balance it.
 //! 3. Clear any existing ejecta from the crater interior.
@@ -466,23 +467,30 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
     } else {
         Array1::ones(distance.len())
     };
-    // Outside the rim the reference is the surface itself. Inside it, a crater with a flat floor (transitional and complex) has
-    // a level floor (at the plane's level at the crater center, as the flat floors of fresh lunar complex craters are nearly
-    // level, rather than tilted with the surface around them), tilted by the crater's own floor tilt, and the reference blends
-    // from the floor to the plane up the wall (a smoothstep from the floor radius to the rim), so that the rim follows the
-    // plane. A simple crater (a bowl) follows the plane, as simple craters on the walls of larger craters follow the slope.
+    // Outside the rim the reference is the surface itself. Inside it, the reference starts from the crater's base and blends up
+    // the wall (a smoothstep from the floor radius to the rim) into the pre-existing surface, so that the rim sits on the
+    // surface, higher where the surface is high and lower where it is low, and the crater is continuous with its surroundings
+    // however far the surface departs from a plane (drawn on the plane, the rim of a basin on terrain that varies on its scale
+    // stood above or below the surface just outside it by more than its height, and the basin showed as a disk). The base of a
+    // crater with a flat floor (transitional and complex) is a level floor (at the plane's level at the crater center, as the
+    // flat floors of fresh lunar complex craters are nearly level, rather than tilted with the surface around them), tilted by
+    // the crater's own floor tilt; that of a simple crater (a bowl) is the plane, as simple craters on the walls of larger
+    // craters follow the slope.
     let radius = model.radius();
     let (gx, gy) = model.floor_gradient();
     let floor_radius = model.floor_radius().clamp(0.0, radius);
     for i in 0..distance.len() {
         if distance[i] > radius {
             reference_elevation[i] = original_elevation[i];
-        } else if let (true, Some((_, _, c))) = (model.level_floor(), plane) {
-            let floor = c + gx * x[i] + gy * y[i];
-            let t = if radius > floor_radius { ((distance[i] - floor_radius) / (radius - floor_radius)).clamp(0.0, 1.0) } else { 1.0 };
-            let w = t * t * (3.0 - 2.0 * t);
-            reference_elevation[i] = floor + w * (reference_elevation[i] - floor);
+            continue;
         }
+        let base = match (model.level_floor(), plane) {
+            (true, Some((_, _, c))) => c + gx * x[i] + gy * y[i],
+            _ => reference_elevation[i],
+        };
+        let t = if radius > floor_radius { ((distance[i] - floor_radius) / (radius - floor_radius)).clamp(0.0, 1.0) } else { 1.0 };
+        let w = t * t * (3.0 - 2.0 * t);
+        reference_elevation[i] = base + w * (original_elevation[i] - base);
     }
     let mut new_elevation = model.profile(
         distance.view(),
