@@ -78,12 +78,12 @@ def _unique_indices(indices: NDArray, n_total: int) -> NDArray:
     return unique
 
 
-
 def _unit_vectors(lon: ArrayLike, lat: ArrayLike) -> NDArray[np.float64]:
     """Cartesian unit vectors of points given by longitude and latitude in degrees."""
     lon = np.deg2rad(np.asarray(lon, dtype=np.float64))
     lat = np.deg2rad(np.asarray(lat, dtype=np.float64))
     return np.column_stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
+
 
 # The height (inches, for a figure 1 inch wide) added to a plot for its colorbar (see LocalSurface.plot)
 _COLORBAR_HEIGHT = 0.22
@@ -1456,7 +1456,8 @@ class Surface(ComponentBase):
     @property
     def is_global(self) -> bool:
         """Whether the surface's mesh covers the whole sphere at its resolution (True; False for surfaces whose fine mesh is a
-        local region, such as hireslocal)."""
+        local region, such as hireslocal).
+        """
         return True
 
     def _full(self) -> LocalSurface:
@@ -3514,7 +3515,7 @@ class LocalSurface(CratermakerBase):
             xmin, xmax = -R, R
             ymin, ymax = -R, R
             # upper-left at (-R, +R); y increases downward in rasters
-            transform = Affine.translation(-R, R) * Affine.scale(pix, -pix)
+            transform = Affine(pix, 0.0, -R, 0.0, -pix, R)
         extent = (xmin, xmax, ymin, ymax)
 
         # Each pixel takes the value of the face it is assigned (see `_raster_face_index`), which depends only on the mesh and
