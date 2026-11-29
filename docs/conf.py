@@ -43,6 +43,7 @@ extensions = [
     "sphinx_design",
     "sphinx_inline_tabs",
     "sphinx_gallery.gen_gallery",
+    "gallery_prerender",
     "cratermaker_autodoc",
     "pyvista.ext.plot_directive",
     "pyvista.ext.viewer_directive",
@@ -62,7 +63,7 @@ templates_path = ["_templates"]
 
 # List of patterns, relative to source directory, that match files and
 # directories to ignore when looking for source files.
-exclude_patterns = ["_build", "Thumbs.db", ".DS_Store", "**.ipynb_checkpoints"]
+exclude_patterns = ["_build", "_prerendered", "Thumbs.db", ".DS_Store", "**.ipynb_checkpoints"]
 
 
 # The name of the Pygments (syntax highlighting) style to use.
@@ -106,9 +107,9 @@ sphinx_gallery_conf = {
     "image_scrapers": (DynamicScraper(), "matplotlib"),
     # Within each folder, order the examples by their number (1.2 before 1.10; see _exts/gallery_sort.py)
     "within_subsection_order": "gallery_sort.example_number",
-    # Run examples serially on Read the Docs: the build container has limited RAM and
-    # several high-resolution examples together exceed it (worker gets SIGKILLed).
-    "parallel": os.environ.get("READTHEDOCS") != "True",
+    # Run examples serially on Read the Docs (limited container RAM) and during high-res
+    # pre-rendering so large meshes don't compete for memory across worker processes.
+    "parallel": os.environ.get("READTHEDOCS") != "True" and os.environ.get("CRATERMAKER_PRERENDER") != "1",
 }
 html_theme = "sphinx_book_theme"
 html_title = ""

@@ -18,9 +18,11 @@ I18NSPHINXOPTS  = $(PAPEROPT_$(PAPER)) $(SPHINXOPTS) .
 .PHONY: help
 help:
 	@echo "Please use \`make <target>' where <target> is one of"
-	@echo "  html       to make standalone HTML files"
-	@echo "  rtdhtml    Build html using same settings used on ReadtheDocs"
-	@echo "  rtdfast    Build html using same settings used on ReadtheDocs except with some options to speed things up"
+	@echo "  html            to make standalone HTML files (reuses up-to-date pre-rendered gallery outputs)"
+	@echo "  prerender       run new/changed high-res examples and save outputs to _prerendered/ (optional: EXAMPLE=1.1)"
+	@echo "  prerender-force force re-run of high-res examples and update _prerendered/ (optional: EXAMPLE=1.1)"
+	@echo "  rtdhtml         Build html using same settings used on ReadtheDocs"
+	@echo "  rtdfast         Build html using same settings used on ReadtheDocs except with some options to speed things up"
 	@echo "  livehtml   Make standalone HTML files and rebuild the documentation when a change is detected. Also includes a livereload enabled web server"
 	@echo "  dirhtml    to make HTML files named index.html in directories"
 	@echo "  singlehtml to make a single large HTML file"
@@ -67,15 +69,27 @@ html: version
 	@echo
 	@echo "Build finished. The HTML pages are in $(BUILDDIR)/html."
 
+.PHONY: prerender
+prerender: version
+	CRATERMAKER_PRERENDER=1 CRATERMAKER_PRERENDER_FILTER="$(EXAMPLE)" $(SPHINXBUILD) -b html $(ALLSPHINXOPTS) $(BUILDDIR)/html
+	@echo
+	@echo "Pre-render finished. Updated 3D gallery scenes are in _prerendered/ and HTML pages are in $(BUILDDIR)/html."
+
+.PHONY: prerender-force
+prerender-force: version
+	CRATERMAKER_PRERENDER=1 CRATERMAKER_PRERENDER_FORCE=1 CRATERMAKER_PRERENDER_FILTER="$(EXAMPLE)" $(SPHINXBUILD) -b html $(ALLSPHINXOPTS) $(BUILDDIR)/html
+	@echo
+	@echo "Forced pre-render finished. Updated 3D gallery scenes are in _prerendered/ and HTML pages are in $(BUILDDIR)/html."
+
 .PHONY: rtdhtml
 rtdhtml: version
-	$(SPHINXBUILD) -T -j 1 -E -W -v --keep-going -b html -d $(BUILDDIR)/doctrees -D language=en . $(BUILDDIR)/html
+	READTHEDOCS=True $(SPHINXBUILD) -T -j 1 -E -W -v --keep-going -b html -d $(BUILDDIR)/doctrees -D language=en . $(BUILDDIR)/html
 	@echo
 	@echo "Build finished. The HTML pages are in $(BUILDDIR)/html."
 
 .PHONY: rtdfast
 rtdfast: version
-	$(SPHINXBUILD) -T -j 1 -W -v -b html -d $(BUILDDIR)/doctrees -D language=en . $(BUILDDIR)/html
+	READTHEDOCS=True $(SPHINXBUILD) -T -j 1 -W -v -b html -d $(BUILDDIR)/doctrees -D language=en . $(BUILDDIR)/html
 	@echo
 	@echo "Build finished. The HTML pages are in $(BUILDDIR)/html."
 

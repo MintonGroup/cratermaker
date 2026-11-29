@@ -66,6 +66,16 @@ cratermaker/_version.py
 !docs/_templates/
 !docs/_templates/autosummary/
 !docs/_exts/
+!docs/_prerendered/
+!docs/_prerendered/**/
+!docs/_prerendered/**/*.vtksz
+!docs/_prerendered/**/*.png
+!docs/_prerendered/**/*.png
+!docs/_prerendered/**/*.json
+!docs/_prerendered/**/*.md5
+!docs/_prerendered/**/*.rst
+!docs/_prerendered/**/*.ipynb
+
 !docs/user-guide/
 !docs/qmc_selected_basins.csv
 !docs/qmc_with_copernicus.csv

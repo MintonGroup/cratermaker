@@ -6,7 +6,7 @@ Run a simulation of a local region on Mars
 
 This example demonstrates how to use the HiResLocal Surface to run a crater population over a small region of a planet, in this case Mars.
 
-For this example, the simulation uses the default Mars configuration and runs for 1 billion years on a local region with a radius of 20 km and resolution of 200 m/pix.  We then visualize the surface using PyVista and a Mars-like colormap.
+For this example, the simulation uses the default Mars configuration and runs for 1 billion years on a local region with a radius of 20 km and resolution of 40 m/pix.  We then visualize the surface using PyVista and a Mars-like colormap.
 We also pass an option that will automatically generate hillshade plots each time the surface is saved. You can also set ``plot_style`` to "map" to generate colormapped elevation plots instead of hillshade plots.
 
 
@@ -27,7 +27,7 @@ sim = Simulation(
     target="Mars",
     surface="hireslocal",
     local_location=(0, 0),
-    pix=200.0,
+    pix=40.0,
     local_radius=20.0e3,
     rng_seed=86186233405,  # This will ensure we get the same crater population each time we run the example
     simdir=simdir,

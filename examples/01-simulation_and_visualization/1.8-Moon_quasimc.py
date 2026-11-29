@@ -6,7 +6,7 @@ Run a simulation of the Moon with basins emplaced in Quasi-Monte Carlo mode
 
 This example shows how to run a lunar simulation in 'Quasi-Monte Carlo' mode, where the largest craters are read from a csv file that gives their diameters and locations, along with one or more columns that indicate an emplacement time or time range.  For details, see :ref:`ug-production-quasimc`.
 
-We will use the |sim.run| method in a Cratermaker Simulation object for an age of 4.31 billion years using the default Neukum production function [#]_. The largest craters (aka basins) will not follow this production function, but instead will be emplaced according to the csv file with given values of N(D), the cumulative crater density (the number of craters larger than D km in diameter per 10⁶ km² of surface area) that sets its age in the chronology, an absolute age, and/or a stratigraphic sequence number.  Like example 1.2, we also reduce the gridlevel to 6 to speed up the simulation for this example. Even at low resolution, it will take several minutes to run the simulation. We will plot using a reversed grayscale colormap to somewhat mimic the appearance of the lunar surface. The constraints on basins are provided below, and are similar to those used in Blevins et al. (2025) [#]_, but with a few updates.
+We will use the |sim.run| method in a Cratermaker Simulation object for an age of 4.31 billion years using the default Neukum production function [#]_. The largest craters (aka basins) will not follow this production function, but instead will be emplaced according to the csv file with given values of N(D), the cumulative crater density (the number of craters larger than D km in diameter per 10⁶ km² of surface area) that sets its age in the chronology, an absolute age, and/or a stratigraphic sequence number. We will plot using a reversed grayscale colormap to somewhat mimic the appearance of the lunar surface. The constraints on basins are provided below, and are similar to those used in Blevins et al. (2025) [#]_, but with a few updates.
 
 Sources
 -------
@@ -47,10 +47,9 @@ simdir = "simdata-1_8"
 # own when building the documentation pages. Alternatively, calling cm.cleanup(simdir) will remove all pre-existing output files.
 
 
-# Initialize a quick Moon simulation. We will reduce the resolution to gridlevel 6 and turn off saving the observed and emplaced craters to speed up the simulation for this example.
+# Initialize a Moon simulation. We turn off saving the observed and emplaced craters to speed up the simulation for this example.
 sim = cm.Simulation(
     target="Moon",
-    gridlevel=6,
     save_observed=False,
     save_emplaced=False,
     simdir=simdir,
