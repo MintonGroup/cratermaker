@@ -19,9 +19,13 @@
 //! bearing and its peak elongation and its bearing, which realmoon draws when the crater is made unless they are given; or,
 //! where the peak is built without them, by values drawn from its seed): the envelope is
 //! evaluated in coordinates centered on the offset point and stretched along the elongation direction (by a factor whose
-//! logarithm is `elongation_sigma` times a half-normal deviate, preserving area). The noise of the columns and of their
-//! critical angle is not stretched, so that the peak is elongated as a whole while its texture stays rugged in every
-//! direction. Peak rings are not elongated (the elongation fades out as the peak opens into a ring), but their center is
+//! logarithm is `elongation_sigma` times a half-normal deviate truncated at `max_elongation`, preserving area). The noise of
+//! the columns and of their critical angle is not stretched, so that the peak is elongated as a whole while its texture stays
+//! rugged in every direction. An elongated peak is not a straight, even ridge: the elongated peaks of fresh lunar craters are
+//! loose, slightly curved chains of a few massifs. So the envelope is modulated along its long axis, by exp(`chain` ln(ratio)
+//! m(p)), and its axis is bent across by `bend` ln(ratio) widths times m'(p), where m and m' are smooth random functions of the
+//! distance p along the axis (unit variance; octaves of wavelength `chain_wavelength` and `BEND_WAVELENGTH` envelope widths),
+//! drawn from a stream of the seed of their own (so that a round peak is unchanged). Peak rings are not elongated (the elongation fades out as the peak opens into a ring), but their center is
 //! offset. The offset is a two-dimensional Gaussian of standard deviation `offset_sigma` envelope widths in each
 //! direction, unrelated to the impact direction: the central peaks of oblique impact craters on Venus are offset randomly, by
 //! 0.031 crater diameters on average, indistinguishably from those of near-vertical impacts (Ekholm and Melosh 2001), as the
@@ -41,6 +45,10 @@ use rand_chacha::ChaCha8Rng;
 
 /// The clipping of the critical angle noise, in standard deviations.
 const PEAK_ANGLE_CLIP: f64 = 2.5;
+/// The wavelength of the largest octave of the bend of an elongated peak's axis, in envelope widths.
+const BEND_WAVELENGTH: f64 = 8.0;
+/// The offset of the seed of the random functions along an elongated peak's axis from the peak's seed.
+const AXIS_SEED_OFFSET: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// The parameters of the central peak model (see the module documentation).
 #[derive(Clone, Copy, Debug)]
@@ -69,10 +77,21 @@ pub struct PeakModel {
     /// Standard deviation of the half-normal distribution of the logarithm of the elongation (the ratio of the long to the
     /// short axis) of the envelope (the noise is not stretched); 0 for round peaks.
     pub elongation_sigma: f64,
+    /// The largest elongation drawn (the half-normal distribution is truncated there).
+    pub max_elongation: f64,
+    /// The strength of the modulation of an elongated peak's envelope along its long axis, per unit ln(elongation).
+    pub chain: f64,
+    /// The wavelength of the largest octave of the modulation along the long axis, in envelope widths.
+    pub chain_wavelength: f64,
+    /// The bend of an elongated peak's axis, in envelope widths per unit ln(elongation).
+    pub bend: f64,
 }
 
 impl Default for PeakModel {
-    /// The parameters calibrated against the central peaks of the 14 fresh complex craters larger than 39 km measured at the
+    /// The elongation (`elongation_sigma`, `max_elongation`, `chain`, `bend`) is fitted to the axis ratios of the 17 isolated
+    /// central peaks of the fresh complex craters (leaving out the craters whose floors are hummocky, with no distinct peak:
+    /// Laue G, Glushko, Moore F, Anaxagoras and Menelaus; Lunar_Morphometry_Revisited, peak_elongation.py). The other
+    /// parameters are calibrated against the central peaks of the 14 fresh complex craters larger than 39 km measured at the
     /// native SLDEM2015 spacing (their volume, footprint, slopes, flank angle, massifs, elongation, solidity, offset and texture)
     /// and the peak rings of Schrodinger and Orientale (Lunar_Morphometry_Revisited, peak_model_calibrate.py). The columns extend
     /// to where the envelope falls below 1e-4 of its amplitude, so that the peak tails off into its surroundings.
@@ -88,7 +107,11 @@ impl Default for PeakModel {
             angle_noise_wavelength: 0.5,
             support: 4.3,
             offset_sigma: 0.65,
-            elongation_sigma: 0.65,
+            elongation_sigma: 0.55,
+            max_elongation: 3.0,
+            chain: 0.5,
+            chain_wavelength: 3.0,
+            bend: 0.5,
         }
     }
 }
@@ -164,20 +187,45 @@ pub fn central_peak(region: &CraterRegionView<'_>, peak: &CentralPeak, model: &P
     let (ratio, long_axis_bearing) = match peak.elongation {
         Some(given) => given,
         None => {
-            let ratio = (model.elongation_sigma * normal(&mut rng).abs()).exp();
-            (ratio, rng.random_range(0.0..180.0))
+            // A half-normal deviate of ln(ratio), truncated at ln(max_elongation) (drawn again above it)
+            let limit = model.max_elongation.max(1.0).ln();
+            let mut log_ratio = model.elongation_sigma * normal(&mut rng).abs();
+            while log_ratio > limit {
+                log_ratio = model.elongation_sigma * normal(&mut rng).abs();
+            }
+            (log_ratio.exp(), rng.random_range(0.0..180.0))
         }
     };
-    let stretch = ratio.max(1.0).powf(1.0 - round).sqrt();
+    let log_ratio = ratio.max(1.0).ln() * (1.0 - round);
+    let stretch = (0.5 * log_ratio).exp();
+    // The random functions along the axis of an elongated peak (its clumps and its bend), from a stream of their own
+    let mut axis_rng = ChaCha8Rng::seed_from_u64(peak.seed.wrapping_add(AXIS_SEED_OFFSET));
+    let clumps = AxisFunction::draw(&mut axis_rng, model.chain_wavelength * peak.width);
+    let bends = AxisFunction::draw(&mut axis_rng, BEND_WAVELENGTH * peak.width);
+    let chain = model.chain * log_ratio;
+    let bend = model.bend * log_ratio * peak.width;
     // The frame's first axis is the long axis: at an angle 90 - bearing degrees counterclockwise from east
     let angle = (90.0 - long_axis_bearing).to_radians();
     let (sin, cos) = angle.sin_cos();
     let frame: Vec<(f64, f64)> = (0..nf)
         .map(|f| {
             let (px, py) = (region.face_proj_x[f] - dx, region.face_proj_y[f] - dy);
-            ((cos * px + sin * py) / stretch, (-sin * px + cos * py) * stretch)
+            let along = cos * px + sin * py;
+            let across = -sin * px + cos * py - bend * bends.at(along);
+            (along / stretch, across * stretch)
         })
         .collect();
+    // The modulation of the envelope along the long axis
+    let modulation: Vec<f64> = if chain > 0.0 {
+        (0..nf)
+            .map(|f| {
+                let (px, py) = (region.face_proj_x[f] - dx, region.face_proj_y[f] - dy);
+                (chain * clumps.at(cos * px + sin * py)).exp()
+            })
+            .collect()
+    } else {
+        vec![1.0; nf]
+    };
     let distance: Vec<f64> = frame.iter().map(|&(u, v)| u.hypot(v)).collect();
     // The unstretched coordinates of each face, for the noise
     let plain: Vec<(f64, f64)> = (0..nf).map(|f| (region.face_proj_x[f], region.face_proj_y[f])).collect();
@@ -204,7 +252,7 @@ pub fn central_peak(region: &CraterRegionView<'_>, peak: &CentralPeak, model: &P
     for (i, &f) in support.iter().enumerate() {
         if noise[i] > model.threshold {
             let u = (distance[f] - peak.ring_radius) / peak.width;
-            shape[f] = (-0.5 * u * u).exp() * (noise[i] - model.threshold).powf(model.ramp_exponent);
+            shape[f] = modulation[f] * (-0.5 * u * u).exp() * (noise[i] - model.threshold).powf(model.ramp_exponent);
         }
     }
     let top = shape.fold(0.0f64, |m, &v| m.max(v));
@@ -244,6 +292,27 @@ pub fn central_peak(region: &CraterRegionView<'_>, peak: &CentralPeak, model: &P
         }
     }
     Ok(change)
+}
+
+/// A smooth random function of the distance along a peak's axis, with unit variance: three octaves of cosines, of wavelength
+/// `wavelength` / 2^j, amplitude 0.5^j and random phase.
+struct AxisFunction {
+    terms: [(f64, f64, f64); 3],
+}
+
+impl AxisFunction {
+    fn draw(rng: &mut ChaCha8Rng, wavelength: f64) -> Self {
+        let norm = (0..3).map(|j| 0.25f64.powi(j) / 2.0).sum::<f64>().sqrt();
+        let terms = std::array::from_fn(|j| {
+            let wavenumber = std::f64::consts::TAU * 2f64.powi(j as i32) / wavelength;
+            (wavenumber, rng.random_range(0.0..std::f64::consts::TAU), 0.5f64.powi(j as i32) / norm)
+        });
+        Self { terms }
+    }
+
+    fn at(&self, x: f64) -> f64 {
+        self.terms.iter().map(|&(k, phase, a)| a * (k * x + phase).cos()).sum()
+    }
 }
 
 /// A standard normal deviate (Box-Muller).

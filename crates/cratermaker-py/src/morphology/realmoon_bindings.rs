@@ -162,7 +162,7 @@ pub fn form_craters<'py>(
 #[pyfunction]
 #[pyo3(signature = (region, height, width, ring_radius, floor_radius, seed, center_distance=None, center_bearing=None, elongation=None, elongation_bearing=None, threshold=None, noise_wavelength=None, octaves=None,
     persistence=None, ramp_exponent=None, critical_angle=None, angle_spread=None, angle_noise_wavelength=None, support=None, offset_sigma=None,
-    elongation_sigma=None))]
+    elongation_sigma=None, max_elongation=None, chain=None, chain_wavelength=None, bend=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn central_peak<'py>(
     py: Python<'py>,
@@ -187,6 +187,10 @@ pub fn central_peak<'py>(
     support: Option<f64>,
     offset_sigma: Option<f64>,
     elongation_sigma: Option<f64>,
+    max_elongation: Option<f64>,
+    chain: Option<f64>,
+    chain_wavelength: Option<f64>,
+    bend: Option<f64>,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
     let d = PeakModel::default();
     let model = PeakModel {
@@ -201,6 +205,10 @@ pub fn central_peak<'py>(
         support: support.unwrap_or(d.support),
         offset_sigma: offset_sigma.unwrap_or(d.offset_sigma),
         elongation_sigma: elongation_sigma.unwrap_or(d.elongation_sigma),
+        max_elongation: max_elongation.unwrap_or(d.max_elongation),
+        chain: chain.unwrap_or(d.chain),
+        chain_wavelength: chain_wavelength.unwrap_or(d.chain_wavelength),
+        bend: bend.unwrap_or(d.bend),
     };
     let region = PyCraterRegion::from_py(&region)?;
     let peak = CentralPeak {

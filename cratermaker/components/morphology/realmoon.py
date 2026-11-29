@@ -147,9 +147,12 @@ _PEAK_WIDTH = 0.108
 # to the impact direction. It is drawn when the crater is made, unless given (peak_center_distance and peak_center_bearing).
 _PEAK_OFFSET_SIGMA = 0.65
 # The elongation of a central peak (the ratio of its long to its short axis): its logarithm is _PEAK_ELONGATION_SIGMA times a
-# half-normal deviate (that of the peak model's calibration, central_peak.rs, PeakModel::elongation_sigma), along a uniformly
-# random bearing; peak rings stay circular. Both are drawn when the crater is made, unless given.
-_PEAK_ELONGATION_SIGMA = 0.65
+# half-normal deviate truncated at _PEAK_MAX_ELONGATION (those of the peak model, central_peak.rs, PeakModel::elongation_sigma
+# and max_elongation, fitted to the axis ratios of the isolated central peaks of fresh lunar craters; beyond the truncation the
+# model's peaks become long ridges, more elongated than any observed), along a uniformly random bearing; peak rings stay
+# circular. Both are drawn when the crater is made, unless given.
+_PEAK_ELONGATION_SIGMA = 0.55
+_PEAK_MAX_ELONGATION = 3.0
 _PEAK_RING_WIDTH = 0.134
 
 
@@ -273,7 +276,10 @@ class RealMoonCrater(BasicMoonCrater):
                     if kwargs.get("peak_center_bearing") is None:
                         extra["peak_center_bearing"] = float(np.degrees(np.arctan2(dx, dy)) % 360.0)
                 if kwargs.get("peak_elongation") is None:
-                    extra["peak_elongation"] = float(np.exp(_PEAK_ELONGATION_SIGMA * abs(rng.standard_normal())))
+                    log_ratio = _PEAK_ELONGATION_SIGMA * abs(rng.standard_normal())
+                    while log_ratio > np.log(_PEAK_MAX_ELONGATION):
+                        log_ratio = _PEAK_ELONGATION_SIGMA * abs(rng.standard_normal())
+                    extra["peak_elongation"] = float(np.exp(log_ratio))
                 if kwargs.get("peak_elongation_bearing") is None:
                     extra["peak_elongation_bearing"] = float(rng.uniform(0.0, 180.0))
                 if kwargs.get("peak_seed") is None:
