@@ -18,5 +18,3 @@ simdir = "simdata-1_1"
 sim = cm.Simulation(simdir=simdir, ask_overwrite=False, reset=True)
 sim.emplace(diameter=500e3, location=(15, 30))
 sim.show3d(variable_name="face_elevation", cmap="cividis")
-
-# The default examples use low resolution grids in order to render for the docum
