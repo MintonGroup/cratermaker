@@ -611,10 +611,6 @@ def sample_logfit_heteroskedastic(
         |rng_state|
     **kwargs : Any
         |kwargs|
-
-    References
-    ----------
-    .. [#] Pike, R.J., 1977. Size-dependence in the shape of fresh impact craters on the moon. Presented at the In: Impact and explosion cratering: Planetary and terrestrial implications; Proceedings of the Symposium on Planetary Cratering Mechanics, pp. 489-509.
     """
 
     def polyfunc(x, *cn):

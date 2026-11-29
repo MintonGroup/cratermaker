@@ -39,7 +39,7 @@ class Simulation(CratermakerBase):
         body is the Moon or Mars, the NeukumProduction projectile-based scaling law if the target body is Mercury, Venus, or
         Earth, and a simple power law model otherwise.
     morphology : str, optional
-        The model used to generate the morphology of the crater. If none provided, then the default will "basicmoon", which is similar to the one used by CTEM.
+        The model used to generate the morphology of the crater. If none provided, then the default will "realmoon".
     projectile : str, optional
         The projectile model to use from the components library, which is used to generate the projectile properties for the simulation, such as velocity and density. The default is "asteroids" when target is Mercury, Venus, Earth, Moon, Mars, Ceres, or Vesta, and "comets" otherwise.
     surface : str, optional
@@ -996,8 +996,8 @@ class Simulation(CratermakerBase):
         self,
         interval: int | None = None,
         interval_label: bool = False,
-        time_label: bool = False,
-        age_label: bool = True,
+        time_label: bool = True,
+        elapsed_label: bool = True,
         N_label: bool = False,
         N_diam_val: float | None = None,
         compact: bool = False,
@@ -1014,7 +1014,7 @@ class Simulation(CratermakerBase):
             If True, the interval number will be included in the label. Default is False.
         time_label : bool, optional
             If True, the time variable will be included in the label if it is available. Default is True.
-        age_label : bool, optional
+        elapsed_label : bool, optional
             If True, the elapsed time variable will be included in the label if it is available. Default is False.
         N_label : bool, optional
             If True, the elapsed N(D) variable will be included in the label if it is available. Default is False.
@@ -1052,7 +1052,7 @@ class Simulation(CratermakerBase):
         time_label = time_label and time is not None
 
         elapsed_time = time_variables.get("elapsed_time")
-        age_label = age_label and elapsed_time is not None
+        elapsed_label = elapsed_label and elapsed_time is not None
 
         elapsed_n1 = time_variables.get("elapsed_n1")
         N_label = N_label and elapsed_n1 is not None
@@ -1060,10 +1060,10 @@ class Simulation(CratermakerBase):
         label = []
         if interval_label:
             label.append(f"Interval: {interval}")
+        if elapsed_label:
+            label.append(f"Time (elapsed): {elapsed_time:.0f} My")
         if time_label:
-            label.append(f"Time: {time:.0f} My bp")
-        if age_label:
-            label.append(f"Age : {elapsed_time:.0f} My")
+            label.append(f"Time (BP): {time:.0f} My")
         if N_label:
             nfac = self.production.csfd(diameter=N_diam_val * self.production.D_conversion_factor) / self.production.csfd(
                 diameter=_DSTD

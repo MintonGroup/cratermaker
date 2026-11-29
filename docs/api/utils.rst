@@ -37,7 +37,6 @@ General utilities
     general_utils.validate_and_normalize_location
     general_utils.format_large_units
     general_utils.cleanup
-    general_utils.parameter
     general_utils.convert_deg2m_res
 
 

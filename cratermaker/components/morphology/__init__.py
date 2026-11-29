@@ -205,7 +205,7 @@ class MorphologyCrater(Crater):
         Parameters
         ----------
         crater : Crater, optional
-            The crater object to be converted into a BasicMoonCrater. If None, then a new crater is created using the provided parameters.
+            The crater object to be converted into a MorphologyCrater. If None, then a new crater is created using the provided parameters.
         morphology : Morphology, optional
             The morphology model to use for generating morphology parameters.
         location : pair of floats, optional
@@ -527,7 +527,7 @@ class Morphology(ComponentBase):
         Parameters
         ----------
         morphology : str or Morphology or None
-            The name of the morphology model to use, or an instance of Morphology. If None, the default "basicmoon" is used.
+            The name of the morphology model to use, or an instance of Morphology. If None, the default "realmoon" is used.
         surface : str or Surface, optional
             The name of a Surface object, or an instance of Surface, to be associated the morphology model.
         production : str or Production, optional
@@ -546,7 +546,7 @@ class Morphology(ComponentBase):
         Returns
         -------
         Morphology
-            An instance of the specified Morphology model (e.g. BasicMoonMorphology).
+            An instance of the specified Morphology model (e.g. RealMoonMorphology).
 
         Raises
         ------
@@ -557,7 +557,7 @@ class Morphology(ComponentBase):
         """
         # Call the base class version of make and pass the morphology argument as the component argument
         if morphology is None:
-            morphology = "basicmoon"
+            morphology = "realmoon"
         morphology = super().maker(
             component=morphology,
             surface=surface,
@@ -667,7 +667,7 @@ class Morphology(ComponentBase):
         region returned by `overlap_function`, which is what allows non-overlapping craters to be processed as a batch.
 
         Morphology models implement this as a wrapper around a compiled Rust function that runs the whole formation sequence
-        (see `BasicMoonMorphology.form_crater`).
+        (see `RealMoonMorphology.form_crater`).
 
         Parameters
         ----------
@@ -683,7 +683,7 @@ class Morphology(ComponentBase):
         Form a batch of craters whose regions do not overlap.
 
         The emplacement queue calls this once per batch of non-overlapping craters. This default forms them one at a time with
-        `form_crater`. Models override it to form the craters of a batch in parallel (see `BasicMoonMorphology.form_craters`).
+        `form_crater`. Models override it to form the craters of a batch in parallel (see `RealMoonMorphology.form_craters`).
 
         Parameters
         ----------
