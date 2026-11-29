@@ -1,0 +1,290 @@
+{
+ "Simulation": [
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.core.simulation",
+   "module_short": "cratermaker.core.simulation",
+   "name": "Simulation"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "Simulation"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "Simulation"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.core.base",
+   "module_short": "cratermaker.core.base",
+   "name": "CratermakerBase"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "CratermakerBase"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "CratermakerBase"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "Simulation"
+  }
+ ],
+ "diameter": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "float"
+  }
+ ],
+ "location": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "tuple"
+  }
+ ],
+ "np.nan": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "float"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "nan"
+  }
+ ],
+ "sim": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core.simulation",
+   "module_short": "cratermaker.core.simulation",
+   "name": "Simulation"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "Simulation"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "Simulation"
+  }
+ ],
+ "sim.show3d": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core.simulation",
+   "module_short": "cratermaker.core.simulation",
+   "name": "Simulation.show3d"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "Simulation.show3d"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "Simulation.show3d"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core.base",
+   "module_short": "cratermaker.core.base",
+   "name": "CratermakerBase.show3d"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "CratermakerBase.show3d"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "CratermakerBase.show3d"
+  }
+ ],
+ "sim.surface.local.add_data": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core.simulation",
+   "module_short": "cratermaker.core.simulation",
+   "name": "Simulation.surface"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "Simulation.surface"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "Simulation.surface"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core.base",
+   "module_short": "cratermaker.core.base",
+   "name": "CratermakerBase.surface"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "CratermakerBase.surface"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "CratermakerBase.surface"
+  }
+ ],
+ "sim.surface.uxds": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core.simulation",
+   "module_short": "cratermaker.core.simulation",
+   "name": "Simulation.surface"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "Simulation.surface"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "Simulation.surface"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core.base",
+   "module_short": "cratermaker.core.base",
+   "name": "CratermakerBase.surface"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "CratermakerBase.surface"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "CratermakerBase.surface"
+  }
+ ],
+ "simdir": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "str"
+  }
+ ],
+ "tbol_anom": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "uxarray.core.dataarray",
+   "module_short": "uxarray",
+   "name": "UxDataArray"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "uxarray.core",
+   "module_short": "uxarray",
+   "name": "UxDataArray"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "uxarray",
+   "module_short": "uxarray",
+   "name": "UxDataArray"
+  }
+ ],
+ "xr.where": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "function"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "xarray",
+   "module_short": "xarray",
+   "name": "where"
+  }
+ ]
+}

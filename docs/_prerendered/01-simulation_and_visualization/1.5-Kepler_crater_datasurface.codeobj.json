@@ -1,0 +1,248 @@
+{
+ "Surface.maker": [
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.components.surface",
+   "module_short": "cratermaker.components.surface",
+   "name": "Surface.maker"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.components",
+   "module_short": "cratermaker.components",
+   "name": "Surface.maker"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "Surface.maker"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.core.base",
+   "module_short": "cratermaker.core.base",
+   "name": "ComponentBase.maker"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "ComponentBase.maker"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "ComponentBase.maker"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.core.base",
+   "module_short": "cratermaker.core.base",
+   "name": "CratermakerBase.maker"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "CratermakerBase.maker"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "CratermakerBase.maker"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "abc",
+   "module_short": "abc",
+   "name": "ABC.maker"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.Surface",
+   "module_short": "cratermaker.Surface",
+   "name": "maker"
+  }
+ ],
+ "simdir": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "str"
+  }
+ ],
+ "surface": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components.surface.datasurface",
+   "module_short": "cratermaker.components.surface.datasurface",
+   "name": "DataSurface"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components.surface",
+   "module_short": "cratermaker.components.surface",
+   "name": "DataSurface"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components",
+   "module_short": "cratermaker.components",
+   "name": "DataSurface"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "DataSurface"
+  }
+ ],
+ "surface.show3d": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components.surface.datasurface",
+   "module_short": "cratermaker.components.surface.datasurface",
+   "name": "DataSurface.show3d"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components.surface",
+   "module_short": "cratermaker.components.surface",
+   "name": "DataSurface.show3d"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components",
+   "module_short": "cratermaker.components",
+   "name": "DataSurface.show3d"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "DataSurface.show3d"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components.surface.hireslocal",
+   "module_short": "cratermaker.components.surface.hireslocal",
+   "name": "HiResLocalSurface.show3d"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components.surface",
+   "module_short": "cratermaker.components.surface",
+   "name": "HiResLocalSurface.show3d"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components",
+   "module_short": "cratermaker.components",
+   "name": "HiResLocalSurface.show3d"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "HiResLocalSurface.show3d"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components.surface",
+   "module_short": "cratermaker.components.surface",
+   "name": "Surface.show3d"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components",
+   "module_short": "cratermaker.components",
+   "name": "Surface.show3d"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "Surface.show3d"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core.base",
+   "module_short": "cratermaker.core.base",
+   "name": "ComponentBase.show3d"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "ComponentBase.show3d"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "ComponentBase.show3d"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core.base",
+   "module_short": "cratermaker.core.base",
+   "name": "CratermakerBase.show3d"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "CratermakerBase.show3d"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "CratermakerBase.show3d"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "abc",
+   "module_short": "abc",
+   "name": "ABC.show3d"
+  }
+ ]
+}
