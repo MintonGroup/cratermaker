@@ -3703,7 +3703,6 @@ class LocalSurface(CratermakerBase):
         import matplotlib.pyplot as plt
         from matplotlib import rc_context, rcParams
         from matplotlib.colors import LightSource, Normalize
-        from scipy.ndimage import gaussian_filter
 
         if scalebar is None:
             scalebar = True
@@ -3753,7 +3752,6 @@ class LocalSurface(CratermakerBase):
             ret = self.to_raster(uxda=uxds["face_elevation"].load())
             elevation = ret[0]
             extent = ret[1]
-            elevation = gaussian_filter(elevation, sigma=2, mode="constant", cval=np.nan)
             H, W = elevation.shape
             azimuth = kwargs.pop("azimuth", 300)
             solar_angle = kwargs.pop("solar_angle", 20.0)
