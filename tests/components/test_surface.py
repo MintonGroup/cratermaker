@@ -697,3 +697,21 @@ class TestRaster(unittest.TestCase):
             again, *_ = region.to_raster()
             self.assertTrue(np.all(again[np.isfinite(again)] == 7.0))
             self.assertTrue(np.array_equal(np.isfinite(raster), np.isfinite(again)))
+
+    def test_dual_mesh(self):
+        """The display mesh is the dual of the mesh: a point at each face center, raised by the face's elevation."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                simdir=simdir, surface="hireslocal", pix=500.0, local_radius=10e3, local_location=(0, 0), ask_overwrite=False,
+                reset=True, rng_seed=1,
+            )
+            region = sim.surface.local
+            region.update_elevation(np.linspace(-100.0, 100.0, region.n_face), overwrite=True)
+            mesh = region.to_vtk_dual_mesh()
+            self.assertEqual(mesh.n_points, region.n_face)
+            self.assertGreater(mesh.n_cells, region.n_face)
+            self.assertTrue(np.all(mesh.faces.reshape(-1, 4)[:, 0] == 3))
+            radius = np.linalg.norm(mesh.points, axis=1)
+            face_radius = np.linalg.norm(np.c_[region.face_x, region.face_y, region.face_z], axis=1)
+            np.testing.assert_allclose(radius - face_radius, region.face_elevation, atol=1e-6)
+            np.testing.assert_array_equal(mesh.point_data["face_elevation"], region.face_elevation)

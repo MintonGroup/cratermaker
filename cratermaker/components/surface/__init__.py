@@ -85,8 +85,9 @@ def _unit_vectors(lon: ArrayLike, lat: ArrayLike) -> NDArray[np.float64]:
     lat = np.deg2rad(np.asarray(lat, dtype=np.float64))
     return np.column_stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
 
-# The number of pixel-to-face maps of rasters kept by a surface (see LocalSurface._raster_face_index)
-_RASTER_INDEX_CACHE_SIZE = 4
+# The number of values that depend only on a mesh (the pixel-to-face maps of rasters, the duals of meshes) kept by a surface
+# (see LocalSurface._surface_cache_get)
+_SURFACE_CACHE_SIZE = 6
 
 
 class Surface(ComponentBase):
@@ -3197,6 +3198,46 @@ class LocalSurface(CratermakerBase):
             )
         return
 
+    def to_vtk_dual_mesh(self, uxds: UxDataset | None = None, interval: int | None = None) -> pv.PolyData:
+        """
+        The dual of the mesh as a PyVista mesh, for display: one triangle for each node, joining the centers of the faces around
+        it (uxarray's `Grid.get_dual`), each raised by its face's elevation, with the face variables as its point data.
+
+        The mesh itself is drawn from its nodes, whose elevations are averages of the faces around them, so its surface is
+        smoothed by about a face; the dual shows each face at its own elevation. The dual's triangles depend only on the mesh,
+        and are cached on the surface (see `_surface_cache_get`).
+
+        Parameters
+        ----------
+        uxds : UxDataset, optional
+            The dataset to show. If None, the currently loaded data of the region (or the saved data of `interval`). Default
+            is None.
+        interval : int, optional
+            The interval to load, if no dataset is given. Default is None.
+
+        Returns
+        -------
+        pyvista.PolyData
+            The dual mesh, with a point for each face of the region.
+        """
+        if uxds is None:
+            uxds = self.uxds if interval is None else self.read_saved_output(interval=interval, reset=False).isel(interval=0)
+        key = ("dual", *self._grid_key(self.uxgrid))
+        triangles = self._surface_cache_get(key)
+        if triangles is None:
+            conn = np.asarray(self.uxgrid.get_dual().face_node_connectivity.values)
+            conn = conn[(conn >= 0).sum(axis=1) == 3, :3]
+            triangles = np.column_stack([np.full(len(conn), 3), conn]).ravel()
+            self._surface_cache_set(key, triangles)
+        face_xyz = np.c_[self.face_x, self.face_y, self.face_z]
+        up = face_xyz / np.linalg.norm(face_xyz, axis=1)[:, None]
+        points = face_xyz + (np.asarray(uxds["face_elevation"].data)[:, None] * up if "face_elevation" in uxds else 0.0)
+        mesh = pv.PolyData(points, triangles)
+        for v in uxds.data_vars:
+            if uxds[v].dtype != np.dtype("bool") and uxds[v].ndim > 0 and uxds[v].shape[0] == self.n_face:
+                mesh.point_data[v] = uxds[v].data
+        return mesh
+
     def to_vtk_mesh(self, uxds: UxDataset | None = None, interval: int | None = None, **kwargs: Any) -> vtkUnstructuredGrid:
         """
         Exports the regional mesh to a VTK PolyData object.
@@ -3428,8 +3469,7 @@ class LocalSurface(CratermakerBase):
     def _raster_face_index(self, uxgrid: uxr.Grid, W: int, H: int, transform: Any, crs: CRS) -> NDArray[np.int32]:
         """
         The index of the face each pixel of a raster takes its value from (-1 where none), cached on the surface for the mesh and
-        the raster (the most recent _RASTER_INDEX_CACHE_SIZE of them), so that it is reused by every region object made for
-        them.
+        the raster (see `_surface_cache_get`), so that it is reused by every region object made for them.
 
         The faces are rasterized as polygons (their nodes projected to the raster's CRS), burning in their indices. For a local
         region, the pixels are centered on the faces and the same size, so assigning each pixel the face that contains its
@@ -3440,12 +3480,12 @@ class LocalSurface(CratermakerBase):
         """
         from rasterio.features import rasterize
 
+        key = ("raster", *self._grid_key(uxgrid), W, H, tuple(transform)[:6], str(crs))
+        cached = self._surface_cache_get(key)
+        if cached is not None:
+            return cached
         node_lon = np.asarray(uxgrid.node_lon.values, dtype=np.float64)
         node_lat = np.asarray(uxgrid.node_lat.values, dtype=np.float64)
-        key = (uxgrid.n_face, len(node_lon), float(node_lon.sum()), float(node_lat.sum()), W, H, tuple(transform)[:6], str(crs))
-        cache = self.surface.__dict__.setdefault("_raster_index_cache", {})
-        if key in cache:
-            return cache[key]
 
         if self.is_global:
             x, y = node_lon, node_lat
@@ -3474,10 +3514,33 @@ class LocalSurface(CratermakerBase):
             dtype=np.int32,
             all_touched=self.is_global,
         )
-        cache[key] = index
-        while len(cache) > _RASTER_INDEX_CACHE_SIZE:
-            cache.pop(next(iter(cache)))
+        self._surface_cache_set(key, index)
         return index
+
+    @staticmethod
+    def _grid_key(uxgrid: uxr.Grid) -> tuple:
+        """A key identifying a mesh (its sizes and a checksum of its node coordinates), for the caches of `_surface_cache_get`."""
+        return (
+            uxgrid.n_face,
+            uxgrid.n_node,
+            float(np.sum(uxgrid.node_lon.values, dtype=np.float64)),
+            float(np.sum(uxgrid.node_lat.values, dtype=np.float64)),
+        )
+
+    def _surface_cache_get(self, key: tuple) -> Any:
+        """
+        A value cached on the surface (shared by every region object made for it) for things that depend only on a mesh, such
+        as the pixel-to-face map of a raster or the dual of the mesh; None if it is not cached. The most recent
+        _SURFACE_CACHE_SIZE values are kept.
+        """
+        return self.surface.__dict__.setdefault("_mesh_cache", {}).get(key)
+
+    def _surface_cache_set(self, key: tuple, value: Any) -> None:
+        """Cache a value on the surface (see `_surface_cache_get`)."""
+        cache = self.surface.__dict__.setdefault("_mesh_cache", {})
+        cache[key] = value
+        while len(cache) > _SURFACE_CACHE_SIZE:
+            cache.pop(next(iter(cache)))
 
     def get_raster_dims(self) -> tuple[int, int]:
         """
@@ -3942,7 +4005,7 @@ class LocalSurface(CratermakerBase):
                 scalar_bar_actor = plotter.scalar_bars[old_title]
             scalar_names = [""]  # Add entry for no scalars
             for v in mesh_actor.mapper.dataset.array_names:
-                if v in mesh_actor.mapper.dataset.cell_data:
+                if v in mesh_actor.mapper.dataset.point_data:
                     scalar_names.append(v)
             scalar_names = list(set(scalar_names))  # Remove duplicates
             scalar_names.sort()
@@ -4032,21 +4095,15 @@ class LocalSurface(CratermakerBase):
         else:
             uxds = self.read_saved_output(interval=interval).isel(interval=0)
             interval = None
-        mesh = self.to_vtk_mesh(uxds)
+        # The surface is shown as the dual of the mesh, each face at its own elevation (see `to_vtk_dual_mesh`), with the face
+        # variables at its points
+        mesh = self.to_vtk_dual_mesh(uxds)
 
         if new_plotter:
             reset_view(plotter)
 
-        face_variables = []
-        component_variables = []
-        for v in uxds.data_vars:
-            if uxds[v].dtype is np.dtype("bool"):
-                continue
-            if uxds[v].ndim > 0 and uxds[v].shape[0] == self.n_face:
-                mesh.cell_data[v] = uxds[v].data
-                face_variables.append(v)
-                if uxds[v].ndim == 2:
-                    component_variables.append(v)
+        face_variables = [v for v in mesh.point_data.keys() if v in uxds.data_vars]
+        component_variables = [v for v in face_variables if uxds[v].ndim == 2]
 
         component = kwargs.pop("component", None)
         if variable_name is not None and variable_name in face_variables:
@@ -4059,7 +4116,7 @@ class LocalSurface(CratermakerBase):
                 variable = np.asarray(variable, dtype=np.float64)
                 if variable.shape[0] != self.n_face:
                     raise ValueError("variable must be a string or an array with the same size as the number of faces in the grid")
-                mesh.cell_data[variable_name] = variable
+                mesh.point_data[variable_name] = variable
                 title = variable_name
                 if variable.ndim == 2:
                     component = 0 if component is None else component
