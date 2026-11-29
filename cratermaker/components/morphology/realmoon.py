@@ -93,18 +93,19 @@ _WALL_FIELD_KMIN = 30
 # complex_texture.py).
 _FLOOR_FIELD_FADE = 0.1
 _FLOOR_SPECTRAL_SLOPE = 2.0
-# Crater floors are flat zones with islands of fine roughness (hummocks, blocks; on the floors of large complex craters, rough
-# patches in smooth impact melt). The field holds too little of it on the floors of simple craters (inside 0.1 R the model
-# replaces the craters' field by its continuation from the wall): their fine texture (wavelengths below 0.1 R) was 0.23 times
-# that of the floors of fresh simple craters. So fine roughness is added to the flat floor of every crater (`_floor_noise`):
-# isotropic noise (wavelengths below _FLOOR_NOISE_WAVELENGTH rim radii, 2-D spectrum ~ kappa^-(_FLOOR_NOISE_SLOPE + 1)) in
-# islands where a smoother isotropic noise (wavelengths up to _FLOOR_ISLAND_WAVELENGTH) exceeds _FLOOR_ISLAND_THRESHOLD standard
-# deviations (by type: the floors of simple craters are evenly speckled, those of complex craters patchy), faded out over the
-# outer _FLOOR_NOISE_FADE of the floor, with rms _FLOOR_NOISE over the floor (units of the relief, by type; basins take the
-# complex values). These were fitted to the medians of the floors of fresh craters of each type (19 simple, 11 transitional and
-# 24 complex): the band rms at 0.02-0.2 R, the rms of the fine texture, its intermittency and kurtosis are now within 0.75-1.3
-# times the data's (the kurtosis of simple floors, 1.9 times; the intermittency of transitional floors, 1.5 times, from the
-# field) (Lunar_Morphometry_Revisited, floor_texture.py).
+# Crater floors are flat zones with islands of fine roughness (hummocks, blocks; on the floors of complex craters, clusters of
+# blocks poking up out of a flat sheet of impact melt). The field holds too little of it on the floors of simple craters
+# (inside 0.1 R the model replaces the craters' field by its continuation from the wall): their fine texture (wavelengths below
+# 0.1 R) was 0.23 times that of the floors of fresh simple craters. So the floor of every crater is given islands
+# (`_floor_roughness`): where a smooth isotropic noise (wavelengths up to _FLOOR_ISLAND_WAVELENGTH rim radii, standardized over
+# the floor) exceeds _FLOOR_ISLAND_THRESHOLD standard deviations, rising to full strength over a further _FLOOR_ISLAND_EDGE
+# (by type: islands covering most of the floor of a simple crater, which is evenly speckled; large, sharp-edged clusters on
+# the floor of a complex crater). Between the islands the floor is flat (the fine texture of the field, k >= _TEXTURE_KMIN, is
+# gathered into the islands, keeping its rms), and in them fine isotropic noise is added (wavelengths below
+# _FLOOR_NOISE_WAVELENGTH rim radii, 2-D spectrum ~ kappa^-(_FLOOR_NOISE_SLOPE + 1)), with rms _FLOOR_NOISE over the floor
+# (units of the relief, by type; basins take the complex values); both fade out over the outer _FLOOR_NOISE_FADE of the floor.
+# These were fitted to the medians of the floors of fresh craters of each type (19 simple, 11 transitional and 24 complex;
+# Lunar_Morphometry_Revisited, floor_texture.py).
 _FLOOR_NOISE = {"simple": 0.002, "transitional": 0.0005, "complex": 0.0036}
 # The fine roughness of the floors of complex craters grows with their size (as D^0.62, from 0.0022 of the relief at 22 km to
 # 0.006 at 100-140 km; the field's floor texture does not): their rms of the noise is _FLOOR_NOISE times
@@ -117,8 +118,9 @@ _FLOOR_NOISE_REFERENCE_DIAMETER = 50e3
 _FLOOR_NOISE_MAX_DIAMETER = 140e3
 _FLOOR_NOISE_SCATTER = 0.3
 _FLOOR_NOISE_WAVELENGTH = 0.2
-_FLOOR_ISLAND_WAVELENGTH = 0.25
+_FLOOR_ISLAND_WAVELENGTH = {"simple": 0.25, "transitional": 0.25, "complex": 0.5}
 _FLOOR_ISLAND_THRESHOLD = {"simple": -1.0, "transitional": 0.0, "complex": 0.5}
+_FLOOR_ISLAND_EDGE = {"simple": 2.0, "transitional": 1.0, "complex": 0.3}
 _FLOOR_NOISE_SLOPE = 2.5
 _FLOOR_NOISE_FADE = 0.3
 _NO_WALL = (np.zeros(0), np.zeros((3, 0, 0)), np.zeros(0))
@@ -559,9 +561,7 @@ class RealMoonMorphology(BasicMoonMorphology):
         size = min(crater.diameter, _FLOOR_NOISE_MAX_DIAMETER) / _FLOOR_NOISE_REFERENCE_DIAMETER
         amplitude = _FLOOR_NOISE[noise_type] * size ** _FLOOR_NOISE_SIZE_SLOPE[noise_type]
         amplitude *= float(np.exp(_FLOOR_NOISE_SCATTER * rng.standard_normal()))
-        if amplitude > 0.0:
-            threshold = _FLOOR_ISLAND_THRESHOLD[noise_type]
-            X[:, 1:] += amplitude * self._floor_noise(rng, n_theta, rho, floor_rho, threshold)
+        X[:, 1:] = self._floor_roughness(rng, X[:, 1:], rho, floor_rho, amplitude, noise_type)
         field = np.ascontiguousarray(X[:, 1:] * relief, dtype=np.float64)
         return rim, field, float(rho_max)
 
@@ -671,33 +671,45 @@ class RealMoonMorphology(BasicMoonMorphology):
         return sampled / np.where(sd > 0, sd, np.inf)[None, :]
 
     @staticmethod
-    def _floor_noise(
-        rng: np.random.Generator, n_theta: int, rho: NDArray[np.float64], floor_rho: float, threshold: float
+    def _floor_roughness(
+        rng: np.random.Generator, X: NDArray[np.float64], rho: NDArray[np.float64], floor_rho: float, amplitude: float, kind: str
     ) -> NDArray[np.float64]:
         """
-        The fine roughness of a crater floor, in islands (see _FLOOR_NOISE), with unit rms over the floor (rho < floor_rho).
-
-        Fine isotropic noise (wavelengths below _FLOOR_NOISE_WAVELENGTH rim radii, spectral slope _FLOOR_NOISE_SLOPE) is
-        multiplied by an island mask, the excess of smoother isotropic noise (wavelengths up to _FLOOR_ISLAND_WAVELENGTH rim
-        radii, standardized over the floor) over `threshold` standard deviations (0 below it), and faded out over
-        the outer _FLOOR_NOISE_FADE of the floor radius.
+        The field X (n_theta x len(rho), units of the relief) with the floor (rho < floor_rho) made of flat zones and islands of
+        fine roughness of rms `amplitude` over the floor (see _FLOOR_NOISE; `kind` is the morphology type whose parameters are
+        used).
         """
-        noise = np.zeros((n_theta, len(rho)))
+        n_theta = X.shape[0]
         inside = rho < floor_rho
         if floor_rho <= 0.0 or inside.sum() < 2:
-            return noise
+            return X
         r = rho[inside]
         area = np.broadcast_to(np.maximum(r, 0.5 * (rho[1] - rho[0])), (n_theta, len(r)))
-        islands = RealMoonMorphology._plane_field(rng, n_theta, r, 1.0 / _FLOOR_ISLAND_WAVELENGTH)
-        mean = np.average(islands, weights=area)
-        sd = np.sqrt(np.average((islands - mean) ** 2, weights=area))
-        mask = np.maximum((islands - mean) / (sd if sd > 0 else 1.0) - threshold, 0.0)
-        fine = RealMoonMorphology._plane_field(rng, n_theta, r, 1.0 / _FLOOR_NOISE_WAVELENGTH, _FLOOR_NOISE_SLOPE)
+        # The islands, scaled to unit rms over the floor, so that gathering the floor's texture into them keeps its rms
+        z = RealMoonMorphology._plane_field(rng, n_theta, r, 1.0 / _FLOOR_ISLAND_WAVELENGTH[kind])
+        mean = np.average(z, weights=area)
+        sd = np.sqrt(np.average((z - mean) ** 2, weights=area))
+        mask = np.clip(((z - mean) / (sd if sd > 0 else 1.0) - _FLOOR_ISLAND_THRESHOLD[kind]) / _FLOOR_ISLAND_EDGE[kind], 0.0, 1.0)
+        level = np.sqrt(np.average(mask**2, weights=area))
+        if not level > 0:
+            return X
+        mask /= level
         t = np.clip((floor_rho - r) / (_FLOOR_NOISE_FADE * floor_rho), 0.0, 1.0)
-        values = 0.5 * (1.0 - np.cos(np.pi * t))[None, :] * mask * fine
-        rms = np.sqrt(np.average(values**2, weights=area))
-        noise[:, inside] = values / rms if rms > 0 else values
-        return noise
+        fade = 0.5 * (1.0 - np.cos(np.pi * t))[None, :]
+        # The fine texture of the field is gathered into the islands; between them the floor is flat
+        Y = X.copy()
+        F = np.fft.rfft(X[:, inside], axis=0)
+        F[_TEXTURE_KMIN:] = 0.0
+        low = np.fft.irfft(F, n=n_theta, axis=0)
+        Y[:, inside] = low + (X[:, inside] - low) * (1.0 - fade + fade * mask)
+        # The fine noise of the islands
+        if amplitude > 0.0:
+            fine = RealMoonMorphology._plane_field(rng, n_theta, r, 1.0 / _FLOOR_NOISE_WAVELENGTH, _FLOOR_NOISE_SLOPE)
+            noise = fade * mask * fine
+            rms = np.sqrt(np.average(noise**2, weights=area))
+            if rms > 0:
+                Y[:, inside] += amplitude * noise / rms
+        return Y
 
     @staticmethod
     def _ejecta_texture(rng: np.random.Generator, n_theta: int, rho: NDArray[np.float64], morphology_type: str) -> NDArray[np.float64]:
