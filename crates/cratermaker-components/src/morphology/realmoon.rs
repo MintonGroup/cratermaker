@@ -48,8 +48,9 @@ pub const WALL_FADE: f64 = 0.2;
 pub const OUTLINE_FADE: f64 = 0.1;
 /// The wall turbulence is tapered over this distance (in rim radii) at the crest and at the lowest level.
 pub const WALL_TURBULENCE_TAPER: f64 = 0.05;
-/// Octaves of the wall turbulence, and the amplitude ratio between successive octaves.
-pub const WALL_TURBULENCE_OCTAVES: u32 = 6;
+/// Octaves of the wall turbulence (from its largest wavelength down to an eighth of it; more put too much texture on the wall
+/// at short wavelengths), and the amplitude ratio between successive octaves.
+pub const WALL_TURBULENCE_OCTAVES: u32 = 3;
 pub const WALL_TURBULENCE_PERSISTENCE: f64 = 0.5;
 
 /// The stacked levels of the wall of a complex crater: the rim crest and the terrace scarps below it, each a continuous,

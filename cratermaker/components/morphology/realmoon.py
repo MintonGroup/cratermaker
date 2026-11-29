@@ -56,7 +56,13 @@ _RIM_LOBE_SIGMA_LN = 0.32
 # into each other, and where they collide their scarps merge, which makes them read as overlapping arcs. A turbulence field of
 # rms _WALL_TURBULENCE of the mean drop between levels, with largest wavelength _WALL_TURBULENCE_WAVELENGTH, is added over the
 # wall. The per-crater lobe strength scatter (_RIM_LOBE_SIGMA_LN) scales the lobes of all levels. All of these scale with the
-# crater, basins included. The H-field gives these craters only its texture, above wavenumber _WALL_FIELD_KMIN. The parameters
+# crater, basins included. The H-field gives these craters only its texture, above wavenumber _WALL_FIELD_KMIN, and the levels
+# hold the wall's structure below it: their radius and offset are low-passed to k <= _WALL_FIELD_KMIN (the wobble's spectrum ends
+# there; the offset's turbulence has _WALL_TURBULENCE_OCTAVES octaves, to k = 32; the strength ends at k = 18). With the levels'
+# irregularities extending to k = 60-128 and the wall turbulence at 0.15 of the drop (6 octaves), the short-wavelength texture
+# (0.02-0.2 rim radii) of the walls and rims of realmoon complex craters was 2-4 times that of fresh complex craters, in radial
+# streaks and serrated scarps; now it is 1.3-1.7 times at 0.035-0.2 R (2.4 times at 0.02-0.035 R, about the face spacing in those
+# tests, from the scarps on the mesh; Lunar_Morphometry_Revisited, complex_texture.py). The parameters
 # were chosen by comparing renders with Langrenus and Copernicus, and the lobes calibrated so
 # that the rim outlines of synthetic craters, traced as the rims of the model are (with the fit extended to k <= 24), have
 # close to the rms of those of the fresh complex craters in each band of k (an amplitude of 0.040 matches it within 4-10%; it
@@ -66,17 +72,40 @@ _WALL_SPACING = 0.08
 _WALL_SPACING_SIGMA = 0.3
 _WALL_WOBBLE = 0.035
 _WALL_WOBBLE_SLOPE = 1.2
-_WALL_WOBBLE_KMAX = 60
+_WALL_WOBBLE_KMAX = 30
 _WALL_STRENGTH_MEAN = 0.65
 _WALL_STRENGTH_SD = 0.45
 _WALL_STRENGTH_KMAX = 18
 _WALL_OFFSET_SD = 0.6
 _WALL_OFFSET_K0 = 2
-_WALL_TURBULENCE_OCTAVES = 6
+_WALL_TURBULENCE_OCTAVES = 4
 _WALL_TURBULENCE_PERSISTENCE = 0.5
-_WALL_TURBULENCE = 0.15
+_WALL_TURBULENCE = 0.05
 _WALL_TURBULENCE_WAVELENGTH = 0.25
 _WALL_FIELD_KMIN = 30
+# The floor of a complex crater or basin, inside its lowest wall level, holds the whole field (its broad structure too: the
+# hummocks and undulations of the floor, which the wall levels do not supply), fading to the texture alone over _FLOOR_FIELD_FADE
+# (rim radii) inside the lowest level. The floor's texture is made isotropic as that of a crater without wall levels (from
+# _TEXTURE_KMIN), with a shallower spectrum than the walls' (2-D spectrum ~ kappa^-(_FLOOR_SPECTRAL_SLOPE + 1)). With the
+# texture alone, the floors (0.3-0.55 R) of realmoon complex craters had 0.3-0.55 times the texture of the floors of fresh
+# complex craters in bands of wavelength 0.02-0.5 R; with the whole field, 0.4-0.8 times, falling towards short wavelengths
+# (with the slope of the walls, 3); with slopes of 2.5 and 2, 0.57-0.8 and 0.78-0.96 times (Lunar_Morphometry_Revisited,
+# complex_texture.py).
+_FLOOR_FIELD_FADE = 0.1
+_FLOOR_SPECTRAL_SLOPE = 2.0
+# Crater floors are flat zones with islands of fine roughness (hummocks, blocks; on the floors of large complex craters,
+# rough patches in smooth impact melt). The field holds too little of it on the floors of simple craters (inside 0.1 R the
+# model replaces the craters' field by its continuation from the wall), so fine roughness is added to the flat floor of every
+# crater (`_floor_noise`): fine isotropic noise (wavelengths below _FLOOR_NOISE_WAVELENGTH rim radii) in islands where a
+# smoother isotropic noise (wavelengths up to _FLOOR_ISLAND_WAVELENGTH) exceeds _FLOOR_ISLAND_THRESHOLD standard deviations,
+# faded out over the outer _FLOOR_NOISE_FADE of the floor, with rms _FLOOR_NOISE over the floor (units of the relief, by type;
+# basins take the complex value): what the fine texture (below 0.1 R) of the floors of the realmoon craters lacked against the
+# medians of fresh craters (Lunar_Morphometry_Revisited, floor_texture.py).
+_FLOOR_NOISE = {"simple": 0.0011, "transitional": 0.0005, "complex": 0.0022}
+_FLOOR_NOISE_WAVELENGTH = 0.1
+_FLOOR_ISLAND_WAVELENGTH = 0.25
+_FLOOR_ISLAND_THRESHOLD = 0.0
+_FLOOR_NOISE_FADE = 0.3
 _NO_WALL = (np.zeros(0), np.zeros((3, 0, 0)), np.zeros(0))
 # The size of a field (wavenumbers x radii) below which its modes are gathered for every wavenumber at once (see _draw_hfield)
 _GATHER_ALL_LIMIT = 5000
@@ -469,12 +498,20 @@ class RealMoonMorphology(BasicMoonMorphology):
         rim, X = self._draw_hfield(rng, crater.morphology_type, crater.diameter, kmax, n_theta, elements)
         relief = max(crater.rim_height - crater.floor_elevation, 0.0)
         wall = _NO_WALL
+        rho = rows * _DRHO
+        floor = np.zeros(len(rho))
         if crater.morphology_type in _WALL_TYPES:
-            # Only the texture of the field; the wall levels replace its broad structure and the rim outline
+            # Only the texture of the field on the wall and beyond; the wall levels replace its broad structure and the rim
+            # outline. The floor keeps the whole field (see _FLOOR_FIELD_FADE)
+            full = X[:, 1:].copy()
             F = np.fft.rfft(X[:, 1:], axis=0)
             F[: _WALL_FIELD_KMIN + 1] = 0.0
             X = np.column_stack([X[:, :1], np.fft.irfft(F, n=n_theta, axis=0)])
             drawn = self._draw_wall(rng, crater, n_theta)
+            lowest = drawn[0][-1] if drawn is not None else crater.floor_radius / crater.radius
+            t = np.clip((lowest - rho) / _FLOOR_FIELD_FADE, 0.0, 1.0)
+            floor = 0.5 * (1.0 - np.cos(np.pi * t))
+            X[:, 1:] = floor[None, :] * full + (1.0 - floor)[None, :] * X[:, 1:]
             if drawn is not None:
                 wall = drawn
                 # The rim outline is the smooth part (k <= _KMAX_RIM, as the outlines of the model) of the crest, the outermost
@@ -487,14 +524,25 @@ class RealMoonMorphology(BasicMoonMorphology):
         # The texture of the field is made isotropic in the plane (see _TEXTURE_SPECTRAL_SLOPE) and patchy, by a turbulence
         # envelope (see _TEXTURE_ENVELOPE)
         kmin = _WALL_FIELD_KMIN + 1 if crater.morphology_type in _WALL_TYPES else _TEXTURE_KMIN
-        rho = rows * _DRHO
-        X[:, 1:] = self._isotropic_texture(rng, X[:, 1:], rho, kmin)
+        texture = self._isotropic_texture(rng, X[:, 1:], rho, kmin)
+        if floor.any():
+            # The floor's texture as that of a crater without wall levels
+            floor_texture = self._isotropic_texture(rng, X[:, 1:], rho, _TEXTURE_KMIN, _FLOOR_SPECTRAL_SLOPE)
+            texture = floor[None, :] * floor_texture + (1.0 - floor)[None, :] * texture
+            kmin = _TEXTURE_KMIN
+        X[:, 1:] = texture
         # Beyond the rim the field blends into the texture of the proximal ejecta (see _EJECTA_TEXTURE)
         t = np.clip((rho - _EJECTA_BLEND[0]) / (_EJECTA_BLEND[1] - _EJECTA_BLEND[0]), 0.0, 1.0)
         w = 0.5 * (1.0 - np.cos(np.pi * t))
         ejecta = self._ejecta_texture(rng, n_theta, rho, crater.morphology_type)
         X[:, 1:] = (1.0 - w)[None, :] * X[:, 1:] + w[None, :] * ejecta
         X[:, 1:] = self._texture_envelope(rng, X[:, 1:], rho, kmin)
+        # The fine roughness of the floor, in islands (see _FLOOR_NOISE); the floor of a crater with wall levels ends at its
+        # lowest level
+        floor_rho = lowest if crater.morphology_type in _WALL_TYPES else crater.floor_radius / crater.radius
+        amplitude = _FLOOR_NOISE.get(crater.morphology_type, _FLOOR_NOISE["complex"])
+        if amplitude > 0.0:
+            X[:, 1:] += amplitude * self._floor_noise(rng, n_theta, rho, floor_rho)
         field = np.ascontiguousarray(X[:, 1:] * relief, dtype=np.float64)
         return rim, field, float(rho_max)
 
@@ -538,7 +586,11 @@ class RealMoonMorphology(BasicMoonMorphology):
 
     @staticmethod
     def _isotropic_texture(
-        rng: np.random.Generator, X: NDArray[np.float64], rho: NDArray[np.float64], kmin: int
+        rng: np.random.Generator,
+        X: NDArray[np.float64],
+        rho: NDArray[np.float64],
+        kmin: int,
+        slope: float = _TEXTURE_SPECTRAL_SLOPE,
     ) -> NDArray[np.float64]:
         """
         Replace the texture of a drawn field by an isotropic one with the same rms at each rho (see _TEXTURE_SPECTRAL_SLOPE).
@@ -556,20 +608,19 @@ class RealMoonMorphology(BasicMoonMorphology):
         low = np.fft.irfft(broad, n=n_theta, axis=0)
         texture = X - low
         target = texture.std(axis=0)
-        sampled = RealMoonMorphology._isotropic_plane(rng, n_theta, rho, kmin / (2.0 * np.pi))
+        sampled = RealMoonMorphology._isotropic_plane(rng, n_theta, rho, kmin / (2.0 * np.pi), slope)
         return low + sampled * target[None, :]
 
     @staticmethod
-    def _isotropic_plane(
+    def _plane_field(
         rng: np.random.Generator, n_theta: int, rho: NDArray[np.float64], kappa_min: float, slope: float = _TEXTURE_SPECTRAL_SLOPE
     ) -> NDArray[np.float64]:
         """
         An isotropic Gaussian random field in the plane of the crater, sampled at the field's polar grid points.
 
         The field (in rim radii, over the square that holds the grid, at the grid's azimuthal spacing at the rim) has a 2-D
-        spectrum ~ kappa^-(slope + 1) for kappa >= kappa_min (cycles per rim radius). It is sampled at the
-        grid points (n_theta bearings x the radii rho), its mean around each circle is removed and it is scaled to unit rms on
-        each circle (0 where it does not vary, at rho = 0).
+        spectrum ~ kappa^-(slope + 1) for kappa >= kappa_min (cycles per rim radius). It is sampled bilinearly at the grid points
+        (n_theta bearings x the radii rho), as it is (with its arbitrary scale).
         """
         rho_max = float(rho[-1])
         h = 2.0 * np.pi / n_theta  # the azimuthal spacing at the rim (rim radii)
@@ -585,10 +636,47 @@ class RealMoonMorphology(BasicMoonMorphology):
         x = rho[None, :] * np.sin(theta)[:, None]
         y = rho[None, :] * np.cos(theta)[:, None]
         centre = (n - 1) / 2.0
-        sampled = scipy.ndimage.map_coordinates(plane, [x / h + centre, y / h + centre], order=1, mode="wrap")
+        return scipy.ndimage.map_coordinates(plane, [x / h + centre, y / h + centre], order=1, mode="wrap")
+
+    @staticmethod
+    def _isotropic_plane(
+        rng: np.random.Generator, n_theta: int, rho: NDArray[np.float64], kappa_min: float, slope: float = _TEXTURE_SPECTRAL_SLOPE
+    ) -> NDArray[np.float64]:
+        """
+        The isotropic field of `_plane_field` with its mean around each circle removed and scaled to unit rms on each circle (0
+        where it does not vary, at rho = 0).
+        """
+        sampled = RealMoonMorphology._plane_field(rng, n_theta, rho, kappa_min, slope)
         sampled -= sampled.mean(axis=0, keepdims=True)
         sd = sampled.std(axis=0)
         return sampled / np.where(sd > 0, sd, np.inf)[None, :]
+
+    @staticmethod
+    def _floor_noise(rng: np.random.Generator, n_theta: int, rho: NDArray[np.float64], floor_rho: float) -> NDArray[np.float64]:
+        """
+        The fine roughness of a crater floor, in islands (see _FLOOR_NOISE), with unit rms over the floor (rho < floor_rho).
+
+        Fine isotropic noise (wavelengths below _FLOOR_NOISE_WAVELENGTH rim radii, spectral slope _FLOOR_SPECTRAL_SLOPE) is
+        multiplied by an island mask, the excess of smoother isotropic noise (wavelengths up to _FLOOR_ISLAND_WAVELENGTH rim
+        radii, standardized over the floor) over _FLOOR_ISLAND_THRESHOLD standard deviations (0 below it), and faded out over
+        the outer _FLOOR_NOISE_FADE of the floor radius.
+        """
+        noise = np.zeros((n_theta, len(rho)))
+        inside = rho < floor_rho
+        if floor_rho <= 0.0 or inside.sum() < 2:
+            return noise
+        r = rho[inside]
+        area = np.broadcast_to(np.maximum(r, 0.5 * (rho[1] - rho[0])), (n_theta, len(r)))
+        islands = RealMoonMorphology._plane_field(rng, n_theta, r, 1.0 / _FLOOR_ISLAND_WAVELENGTH)
+        mean = np.average(islands, weights=area)
+        sd = np.sqrt(np.average((islands - mean) ** 2, weights=area))
+        mask = np.maximum((islands - mean) / (sd if sd > 0 else 1.0) - _FLOOR_ISLAND_THRESHOLD, 0.0)
+        fine = RealMoonMorphology._plane_field(rng, n_theta, r, 1.0 / _FLOOR_NOISE_WAVELENGTH, _FLOOR_SPECTRAL_SLOPE)
+        t = np.clip((floor_rho - r) / (_FLOOR_NOISE_FADE * floor_rho), 0.0, 1.0)
+        values = 0.5 * (1.0 - np.cos(np.pi * t))[None, :] * mask * fine
+        rms = np.sqrt(np.average(values**2, weights=area))
+        noise[:, inside] = values / rms if rms > 0 else values
+        return noise
 
     @staticmethod
     def _ejecta_texture(rng: np.random.Generator, n_theta: int, rho: NDArray[np.float64], morphology_type: str) -> NDArray[np.float64]:
@@ -695,6 +783,11 @@ class RealMoonMorphology(BasicMoonMorphology):
             data[0, j] = rho * np.exp(self._periodic_noise(rng, n_theta, lobes, _WALL_WOBBLE_KMAX, _WALL_WOBBLE_SLOPE))
             data[1, j] = np.clip(_WALL_STRENGTH_MEAN + self._periodic_noise(rng, n_theta, _WALL_STRENGTH_SD, _WALL_STRENGTH_KMAX), 0, 1)
             data[2, j] = self._periodic_turbulence(rng, n_theta, _WALL_OFFSET_SD * drop, _WALL_OFFSET_K0)
+        # The levels hold the wall's structure up to wavenumber _WALL_FIELD_KMIN (the H-field's texture holds the rest; the
+        # strength is already within it)
+        F = np.fft.rfft(data[[0, 2]], axis=-1)
+        F[..., _WALL_FIELD_KMIN + 1 :] = 0.0
+        data[[0, 2]] = np.fft.irfft(F, n=n_theta, axis=-1)
         params = np.array([_WALL_TURBULENCE * drop, _WALL_TURBULENCE_WAVELENGTH, float(rng.integers(2**31))])
         return nominal, np.ascontiguousarray(data), params
 
