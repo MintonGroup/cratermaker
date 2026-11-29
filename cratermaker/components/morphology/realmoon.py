@@ -164,12 +164,17 @@ _TEXTURE_KMIN = 8
 # wavelength 0.02-2 rim radii to within a factor 1.6), up to wavelengths of _EJECTA_TEXTURE_MAX_WAVELENGTH rim radii, with the rms of
 # _EJECTA_TEXTURE (units of the relief), fitted by type to the medians of the mare craters' ejecta texture in those bands (20
 # simple, 2 transitional and 4 complex craters on the maria or on terrain as smooth) at the centers of 1.05-1.3, 1.3-1.6 and
-# 1.6-2.0 R (basins take the complex values). It is tapered to zero over _EJECTA_TEXTURE_TAPER, as the field ends at rho = 2
-# (Lunar_Morphometry_Revisited, ejecta_texture_mare.py).
+# 1.6-2.0 R (basins take the complex values) (Lunar_Morphometry_Revisited, ejecta_texture_mare.py). Beyond the last of these
+# radii it fades with the thickness of the ejecta (basicmoon's ejecta profile): its rms is that at the last radius times
+# (t - t_end) / (t_last - t_end), where t is the thickness, t_last that at the last radius and t_end = _EJECTA_TEXTURE_FADE
+# t_last, so that it reaches zero where the thickness has fallen to _EJECTA_TEXTURE_FADE of t_last (at most
+# _EJECTA_TEXTURE_MAX_RHO rim radii). The field extends that far, beyond the extent of the H-field model (rho = 2), holding the
+# ejecta texture alone there; cut off at rho = 2, the texture left a ring around each crater on rough terrain.
 _EJECTA_BLEND = (1.0, 1.3)
 _EJECTA_SPECTRAL_SLOPE = 2.5
 _EJECTA_TEXTURE_MAX_WAVELENGTH = 2.0
-_EJECTA_TEXTURE_TAPER = (1.9, 2.0)
+_EJECTA_TEXTURE_FADE = 0.02
+_EJECTA_TEXTURE_MAX_RHO = 10.0
 _EJECTA_TEXTURE = {
     "simple": ((1.175, 1.45, 1.8), (0.0100, 0.0101, 0.0100)),
     "transitional": ((1.175, 1.45, 1.8), (0.0210, 0.0180, 0.0177)),
@@ -471,10 +476,11 @@ class RealMoonMorphology(BasicMoonMorphology):
         model nodes of the crater's type that bracket its diameter (the modes of the nearest wavenumber node, rescaled to the
         variance of the node at k; the draws of the two nodes are combined with weights sqrt(1 - a) and sqrt(a), so that the
         covariance is interpolated linearly in ln D). Only the wavenumbers and radii the surface resolves are drawn: k up to
-        pi rho_max R / pix and steps in rho of at least pix / (2 R), with pix `hfield_pix` or the size of the smallest face the
+        2 pi R / pix (the azimuthal spacing at rho = 2) and steps in rho of at least pix / (2 R), with pix `hfield_pix` or the size of the smallest face the
         field is applied to (that of the crater's ejecta region, or of the face at its center if it has no region).
-        The field is in units of the crater's relief (rim height + floor depth), converted to meters. The radial grid always
-        ends at rho_max = 2, the extent of the model. For complex craters and basins (_WALL_TYPES), the field keeps only its
+        The field is in units of the crater's relief (rim height + floor depth), converted to meters. The model extends to
+        rho = 2; the radial grid extends beyond it, holding the ejecta texture alone, to where that has faded with the ejecta
+        thickness (see _EJECTA_TEXTURE_FADE). For complex craters and basins (_WALL_TYPES), the field keeps only its
         texture (k > _WALL_FIELD_KMIN), the stacked wall levels are drawn too (see `_draw_wall` and `RealMoonCrater.wall`), and
         the rim outline is the smooth part (k <= _KMAX_RIM) of their outermost level. The texture of the field (k >= _TEXTURE_KMIN) is then modulated by a turbulence
         envelope, so that it is patchy as the texture of fresh craters is rather than evenly spread (see _TEXTURE_ENVELOPE),
@@ -516,11 +522,16 @@ class RealMoonMorphology(BasicMoonMorphology):
         wanted = 1 if pix <= 0 else max(1, int(np.floor(pix / (2 * R) / _DRHO)))
         step = max(d for d in range(1, n_intervals + 1) if n_intervals % d == 0 and d <= wanted)
         rows = np.arange(0, n_intervals + 1, step)
-        rho_max = _RHO_MAX
         elements = np.concatenate(([0], 1 + rows))
+        # Beyond the extent of the model the field holds the ejecta texture alone, out to where it has faded with the ejecta
+        # thickness (see _EJECTA_TEXTURE_FADE), on the same radial steps
+        n_extended = max(n_intervals, int(np.ceil(self._ejecta_texture_extent(crater) / _DRHO / step)) * step)
+        rows = np.arange(0, n_extended + 1, step)
+        rho_max = rows[-1] * _DRHO
 
         rng = _crater_rng(crater, 0, self.rng)
         rim, X = self._draw_hfield(rng, crater.morphology_type, crater.diameter, kmax, n_theta, elements)
+        X = np.column_stack([X, np.zeros((n_theta, len(rows) + 1 - X.shape[1]))])
         relief = max(crater.rim_height - crater.floor_elevation, 0.0)
         wall = _NO_WALL
         rho = rows * _DRHO
@@ -562,6 +573,31 @@ class RealMoonMorphology(BasicMoonMorphology):
         sd = values.std()
         return values * (rms / sd) if sd > 0 else values
 
+    @staticmethod
+    def _ejecta_thickness_fade(crater: RealMoonCrater, rho: NDArray[np.float64]) -> NDArray[np.float64]:
+        """
+        The fading of the ejecta texture with the ejecta thickness beyond the last radius of _EJECTA_TEXTURE (1 inside it; see
+        _EJECTA_TEXTURE_FADE) at the radii rho (rim radii).
+        """
+        nodes, _ = _EJECTA_TEXTURE.get(crater.morphology_type, _EJECTA_TEXTURE["complex"])
+        fade = np.ones(len(rho))
+        outer = np.flatnonzero(rho > nodes[-1])
+        t_last = basicmoon_bindings.ejecta_profile_function(crater, nodes[-1] * crater.radius)
+        if len(outer) == 0 or not t_last > 0:
+            fade[outer] = 0.0
+            return fade
+        t_end = _EJECTA_TEXTURE_FADE * t_last
+        t = np.array([basicmoon_bindings.ejecta_profile_function(crater, r * crater.radius) for r in rho[outer]])
+        fade[outer] = np.clip((t - t_end) / (t_last - t_end), 0.0, 1.0)
+        return fade
+
+    @staticmethod
+    def _ejecta_texture_extent(crater: RealMoonCrater) -> float:
+        """The radius (rim radii) at which the ejecta texture has faded out (see _EJECTA_TEXTURE_FADE)."""
+        rho = np.arange(_RHO_MAX, _EJECTA_TEXTURE_MAX_RHO + 0.05, 0.05)
+        faded = np.flatnonzero(RealMoonMorphology._ejecta_thickness_fade(crater, rho) <= 0.0)
+        return float(rho[faded[0]]) if len(faded) else _EJECTA_TEXTURE_MAX_RHO
+
     def _finish_texture(
         self,
         rng: np.random.Generator,
@@ -584,7 +620,7 @@ class RealMoonMorphology(BasicMoonMorphology):
         """
         mtype = crater.morphology_type
         nodes, rms = _EJECTA_TEXTURE.get(mtype, _EJECTA_TEXTURE["complex"])
-        ejecta_rms = np.interp(rho, nodes, rms) * _cosine_step(rho, *_EJECTA_TEXTURE_TAPER[::-1])
+        ejecta_rms = np.interp(rho, nodes, rms) * self._ejecta_thickness_fade(crater, rho)
         ejecta_blend = _cosine_step(rho, *_EJECTA_BLEND)
         kind = mtype if mtype in _FLOOR_NOISE else "complex"
         size = min(crater.diameter, _FLOOR_NOISE_MAX_DIAMETER) / _FLOOR_NOISE_REFERENCE_DIAMETER
@@ -803,7 +839,7 @@ class RealMoonMorphology(BasicMoonMorphology):
         return realmoon_bindings.form_craters(
             craters=craters, rims=[d[0] for d in data], fields=[d[1] for d in data], scarp_radii=[s[0] for s in scarps],
             scarp_heights=[s[1] for s in scarps], wall_nominals=[w[0] for w in walls], wall_levels=[w[1] for w in walls],
-            wall_params=[w[2] for w in walls], rho_max=_RHO_MAX, **kwargs
+            wall_params=[w[2] for w in walls], rho_max=[d[2] for d in data], **kwargs
         )
 
     def crater_profile(

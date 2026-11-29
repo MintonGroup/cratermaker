@@ -75,7 +75,8 @@ pub fn realmoon_profile<'py>(
 /// # Arguments
 ///
 /// * `craters` - The basic craters.
-/// * `rims`, `fields`, `rho_max` - The rim outline and field of each crater (see `realmoon_profile`).
+/// * `rims`, `fields`, `rho_max` - The rim outline, field and largest warped radius of the field of each crater (see
+///   `realmoon_profile`).
 /// * `wall_nominals`, `wall_levels`, `wall_params` - The wall levels of each crater (see `realmoon_profile`; empty for none).
 /// * The other arguments are those of `basicmoon_bindings.form_craters`.
 #[pyfunction]
@@ -91,7 +92,7 @@ pub fn form_craters<'py>(
     wall_nominals: Vec<PyReadonlyArray1<'py, f64>>,
     wall_levels: Vec<PyReadonlyArray3<'py, f64>>,
     wall_params: Vec<PyReadonlyArray1<'py, f64>>,
-    rho_max: f64,
+    rho_max: Vec<f64>,
     regions: Vec<Bound<'py, PyAny>>,
     face_indices: Vec<PyReadonlyArray1<'py, i64>>,
     node_indices: Vec<PyReadonlyArray1<'py, i64>>,
@@ -104,10 +105,10 @@ pub fn form_craters<'py>(
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
     let n = craters.len();
     if rims.len() != n || fields.len() != n || scarp_radii.len() != n || scarp_heights.len() != n || wall_nominals.len() != n
-        || wall_levels.len() != n || wall_params.len() != n
+        || wall_levels.len() != n || wall_params.len() != n || rho_max.len() != n
     {
         return Err(PyValueError::new_err(
-            "craters, rims, fields, scarp outlines and wall levels must have the same length",
+            "craters, rims, fields, field extents, scarp outlines and wall levels must have the same length",
         ));
     }
     let models: Vec<RealMoonModel> = (0..n)
@@ -117,7 +118,7 @@ pub fn form_craters<'py>(
                 field: RealMoonField {
                     rim: rims[i].as_array(),
                     field: fields[i].as_array(),
-                    rho_max,
+                    rho_max: rho_max[i],
                     scarp_radius: scarp_radii[i].as_array(),
                     scarp_height: scarp_heights[i].as_array(),
                     wall: wall_view(Some(&wall_nominals[i]), Some(&wall_levels[i]), Some(&wall_params[i]))?,

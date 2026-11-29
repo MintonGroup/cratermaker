@@ -85,6 +85,10 @@ def _unit_vectors(lon: ArrayLike, lat: ArrayLike) -> NDArray[np.float64]:
     lat = np.deg2rad(np.asarray(lat, dtype=np.float64))
     return np.column_stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
 
+# The number of pixel-to-face maps of rasters kept by a surface (see LocalSurface._raster_face_index)
+_RASTER_INDEX_CACHE_SIZE = 4
+
+
 class Surface(ComponentBase):
     _registry: dict[str, type[Surface]] = {}
 
@@ -1393,6 +1397,12 @@ class Surface(ComponentBase):
             self._generate_grid(**kwargs)
 
         return regrid
+
+    @property
+    def is_global(self) -> bool:
+        """Whether the surface's mesh covers the whole sphere at its resolution (True; False for surfaces whose fine mesh is a
+        local region, such as hireslocal)."""
+        return True
 
     def _full(self) -> LocalSurface:
         return LocalSurface(
@@ -3384,20 +3394,12 @@ class LocalSurface(CratermakerBase):
 
         W, H = self.get_raster_dims()
         if self.is_global:
-            # Splitting doesn't work well and makes a hash of the raster. So we'll just drop the periodic elements instead
-            gdf = uxda.to_geodataframe(engine="geopandas", periodic_elements="exclude").set_crs(self.crs)
+            crs = self.crs
             xmin, xmax = -180.0, 180.0
             ymin, ymax = -90.0, 90.0
-            # Get the approximate pixel size based on the number of faces
-            npix = self.surface.n_face
-            pix_area = 4.0 * np.pi * (self.surface.radius**2) / npix
-            pix = np.sqrt(pix_area)
-            deg_per_pix = 180.0 * pix / (np.pi * self.surface.radius)
-            xres = yres = deg_per_pix
-
             transform = from_bounds(xmin, ymin, xmax, ymax, W, H)
         else:
-            gdf = uxda.to_geodataframe(engine="geopandas", periodic_elements="ignore").set_crs(self.surface.crs).to_crs(self.crs)
+            crs = self.crs
             pix = self.pix
             # The raster pixels are exactly the mesh spacing, with an odd number of them so that one is centered on the
             # region's center. The local mesh is a nearly square lattice of faces centered there, so this puts pixel centers on
@@ -3407,35 +3409,75 @@ class LocalSurface(CratermakerBase):
             # A border of 4 * pix ensures that the pixels along the border of the local region are plotted in full.
             n_half = int(np.ceil((self.region_radius + 4 * pix) / pix))
             W = H = 2 * n_half + 1
-            xres = yres = pix
             R = 0.5 * W * pix
             xmin, xmax = -R, R
             ymin, ymax = -R, R
             # upper-left at (-R, +R); y increases downward in rasters
-            transform = Affine.translation(-R, R) * Affine.scale(xres, -yres)
-
-        vals = gdf[uxda.name].to_numpy()
-        geoms = gdf.geometry.values
-        shapes = [
-            (geom, float(val))
-            for geom, val in zip(geoms, vals, strict=False)
-            if (geom is not None) and (not geom.is_empty) and np.isfinite(val)
-        ]
+            transform = Affine.translation(-R, R) * Affine.scale(pix, -pix)
         extent = (xmin, xmax, ymin, ymax)
 
-        # For a local region, the pixels are centered on the faces and the same size, so assigning each pixel the face that
-        # contains its center gives every pixel exactly its own face. With all_touched, each face would also claim the pixels
-        # around its edges, and those pixels would take the value of whichever neighboring face happened to be drawn last,
-        # which creates seams. A global raster can have faces smaller than a pixel, so it uses all_touched to avoid gaps.
-        raster = rasterize(
+        # Each pixel takes the value of the face it is assigned (see `_raster_face_index`), which depends only on the mesh and
+        # the raster, so it is computed once and reused for every variable and interval
+        index = self._raster_face_index(uxda.uxgrid, W, H, transform, crs)
+        values = np.asarray(uxda.values, dtype=np.float32)
+        raster = np.full((H, W), np.nan, dtype=np.float32)
+        inside = index >= 0
+        raster[inside] = values[index[inside]]
+        return raster, extent, transform, crs
+
+    def _raster_face_index(self, uxgrid: uxr.Grid, W: int, H: int, transform: Any, crs: CRS) -> NDArray[np.int32]:
+        """
+        The index of the face each pixel of a raster takes its value from (-1 where none), cached on the surface for the mesh and
+        the raster (the most recent _RASTER_INDEX_CACHE_SIZE of them), so that it is reused by every region object made for
+        them.
+
+        The faces are rasterized as polygons (their nodes projected to the raster's CRS), burning in their indices. For a local
+        region, the pixels are centered on the faces and the same size, so assigning each pixel the face that contains its
+        center gives every pixel exactly its own face. With all_touched, each face would also claim the pixels around its edges,
+        and those pixels would take the value of whichever neighboring face happened to be drawn last, which creates seams. A
+        global raster can have faces smaller than a pixel, so it uses all_touched to avoid gaps, and leaves out the faces that
+        cross the antimeridian (splitting them makes a hash of the raster).
+        """
+        from rasterio.features import rasterize
+
+        node_lon = np.asarray(uxgrid.node_lon.values, dtype=np.float64)
+        node_lat = np.asarray(uxgrid.node_lat.values, dtype=np.float64)
+        key = (uxgrid.n_face, len(node_lon), float(node_lon.sum()), float(node_lat.sum()), W, H, tuple(transform)[:6], str(crs))
+        cache = self.surface.__dict__.setdefault("_raster_index_cache", {})
+        if key in cache:
+            return cache[key]
+
+        if self.is_global:
+            x, y = node_lon, node_lat
+        else:
+            x, y = Transformer.from_crs(self.surface.crs, crs, always_xy=True).transform(node_lon, node_lat)
+        conn = np.asarray(uxgrid.face_node_connectivity.values)
+        n_nodes = (conn >= 0).sum(axis=1)
+        keep = n_nodes >= 3
+        if self.is_global:
+            keep[np.asarray(uxgrid.antimeridian_face_indices, dtype=np.int64)] = False
+        # The polygons, built for the faces with each number of nodes at once, and drawn in face order
+        shapes = [None] * uxgrid.n_face
+        for k in np.unique(n_nodes[keep]):
+            faces = np.flatnonzero(keep & (n_nodes == k))
+            nodes = conn[faces, :k]
+            rings = np.stack([x[nodes], y[nodes]], axis=-1)
+            rings = np.concatenate([rings, rings[:, :1]], axis=1).tolist()
+            for f, ring in zip(faces.tolist(), rings, strict=True):
+                shapes[f] = ({"type": "Polygon", "coordinates": [ring]}, f)
+        shapes = [shape for shape in shapes if shape is not None]
+        index = rasterize(
             shapes=shapes,
             out_shape=(H, W),
             transform=transform,
-            fill=np.nan,
-            dtype=np.float32,
+            fill=-1,
+            dtype=np.int32,
             all_touched=self.is_global,
         )
-        return raster, extent, transform, gdf.crs
+        cache[key] = index
+        while len(cache) > _RASTER_INDEX_CACHE_SIZE:
+            cache.pop(next(iter(cache)))
+        return index
 
     def get_raster_dims(self) -> tuple[int, int]:
         """

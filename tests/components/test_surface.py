@@ -663,3 +663,37 @@ class TestGeoTiffExport(unittest.TestCase):
                 elevation = src.read(1)
             self.assertGreater(np.sum(np.isfinite(elevation)), 1000)
             self.assertLess(np.nanmin(elevation), -100.0)
+
+
+class TestRaster(unittest.TestCase):
+    def test_is_global(self):
+        """A uniform global mesh is global; a hireslocal surface is not."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(simdir=simdir, surface="icosphere", gridlevel=4, ask_overwrite=False, reset=True)
+            self.assertTrue(sim.surface.is_global)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                simdir=simdir, surface="hireslocal", pix=1000.0, local_radius=10e3, local_location=(0, 0), ask_overwrite=False,
+                reset=True,
+            )
+            self.assertFalse(sim.surface.is_global)
+
+    def test_raster_follows_the_faces(self):
+        """Each pixel of a local raster takes the elevation of its face; the pixel-to-face map is reused, the values are not."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                simdir=simdir, surface="hireslocal", pix=500.0, local_radius=10e3, local_location=(0, 0), ask_overwrite=False,
+                reset=True, rng_seed=1,
+            )
+            region = sim.surface.local
+            region.update_elevation(np.arange(region.n_face, dtype=np.float64), overwrite=True)
+            raster, extent, transform, crs = region.to_raster()
+            # Every face of the region shows in the raster, with its own elevation (here its index)
+            values = raster[np.isfinite(raster)]
+            self.assertTrue(np.array_equal(values, np.round(values)))
+            self.assertGreaterEqual(len(np.unique(values)), 0.9 * region.n_face)
+            # A new elevation shows in the next raster, drawn with the cached map
+            region.update_elevation(np.full(region.n_face, 7.0), overwrite=True)
+            again, *_ = region.to_raster()
+            self.assertTrue(np.all(again[np.isfinite(again)] == 7.0))
+            self.assertTrue(np.array_equal(np.isfinite(raster), np.isfinite(again)))

@@ -705,6 +705,11 @@ class HiResLocalSurface(Surface):
         )
 
     @property
+    def is_global(self) -> bool:
+        """Whether the surface's mesh covers the whole sphere at its resolution: False, its fine mesh is the local region."""
+        return False
+
+    @property
     def local(self) -> LocalSurface:
         """
         Returns the local view of the surface.

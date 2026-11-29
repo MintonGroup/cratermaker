@@ -9,7 +9,7 @@
 //!    ([`isotropic_texture`]). Where `floor_blend` is given (craters with wall levels), the floor's texture is drawn as that of
 //!    a crater without wall levels (from `texture_kmin`, with the floor's spectral slope) and blended in with that weight.
 //! 2. Beyond the rim it blends (weight `ejecta_blend` at each rho) into the texture of the proximal ejecta: an isotropic field
-//!    with rms `ejecta_rms` at each rho.
+//!    with rms `ejecta_rms` at each rho. Where the weight is 1, the field is the ejecta texture alone (step 1 is skipped there).
 //! 3. Its texture is made patchy by a turbulence envelope, exp(`envelope_sigma` g), g the turbulence of the wall levels in the
 //!    plane of the crater, normalized at each rho to a mean square of 1 ([`texture_envelope`]).
 //! 4. Its floor (rho < `floor_rho`) is made flat (its texture removed, fading out over the outer `noise_fade` of the floor) with
@@ -90,14 +90,17 @@ pub fn finish_texture(x: ArrayView2<'_, f64>, rho: ArrayView1<'_, f64>, spec: &T
         return x.to_owned();
     }
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    // 1. The isotropic texture (and the floor's own, for craters with wall levels)
-    let mut field = isotropic_texture(&mut rng, x, rho, spec.kmin, spec.texture_slope);
+    // 1. The isotropic texture (and the floor's own, for craters with wall levels), out to where the ejecta texture replaces it
+    let inner = spec.ejecta_blend.iter().position(|&w| w >= 1.0).map_or(n_rho, |j| j + 1);
+    let (x_in, rho_in) = (x.slice(s![.., ..inner]), rho.slice(s![..inner]));
+    let mut field = Array2::<f64>::zeros((n_theta, n_rho));
+    field.slice_mut(s![.., ..inner]).assign(&isotropic_texture(&mut rng, x_in, rho_in, spec.kmin, spec.texture_slope));
     let mut envelope_kmin = spec.kmin;
     if let Some(blend) = spec.floor_blend
         && blend.iter().any(|&w| w > 0.0)
     {
-        let floor = isotropic_texture(&mut rng, x, rho, spec.texture_kmin, spec.floor_slope);
-        for j in 0..n_rho {
+        let floor = isotropic_texture(&mut rng, x_in, rho_in, spec.texture_kmin, spec.floor_slope);
+        for j in 0..inner {
             let w = blend[j];
             for i in 0..n_theta {
                 field[[i, j]] = w * floor[[i, j]] + (1.0 - w) * field[[i, j]];
