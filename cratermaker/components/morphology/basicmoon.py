@@ -31,11 +31,11 @@ _FLOOR_TILT_SIGMA = (0.366, -0.380, 50e3)
 _SKIP_WARNING_FACES = 50
 # The correlation between the scatter of the rim height and that of the floor depth about their size relations, by fit category:
 # the intrinsic correlation of the fresh craters, with their measurement errors (including the reference plane, which moves the
-# rim and floor together) removed (Lunar_Morphometry_Revisited, rim_floor_correlation.py, data/rim_floor_correlation.json). Simple
-# craters are restricted to smooth surroundings (terrain rms < 0.018 D), giving -0.432 (16-84% range -0.66 to -0.15); in
-# transitional and complex craters the correlation is poorly constrained (+0.09 to +0.66), and depends on the size of the
-# reference plane systematic.
-_RIM_FLOOR_CORRELATION = {"simple": -0.432, "non-simple": 0.349}
+# rim and floor together, and the local terrain roughness under the rim) removed (Lunar_Morphometry_Revisited,
+# rim_floor_correlation.py, data/rim_floor_correlation.json). Simple craters are restricted to smooth surroundings (terrain rms <
+# 0.018 D), giving -0.496 (16-84% range -0.82 to -0.05); in transitional and complex craters, downweighting rough highland rims
+# reduces the intrinsic rim scatter to ~6-7% and gives +0.821 (-0.11 to +1.00, poorly constrained because rim scatter is small).
+_RIM_FLOOR_CORRELATION = {"simple": -0.496, "non-simple": 0.821}
 # The profiles of the largest craters. Above the range of the fresh craters the non-simple size relations are fitted to (x_max,
 # 138 km), the profile parameters (in proportion to the diameter or radius) move from those of the relations at x_max to those
 # of the peak-ring basin Schrodinger (340 km) and the multiring basin Orientale (989 km), interpolated in ln D, and keep those of
@@ -565,9 +565,9 @@ class BasicMoonCrater(MorphologyCrater):
         }
         rim_height_params = {
             "simple": {
-                "coefficients": [-3.8373293827411623, 1.0961664211275586, -0.001633603580876151],
-                "c": -5.476418679090137,
-                "alpha": -0.19467766855219504,
+                "coefficients": [-3.5542617608388096, 1.0093247782469095, 0.00444650891791272],
+                "c": -5.699394633460731,
+                "alpha": -0.19890505427968827,
                 "fit_scale": "loglog",
                 "scatter_model": "lognormal",
                 "x_min": 114.29288745466218,
@@ -575,9 +575,9 @@ class BasicMoonCrater(MorphologyCrater):
                 "x_ref": 7.950114248785894,
             },
             "non-simple": {
-                "coefficients": [-16.448212792700943, 3.9948614194744763, -0.16833861904099015],
-                "c": -0.5932181155690884,
-                "alpha": 1.6246168522237205,
+                "coefficients": [5.20361715198334, -0.11453436847617142, 0.025105808138771373],
+                "c": -3.0876568483154343,
+                "alpha": 1.6511977607612571,
                 "fit_scale": "loglog",
                 "scatter_model": "normal",
                 "x_min": 12060.776126394443,
