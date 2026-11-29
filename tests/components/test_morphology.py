@@ -323,7 +323,10 @@ class TestMorphology(unittest.TestCase):
             self.assertGreaterEqual(nominal[-1], crater.floor_radius / crater.radius)
             rim = crater.hfield[0]
             self.assertEqual(levels.shape, (3, len(nominal), len(rim)))
-            np.testing.assert_allclose(rim, levels[0].max(axis=0))
+            # The rim outline is the smooth part (k <= 8) of the crest, the outermost level at each bearing
+            F = np.fft.rfft(np.log(levels[0].max(axis=0)))
+            F[9:] = 0.0
+            np.testing.assert_allclose(rim, np.exp(np.fft.irfft(F, n=len(rim))))
             self.assertTrue(np.all((levels[1] >= 0) & (levels[1] <= 1)))
             r = np.linspace(0, 2 * crater.radius, 200)
             self.assertTrue(np.all(np.isfinite(morphology.crater_profile(crater, r, bearings=np.full(200, 30.0)))))

@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import scipy.ndimage
 import xarray as xr
 from numpy.typing import ArrayLike, NDArray
 
@@ -79,6 +80,49 @@ _WALL_FIELD_KMIN = 30
 _NO_WALL = (np.zeros(0), np.zeros((3, 0, 0)), np.zeros(0))
 # The size of a field (wavenumbers x radii) below which its modes are gathered for every wavenumber at once (see _draw_hfield)
 _GATHER_ALL_LIMIT = 5000
+
+# The texture of the field (its azimuthal wavenumbers k >= _TEXTURE_KMIN) is modulated by a turbulence envelope (see
+# `_texture_envelope`). The field drawn from the model is a Gaussian random field, and its texture is evenly spread and
+# radially coherent (it shows as regular radial spikes on the wall, rim and near the rim), whereas the texture of fresh lunar
+# craters is patchy and heavy-tailed (isolated blocks, slumps and gullies on a quieter background). The envelope's strength
+# sigma(rho) (the standard deviation of its logarithm) is interpolated in rho between the nodes of _TEXTURE_ENVELOPE, tuned so
+# that the texture of the drawn fields matches that of the 141 craters of the model in each zone (floor, wall, rim, near
+# ejecta) in intermittency (the variation of its strength between azimuthal sectors), excess kurtosis and radial coherence
+# (Lunar_Morphometry_Revisited, hfield_texture_stats.py). The turbulence has _TEXTURE_ENVELOPE_OCTAVES octaves from
+# _TEXTURE_ENVELOPE_K0 cycles around the crater.
+# The texture is made isotropic in the plane (see `_isotropic_texture`): drawn by the model, it is a Fourier series in bearing
+# whose components keep the same wavenumber at every radius and are coherent along the radius, so that its features narrow
+# towards the center and line up as radial spokes. It is replaced by a Gaussian random field in the plane of the crater with a
+# power-law spectrum, rescaled at each rho to the rms of the drawn texture there. The azimuthal spectra of the texture of fresh
+# craters are near power laws of the same slope in physical wavenumber on the floor, wall and rim (-3.5, -2.8 and -3.1 in the
+# median, 1-D), as an isotropic field's are: the field's 2-D spectrum falls as kappa^-(_TEXTURE_SPECTRAL_SLOPE + 1), from
+# the wavelength of wavenumber _TEXTURE_KMIN at the rim (Lunar_Morphometry_Revisited, hfield_texture_stats.py).
+_TEXTURE_SPECTRAL_SLOPE = 3.0
+_TEXTURE_KMIN = 8
+# The texture of the proximal ejecta is calibrated on the fresh craters formed on smooth terrain (the maria): on the rough
+# highlands the older terrain beneath the ejecta dominates its long wavelengths, and the H-field model, fitted mostly to
+# highland craters, keeps only what Cratermaker's ejecta burial removes from the terrain beneath (it leaves the long
+# wavelengths to that terrain). Its long-wavelength texture of the ejecta was so too weak, by up to 15 times at 1.6-2 R, and
+# within 1.3 R it held the highland terrain's roughness. The ejecta's own texture (hummocks, ridges) is the same on any terrain,
+# so beyond the rim the field blends (over _EJECTA_BLEND in rho, cosine) into an isotropic texture with a 2-D spectrum
+# ~ kappa^-(_EJECTA_SPECTRAL_SLOPE + 1), shallower than the wall texture's (it fits the mare craters' ejecta texture in bands of
+# wavelength 0.02-2 rim radii to within a factor 1.6), up to wavelengths of _EJECTA_TEXTURE_MAX_WAVELENGTH rim radii, with the rms of
+# _EJECTA_TEXTURE (units of the relief), fitted by type to the medians of the mare craters' ejecta texture in those bands (20
+# simple, 2 transitional and 4 complex craters on the maria or on terrain as smooth) at the centers of 1.05-1.3, 1.3-1.6 and
+# 1.6-2.0 R (basins take the complex values). It is tapered to zero over _EJECTA_TEXTURE_TAPER, as the field ends at rho = 2
+# (Lunar_Morphometry_Revisited, ejecta_texture_mare.py).
+_EJECTA_BLEND = (1.0, 1.3)
+_EJECTA_SPECTRAL_SLOPE = 2.5
+_EJECTA_TEXTURE_MAX_WAVELENGTH = 2.0
+_EJECTA_TEXTURE_TAPER = (1.9, 2.0)
+_EJECTA_TEXTURE = {
+    "simple": ((1.175, 1.45, 1.8), (0.0100, 0.0101, 0.0100)),
+    "transitional": ((1.175, 1.45, 1.8), (0.0210, 0.0180, 0.0177)),
+    "complex": ((1.175, 1.45, 1.8), (0.0378, 0.0323, 0.0287)),
+}
+_TEXTURE_ENVELOPE = ((0.0, 0.5, 0.55, 0.9, 1.1, 1.5, 2.0), (0.36, 0.36, 0.30, 0.30, 0.27, 0.50, 0.50))
+_TEXTURE_ENVELOPE_K0 = 3.0
+_TEXTURE_ENVELOPE_OCTAVES = 3
 
 # Central peaks (built on the surface by the central peak model of the Rust crate, see central_peak.rs). The height of the
 # peak above the floor, as a fraction of the crater's relief (rim height + floor depth), follows the peaks of the fresh
@@ -372,7 +416,10 @@ class RealMoonMorphology(BasicMoonMorphology):
         The field is in units of the crater's relief (rim height + floor depth), converted to meters. The radial grid always
         ends at rho_max = 2, the extent of the model. For complex craters and basins (_WALL_TYPES), the field keeps only its
         texture (k > _WALL_FIELD_KMIN), the stacked wall levels are drawn too (see `_draw_wall` and `RealMoonCrater.wall`), and
-        the rim outline is their outermost level at each bearing.
+        the rim outline is the smooth part (k <= _KMAX_RIM) of their outermost level. The texture of the field (k >= _TEXTURE_KMIN) is then modulated by a turbulence
+        envelope, so that it is patchy as the texture of fresh craters is rather than evenly spread (see _TEXTURE_ENVELOPE),
+        after being made isotropic in the plane (see _TEXTURE_SPECTRAL_SLOPE); beyond the rim it blends into the texture of the
+        proximal ejecta, calibrated on craters formed on smooth terrain (see _EJECTA_TEXTURE).
 
         Parameters
         ----------
@@ -424,8 +471,24 @@ class RealMoonMorphology(BasicMoonMorphology):
             drawn = self._draw_wall(rng, crater, n_theta)
             if drawn is not None:
                 wall = drawn
-                rim = np.ascontiguousarray(wall[1][0].max(axis=0), dtype=np.float64)
+                # The rim outline is the smooth part (k <= _KMAX_RIM, as the outlines of the model) of the crest, the outermost
+                # level at each bearing; the crest's finer irregularities stay on the wall and fade outside it (see OUTLINE_FADE
+                # in realmoon.rs), so that the warp of the profile by the outline does not carry them across the ejecta
+                Fc = np.fft.rfft(np.log(wall[1][0].max(axis=0)))
+                Fc[_KMAX_RIM + 1 :] = 0.0
+                rim = np.ascontiguousarray(np.exp(np.fft.irfft(Fc, n=n_theta)), dtype=np.float64)
         object.__setattr__(crater._var, "_wall", wall)
+        # The texture of the field is made isotropic in the plane (see _TEXTURE_SPECTRAL_SLOPE) and patchy, by a turbulence
+        # envelope (see _TEXTURE_ENVELOPE)
+        kmin = _WALL_FIELD_KMIN + 1 if crater.morphology_type in _WALL_TYPES else _TEXTURE_KMIN
+        rho = rows * _DRHO
+        X[:, 1:] = self._isotropic_texture(rng, X[:, 1:], rho, kmin)
+        # Beyond the rim the field blends into the texture of the proximal ejecta (see _EJECTA_TEXTURE)
+        t = np.clip((rho - _EJECTA_BLEND[0]) / (_EJECTA_BLEND[1] - _EJECTA_BLEND[0]), 0.0, 1.0)
+        w = 0.5 * (1.0 - np.cos(np.pi * t))
+        ejecta = self._ejecta_texture(rng, n_theta, rho, crater.morphology_type)
+        X[:, 1:] = (1.0 - w)[None, :] * X[:, 1:] + w[None, :] * ejecta
+        X[:, 1:] = self._texture_envelope(rng, X[:, 1:], rho, kmin)
         field = np.ascontiguousarray(X[:, 1:] * relief, dtype=np.float64)
         return rim, field, float(rho_max)
 
@@ -438,6 +501,124 @@ class RealMoonMorphology(BasicMoonMorphology):
         values = np.fft.irfft(F, n=n)
         sd = values.std()
         return values * (rms / sd) if sd > 0 else values
+
+    @staticmethod
+    def _polar_turbulence(rng: np.random.Generator, n_theta: int, rho: NDArray[np.float64], k0: float, octaves: int) -> NDArray[np.float64]:
+        """
+        Standardized turbulence on a polar grid (n_theta bearings x the radii rho, evenly spaced, in rim radii).
+
+        Octaves o of |band-limited noise| over the wavenumbers [k0 2^o, k0 2^(o+1)) (in cycles around the crater, the radial
+        wavenumber counted at the rim so that features are as long radially as azimuthally there), weighted 0.5^o, with mean 0
+        and standard deviation 1. The radial direction is not periodic: the noise is drawn over twice the extent of rho.
+        """
+        n_rho = len(rho)
+        drho = rho[1] - rho[0] if n_rho > 1 else 1.0
+        m = 2 * n_rho
+        kt = np.fft.fftfreq(n_theta, 1.0 / n_theta)[:, None]
+        kr = np.fft.fftfreq(m, drho)[None, :] * 2.0 * np.pi
+        kk = np.hypot(kt, kr)
+        values = np.zeros((n_theta, n_rho))
+        for o in range(octaves):
+            band = (kk >= k0 * 2**o) & (kk < k0 * 2 ** (o + 1))
+            if not band.any():
+                continue
+            draws = rng.standard_normal((2, n_theta, m))
+            noise = np.real(np.fft.ifft2(band * (draws[0] + 1j * draws[1])))[:, :n_rho]
+            sd = noise.std()
+            if sd > 0:
+                values += 0.5**o * np.abs(noise / sd)
+        sd = values.std()
+        return (values - values.mean()) / sd if sd > 0 else values
+
+    @staticmethod
+    def _isotropic_texture(
+        rng: np.random.Generator, X: NDArray[np.float64], rho: NDArray[np.float64], kmin: int
+    ) -> NDArray[np.float64]:
+        """
+        Replace the texture of a drawn field by an isotropic one with the same rms at each rho (see _TEXTURE_SPECTRAL_SLOPE).
+
+        The texture of the field X (n_theta x len(rho)) is its part at azimuthal wavenumbers k >= kmin. A Gaussian random field
+        in the plane of the crater (in rim radii, over the square that holds the field, sampled at the field's azimuthal spacing
+        at the rim) with a 2-D spectrum ~ kappa^-(_TEXTURE_SPECTRAL_SLOPE + 1) for kappa >= kmin / (2 pi) cycles per rim
+        radius is sampled at the field's grid points, and rescaled at each rho to the rms of the drawn texture there; its
+        mean around each circle is removed. The broad structure of the field (k < kmin) is kept.
+        """
+        n_theta, n_rho = X.shape
+        F = np.fft.rfft(X, axis=0)
+        broad = F.copy()
+        broad[kmin:] = 0.0
+        low = np.fft.irfft(broad, n=n_theta, axis=0)
+        texture = X - low
+        target = texture.std(axis=0)
+        sampled = RealMoonMorphology._isotropic_plane(rng, n_theta, rho, kmin / (2.0 * np.pi))
+        return low + sampled * target[None, :]
+
+    @staticmethod
+    def _isotropic_plane(
+        rng: np.random.Generator, n_theta: int, rho: NDArray[np.float64], kappa_min: float, slope: float = _TEXTURE_SPECTRAL_SLOPE
+    ) -> NDArray[np.float64]:
+        """
+        An isotropic Gaussian random field in the plane of the crater, sampled at the field's polar grid points.
+
+        The field (in rim radii, over the square that holds the grid, at the grid's azimuthal spacing at the rim) has a 2-D
+        spectrum ~ kappa^-(slope + 1) for kappa >= kappa_min (cycles per rim radius). It is sampled at the
+        grid points (n_theta bearings x the radii rho), its mean around each circle is removed and it is scaled to unit rms on
+        each circle (0 where it does not vary, at rho = 0).
+        """
+        rho_max = float(rho[-1])
+        h = 2.0 * np.pi / n_theta  # the azimuthal spacing at the rim (rim radii)
+        n = int(2 ** np.ceil(np.log2(2.0 * rho_max / h + 2)))
+        kx = np.fft.fftfreq(n, h)[:, None]
+        ky = np.fft.fftfreq(n, h)[None, :]
+        kappa = np.hypot(kx, ky)
+        amplitude = np.where(kappa >= kappa_min, np.maximum(kappa, kappa_min) ** (-(slope + 1.0) / 2.0), 0.0)
+        draws = rng.standard_normal((2, n, n))
+        plane = np.real(np.fft.ifft2(amplitude * (draws[0] + 1j * draws[1])))
+        # Sample the plane at the grid points (bearing theta clockwise from north: x east, y north), bilinearly
+        theta = (np.arange(n_theta) + 0.5) * 2.0 * np.pi / n_theta
+        x = rho[None, :] * np.sin(theta)[:, None]
+        y = rho[None, :] * np.cos(theta)[:, None]
+        centre = (n - 1) / 2.0
+        sampled = scipy.ndimage.map_coordinates(plane, [x / h + centre, y / h + centre], order=1, mode="wrap")
+        sampled -= sampled.mean(axis=0, keepdims=True)
+        sd = sampled.std(axis=0)
+        return sampled / np.where(sd > 0, sd, np.inf)[None, :]
+
+    @staticmethod
+    def _ejecta_texture(rng: np.random.Generator, n_theta: int, rho: NDArray[np.float64], morphology_type: str) -> NDArray[np.float64]:
+        """
+        The texture of the proximal ejecta (in units of the relief), calibrated on craters formed on smooth terrain (see
+        _EJECTA_TEXTURE): an isotropic field (`_isotropic_plane`, spectral slope _EJECTA_SPECTRAL_SLOPE, wavelengths up to
+        _EJECTA_TEXTURE_MAX_WAVELENGTH rim radii)
+        with the rms of _EJECTA_TEXTURE for the crater's type at each rho, tapered to zero over _EJECTA_TEXTURE_TAPER.
+        """
+        nodes, rms = _EJECTA_TEXTURE.get(morphology_type, _EJECTA_TEXTURE["complex"])
+        profile = np.interp(rho, nodes, rms)
+        t = np.clip((rho - _EJECTA_TEXTURE_TAPER[0]) / (_EJECTA_TEXTURE_TAPER[1] - _EJECTA_TEXTURE_TAPER[0]), 0.0, 1.0)
+        profile = profile * 0.5 * (1.0 + np.cos(np.pi * t))
+        plane = RealMoonMorphology._isotropic_plane(rng, n_theta, rho, 1.0 / _EJECTA_TEXTURE_MAX_WAVELENGTH, _EJECTA_SPECTRAL_SLOPE)
+        return plane * profile[None, :]
+
+    def _texture_envelope(self, rng: np.random.Generator, X: NDArray[np.float64], rho: NDArray[np.float64], kmin: int) -> NDArray[np.float64]:
+        """
+        Modulate the texture of a drawn field by a turbulence envelope (see _TEXTURE_ENVELOPE).
+
+        The texture (azimuthal wavenumbers k >= kmin) of the field X (n_theta x len(rho)) is multiplied by exp(sigma(rho) g),
+        with g standardized turbulence (`_polar_turbulence`), normalized at each rho to a mean square of 1, so that the
+        variance of the field at each rho (and its spectrum, to first order) is kept; its broad structure (k < kmin) is kept
+        unchanged.
+        """
+        n_theta = X.shape[0]
+        F = np.fft.rfft(X, axis=0)
+        broad = F.copy()
+        broad[kmin:] = 0.0
+        low = np.fft.irfft(broad, n=n_theta, axis=0)
+        texture = X - low
+        sigma = np.interp(rho, *_TEXTURE_ENVELOPE)
+        g = self._polar_turbulence(rng, n_theta, rho, _TEXTURE_ENVELOPE_K0, _TEXTURE_ENVELOPE_OCTAVES)
+        envelope = np.exp(sigma[None, :] * g)
+        envelope /= np.sqrt(np.mean(envelope**2, axis=0, keepdims=True))
+        return low + texture * envelope
 
     @staticmethod
     def _periodic_turbulence(rng: np.random.Generator, n: int, rms: float, k0: float) -> NDArray[np.float64]:

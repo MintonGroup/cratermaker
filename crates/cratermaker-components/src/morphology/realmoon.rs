@@ -42,6 +42,10 @@ pub const TERRACE_SCARP_FRACTION: f64 = 0.35;
 pub const TERRACE_BENCH_SHARE: f64 = 0.3;
 /// The elevation offset of the crest fades out over this distance (in rim radii) outside it.
 pub const WALL_FADE: f64 = 0.2;
+/// The irregularities of the crest and of the lowest wall level (their wavenumbers above the rim outline's) fade over this
+/// distance (in rim radii) outside the crest and inside the lowest level, where the profile blends from following those levels
+/// to following the smooth rim outline, so that they do not run across the ejecta and the floor as radial spikes.
+pub const OUTLINE_FADE: f64 = 0.1;
 /// The wall turbulence is tapered over this distance (in rim radii) at the crest and at the lowest level.
 pub const WALL_TURBULENCE_TAPER: f64 = 0.05;
 /// Octaves of the wall turbulence, and the amplitude ratio between successive octaves.
@@ -305,7 +309,7 @@ pub fn realmoon_profile(
     if include_crater && let Some(wall) = &data.wall {
         let scarp = if varying_scarp { Some(data.scarp_radius) } else { None };
         let base = combine_profile(warped.view(), zeros.view(), &parts, true, false)?;
-        let delta = wall_delta(radial_distances, bearings, &basic, wall, &base, scarp, data.n_theta())?;
+        let delta = wall_delta(radial_distances, bearings, &basic, wall, &base, scarp, data.rim, data.n_theta())?;
         h.iter_mut().zip(delta.iter()).for_each(|(v, d)| *v += d);
     }
     Ok(h)
@@ -321,6 +325,7 @@ fn wall_delta(
     wall: &WallLevels<'_>,
     base: &Array1<f64>,
     scarp_radius: Option<ArrayView1<'_, f64>>,
+    rim: ArrayView1<'_, f64>,
     n_theta: usize,
 ) -> ArrayResult {
     let n_levels = wall.nominal.len();
@@ -340,7 +345,7 @@ fn wall_delta(
     struct Point {
         query: f64,
         value: f64,
-        kind: u8, // 0: no change, 1: terrace (lo, hi, ...; query: the smooth profile), 2: inside (query), 3: outside (value: offset)
+        kind: u8, // 0: no change, 1: terrace (lo, hi, ...; query: the smooth profile), 2: inside (query), 3: outside (query, value: offset)
         hi: f64,
         lo: f64,
         k_hi: f64,
@@ -368,12 +373,20 @@ fn wall_delta(
             lv.sort_by(|a, c| c.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
             let crest = lv[0].0;
             let lowest = lv[n_levels - 1].0;
+            // The smooth rim outline (the basic profile `base` follows it)
+            let smooth = apply_stencil(rim, &stencil);
             let mut p = Point { query: 0.0, value: 0.0, kind: 0, hi: 0.0, lo: 0.0, k_hi: 0.0, k_lo: 0.0, f_terrace: 0.0, strength: 0.0, turb: 0.0 };
             if x >= crest {
-                if x < crest + WALL_FADE {
-                    let u = 1.0 - (x - crest) / WALL_FADE;
+                // Outside the crest the profile follows the crest at the crest and blends to the smooth outline (see
+                // OUTLINE_FADE), with the crest's elevation offset fading out (see WALL_FADE)
+                if x < crest + (4.0 * OUTLINE_FADE).max(WALL_FADE) {
+                    let outline = smooth + (crest - smooth) * (-(x - crest) / OUTLINE_FADE).exp();
                     p.kind = 3;
-                    p.value = lv[0].2 * u * u * (3.0 - 2.0 * u);
+                    p.query = x / outline * radius;
+                    if x < crest + WALL_FADE {
+                        let u = 1.0 - (x - crest) / WALL_FADE;
+                        p.value = lv[0].2 * u * u * (3.0 - 2.0 * u);
+                    }
                 }
                 return p;
             }
@@ -386,8 +399,11 @@ fn wall_delta(
                 }
             }
             if x < lowest {
-                // The basic profile follows the lowest level's outline (and, in a multiring basin, the scarp's)
-                let mut rho_in = x * wall.nominal[n_levels - 1] / lowest;
+                // The basic profile follows the lowest level's outline at that level, blending inwards to the smooth outline
+                // (see OUTLINE_FADE), and, in a multiring basin, the scarp's
+                let nominal_lowest = wall.nominal[n_levels - 1];
+                let outline = nominal_lowest * smooth + (lowest - nominal_lowest * smooth) * (-(lowest - x) / OUTLINE_FADE).exp();
+                let mut rho_in = x * nominal_lowest / outline;
                 if let Some(scarp) = scarp_radius {
                     rho_in = scarp_warp(rho_in, b, scarp_rho, scarp);
                 }
@@ -418,7 +434,7 @@ fn wall_delta(
             p.lo + (p.hi - p.lo) * f - base[i] + p.turb
         }
         2 => at_query[i] - base[i] + p.turb,
-        3 => p.value,
+        3 => at_query[i] - base[i] + p.value,
         _ => 0.0,
     })))
 }
