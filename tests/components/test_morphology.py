@@ -39,6 +39,40 @@ class TestMorphology(unittest.TestCase):
         self.assertEqual(nominal[0].rim_height, nominal[1].rim_height)
         self.assertEqual(nominal[0].floor_elevation, nominal[1].floor_elevation)
 
+    def test_smooth_volume_balance_penalizes_extreme_frac_ejrim(self):
+        """Nominal simple craters balance near frac_ejrim = 0.3, and taller rims adjust frac_ejrim and ejprofile smoothly."""
+        morphology = Morphology.maker("basicmoon", rng_seed=12)
+        for diameter in (200.0, 1e3, 2e3, 5e3, 10e3):
+            c = morphology.Crater.maker(final_diameter=diameter, morphology=morphology, monte_carlo=False)
+            excavated = morphology.estimate_volume(c, include_crater=True, include_ejecta=False)
+            deposit = c.frac_ejrim * 2 * np.pi * c.rim_height * c.radius**2 / (-c.ejprofile - 2)
+            with self.subTest(diameter=diameter):
+                self.assertLess(abs(deposit + excavated) / -excavated, 1e-6)
+                self.assertGreater(c.frac_ejrim, 0.2)
+                self.assertLess(c.frac_ejrim, 0.45)
+
+        # Varying rim height across a factor of two produces a smooth, continuous change in frac_ejrim without collapsing to ~0
+        base = morphology.Crater.maker(final_diameter=2e3, morphology=morphology, monte_carlo=False, conserve_volume=False)
+        fracs = []
+        for scale in np.linspace(0.7, 1.4, 8):
+            c = morphology.Crater.maker(
+                final_diameter=2e3,
+                morphology=morphology,
+                monte_carlo=False,
+                rim_height=scale * base.rim_height,
+                floor_elevation=base.floor_elevation,
+                rim_width=base.rim_width,
+                floor_radius=base.floor_radius,
+                wall_curvature=base.wall_curvature,
+                floor_blend=base.floor_blend,
+            )
+            fracs.append(c.frac_ejrim)
+            excavated = morphology.estimate_volume(c, include_crater=True, include_ejecta=False)
+            deposit = c.frac_ejrim * 2 * np.pi * c.rim_height * c.radius**2 / (-c.ejprofile - 2)
+            self.assertLess(abs(deposit + excavated) / -excavated, 1e-6)
+        self.assertGreater(min(fracs), 0.15)
+        self.assertLess(np.max(np.abs(np.diff(fracs))), 0.08)
+
     def test_low_rim_crater_forms(self):
         """
         Craters with no rim or a very low one form, without NaNs. Ejecta thinner at the rim than the surface's smallest length is

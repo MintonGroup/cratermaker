@@ -31,10 +31,11 @@ _FLOOR_TILT_SIGMA = (0.366, -0.380, 50e3)
 _SKIP_WARNING_FACES = 50
 # The correlation between the scatter of the rim height and that of the floor depth about their size relations, by fit category:
 # the intrinsic correlation of the fresh craters, with their measurement errors (including the reference plane, which moves the
-# rim and floor together) removed (Lunar_Morphometry_Revisited, rim_floor_correlation.py, data/rim_floor_correlation.json). In
-# simple craters a high rim goes with a shallow floor (16-84% range -0.75 to -0.36); in transitional and complex craters the
-# correlation is poorly constrained (+0.03 to +0.72), and depends on the size of the reference plane systematic.
-_RIM_FLOOR_CORRELATION = {"simple": -0.619, "non-simple": 0.349}
+# rim and floor together) removed (Lunar_Morphometry_Revisited, rim_floor_correlation.py, data/rim_floor_correlation.json). Simple
+# craters are restricted to smooth surroundings (terrain rms < 0.018 D), giving -0.432 (16-84% range -0.66 to -0.15); in
+# transitional and complex craters the correlation is poorly constrained (+0.09 to +0.66), and depends on the size of the
+# reference plane systematic.
+_RIM_FLOOR_CORRELATION = {"simple": -0.432, "non-simple": 0.349}
 # The profiles of the largest craters. Above the range of the fresh craters the non-simple size relations are fitted to (x_max,
 # 138 km), the profile parameters (in proportion to the diameter or radius) move from those of the relations at x_max to those
 # of the peak-ring basin Schrodinger (340 km) and the multiring basin Orientale (989 km), interpolated in ln D, and keep those of
@@ -204,10 +205,16 @@ def _basin_ratio(diameter: float, key: str, top_diameter: float, top_value: floa
     return float(np.interp(math.log(diameter), xs, ys))
 
 
-# Range of the ejecta profile exponent allowed by volume conservation (the volume budget of fresh craters gives -2.7 to -3.9)
-_EJPROFILE_RANGE = (-4.0, -2.5)
-# The steepest exponent allowed when no balance is possible within _EJPROFILE_RANGE
+# Bounds and penalty widths for the smooth volume-conservation solve (see BasicMoonCrater.maker).
+# Integrating r * (r / R)^ejprofile to infinity requires ejprofile < -2; _EJPROFILE_MAX keeps the tail from diverging far beyond
+# the emplaced region, and _EJPROFILE_LIMIT matches the steepest exponent allowed by basicmoon.rs. Among balanced solutions,
+# deviations from the nominal (frac_ejrim, ejprofile) are penalized smoothly in logit(frac_ejrim) and ln(-ejprofile - 2), which
+# grow symmetrically in log-odds / log-volume space and barrier-penalize starving the ejecta (frac_ejrim -> 0), eliminating
+# structural uplift (frac_ejrim -> 1), or approaching ejprofile -> -2.
+_EJPROFILE_MAX = -2.05
 _EJPROFILE_LIMIT = -6.0
+_FRAC_EJRIM_LOGIT_SIGMA = 0.35
+_EJPROFILE_LOG_SIGMA = 0.50
 # The exponent of the ejecta profile in the volume conservation solve (see BasicMoonCrater.maker) is iterated until it changes
 # by less than this, or for at most this many iterations
 _VOLUME_SOLVE_TOLERANCE = 1e-6
@@ -558,14 +565,14 @@ class BasicMoonCrater(MorphologyCrater):
         }
         rim_height_params = {
             "simple": {
-                "coefficients": [-4.796922969834622, 1.451816414155027, -0.028410426419867563],
-                "c": -3.050412634099904,
-                "alpha": 0.04133920854978147,
+                "coefficients": [-3.8373293827411623, 1.0961664211275586, -0.001633603580876151],
+                "c": -5.476418679090137,
+                "alpha": -0.19467766855219504,
                 "fit_scale": "loglog",
                 "scatter_model": "lognormal",
                 "x_min": 114.29288745466218,
-                "x_max": 15869.094334407944,
-                "x_ref": 8.389456184881865,
+                "x_max": 12863.21277570362,
+                "x_ref": 7.950114248785894,
             },
             "non-simple": {
                 "coefficients": [-16.448212792700943, 3.9948614194744763, -0.16833861904099015],
@@ -884,22 +891,26 @@ class BasicMoonCrater(MorphologyCrater):
             **kwargs,
         )
 
-        # Adjust the ejecta so that its volume matches the volume excavated by the crater. Only the ejecta parameters are changed:
-        # first the exponent of the thickness profile, within the range supported by the volume budget of fresh craters
-        # (_EJPROFILE_RANGE); if the exponent needed is outside that range, it is held at the nearest end and the rim thickness
-        # (frac_ejrim) is solved for instead. The rim height and the rest of the crater are never changed. The structural uplift
-        # of the rim, (1 - frac_ejrim) * rim_height, is part of the crater, so its volume depends on frac_ejrim, and (weakly,
-        # through the split of the rim between the crater and the ejecta) on the exponent: the solution is iterated until the
-        # exponent no longer changes.
+        # Adjust the ejecta so that its volume matches the volume excavated by the crater. Only the ejecta parameters
+        # (frac_ejrim and ejprofile) are changed; the rim height and the rest of the crater are never changed. The structural
+        # uplift of the rim, (1 - frac_ejrim) * rim_height, is part of the crater, so its volume depends on frac_ejrim, and
+        # (weakly, through the split of the rim between the crater and the ejecta) on the exponent. Rather than imposing hard
+        # box limits on ejprofile, volume-conserving (frac_ejrim, ejprofile) pairs are scored by a smooth quadratic penalty in
+        # logit(frac_ejrim) and ln(-ejprofile - 2) around their initial values, which smoothly resists pushing frac_ejrim too far
+        # below or above 0.3 while keeping ejprofile away from the non-integrable -2 boundary.
         # Craters with a ring scarp (multiring basins) are not held to volume conservation (see _MULTIRING_EJECTA).
         if conserve_volume and not crater.has_scarp:
             params = SimpleNamespace(**{name: getattr(crater, name) for name in _PROFILE_PARAMETERS})
             if not type(morphology).peak_in_profile:
                 params.peak_height = 0.0
-            lo, hi = _EJPROFILE_RANGE
 
             rim_area = 2 * np.pi * params.rim_height * params.radius**2
             frac0 = params.frac_ejrim
+            frac_ref = min(max(frac0, 1e-3), 1.0 - 1e-3)
+            logit0 = math.log(frac_ref / (1.0 - frac_ref))
+            ej_ref = min(max(params.ejprofile, _EJPROFILE_LIMIT), _EJPROFILE_MAX)
+            ln_p0 = math.log(-ej_ref - 2.0)
+
             # The quadrature points of the volume of the crater part do not depend on the rim thickness, so they are set up once
             # (with the default volume estimate; a morphology that overrides it is called for each rim thickness)
             quadrature = None
@@ -925,49 +936,47 @@ class BasicMoonCrater(MorphologyCrater):
                 """
                 The exponent that balances the volume for a rim thickness, the remaining imbalance, and whether it excavates.
 
-                The exponent is limited to [_EJPROFILE_LIMIT, hi]; the imbalance is the deposit plus the net volume of the
-                crater part (`excavated`), relative to the crater part.
+                The exponent is limited to [_EJPROFILE_LIMIT, _EJPROFILE_MAX]; the imbalance is the deposit plus the net volume
+                of the crater part (`excavated`), relative to the crater part.
                 """
                 if excavated >= 0.0:
                     return np.nan, np.inf, False
-                ejprofile = -2.0 - frac_ejrim * rim_area / -excavated if frac_ejrim > 0 else lo
-                ejprofile = min(max(ejprofile, _EJPROFILE_LIMIT), hi)
+                ejprofile = -2.0 - frac_ejrim * rim_area / -excavated if frac_ejrim > 0 else _EJPROFILE_LIMIT
+                ejprofile = min(max(ejprofile, _EJPROFILE_LIMIT), _EJPROFILE_MAX)
                 deposit = frac_ejrim * rim_area / (-ejprofile - 2)
                 return ejprofile, abs(deposit + excavated) / -excavated, True
 
             if params.rim_height > 0.0:
-                # The rim thickness and the exponent are chosen together. For each rim thickness on a grid, the exponent that
-                # balances the volume is found; the choice is, in order of preference: (1) an exact balance with the exponent
-                # in _EJPROFILE_RANGE, with the rim thickness closest to its initial value; (2) otherwise, the smallest
-                # imbalance among those whose crater part removes net volume (the exponent may then go to _EJPROFILE_LIMIT).
-                # Raising frac_ejrim moves volume from the structural uplift (part of the crater) to the ejecta, so a crater
-                # whose rim holds more volume than its cavity removes can still be balanced.
-                # The crater part depends (weakly) on the exponent, so the choice is made with the current exponent, the
-                # exponent is then converged at the chosen rim thickness, and the choice is made again with it, until it picks
-                # a rim thickness already converged. Of those converged, the preferred one is kept (near the limit of the
-                # exponent, the choice can alternate between neighboring rim thicknesses).
-                grid = np.unique(np.concatenate([[frac0], np.linspace(0.0, 1.0, 21)]))
-
-                def balanced(imbalance):
+                def balanced(imbalance: float) -> float:
                     """The imbalance, with one below 1e-9 (a balance to rounding error) as 0."""
                     return 0.0 if imbalance < 1e-9 else imbalance
 
-                def preference(f, ejprofile, imbalance):
-                    """Sort key of a (rim thickness, exponent, imbalance): an exact balance in range first, then the smallest imbalance."""
-                    return (not (imbalance == 0.0 and lo <= ejprofile <= hi), imbalance, abs(f - frac0))
+                def penalty(f: float, ejp: float) -> float:
+                    """Smooth prior cost in logit(frac_ejrim) and ln(-ejprofile - 2) around (frac0, ej0)."""
+                    if not (0.0 < f < 1.0):
+                        return math.inf
+                    df = (math.log(f / (1.0 - f)) - logit0) / _FRAC_EJRIM_LOGIT_SIGMA
+                    dp = (math.log(-ejp - 2.0) - ln_p0) / _EJPROFILE_LOG_SIGMA
+                    return df * df + dp * dp
 
-                def choose():
-                    """The (rim thickness, exponent, imbalance, excavates) of the preferred balance on the grid."""
-                    results = [(f, *candidate(f, v)) for f, v in zip(grid, crater_volumes(grid))]
-                    valid = [(f, e, balanced(d)) for f, e, d, ok in results if ok]
-                    return (*min(valid, key=lambda r: preference(*r)), True) if valid else (frac0, params.ejprofile, 0.0, False)
+                def evaluate_grid(grid: NDArray[np.float64]):
+                    """Best (frac_ejrim, ejprofile, imbalance, grid_index) on `grid`, or None if no point excavates."""
+                    valid = []
+                    for idx, (f, v) in enumerate(zip(grid, crater_volumes(grid))):
+                        ejp, imb, ok = candidate(float(f), v)
+                        if ok:
+                            valid.append((balanced(imb), penalty(float(f), ejp), abs(float(f) - frac0), float(f), ejp, idx))
+                    if not valid:
+                        return None
+                    imb, _, _, f_best, ejp_best, idx_best = min(valid)
+                    return f_best, ejp_best, imb, idx_best
 
-                def converge(f, ejprofile):
+                def converge(f: float, ejprofile: float) -> tuple[float, float]:
                     """The exponent that balances the volume at rim thickness f, iterated from `ejprofile`, and the imbalance."""
                     imbalance = np.inf
                     for _ in range(_VOLUME_SOLVE_ITERATIONS):
                         params.ejprofile = ejprofile
-                        updated, imbalance, excavates = candidate(f, crater_volumes([f])[0])
+                        updated, imbalance, excavates = candidate(f, crater_volumes(np.array([f]))[0])
                         if not excavates:
                             return ejprofile, np.inf
                         step, ejprofile = abs(updated - ejprofile), updated
@@ -975,15 +984,27 @@ class BasicMoonCrater(MorphologyCrater):
                             break
                     return ejprofile, balanced(imbalance)
 
-                frac, ejprofile, _, ok = choose()
-                converged = {}
-                while ok and frac not in converged:
-                    converged[frac] = converge(frac, ejprofile)
-                    params.ejprofile = converged[frac][0]
-                    frac, ejprofile, _, ok = choose()
-                if converged:
-                    frac = min(converged, key=lambda f: preference(f, *converged[f]))
-                    params.frac_ejrim, params.ejprofile = frac, converged[frac][0]
+                # Coarse vectorized scan across (0, 1] followed by local refinement around the minimum and fixed-point convergence
+                # of ejprofile at the chosen frac_ejrim.
+                coarse = np.unique(np.concatenate(([frac_ref], np.linspace(0.01, 0.99, 50), [1.0])))
+                best = evaluate_grid(coarse)
+                if best is not None:
+                    f_best, ejp_best, _, idx_best = best
+                    for _ in range(2):
+                        params.ejprofile = ejp_best
+                        lo_f = float(coarse[max(0, idx_best - 1)])
+                        hi_f = float(coarse[min(len(coarse) - 1, idx_best + 1)])
+                        fine = np.unique(np.concatenate(([f_best], np.linspace(lo_f, hi_f, 25))))
+                        refined = evaluate_grid(fine)
+                        if refined is None:
+                            break
+                        prev_ejp = ejp_best
+                        f_best, ejp_best, _, _ = refined
+                        if abs(ejp_best - prev_ejp) <= 1e-3:
+                            break
+                    ejp_conv, imb_conv = converge(f_best, ejp_best)
+                    if np.isfinite(imb_conv):
+                        params.frac_ejrim, params.ejprofile = f_best, ejp_conv
             kwargs["ejprofile"] = params.ejprofile
             kwargs["frac_ejrim"] = params.frac_ejrim
             crater = cls(crater=crater, morphology=morphology, **kwargs)
@@ -1755,7 +1776,7 @@ class BasicMoonMorphology(Morphology):
             points += [crater.peak_ring_radius + k * crater.peak_width for k in (-3.0, 0.0, 3.0)]
 
         if include_crater and not include_ejecta:
-            top = min(rmax, radius + 12 * rim_width)
+            top = min(rmax, radius + max(12 * rim_width, 2.0 * radius))
             if rim_outer < top:
                 points += list(np.linspace(rim_outer, top, 4))
         else:

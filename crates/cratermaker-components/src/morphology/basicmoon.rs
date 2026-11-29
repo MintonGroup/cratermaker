@@ -516,15 +516,15 @@ fn wallfunc_derivatives(
 
 /// Decay length of the structural rim uplift outside the rim, as a fraction of the crater radius.
 ///
-/// Measured on the mean profiles of fresh lunar craters with flat surroundings (out to 4.4 R against the far-field surface):
-/// fitted with an exponential uplift plus a power-law ejecta deposit, the decay length is 0.245 R with a spread of 0.04 R,
-/// with no trend with crater size, and fixing it costs no misfit. With it, the deposit falls off as the -3 power law of
-/// McGetchin et al. (1973); with a Gaussian uplift of the width of the rim crest, the deposit has to fall off as about r^-4.3
-/// to carry the volume near the rim.
-const UPLIFT_DECAY: f64 = 0.25;
+/// Topography outside the rim observes only the sum of structural uplift and ejecta thickness, leaving the uplift decay poorly
+/// constrained by elevation profiles alone. With `0.15`, structural uplift falls to a few percent by `1.5 R` (consistent with
+/// overturned-flap/bedrock uplift around terrestrial and simulated simple craters) and zero-bulking volume conservation balances
+/// nominal smooth-terrain craters from sub-kilometer simple bowls to large complex craters near the `-3` ejecta power law of
+/// McGetchin et al. (1973) at `frac_ejrim = 0.3` without starving the ejecta blanket.
+const UPLIFT_DECAY: f64 = 0.15;
 
 /// Length over which the crest of the uplift is rounded on its outer side, as a fraction of the decay length.
-const UPLIFT_CREST_ROUNDING: f64 = 0.2;
+const UPLIFT_CREST_ROUNDING: f64 = 0.25;
 
 /// The structural uplift of the rim, of height `hu` at the rim crest.
 ///
