@@ -3,6 +3,51 @@
 What's New
 ==========
 
+:release:`v2026.11.1-alpha`
+---------------------------
+
+.. _whats-new.2026.11.1-alpha:
+
+- RealMoonMorphology is now the default morphology model for Cratermaker. 
+ 
+   - A realmoon crater is now the "basicmoon" crater with an irregular rim outline and a random field of terraces, slumps and texture drawn from an empirical model of fresh lunar craters (``hfield_model.nc``). Transitional and complex craters get rugged, randomly offset and elongated central peaks with slopes near the angle of repose, which open into peak rings in craters larger than about 200 km. Elongated peaks are loose, slightly curved chains of massifs rather than straight ridges. The irregularities of the wall levels are limited to the broad structure of the wall (the field supplies the finer texture), so the walls and rims of complex craters are no longer two to four times rougher than real ones at short wavelengths. The floors of complex craters keep the field's broad structure (hummocks and undulations) and a texture with the spectrum of real crater floors, which had been two to three times too smooth. Every crater floor gets fine roughness in islands, calibrated by type on the floors of fresh craters: evenly speckled on simple floors, rough patches in smooth floor on complex ones, growing with crater size and varying from crater to crater. The texture steps run in Rust (``realmoon_bindings.finish_texture``). The walls of complex craters and basins are stacks of lobate, terraced levels that merge into each other, under a nearly round rim. The random properties of a realmoon crater are drawn when it is made unless given, so a crater can be reproduced exactly: the offset of its peak's center (``peak_center_distance``, ``peak_center_bearing``), the elongation of its peak (``peak_elongation``, ``peak_elongation_bearing``), the seed of the peak's texture (``peak_seed``), the seed of its rim outline, field and wall (``hfield_seed``), and the seed of its rays (``ray_seed``, also for basicmoon). The fine texture of the field is drawn as an isotropic random field in the plane of the crater and made patchy by a turbulence envelope, matching the intermittency and heavy tails of the texture of fresh craters, and the profile is warped by the smooth rim outline only (the finer irregularities of the crest and of the lowest terrace fade within a tenth of the rim radius of them), so that neither leaves radial spikes across the floor and ejecta. The texture of the proximal ejecta is calibrated on fresh craters formed on the maria, where the texture of the ejecta itself is not masked by older terrain. Beyond two rim radii it fades out with the thickness of the ejecta, so it leaves no ring around the crater. The earlier model based on profile power spectra is removed. `David Minton`_
+
+- Updated the "basicmoon" crater morphology from the morphometry of fresh lunar craters. `David Minton`_
+
+   - New size relations for the crater profile parameters, with the scatter between craters.
+   - The rim uplift decays exponentially outside the rim, and volume conservation adjusts only the ejecta, never the rim height.
+   - Craters larger than 138 km follow the profiles of the basins Schrödinger and Orientale, and craters larger than about 200 km have peak rings.
+   - Multiring basins have a ring scarp (``scarp_radius``, ``scarp_height`` and ``scarp_width``) in place of nested ring craters. ``add_ring``, ``rings``, ``nrings`` and ``make_rings`` are removed. Crater files from earlier versions still load.
+
+- Craters on rough or sloping terrain are drawn differently, after comparison with lunar craters formed on older craters and on the walls and rims of larger ones. `David Minton`_
+
+   - The reference plane a crater is drawn relative to is fitted robustly (iteratively reweighted least squares with Tukey's biweight), so that the rims and cavities of older craters within one crater diameter no longer drag it up or down. A large crater on the rim of an older one is no longer drawn relative to a plane raised by that rim (which could leave its shape adding volume, so that it was not formed).
+   - The floor of a transitional or complex crater is level, at the level of the reference plane at the crater center, and blends up the wall into the pre-existing surface, so that the rim sits on the surface around the crater. A simple crater (a bowl) starts from the plane, as simple craters on the walls of larger craters follow the slope. The floor used to follow the plane on its uphill half and be cut off flat on its downhill half. With the rim on the plane, a crater on terrain that departs from a plane on its own scale (a basin on rough global terrain) stood above or below the surface just outside its rim by more than its rim height, and showed as a flat disk.
+   - The level floor of a transitional or complex crater is tilted by a small random amount in a random direction (new ``floor_tilt`` and ``floor_tilt_bearing`` parameters, drawn unless given; 0 for nominal and simple craters), as the flat floors of fresh lunar complex craters tilt by a few tenths of a degree from level, less in larger craters.
+   - A crater the mesh resolves that is not formed because its shape removes no net volume is now reported with a warning.
+
+- A crater's rim uplift is scaled by the support of the pre-existing surface under it: in full where the surface is at the level of the crater's reference plane or above it, falling to none where it lies a rim height or more below it, as over the cavity of an older crater. A fresh crater overlapping an older one no longer builds a full rim on the older crater's floor; the change was chosen by comparison with lunar double craters (Theophilus on Cyrillus, Vavilov on Vavilov D, and others). `David Minton`_
+- Fixed crater formation for craters without a rim or with a very low one. A rim height of zero raised a division by zero, and a rim lower than about a centimeter hung: its ejecta was thinner than the surface's smallest length everywhere, so the crater's region ended at its rim, and scaling the ejecta to conserve volume piled the excavated volume onto the faces at the rim. Ejecta thinner at the rim than the smallest length is now not part of the crater, and a crater's region always holds its ejecta.
+- Fixed volume conservation of the ejecta. The realmoon ejecta was balanced against a crater that included the Gaussian central peak of the basicmoon profile, although the realmoon peak is built separately and takes its own volume from the floor. The solve also left an imbalance of about half a percent because it did not iterate on the ejecta profile exponent, on which the crater part depends weakly; craters now balance to rounding error wherever a balance is possible. `David Minton`_
+- The rim height and floor depth of basicmoon and realmoon craters are drawn with correlated scatter, as measured in fresh lunar craters (correlation -0.62 for simple craters and +0.35 for transitional and complex craters, after removing measurement errors). The scatter of the rim-to-floor depth of transitional and complex craters now matches that of the fresh craters; that of simple craters goes from 16% above it to 14% below it. `David Minton`_
+- Fixed ``apply_noise``, whose relief was smaller than ``noise_height`` by the ratio of the target's radius to one meter (``noise_height`` was divided by the radius along with the coordinates and ``noise_width``): 10 km of noise on the Moon gave about 5 mm. The relief is now of the order of ``noise_height``. `David Minton`_
+- Fixed coincident nodes in generated grids. Where four or more face centers lie on a circle, as they do in the square lattice of a hireslocal surface's local region, the Voronoi tessellation put two nodes at the same place, joined by an edge of zero length (about a quarter of the nodes of a hireslocal grid). The two took different elevations when averaged from the faces around them, which creased the mesh along the diagonals of the lattice (a crosshatch in 3-D views), and the face centers, computed from their nodes with the repeated corners counted twice, were pulled off their lattice points by about 15% of the face size. New grids merge coincident nodes, so the faces of the local region are squares centered on their lattice points, with about 44% fewer nodes. The grid version is now 2026.11.1, so existing surfaces are regridded (and their data reset) when they are next loaded. `David Minton`_
+- Sped up plotting and raster export (``plot()`` and ``export(driver="GeoTIFF")``) of surfaces, by up to 40 times when a surface is plotted or exported repeatedly. The faces are rasterized once per mesh and raster as a map of the face behind each pixel (from their projected node coordinates, without building a GeoDataFrame), which is kept on the surface and reused for every variable and interval; the rasters are the same as before. Hillshade plots are no longer smoothed (a Gaussian filter of 2 pixels, no longer needed since the raster pixels were aligned with the mesh faces), so they show the surface at its full resolution. Plots of global surfaces are saved with the 2:1 shape of the map (plus room for the colorbar) instead of as square images with blank space above and below. The interactive 3-D view (``show3d`` and ``pyvista_plotter``) shows the dual of the mesh (uxarray's ``Grid.get_dual``), with each face at its own elevation, rather than the mesh's nodes, whose elevations average the faces around them; it is sharper, and the face variables are drawn at its points. Added ``Surface.is_global`` (True for meshes that cover the whole sphere at their resolution, False for hireslocal surfaces). `David Minton`_
+- Recalibrated the simple-to-complex transition (14.4 km on the Moon), the diameters at which craters become transitional and complex, and the enlargement of complex craters in the "montecarlo" scaling model, from fresh lunar craters. `David Minton`_
+- Fixed the face gradient, which was half its true value, so that slope collapse now limits slopes to the requested critical angle. The critical angle after crater formation is now 40 degrees.
+- The superdomain of ``hireslocal`` surfaces is sized with the nominal basicmoon crater whatever the morphology, so the grid is the same for the same surface parameters whatever the random seed (with realmoon it varied from seed to seed). `David Minton`_
+- Fixed exporting a surface to GeoTIFF (``Surface.export(driver="GeoTIFF")``), which raised an error, and which also made an unused figure for each interval.
+- Removed the ``measure_rim`` option of ``Counting.tally``, which called a rim fitter that no longer exists.
+- Fixed ``Counting.tally`` with a ``region``, which always raised an error.
+- Fixed resumed simulations, which did not restore the saved state of the random number generator and so did not continue as the original run would have.
+- Added a ``count_superdomain`` option to count craters in the superdomain of a hireslocal surface. This replaces ``tag_superdomain``, which had no effect because ``emplace`` did not pass its arguments on.
+- Locations with a latitude beyond ±90 degrees (often longitude and latitude given in the wrong order) now raise an error instead of being silently reflected over the pole, and a location exactly at a pole is moved 10⁻⁵ degrees off it, which previously gave a local mesh with missing faces.
+- Fixed the ``smallest_crater`` and ``largest_crater`` arguments of ``Simulation``, which were ignored by the constructor and lost on resume.
+- Crater outlines (``Crater.to_geoseries`` and the rings drawn by ``show3d``) now follow the topography.
+- Added ``Surface.find_nearest_nodes`` and ``Surface.find_nearest_faces`` for fast lookups of many points at once.
+- ``show3d`` changes: the outline of the local region of a hireslocal surface can be toggled with the "o" key, the surface is drawn as a light grey matte material, observed and emplaced craters are drawn separately, and the ``annotations`` and ``pickable`` arguments are now passed on to PyVista.
+
+
 :release:`v2026.11.0-alpha`
 ---------------------------
 
@@ -38,6 +83,7 @@ What's New
 - Fixed the value used when removing a crater tag from the surface.
 - Fixed the velocity distribution in the random projectile velocity example.
 - Other performance improvements, including building local surface arrays in Rust and caching the simulation directory.
+- Updated the default label to report "Time (elapsed)"" and "Time (BP) instead of the more ambiguous "Age"
 
 
 :release:`v2026.10.3-alpha`
@@ -71,7 +117,7 @@ What's New
 :release:`v2026.10.0-alpha`
 ---------------------------
 
-- First draft of the RealisticMoonMorphology (accessible via morphology="realmoon" argument) is not available for preview and testing. :issue:`18` :pull:`134` `David Minton`_
+- First draft of the RealisticMoonMorphology (accessible via morphology="realmoon" argument) is now available for preview and testing. :issue:`18` :pull:`134` `David Minton`_
 
    - Implemented all 1D PSD-based parameters: `radius`, `rim_height`, `rim_width`, and `floor_radius`. 
    - Made improvements to stability of crater profile function to avoid NaN values.

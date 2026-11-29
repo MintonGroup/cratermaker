@@ -600,5 +600,133 @@ class TestSurface(unittest.TestCase):
                             raise FileNotFoundError(f"{surface_name} test {i}: Expected output file not created: {output_file}")
 
 
+
+
+class TestLocationValidation(unittest.TestCase):
+    def test_latitude_guard_and_poles(self):
+        from cratermaker.utils.general_utils import normalize_coords, validate_and_normalize_location
+
+        # A latitude beyond +/-90 degrees (e.g. swapped longitude and latitude) is an error
+        with self.assertRaises(ValueError):
+            validate_and_normalize_location((-74.66, 132.85))
+        # A location exactly at a pole is moved just off it
+        self.assertEqual(validate_and_normalize_location((0.0, 90.0)), (0.0, 89.99999))
+        self.assertEqual(validate_and_normalize_location((10.0, -90.0)), (10.0, -89.99999))
+        self.assertEqual(validate_and_normalize_location((370.0, 45.0)), (10.0, 45.0))
+        # Computed points past a pole are reflected, with the longitude kept within [-180, 180)
+        lon, lat = normalize_coords((-74.66, 132.85))
+        self.assertTrue(-180.0 <= lon < 180.0)
+        self.assertAlmostEqual(lat, 47.15)
+
+
+
+class TestHiResLocalGrid(unittest.TestCase):
+    def test_grid_independent_of_seed_and_morphology(self):
+        """The superdomain is sized with the nominal basicmoon crater, so the grid is the same for any seed or morphology."""
+        import tempfile
+
+        import cratermaker
+
+        grids = []
+        for morphology, seed in (("realmoon", 5), ("realmoon", 6), ("basicmoon", 7)):
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+                sim = cratermaker.Simulation(
+                    simdir=simdir, surface="hireslocal", morphology=morphology, local_location=(0, 0), local_radius=30e3,
+                    pix=1000.0, ask_overwrite=False, reset=True, rng_seed=seed, save_observed=False, save_emplaced=False,
+                )
+                grids.append((sim.surface.superdomain_scale_factor, sim.surface.n_face, np.asarray(sim.surface.face_area).copy()))
+        for g in grids[1:]:
+            self.assertEqual(g[0], grids[0][0])
+            self.assertEqual(g[1], grids[0][1])
+            np.testing.assert_array_equal(g[2], grids[0][2])
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestGeoTiffExport(unittest.TestCase):
+    def test_export_geotiff(self):
+        """Exporting a hireslocal surface to GeoTIFF writes the face elevation of the local region."""
+        import rasterio
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                simdir=simdir, surface="hireslocal", pix=200.0, local_radius=10e3, local_location=(0, 0), ask_overwrite=False,
+                reset=True, rng_seed=1, save_observed=False, save_emplaced=False,
+            )
+            sim.emplace(diameter=5e3, location=(0, 0))
+            sim.save()
+            sim.surface.export(driver="GeoTIFF", ask_overwrite=False)
+            files = list(Path(simdir).rglob("*.tif"))
+            self.assertEqual(len(files), 1)
+            with rasterio.open(files[0]) as src:
+                elevation = src.read(1)
+            self.assertGreater(np.sum(np.isfinite(elevation)), 1000)
+            self.assertLess(np.nanmin(elevation), -100.0)
+
+
+class TestRaster(unittest.TestCase):
+    def test_is_global(self):
+        """A uniform global mesh is global; a hireslocal surface is not."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(simdir=simdir, surface="icosphere", gridlevel=4, ask_overwrite=False, reset=True)
+            self.assertTrue(sim.surface.is_global)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                simdir=simdir, surface="hireslocal", pix=1000.0, local_radius=10e3, local_location=(0, 0), ask_overwrite=False,
+                reset=True,
+            )
+            self.assertFalse(sim.surface.is_global)
+
+    def test_raster_follows_the_faces(self):
+        """Each pixel of a local raster takes the elevation of its face; the pixel-to-face map is reused, the values are not."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                simdir=simdir, surface="hireslocal", pix=500.0, local_radius=10e3, local_location=(0, 0), ask_overwrite=False,
+                reset=True, rng_seed=1,
+            )
+            region = sim.surface.local
+            region.update_elevation(np.arange(region.n_face, dtype=np.float64), overwrite=True)
+            raster, extent, transform, crs = region.to_raster()
+            # Every face of the region shows in the raster, with its own elevation (here its index)
+            values = raster[np.isfinite(raster)]
+            self.assertTrue(np.array_equal(values, np.round(values)))
+            self.assertGreaterEqual(len(np.unique(values)), 0.9 * region.n_face)
+            # A new elevation shows in the next raster, drawn with the cached map
+            region.update_elevation(np.full(region.n_face, 7.0), overwrite=True)
+            again, *_ = region.to_raster()
+            self.assertTrue(np.all(again[np.isfinite(again)] == 7.0))
+            self.assertTrue(np.array_equal(np.isfinite(raster), np.isfinite(again)))
+
+    def test_dual_mesh(self):
+        """The display mesh is the dual of the mesh: a point at each face center, raised by the face's elevation."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                simdir=simdir, surface="hireslocal", pix=500.0, local_radius=10e3, local_location=(0, 0), ask_overwrite=False,
+                reset=True, rng_seed=1,
+            )
+            region = sim.surface.local
+            region.update_elevation(np.linspace(-100.0, 100.0, region.n_face), overwrite=True)
+            mesh = region.to_vtk_dual_mesh()
+            self.assertEqual(mesh.n_points, region.n_face)
+            # Every face of the region is a corner of some polygon of the dual (the faces around each interior node)
+            corners = mesh.irregular_faces if hasattr(mesh, "irregular_faces") else None
+            used = np.unique(np.concatenate(corners)) if corners is not None else np.unique(mesh.faces)
+            self.assertGreater(len(used), 0.95 * region.n_face)
+            self.assertGreater(mesh.n_cells, 0.9 * region.n_face)
+            radius = np.linalg.norm(mesh.points, axis=1)
+            face_radius = np.linalg.norm(np.c_[region.face_x, region.face_y, region.face_z], axis=1)
+            np.testing.assert_allclose(radius - face_radius, region.face_elevation, atol=1e-6)
+            np.testing.assert_array_equal(mesh.point_data["face_elevation"], region.face_elevation)
+
+
+class TestNoise(unittest.TestCase):
+    def test_noise_height(self):
+        """The relief applied by apply_noise is of the order of noise_height, in meters."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(simdir=simdir, surface="icosphere", gridlevel=5, ask_overwrite=False, reset=True, rng_seed=1)
+            sim.surface.apply_noise(noise_width=500e3, noise_height=10e3)
+            elevation = np.asarray(sim.surface.face_elevation)
+            self.assertGreater(elevation.std(), 1e3)
+            self.assertLess(np.abs(elevation).max(), 3 * 10e3)
+            self.assertAlmostEqual(np.sum(elevation * sim.surface.face_area) / np.sum(sim.surface.face_area), 0.0, delta=1e-6 * 10e3)

@@ -48,19 +48,10 @@ class MorphologyCraterVariable(CraterVariable):
         object.__setattr__(self, "_ejecta_rmax", None)
         object.__setattr__(self, "_emplaceable", None)
         object.__setattr__(self, "_Crater", None)
-        object.__setattr__(self, "_rings", [])
         object.__setattr__(self, "_frac_ejrim", None)
         frac_ejrim = kwargs.pop("frac_ejrim", None)
-        rings = kwargs.pop("rings", None)
         if frac_ejrim is not None:
             self.frac_ejrim = frac_ejrim
-        if rings is not None:
-            if isinstance(rings, list):
-                self._rings = rings
-            elif isinstance(rings, Crater):
-                self._rings = [rings]
-            else:
-                raise ValueError("ring must be a scalar or list of BasicMoonCrater objects")
         return
 
     @property
@@ -78,23 +69,6 @@ class MorphologyCraterVariable(CraterVariable):
             self._frac_ejrim = value
         return
 
-    @property
-    def rings(self) -> list[MorphologyCrater]:
-        if self.nrings == 0:
-            return None
-        else:
-            return self._rings
-
-    @property
-    def nrings(self) -> int:
-        """
-        Returns the number of rings associated with this Crater.
-        """
-        if self._rings is None:
-            return 0
-        else:
-            return len(self._rings)
-
     def as_dict(self) -> dict:
         """
         Return a dictionary representation of the crater variable properties.
@@ -111,7 +85,6 @@ class MorphologyCraterVariable(CraterVariable):
             "crater_region",
             "emplaceable",
             "frac_ejrim",
-            "rings",
         )
 
         for key in keys:
@@ -199,14 +172,6 @@ def _region_indices_array(region: LocalSurface | None, attr: str, n_total: int) 
 class MorphologyCrater(Crater):
     def __init__(self, crater: Crater | None = None, fixed_cls=CraterFixed, variable_cls=MorphologyCraterVariable, **kwargs):
         super().__init__(crater=crater, fixed_cls=fixed_cls, variable_cls=variable_cls, **kwargs)
-        # A copy gets its own copies of the rings, so that changing the rings of one crater does not change the other
-        if (
-            crater is not None
-            and "rings" not in kwargs
-            and self.nrings > 0
-            and self._var._rings is getattr(crater._var, "_rings", None)
-        ):
-            self._var._rings = [type(ring)(crater=ring, morphology=ring.morphology) for ring in self._var._rings]
 
     def __str__(self) -> str:
         horiz_line = "-" * 40 + "\n"
@@ -240,7 +205,7 @@ class MorphologyCrater(Crater):
         Parameters
         ----------
         crater : Crater, optional
-            The crater object to be converted into a BasicMoonCrater. If None, then a new crater is created using the provided parameters.
+            The crater object to be converted into a MorphologyCrater. If None, then a new crater is created using the provided parameters.
         morphology : Morphology, optional
             The morphology model to use for generating morphology parameters.
         location : pair of floats, optional
@@ -355,7 +320,14 @@ class MorphologyCrater(Crater):
         This is extracted from the morphology's associated Surface object based on the location of the crater and a radius that extends by a `_RIM_BUFFER_FACTOR` constant times the crater radius. If the crater region cannot be extracted (e.g. if it is smaller than a single face of the mesh) this property will be set to None and the crater will be marked as not emplaceable.
         """
         if self._var._crater_region is None and self._has_initialized_surface_data:
-            region_radius = self.morphology.rmax(self, minimum_thickness=self.morphology.surface.smallest_length, feature="crater")
+            # The region holds the crater's profile and its ejecta (which normally reach the threshold at the same radius; the ejecta
+            # reaches farther where the rim is all ejecta and too low for the profile to reach it, which would leave the ejecta
+            # outside the faces the crater is formed on)
+            minimum_thickness = self.morphology.surface.smallest_length
+            region_radius = max(
+                self.morphology.rmax(self, minimum_thickness=minimum_thickness, feature="crater"),
+                self.morphology.rmax(self, minimum_thickness=minimum_thickness, feature="ejecta"),
+            )
             self._var._crater_region = self.morphology.surface.extract_region(location=self.location, region_radius=region_radius)
         return self._var._crater_region
 
@@ -555,7 +527,7 @@ class Morphology(ComponentBase):
         Parameters
         ----------
         morphology : str or Morphology or None
-            The name of the morphology model to use, or an instance of Morphology. If None, the default "basicmoon" is used.
+            The name of the morphology model to use, or an instance of Morphology. If None, the default "realmoon" is used.
         surface : str or Surface, optional
             The name of a Surface object, or an instance of Surface, to be associated the morphology model.
         production : str or Production, optional
@@ -574,7 +546,7 @@ class Morphology(ComponentBase):
         Returns
         -------
         Morphology
-            An instance of the specified Morphology model (e.g. BasicMoonMorphology).
+            An instance of the specified Morphology model (e.g. RealMoonMorphology).
 
         Raises
         ------
@@ -585,7 +557,7 @@ class Morphology(ComponentBase):
         """
         # Call the base class version of make and pass the morphology argument as the component argument
         if morphology is None:
-            morphology = "basicmoon"
+            morphology = "realmoon"
         morphology = super().maker(
             component=morphology,
             surface=surface,
@@ -695,7 +667,7 @@ class Morphology(ComponentBase):
         region returned by `overlap_function`, which is what allows non-overlapping craters to be processed as a batch.
 
         Morphology models implement this as a wrapper around a compiled Rust function that runs the whole formation sequence
-        (see `BasicMoonMorphology.form_crater`).
+        (see `RealMoonMorphology.form_crater`).
 
         Parameters
         ----------
@@ -711,7 +683,7 @@ class Morphology(ComponentBase):
         Form a batch of craters whose regions do not overlap.
 
         The emplacement queue calls this once per batch of non-overlapping craters. This default forms them one at a time with
-        `form_crater`. Models override it to form the craters of a batch in parallel (see `BasicMoonMorphology.form_craters`).
+        `form_crater`. Models override it to form the craters of a batch in parallel (see `RealMoonMorphology.form_craters`).
 
         Parameters
         ----------
@@ -727,7 +699,7 @@ class Morphology(ComponentBase):
     @staticmethod
     def _scale_ejecta_rim(crater: Crater, conservation_factor: float) -> None:
         """
-        Scale the ejecta fraction of the rim height of a crater and its rings by the ejecta volume conservation factor.
+        Scale the ejecta fraction of the rim height of a crater by the ejecta volume conservation factor.
 
         The fraction is capped at 1.
 
@@ -738,15 +710,7 @@ class Morphology(ComponentBase):
         conservation_factor : float
             The factor the ejecta thickness was multiplied by.
         """
-        ejrim = crater.frac_ejrim * crater.rim_height
-        ejrim *= conservation_factor
-        crater.frac_ejrim = min(ejrim / crater.rim_height, 1.0)
-        if crater.nrings > 0:
-            for ring in crater.rings:
-                if ring.frac_ejrim is not None and ring.frac_ejrim > 0.0:
-                    ejrim = ring.frac_ejrim * ring.rim_height
-                    ejrim *= conservation_factor
-                    ring.frac_ejrim = min(ejrim / ring.rim_height, 1.0)
+        crater.frac_ejrim = min(crater.frac_ejrim * conservation_factor, 1.0)
 
     def _init_queue_manager(self) -> None:
         """
@@ -801,7 +765,7 @@ class Morphology(ComponentBase):
             while not self._queue_manager.is_empty:
                 batch = self._queue_manager.peek_next_batch()
 
-                self.form_craters(batch)
+                self.form_craters(batch, **kwargs)
                 if pbar is not None:
                     pbar.update(len(batch))
 
@@ -817,8 +781,7 @@ class Morphology(ComponentBase):
                 self._queue_manager.pop_batch(batch)
                 nacumulated += len(batch)
                 if self.save_observed and nacumulated >= tally_cadence:
-                    measure_rim = kwargs.pop("measure_rim", False)
-                    self.counting.tally(measure_rim=measure_rim, quiet=False, **kwargs)
+                    self.counting.tally(quiet=False, **kwargs)
                     nacumulated = 0
 
             return
