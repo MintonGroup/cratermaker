@@ -8,7 +8,10 @@ Cratermaker is free software: you can redistribute it and/or modify it under the
 
 import warnings
 
-from cratermaker._version import version as __version__
+from cratermaker._version_utils import get_version
+
+__version__ = get_version()
+
 from cratermaker.components.counting import Counting
 from cratermaker.components.crater import Crater
 from cratermaker.components.layers import Layers

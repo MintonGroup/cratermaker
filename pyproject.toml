@@ -90,15 +90,14 @@ build-backend = "maturin"
 [tool.maturin]
 python-source = "."
 include = [
-    "cratermaker/_version.py",
+    "cratermaker/_version*.py",
     "cratermaker/**/*.py",
     "pyproject.toml",
     "Cargo.toml",
     "README.md",
     "COPYING",
     "LICENSE",
-    "cratermaker/components/morphology/psd1d_coeffs.nc",
-    "cratermaker/components/morphology/psd2d_coeffs.nc",
+    "cratermaker/components/morphology/hfield_model.nc",
 ]
 features = ["pyo3/extension-module"]
 manifest-path = "crates/cratermaker-py/Cargo.toml"

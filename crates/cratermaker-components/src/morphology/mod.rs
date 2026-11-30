@@ -1,6 +1,24 @@
 pub mod basicmoon;
+pub mod central_peak;
 pub mod form_crater;
 pub mod realmoon;
+pub mod realmoon_texture;
+
+use rand::RngExt;
+use rand_distr::StandardNormal;
+
+/// A standard normal deviate (the ziggurat method of rand_distr).
+#[inline]
+pub fn standard_normal<R: rand::Rng + ?Sized>(rng: &mut R) -> f64 {
+    rng.sample::<f64, _>(StandardNormal)
+}
+
+/// A cosine ramp: 0 at x <= x0, 1 at x >= x1 (or the reverse, if x1 < x0), 0.5 (1 - cos(pi t)) between, t = (x - x0) / (x1 - x0).
+#[inline]
+pub fn cosine_step(x: f64, x0: f64, x1: f64) -> f64 {
+    let t = ((x - x0) / (x1 - x0)).clamp(0.0, 1.0);
+    0.5 * (1.0 - (std::f64::consts::PI * t).cos())
+}
 
 // The second-order smootherstep function of Ken Perlin.
 //
@@ -44,29 +62,6 @@ pub fn blend_step(x: f64, yinner: f64, youter: f64, xtransition: f64, xwidth: f6
     let t = (x - (xtransition - xwidth)) / (2.0 * xwidth);
     let phi = smootherstep(t);
     (1.0 - phi) * yinner + phi * youter
-}
-
-// Blends a perturbed value to a background mean value within an annular band near a boundary.
-//
-//
-/// # Arguments
-///
-/// * `r` - The evaluation distance or coordinate.
-/// * `yinband` - The perturbed value returned exactly on the boundary (where r == xtransition).
-/// * `youtband` - The unperturbed background value returned far from the boundary (where |r - xtransition| >= xwidth).
-/// * `xtransition` - The location of the boundary midpoint around which the band is centered.
-/// * `xwidth` - The total distance from the boundary at which the perturbation decays completely to the mean value.
-///
-/// # Returns
-///
-/// * A smoothly blended value that retains the yinband perturbation on the boundary and transitions symmetrically to youtband away from it.
-///
-#[inline]
-pub fn blend_band(x: f64, yinband: f64, youtband: f64, xtransition: f64, xwidth: f64) -> f64 {
-    let dist = (x - xtransition).abs();
-    let t = (dist / xwidth).clamp(0.0, 1.0);
-    let phi = smootherstep(t);
-    (1.0 - phi) * yinband + phi * youtband
 }
 
 // A smooth (C3) version of the positive part max(x, 0).
