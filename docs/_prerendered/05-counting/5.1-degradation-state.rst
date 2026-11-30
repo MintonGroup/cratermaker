@@ -44,7 +44,7 @@ In this example, we will emplace a small simple crater on a HiResLocal surface, 
     Radius of local region: 500.0 m
     Local region pixel size: 1.000 m
     Generated 785349 points in the local region.
-    Generated 82557 points in the superdomain region.
+    Generated 55297 points in the superdomain region.
 
 
 
@@ -116,7 +116,7 @@ In this example, we will emplace a small simple crater on a HiResLocal surface, 
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 39.787 seconds)
+   **Total running time of the script:** (0 minutes 30.781 seconds)
 
 
 .. _sphx_glr_download_auto_examples_05-counting_5.1-degradation-state.py:
