@@ -512,21 +512,61 @@ class Counting(ComponentBase):
         xr.Dataset
             An xarray Dataset containing the crater data.
         """
-        from cratermaker.components.crater import _convert_tuple_vars
-
         if len(craters) == 0:
             return xr.Dataset()
-        data = []
-        if isinstance(craters, dict):
-            craters = craters.values()
-        for c in craters:
-            d = c.as_dict(skip_complex_data=True)
-            d = _convert_tuple_vars(input_dict=d, inverse=False)
-            d = xr.Dataset(data_vars=d).set_coords("id").expand_dims(dim="id")
-            d["id"].attrs["long_name"] = _TALLY_LONG_NAME
-            data.append(d)
 
-        return xr.concat(data, dim="id", data_vars="all").sortby("id")
+        items = list(craters.values()) if isinstance(craters, dict) else list(craters)
+        items.sort(key=lambda c: c.id)
+        n = len(items)
+
+        tuple_map = {
+            "location": ("longitude", "latitude"),
+            "measured_location": ("measured_longitude", "measured_latitude"),
+            "production_ND": ("production_D", "production_N", "production_N_stdev"),
+            "production_time": ("production_time", "production_time_stdev"),
+        }
+
+        ids = np.empty(n, dtype=np.uint64)
+        cols: dict[str, list[Any]] = {}
+        counts: dict[str, int] = {}
+
+        def _put(key: str, row_idx: int, val: Any) -> None:
+            if val is None or val == "":
+                return
+            col = cols.get(key)
+            if col is None:
+                col = [np.nan] * n
+                cols[key] = col
+                counts[key] = 0
+            col[row_idx] = val
+            counts[key] += 1
+
+        for i, c in enumerate(items):
+            d = c.as_dict(skip_complex_data=True)
+            ids[i] = d.pop("id")
+            for k, v in d.items():
+                if k in tuple_map:
+                    if v is not None:
+                        for sub_k, sub_v in zip(tuple_map[k], v, strict=False):
+                            _put(sub_k, i, sub_v)
+                else:
+                    _put(k, i, v)
+
+        data_vars: dict[str, tuple[tuple[str], np.ndarray]] = {}
+        for k, col in cols.items():
+            if counts[k] == n:
+                arr = np.asarray(col)
+            else:
+                try:
+                    arr = np.asarray(col, dtype=np.float64)
+                except (TypeError, ValueError):
+                    arr = np.asarray(col, dtype=object)
+            data_vars[k] = (("id",), arr)
+
+        return xr.Dataset(
+            data_vars=data_vars,
+            coords={"id": (("id",), ids, {"long_name": _TALLY_LONG_NAME})},
+        )
 
     def save(
         self,

@@ -69,27 +69,21 @@ class MorphologyCraterVariable(CraterVariable):
             self._frac_ejrim = value
         return
 
-    def as_dict(self) -> dict:
+    def as_dict(self, skip_complex_data: bool = False, **kwargs) -> dict:
         """
         Return a dictionary representation of the crater variable properties.
         """
-        dict_repr = super().as_dict()
-        keys = (
-            "face_index",
-            "ejecta_rmax",
-            "emplaceable",
-            "affected_face_indices",
-            "affected_node_indices",
-            "morphology",
-            "ejecta_region",
-            "crater_region",
-            "emplaceable",
-            "frac_ejrim",
-        )
-
-        for key in keys:
-            dict_repr[key] = getattr(self, key)
-
+        dict_repr = super().as_dict(skip_complex_data=skip_complex_data, **kwargs)
+        dict_repr["face_index"] = self._face_index
+        dict_repr["ejecta_rmax"] = self._ejecta_rmax
+        dict_repr["emplaceable"] = self._emplaceable
+        if not skip_complex_data:
+            dict_repr["affected_face_indices"] = self._affected_face_indices
+            dict_repr["affected_node_indices"] = self._affected_node_indices
+            dict_repr["morphology"] = self._morphology
+            dict_repr["ejecta_region"] = self._ejecta_region
+            dict_repr["crater_region"] = self._crater_region
+        dict_repr["frac_ejrim"] = self._frac_ejrim
         return dict_repr
 
     @property

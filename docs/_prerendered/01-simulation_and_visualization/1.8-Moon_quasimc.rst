@@ -79,7 +79,7 @@ References
         ask_overwrite=False,
         reset=True,
         quasimc_file="qmc_input.csv",
-        rng_seed=2325123465,
+        rng_seed=30983488,
     )
 
     # When assigning Quasi-Monte Carlo craters, the size of the smallest Quasi-Monte Carlo crater will be used to set the largest Monte Carlo-generated crater. In our example test case, we have two small young craters (Tycho and Copernicus), so we need to ensure we don't artificially cut off our production population at the size of Tycho.
@@ -119,13 +119,6 @@ References
 
 
 
-.. rst-class:: sphx-glr-script-out
-
- .. code-block:: none
-
-    Creating a new grid
-    Generating a mesh with icosphere level 8.
-
 
 
 
@@ -144,7 +137,7 @@ Quasi-Monte Carlo input values
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (8 minutes 19.487 seconds)
+   **Total running time of the script:** (12 minutes 15.693 seconds)
 
 
 .. _sphx_glr_download_auto_examples_01-simulation_and_visualization_1.8-Moon_quasimc.py:

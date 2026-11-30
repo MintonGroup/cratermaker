@@ -56,7 +56,7 @@ sim = cm.Simulation(
     ask_overwrite=False,
     reset=True,
     quasimc_file="qmc_input.csv",
-    rng_seed=2325123465,
+    rng_seed=30983488,
 )
 
 # When assigning Quasi-Monte Carlo craters, the size of the smallest Quasi-Monte Carlo crater will be used to set the largest Monte Carlo-generated crater. In our example test case, we have two small young craters (Tycho and Copernicus), so we need to ensure we don't artificially cut off our production population at the size of Tycho.

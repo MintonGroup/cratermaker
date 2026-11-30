@@ -54,6 +54,161 @@ _NON_SIMPLE_FLOOR_COEFFS = (6.228704419081566, 0.043398512731655174, 0.009068374
 _NON_SIMPLE_RIM_COEFFS = (5.20361715198334, -0.11453436847617142, 0.025105808138771373)
 _NON_SIMPLE_VERTICAL_SLOPE = _NON_SIMPLE_FLOOR_COEFFS[1] + 2.0 * _NON_SIMPLE_FLOOR_COEFFS[2] * math.log(_NON_SIMPLE_X_MAX)
 
+# Ringless baseline morphometric size-relation parameters fitted to fresh lunar craters (Lunar_Morphometry_Revisited:
+# scripts/hfield_baseline.py and heteroskedastic_fit.py, data/morphometry_params.json), hoisted to module level so
+# BasicMoonCrater.maker does not reallocate them on every crater creation.
+_FLOOR_ELEVATION_PARAMS = {
+    "simple": {
+        "coefficients": [-3.979752385199293, 1.54381759221194, -0.03334186751664677],
+        "c": -3.9931109902489275,
+        "alpha": -0.26071155480588115,
+        "fit_scale": "loglog",
+        "scatter_model": "lognormal",
+        "x_min": 114.29288745466218,
+        "x_max": 15869.094334407944,
+        "x_ref": 8.389456184881865,
+    },
+    "non-simple": {
+        "coefficients": list(_NON_SIMPLE_FLOOR_COEFFS),
+        "c": -3.896394812514182,
+        "alpha": -0.5546987550121527,
+        "fit_scale": "loglog",
+        "scatter_model": "lognormal",
+        "x_min": _NON_SIMPLE_X_MIN,
+        "x_max": _NON_SIMPLE_X_MAX,
+        "x_ref": 10.30162133305592,
+        "upper_slope": _NON_SIMPLE_VERTICAL_SLOPE,
+    },
+}
+_RIM_HEIGHT_PARAMS = {
+    "simple": {
+        "coefficients": [-3.5542617608388096, 1.0093247782469095, 0.00444650891791272],
+        "c": -5.699394633460731,
+        "alpha": -0.19890505427968827,
+        "fit_scale": "loglog",
+        "scatter_model": "lognormal",
+        "x_min": 114.29288745466218,
+        "x_max": 12863.21277570362,
+        "x_ref": 7.950114248785894,
+    },
+    "non-simple": {
+        "coefficients": list(_NON_SIMPLE_RIM_COEFFS),
+        "c": -3.0876568483154343,
+        "alpha": 1.6511977607612571,
+        "fit_scale": "loglog",
+        "scatter_model": "normal",
+        "x_min": _NON_SIMPLE_X_MIN,
+        "x_max": _NON_SIMPLE_X_MAX,
+        "upper_slope": _NON_SIMPLE_VERTICAL_SLOPE,
+    },
+}
+_RIM_WIDTH_PARAMS = {
+    "simple": {
+        "coefficients": [-3.1580381994811417, 1.4800170697740265, -0.03936837662995788],
+        "c": -3.1229375645622865,
+        "alpha": 1.9553060602140493,
+        "fit_scale": "loglog",
+        "scatter_model": "normal",
+        "x_min": 114.29288745466218,
+        "x_max": 15869.094334407944,
+    },
+    "non-simple": {
+        "coefficients": [19.09819682376756, -3.0444968967088917, 0.18658559498130467],
+        "c": -4.019524610605341,
+        "alpha": 2.1406629022085246,
+        "fit_scale": "loglog",
+        "scatter_model": "normal",
+        "x_min": _NON_SIMPLE_X_MIN,
+        "x_max": _NON_SIMPLE_X_MAX,
+    },
+}
+# Smallest value / radius measured in the fresh crater data set, used as the floor of the sampled values.
+_MIN_RADIUS_FRACTION = {
+    "rim_width": {"simple": 0.1489, "non-simple": 0.0520},  # Cauchy, Orientale
+    "rim_height": {"simple": 0.0291, "non-simple": 0.0041},  # D123.9m in RUMKERDOME6, Orientale
+    "floor_radius": {"simple": 0.0119, "non-simple": 0.2850},  # D51.2m in NEWCRATER6, Mandel'shtam F
+}
+_FLOOR_RADIUS_PARAMS = {
+    "simple": {
+        "coefficients": [-1.977448632884101, 0.7739798351891516, 0.023992241532671363],
+        "c": -2.917365314699089,
+        "alpha": -0.46252594459213675,
+        "fit_scale": "loglog",
+        "scatter_model": "lognormal",
+        "x_min": 114.29288745466218,
+        "x_max": 15869.094334407944,
+        "x_ref": 8.389456184881865,
+    },
+    "non-simple": {
+        "coefficients": [-15.93569252908765, 3.5759345794649127, -0.11275862232298753],
+        "c": -4.112698583745451,
+        "alpha": -1.1089376740320276,
+        "fit_scale": "loglog",
+        "scatter_model": "lognormal",
+        "x_min": _NON_SIMPLE_X_MIN,
+        "x_max": _NON_SIMPLE_X_MAX,
+        "x_ref": 10.30162133305592,
+    },
+}
+_WALL_CURVATURE_PARAMS = {
+    "simple": {
+        "coefficients": [0.04276154426076039, 0.08274120819561653, -0.008220292162235484],
+        "c": -4.9704008369860535,
+        "alpha": 0.0,
+        "fit_scale": "logx",
+        "scatter_model": "normal",
+        "x_min": 114.29288745466218,
+        "x_max": 15869.094334407944,
+    },
+    "non-simple": {
+        "coefficients": [8.487150118544074, -1.6751371267568027, 0.08324044638098378],
+        "c": -5.749831239704206,
+        "alpha": 0.0,
+        "fit_scale": "logx",
+        "scatter_model": "normal",
+        "x_min": _NON_SIMPLE_X_MIN,
+        "x_max": _NON_SIMPLE_X_MAX,
+    },
+}
+_FLOOR_BLEND_PARAMS = {
+    "simple": {
+        "coefficients": [1.0970431931049336, -0.12376285402087304, 0.007579980711761793],
+        "c": -3.3198599210894835,
+        "alpha": 0.0,
+        "fit_scale": "logx",
+        "scatter_model": "normal",
+        "x_min": 114.29288745466218,
+        "x_max": 15869.094334407944,
+    },
+    "non-simple": {
+        "coefficients": [-8.446081548018446, 1.791107986657214, -0.08645564637214528],
+        "c": -3.7768924080345405,
+        "alpha": 0.0,
+        "fit_scale": "logx",
+        "scatter_model": "normal",
+        "x_min": _NON_SIMPLE_X_MIN,
+        "x_max": _NON_SIMPLE_X_MAX,
+    },
+}
+_PEAK_HEIGHT_PARAMS = {
+    "non-simple": {
+        "coefficients": [3446.114633388009, -888.9879125470408, 58.43540553673689],
+        "c": 49177.29323139237,
+        "alpha": 108.72351648253827,
+        "fit_scale": "logx",
+        "x_max": _NON_SIMPLE_X_MAX,
+    },
+}
+_PEAK_WIDTH_PARAMS = {
+    "non-simple": {
+        "coefficients": [370074.37674616196, -73224.92406382009, 3630.2460325568773],
+        "c": 3843578.4915611,
+        "alpha": 252.2461102371035,
+        "fit_scale": "logx",
+        "x_max": _NON_SIMPLE_X_MAX,
+    },
+}
+
 # The ejecta of multiring basins: that of the profile fit of Orientale out to 2 rim radii (giving ~2.0e6 km^3 total ejecta and
 # ~0.86e6 km^3 within 1-2 R on the post-relaxation Orientale profile, consistent with Johnson et al. 2016). Across peak-ring
 # basins (250-500 km), GRAIL Bouguer gravity anomalies show crustal thinning and mantle uplift turning on and growing continuously
@@ -530,158 +685,15 @@ class BasicMoonCrater(MorphologyCrater):
         # extrapolated by geometric similarity. Wall curvature and floor blend only smooth the profile. Multiring basins are not
         # part of these fits.
 
-        floor_elevation_params = {
-            "simple": {
-                "coefficients": [-3.979752385199293, 1.54381759221194, -0.03334186751664677],
-                "c": -3.9931109902489275,
-                "alpha": -0.26071155480588115,
-                "fit_scale": "loglog",
-                "scatter_model": "lognormal",
-                "x_min": 114.29288745466218,
-                "x_max": 15869.094334407944,
-                "x_ref": 8.389456184881865,
-            },
-            "non-simple": {
-                "coefficients": list(_NON_SIMPLE_FLOOR_COEFFS),
-                "c": -3.896394812514182,
-                "alpha": -0.5546987550121527,
-                "fit_scale": "loglog",
-                "scatter_model": "lognormal",
-                "x_min": _NON_SIMPLE_X_MIN,
-                "x_max": _NON_SIMPLE_X_MAX,
-                "x_ref": 10.30162133305592,
-                "upper_slope": _NON_SIMPLE_VERTICAL_SLOPE,
-            },
-        }
-        rim_height_params = {
-            "simple": {
-                "coefficients": [-3.5542617608388096, 1.0093247782469095, 0.00444650891791272],
-                "c": -5.699394633460731,
-                "alpha": -0.19890505427968827,
-                "fit_scale": "loglog",
-                "scatter_model": "lognormal",
-                "x_min": 114.29288745466218,
-                "x_max": 12863.21277570362,
-                "x_ref": 7.950114248785894,
-            },
-            "non-simple": {
-                "coefficients": list(_NON_SIMPLE_RIM_COEFFS),
-                "c": -3.0876568483154343,
-                "alpha": 1.6511977607612571,
-                "fit_scale": "loglog",
-                "scatter_model": "normal",
-                "x_min": _NON_SIMPLE_X_MIN,
-                "x_max": _NON_SIMPLE_X_MAX,
-                "upper_slope": _NON_SIMPLE_VERTICAL_SLOPE,
-            },
-        }
-        rim_width_params = {
-            "simple": {
-                "coefficients": [-3.1580381994811417, 1.4800170697740265, -0.03936837662995788],
-                "c": -3.1229375645622865,
-                "alpha": 1.9553060602140493,
-                "fit_scale": "loglog",
-                "scatter_model": "normal",
-                "x_min": 114.29288745466218,
-                "x_max": 15869.094334407944,
-            },
-            "non-simple": {
-                "coefficients": [19.09819682376756, -3.0444968967088917, 0.18658559498130467],
-                "c": -4.019524610605341,
-                "alpha": 2.1406629022085246,
-                "fit_scale": "loglog",
-                "scatter_model": "normal",
-                "x_min": 12060.776126394443,
-                "x_max": 136569.08247240804,
-            },
-        }
-        # Smallest value / radius measured in the fresh crater data set, used as the floor of the sampled values. The
-        # sampled values have additive noise, so without a floor they can occasionally reach zero or become negative.
-        min_radius_fraction = {
-            "rim_width": {"simple": 0.1489, "non-simple": 0.0520},  # Cauchy, Orientale
-            "rim_height": {"simple": 0.0291, "non-simple": 0.0041},  # D123.9m in RUMKERDOME6, Orientale
-            "floor_radius": {"simple": 0.0119, "non-simple": 0.2850},  # D51.2m in NEWCRATER6, Mandel'shtam F
-        }
-        floor_radius_params = {
-            "simple": {
-                "coefficients": [-1.977448632884101, 0.7739798351891516, 0.023992241532671363],
-                "c": -2.917365314699089,
-                "alpha": -0.46252594459213675,
-                "fit_scale": "loglog",
-                "scatter_model": "lognormal",
-                "x_min": 114.29288745466218,
-                "x_max": 15869.094334407944,
-                "x_ref": 8.389456184881865,
-            },
-            "non-simple": {
-                "coefficients": [-15.93569252908765, 3.5759345794649127, -0.11275862232298753],
-                "c": -4.112698583745451,
-                "alpha": -1.1089376740320276,
-                "fit_scale": "loglog",
-                "scatter_model": "lognormal",
-                "x_min": 12060.776126394443,
-                "x_max": 136569.08247240804,
-                "x_ref": 10.30162133305592,
-            },
-        }
-        wall_curvature_params = {
-            "simple": {
-                "coefficients": [0.04276154426076039, 0.08274120819561653, -0.008220292162235484],
-                "c": -4.9704008369860535,
-                "alpha": 0.0,
-                "fit_scale": "logx",
-                "scatter_model": "normal",
-                "x_min": 114.29288745466218,
-                "x_max": 15869.094334407944,
-            },
-            "non-simple": {
-                "coefficients": [8.487150118544074, -1.6751371267568027, 0.08324044638098378],
-                "c": -5.749831239704206,
-                "alpha": 0.0,
-                "fit_scale": "logx",
-                "scatter_model": "normal",
-                "x_min": 12060.776126394443,
-                "x_max": 136569.08247240804,
-            },
-        }
-        floor_blend_params = {
-            "simple": {
-                "coefficients": [1.0970431931049336, -0.12376285402087304, 0.007579980711761793],
-                "c": -3.3198599210894835,
-                "alpha": 0.0,
-                "fit_scale": "logx",
-                "scatter_model": "normal",
-                "x_min": 114.29288745466218,
-                "x_max": 15869.094334407944,
-            },
-            "non-simple": {
-                "coefficients": [-8.446081548018446, 1.791107986657214, -0.08645564637214528],
-                "c": -3.7768924080345405,
-                "alpha": 0.0,
-                "fit_scale": "logx",
-                "scatter_model": "normal",
-                "x_min": 12060.776126394443,
-                "x_max": 136569.08247240804,
-            },
-        }
-        peak_height_params = {
-            "non-simple": {
-                "coefficients": [3446.114633388009, -888.9879125470408, 58.43540553673689],
-                "c": 49177.29323139237,
-                "alpha": 108.72351648253827,
-                "fit_scale": "logx",
-                "x_max": _NON_SIMPLE_X_MAX,
-            },
-        }
-        peak_width_params = {
-            "non-simple": {
-                "coefficients": [370074.37674616196, -73224.92406382009, 3630.2460325568773],
-                "c": 3843578.4915611,
-                "alpha": 252.2461102371035,
-                "fit_scale": "logx",
-                "x_max": _NON_SIMPLE_X_MAX,
-            },
-        }
+        floor_elevation_params = _FLOOR_ELEVATION_PARAMS
+        rim_height_params = _RIM_HEIGHT_PARAMS
+        rim_width_params = _RIM_WIDTH_PARAMS
+        min_radius_fraction = _MIN_RADIUS_FRACTION
+        floor_radius_params = _FLOOR_RADIUS_PARAMS
+        wall_curvature_params = _WALL_CURVATURE_PARAMS
+        floor_blend_params = _FLOOR_BLEND_PARAMS
+        peak_height_params = _PEAK_HEIGHT_PARAMS
+        peak_width_params = _PEAK_WIDTH_PARAMS
         args = {}
         diameter_m = min(max(crater.diameter, morphology.valid_diameter_range[0]), morphology.valid_diameter_range[1])
         fcorrection = crater.diameter / diameter_m
