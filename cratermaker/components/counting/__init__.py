@@ -323,8 +323,8 @@ class Counting(ComponentBase):
             if not count_superdomain and not self.surface.is_global and "is_local_face" in self.surface.uxds.variables:
                 is_local_face = self.surface.uxds.variables["is_local_face"].data
                 tag_faces = tag_faces[is_local_face[tag_faces]]
-                if tag_faces.size == 0:
-                    return
+                if tag_faces.size < _MIN_FACE_FOR_COUNTING:
+                    return crater
 
             if "crater_id" not in self.surface.uxds.variables:
                 self.surface.add_tag(name="crater_id", long_name=_TALLY_LONG_NAME, tag=None, n_layer=self.n_layer)
@@ -1001,34 +1001,46 @@ class Counting(ComponentBase):
             **kwargs,
         )
 
+        xlim = ax.get_xlim()
+        ylim = ax.get_ylim()
+
         if emplaced_color is not None and emplaced is not None and len(emplaced) > 0:
             gs = self.to_geoseries(
-                craters=emplaced, use_measured_properties=False, split_antimeridian=split_antimeridian, autolim=False
+                craters=emplaced, use_measured_properties=False, split_antimeridian=split_antimeridian
             ).to_crs(crs)
             facecolor = kwargs.pop("facecolor", "none")
             edgecolor = emplaced_color
             linewidth = kwargs.pop("linewidth", 0.1)
             linestyle = kwargs.pop("linestyle", "solid")
-            ax = gs.plot(ax=ax, facecolor=facecolor, edgecolor=edgecolor, linewidth=linewidth, linestyle=linestyle, zorder=100)
+            ax = gs.plot(
+                ax=ax, facecolor=facecolor, edgecolor=edgecolor, linewidth=linewidth, linestyle=linestyle, autolim=False, zorder=100
+            )
         if observed_original_color is not None and observed is not None and len(observed) > 0:
             gs = self.to_geoseries(
-                craters=observed, use_measured_properties=False, split_antimeridian=split_antimeridian, autolim=False
+                craters=observed, use_measured_properties=False, split_antimeridian=split_antimeridian
             ).to_crs(crs)
             facecolor = kwargs.pop("facecolor", "none")
             edgecolor = observed_original_color
             linewidth = kwargs.pop("linewidth", 0.1)
             linestyle = kwargs.pop("linestyle", ":")
-            ax = gs.plot(ax=ax, facecolor=facecolor, edgecolor=edgecolor, linewidth=linewidth, linestyle=linestyle, zorder=200)
+            ax = gs.plot(
+                ax=ax, facecolor=facecolor, edgecolor=edgecolor, linewidth=linewidth, linestyle=linestyle, autolim=False, zorder=200
+            )
 
         if observed_color is not None and observed is not None and len(observed) > 0:
             gs = self.to_geoseries(
-                craters=observed, use_measured_properties=True, split_antimeridian=split_antimeridian, autolim=False
+                craters=observed, use_measured_properties=True, split_antimeridian=split_antimeridian
             ).to_crs(crs)
             facecolor = kwargs.pop("facecolor", "none")
             edgecolor = observed_color
             linewidth = kwargs.pop("linewidth", 0.1)
             linestyle = kwargs.pop("linestyle", "solid")
-            ax = gs.plot(ax=ax, facecolor=facecolor, edgecolor=edgecolor, linewidth=linewidth, linestyle=linestyle, zorder=300)
+            ax = gs.plot(
+                ax=ax, facecolor=facecolor, edgecolor=edgecolor, linewidth=linewidth, linestyle=linestyle, autolim=False, zorder=300
+            )
+
+        ax.set_xlim(xlim)
+        ax.set_ylim(ylim)
 
         if save:
             plt.savefig(filename, dpi=ax.figure.get_dpi())

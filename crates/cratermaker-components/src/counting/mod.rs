@@ -535,7 +535,7 @@ pub fn tally_measure_craters(
 
     let mut tagged_faces: Vec<Vec<usize>> = vec![Vec::new(); n_craters];
     let mut orphan_set: HashSet<u64> = HashSet::new();
-    let mut evaluated: Vec<bool> = vec![active_faces.is_none(); n_craters];
+    let mut evaluated: Vec<bool> = vec![active_faces.is_none() || tags_complete_in_active; n_craters];
 
     if let Some(sub_faces) = active_faces {
         // First determine which craters and orphan IDs appear inside the requested subregion.
@@ -801,5 +801,69 @@ mod tests {
         let mut arr = array![[1u64, 2, 0], [3, 4, 2], [0, 5, 0]];
         remove_crater_ids(&mut arr.view_mut(), &[2, 5], None).unwrap();
         assert_eq!(arr, array![[1u64, 0, 0], [3, 4, 0], [0, 0, 0]]);
+    }
+
+    #[test]
+    fn tally_marks_overwritten_craters_evaluated_when_tags_complete() {
+        let craters = vec![
+            TallyCraterInput {
+                id: 101,
+                lon_deg: 0.0,
+                lat_deg: 0.0,
+                measured_radius: 100.0,
+                is_simple: true,
+            },
+            TallyCraterInput {
+                id: 202,
+                lon_deg: 0.0,
+                lat_deg: 0.0,
+                measured_radius: 100.0,
+                is_simple: true,
+            },
+        ];
+        let elev = array![0.0, 0.0, 0.0];
+        let area = array![100.0, 100.0, 100.0];
+        let lon = array![0.0, 0.001, 0.002];
+        let lat = array![0.0, 0.0, 0.0];
+        let ff = array![[1i64, -1], [0, 2], [1, -1]];
+        // Crater 101 has been completely overwritten on active faces [0, 1]; crater 202 remains; 999 is an orphan.
+        let cid = array![[202u64, 999u64], [202u64, 0u64], [0u64, 0u64]];
+        let active = array![0i64, 1i64];
+
+        let (meas_complete, orphans) = tally_measure_craters(
+            &craters,
+            elev.view(),
+            area.view(),
+            lon.view(),
+            lat.view(),
+            ff.view(),
+            cid.view(),
+            Some(active.view()),
+            true,
+            1737.4e3,
+        )
+        .unwrap();
+        assert!(meas_complete[0].evaluated);
+        assert!(!meas_complete[0].has_tags);
+        assert!(meas_complete[1].evaluated);
+        assert!(meas_complete[1].has_tags);
+        assert_eq!(orphans, vec![999u64]);
+
+        // In partial-subregion mode (`tags_complete_in_active = false`), absent craters are not marked evaluated.
+        let (meas_partial, _) = tally_measure_craters(
+            &craters,
+            elev.view(),
+            area.view(),
+            lon.view(),
+            lat.view(),
+            ff.view(),
+            cid.view(),
+            Some(active.view()),
+            false,
+            1737.4e3,
+        )
+        .unwrap();
+        assert!(!meas_partial[0].evaluated);
+        assert!(!meas_partial[0].has_tags);
     }
 }

@@ -289,6 +289,51 @@ class TestCounting(unittest.TestCase):
             self.assertLess(counting.visibility_function(c_50m) / c_50m.radius**2, counting.visibility_function(c_5km) / c_5km.radius**2)
             self.assertGreater(counting.visibility_function(c_deep), counting.visibility_function(c_shallow))
 
+    def test_overwritten_local_tags_removed_and_plot_bounds_preserved(self):
+        """Overwritten craters on HiResLocalSurface are purged by tally, and Counting.plot preserves local bounds."""
+        import matplotlib.pyplot as plt
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surface = Surface.maker(
+                "hireslocal",
+                simdir=simdir,
+                target=target,
+                pix=100.0,
+                local_location=(0, 0),
+                local_radius=3000.0,
+                superdomain_scale_factor=1000,
+                ask_overwrite=False,
+                reset=True,
+            )
+            counting = Counting.maker("depthcount", surface=surface)
+            morphology = Morphology.maker("basicmoon", counting=counting, rng_seed=17)
+
+            c_inner = morphology.emplace(diameter=1000.0, location=(0, 0), monte_carlo=False)[0]
+            # Emplace a boundary crater whose rim overhangs the local region boundary
+            c_edge = morphology.emplace(
+                diameter=1600.0, relative_location={"distance": 2800.0, "bearing": 45.0}, monte_carlo=False
+            )[0]
+            self.assertIn(c_inner.id, counting.observed)
+            self.assertIn(c_edge.id, counting.observed)
+
+            # Simulate c_inner's tags being completely overwritten on the 8-layer stack before tally runs
+            cid = surface.uxds.variables["crater_id"].data
+            cid[cid == c_inner.id] = 0
+            counting.tally(quiet=True)
+            self.assertNotIn(c_inner.id, counting.observed)
+            self.assertIn(c_edge.id, counting.observed)
+
+            # Counting.plot must keep the LocalSurface viewport rather than expanding to overhanging rims
+            ax_surf = surface.local.plot(plot_style="hillshade", show=False, save=False, close_when_done=False)
+            xlim_expected = ax_surf.get_xlim()
+            ylim_expected = ax_surf.get_ylim()
+            plt.close(ax_surf.figure)
+
+            ax_cnt = counting.plot(plot_style="hillshade", show=False, save=False, close_when_done=False)
+            self.assertEqual(ax_cnt.get_xlim(), xlim_expected)
+            self.assertEqual(ax_cnt.get_ylim(), ylim_expected)
+            plt.close(ax_cnt.figure)
+
 
 if __name__ == "__main__":
     unittest.main()
