@@ -361,7 +361,7 @@ class RealMoonCrater(BasicMoonCrater):
                 if kwargs.get("peak_seed") is None:
                     extra["peak_seed"] = int(rng.integers(2**63))
         if extra or conserve_volume:
-            new = super().maker(crater=new, morphology=morphology, conserve_volume=conserve_volume, **extra)
+            new = super().maker(crater=new, morphology=morph_obj, conserve_volume=conserve_volume, **extra)
         _copy_hfield(crater, new)
         return new
 

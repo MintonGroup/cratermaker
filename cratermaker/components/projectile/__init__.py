@@ -556,7 +556,7 @@ class Projectile(ComponentBase):
     def target(self, value):
         from cratermaker.components.target import Target
 
-        self._target = Target.maker(value)
+        self._target = Target.maker(value, **vars(self.common_args))
 
     @property
     def catalogue(self) -> str:
