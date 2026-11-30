@@ -643,7 +643,7 @@ class Surface(ComponentBase):
         """
         return self._full().remove_tag(name=name, tag=tag, **kwargs)
 
-    def apply_diffusion(self, kdiff: FloatLike | NDArray) -> None:
+    def apply_diffusion(self, kdiff: FloatLike | NDArray, track_regolith: bool = True) -> None:
         """
         Apply diffusion to the surface.
 
@@ -653,11 +653,13 @@ class Surface(ComponentBase):
             The degradation state of the surface, which is the product of diffusivity and time. It can be a scalar or an array of the same size as the number of faces in the grid.
             If it is a scalar, the same value is applied to all faces. If it is an array, it must have the same size as the number of faces in the grid.
             The value of kdiff must be greater than 0.0.
+        track_regolith : bool, optional
+            If True, add the diffusive elevation change to ``regolith_thickness``. Default is True.
 
         """
-        return self._full().apply_diffusion(kdiff)
+        return self._full().apply_diffusion(kdiff, track_regolith=track_regolith)
 
-    def slope_collapse(self, critical_slope_angle: FloatLike = 40.0) -> None:
+    def slope_collapse(self, critical_slope_angle: FloatLike = 40.0, track_regolith: bool = True) -> None:
         """
         Collapse all slopes larger than the critical slope angle.
 
@@ -665,8 +667,10 @@ class Surface(ComponentBase):
         ----------
         critical_slope_angle : float, optional
             The critical slope angle (angle of repose) in degrees. Default is 40.0.
+        track_regolith : bool, optional
+            If True, add the slope-collapse elevation change to ``regolith_thickness``. Default is True.
         """
-        return self._full().slope_collapse(critical_slope_angle)
+        return self._full().slope_collapse(critical_slope_angle, track_regolith=track_regolith)
 
     def compute_slope(self) -> NDArray[np.float64]:
         """
@@ -2690,7 +2694,7 @@ class LocalSurface(CratermakerBase):
         self.surface.uxds[name].data[self.face_indices, :] = ds.data
         return
 
-    def apply_diffusion(self, kdiff: FloatLike | NDArray) -> None:
+    def apply_diffusion(self, kdiff: FloatLike | NDArray, track_regolith: bool = True) -> None:
         """
         Apply diffusion to the surface.
 
@@ -2700,6 +2704,8 @@ class LocalSurface(CratermakerBase):
             The degradation state of the surface, which is the product of diffusivity and time. It can be a scalar or an array of the same size as the number of faces in the grid.
             If it is a scalar, the same value is applied to all faces. If it is an array, it must have the same size as the number of faces in the grid.
             The value of kdiff must be greater than 0.0.
+        track_regolith : bool, optional
+            If True, add the diffusive elevation change to ``regolith_thickness``. Default is True.
 
         """
         if np.isscalar(kdiff):
@@ -2716,17 +2722,18 @@ class LocalSurface(CratermakerBase):
 
         delta_face_elevation = surface_bindings.apply_diffusion(face_kappa=kdiff, face_variable=self.face_elevation, region=self)
         self.update_elevation(delta_face_elevation)
-        self.add_data(
-            name="regolith_thickness",
-            long_name="regolith thickness",
-            units="m",
-            data=delta_face_elevation,
-            positive_only=True,
-            overwrite=False,
-        )
+        if track_regolith:
+            self.add_data(
+                name="regolith_thickness",
+                long_name="regolith thickness",
+                units="m",
+                data=delta_face_elevation,
+                positive_only=True,
+                overwrite=False,
+            )
         return
 
-    def slope_collapse(self, critical_slope_angle: FloatLike = 40.0) -> NDArray:
+    def slope_collapse(self, critical_slope_angle: FloatLike = 40.0, track_regolith: bool = True) -> NDArray:
         """
         Collapse all slopes larger than the critical slope angle.
 
@@ -2734,6 +2741,8 @@ class LocalSurface(CratermakerBase):
         ----------
         critical_slope_angle : float, optional
             The critical slope angle (angle of repose) in degrees. Default is 40.0.
+        track_regolith : bool, optional
+            If True, add the slope-collapse elevation change to ``regolith_thickness``. Default is True.
         """
         try:
             critical_slope = np.tan(np.deg2rad(critical_slope_angle))
@@ -2742,14 +2751,15 @@ class LocalSurface(CratermakerBase):
 
         delta_face_elevation = surface_bindings.slope_collapse(critical_slope=critical_slope, region=self)
         self.update_elevation(delta_face_elevation)
-        self.add_data(
-            name="regolith_thickness",
-            long_name="regolith thickness",
-            units="m",
-            data=delta_face_elevation,
-            positive_only=True,
-            overwrite=False,
-        )
+        if track_regolith:
+            self.add_data(
+                name="regolith_thickness",
+                long_name="regolith thickness",
+                units="m",
+                data=delta_face_elevation,
+                positive_only=True,
+                overwrite=False,
+            )
         return
 
     def compute_slope(self) -> None:

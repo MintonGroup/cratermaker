@@ -389,6 +389,95 @@ class TestMorphology(unittest.TestCase):
                     f"{model_name}: central peak should add breccia/regolith thickness above the floor",
                 )
 
+    def test_regolith_sources_options(self):
+        """Morphology.regolith_sources toggles ejecta, breccia_lens, central_peak, diffusion, and slope_collapse cleanly."""
+        all_keys = ("ejecta", "breccia_lens", "central_peak", "diffusion", "slope_collapse")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                simdir=simdir,
+                surface="hireslocal",
+                morphology="basicmoon",
+                reset=True,
+                local_location=(0.0, 0.0),
+                local_radius=60e3,
+                pix=2000.0,
+                rng_seed=42,
+                do_slope_collapse=False,
+                ask_overwrite=False,
+                save_observed=False,
+                save_emplaced=False,
+            )
+            m = sim.morphology
+            # Default: all True
+            self.assertEqual(m.regolith_sources, {k: True for k in all_keys})
+
+            # Normalization of all accepted input forms
+            m.regolith_sources = False
+            self.assertEqual(m.regolith_sources, {k: False for k in all_keys})
+            m.regolith_sources = "all"
+            self.assertEqual(m.regolith_sources, {k: True for k in all_keys})
+            m.regolith_sources = "none"
+            self.assertEqual(m.regolith_sources, {k: False for k in all_keys})
+            m.regolith_sources = "ejecta"
+            self.assertEqual(m.regolith_sources, {k: (k == "ejecta") for k in all_keys})
+            m.regolith_sources = ["ejecta", "breccia_lens"]
+            self.assertEqual(m.regolith_sources, {k: (k in ("ejecta", "breccia_lens")) for k in all_keys})
+            m.regolith_sources = {"central_peak": False, "diffusion": False}
+            self.assertEqual(
+                m.regolith_sources,
+                {k: (k not in ("central_peak", "diffusion")) for k in all_keys},
+            )
+            with self.assertRaises(ValueError):
+                m.regolith_sources = ["not_a_source"]
+            with self.assertRaises(TypeError):
+                m.regolith_sources = {"ejecta": "yes"}
+
+        # Behavioral verification on both basicmoon and realmoon
+        for model_name in morphology_models:
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+                # 1) All sources off -> topography changes, regolith stays 0
+                sim = Simulation(
+                    simdir=simdir,
+                    surface="hireslocal",
+                    morphology=model_name,
+                    regolith_sources=False,
+                    reset=True,
+                    local_location=(0.0, 0.0),
+                    local_radius=60e3,
+                    pix=2000.0,
+                    rng_seed=42,
+                    do_slope_collapse=True,
+                    ask_overwrite=False,
+                    save_observed=False,
+                    save_emplaced=False,
+                )
+                crater = sim.morphology.Crater.maker(diameter=50e3, location=(0.0, 0.0), monte_carlo=False)
+                sim.morphology.form_crater(crater)
+                self.assertGreater(np.max(np.abs(sim.surface.face_elevation)), 100.0)
+                np.testing.assert_array_equal(sim.surface.regolith_thickness, 0.0)
+
+                # 2) Ejecta only -> exterior > 0, interior floor == 0
+                sim.surface.uxds.variables["face_elevation"].data[:] = 0.0
+                sim.surface.uxds.variables["node_elevation"].data[:] = 0.0
+                sim.surface.uxds.variables["regolith_thickness"].data[:] = 0.0
+                sim.morphology.regolith_sources = ["ejecta"]
+                sim.morphology.form_crater(crater)
+                region = sim.surface.extract_region(location=(0.0, 0.0), region_radius=50e3)
+                r = region.face_distance
+                t = region.regolith_thickness
+                self.assertTrue(np.all(t[r < 0.5 * crater.radius] == 0.0))
+                self.assertGreater(np.max(t[r > 1.2 * crater.radius]), 0.0)
+
+                # 3) Breccia lens only -> floor > 0, exterior == 0
+                sim.surface.uxds.variables["face_elevation"].data[:] = 0.0
+                sim.surface.uxds.variables["node_elevation"].data[:] = 0.0
+                sim.surface.uxds.variables["regolith_thickness"].data[:] = 0.0
+                sim.morphology.regolith_sources = ["breccia_lens"]
+                sim.morphology.form_crater(crater)
+                t = region.regolith_thickness
+                self.assertGreater(np.median(t[r < 0.4 * crater.radius]), 0.0)
+                self.assertTrue(np.all(t[r > 1.2 * crater.radius] == 0.0))
+
     def test_ejecta_thickness_alias_backwards_compatibility(self):
         """Accessing or plotting 'ejecta_thickness' resolves to 'regolith_thickness' with a DeprecationWarning."""
         import warnings

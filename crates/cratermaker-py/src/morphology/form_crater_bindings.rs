@@ -5,7 +5,8 @@
 //! the craters in parallel with the GIL released, and writes the results back into the global arrays in place.
 
 use cratermaker_components::morphology::form_crater::{
-    CraterProfile, CraterRegionView, CraterSurfaceState, FormCraterOptions, form_crater,
+    CraterProfile, CraterRegionView, CraterSurfaceState, FormCraterOptions, RegolithSources,
+    form_crater,
 };
 use numpy::ndarray::Array1;
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
@@ -13,6 +14,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use rayon::prelude::*;
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 /// The geometry of a Python `LocalSurface` that crater formation needs.
 pub struct PyCraterRegion<'py> {
@@ -172,6 +174,28 @@ fn check_disjoint(lists: &[Vec<usize>], n_total: usize, what: &str) -> PyResult<
 ///
 /// `(excavated_volume, conservation_factor)` for each crater, where `conservation_factor` is `None` if the crater was not formed
 /// because its excavated volume was not negative.
+/// Converts an optional Python `dict[str, bool]` of regolith sources into [`RegolithSources`].
+pub fn parse_regolith_sources(sources: Option<HashMap<String, bool>>) -> PyResult<RegolithSources> {
+    let mut out = RegolithSources::default();
+    if let Some(map) = sources {
+        for (key, value) in map {
+            match key.as_str() {
+                "ejecta" => out.ejecta = value,
+                "breccia_lens" => out.breccia_lens = value,
+                "central_peak" => out.central_peak = value,
+                "diffusion" => out.diffusion = value,
+                "slope_collapse" => out.slope_collapse = value,
+                other => {
+                    return Err(PyValueError::new_err(format!(
+                        "Unknown regolith source '{other}'. Valid sources are: ejecta, breccia_lens, central_peak, diffusion, slope_collapse"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_form_craters<'py, P: CraterProfile>(
     py: Python<'py>,
@@ -185,7 +209,9 @@ pub fn run_form_craters<'py, P: CraterProfile>(
     regolith_thickness: &Bound<'py, PyArray1<f64>>,
     conserve_volume: bool,
     critical_slope: Option<f64>,
+    regolith_sources: Option<HashMap<String, bool>>,
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
+    let regolith_sources = parse_regolith_sources(regolith_sources)?;
     let n = models.len();
     if regions.len() != n
         || face_indices.len() != n
@@ -241,6 +267,7 @@ pub fn run_form_craters<'py, P: CraterProfile>(
             conserve_volume,
             ray_seed,
             critical_slope,
+            regolith_sources,
         })
         .collect();
 

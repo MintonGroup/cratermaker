@@ -1347,6 +1347,7 @@ class BasicMoonMorphology(Morphology):
             regolith_thickness=variables["regolith_thickness"].data,
             conserve_volume=kwargs.get("conserve_volume", self.conserve_volume),
             critical_slope=float(np.tan(np.deg2rad(self._CRITICAL_SLOPE_ANGLE))) if self.do_slope_collapse else None,
+            regolith_sources=self.regolith_sources,
         )
 
         for crater, region, (excavated_volume, conservation_factor) in zip(formed, regions, results, strict=True):
@@ -1661,7 +1662,7 @@ class BasicMoonMorphology(Morphology):
         if not hasattr(self, "_Kdiff"):
             return
 
-        self.surface.apply_diffusion(self._Kdiff)
+        self.surface.apply_diffusion(self._Kdiff, track_regolith=self.regolith_sources["diffusion"])
         self._Kdiff = np.zeros_like(self.surface.face_elevation)
         return
 

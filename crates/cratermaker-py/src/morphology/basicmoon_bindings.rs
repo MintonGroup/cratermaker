@@ -5,6 +5,7 @@ use numpy::ndarray::{Array1, Array2};
 use numpy::{PyArray1, PyArray2, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use std::collections::HashMap;
 
 /// Computes a crater profile elevation array from input radial distances and reference elevations.
 ///
@@ -263,7 +264,7 @@ pub fn degradation_function_array<'py>(
 /// * A list of `(excavated_volume, conservation_factor)` for each crater, where `conservation_factor` is None if the crater was
 ///   not formed because its excavated volume was not negative.
 #[pyfunction]
-#[pyo3(signature = (craters, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, critical_slope=None))]
+#[pyo3(signature = (craters, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, critical_slope=None, regolith_sources=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn form_craters<'py>(
     py: Python<'py>,
@@ -277,6 +278,7 @@ pub fn form_craters<'py>(
     regolith_thickness: Bound<'py, PyArray1<f64>>,
     conserve_volume: bool,
     critical_slope: Option<f64>,
+    regolith_sources: Option<HashMap<String, bool>>,
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
     let models: Vec<BasicMoonModel> = craters
         .iter()
@@ -294,6 +296,7 @@ pub fn form_craters<'py>(
         &regolith_thickness,
         conserve_volume,
         critical_slope,
+        regolith_sources,
     )
 }
 

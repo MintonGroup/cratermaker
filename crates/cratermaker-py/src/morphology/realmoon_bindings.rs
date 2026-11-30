@@ -9,6 +9,7 @@ use numpy::ndarray::ArrayView1;
 use numpy::{PyArray1, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use std::collections::HashMap;
 
 /// Computes the profile of a realistic lunar crater: the basic profile warped by the rim outline, plus the field of variation.
 ///
@@ -80,7 +81,7 @@ pub fn realmoon_profile<'py>(
 /// * `wall_nominals`, `wall_levels`, `wall_params` - The wall levels of each crater (see `realmoon_profile`; empty for none).
 /// * The other arguments are those of `basicmoon_bindings.form_craters`.
 #[pyfunction]
-#[pyo3(signature = (craters, rims, fields, scarp_radii, scarp_heights, wall_nominals, wall_levels, wall_params, rho_max, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, critical_slope=None))]
+#[pyo3(signature = (craters, rims, fields, scarp_radii, scarp_heights, wall_nominals, wall_levels, wall_params, rho_max, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, critical_slope=None, regolith_sources=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn form_craters<'py>(
     py: Python<'py>,
@@ -102,6 +103,7 @@ pub fn form_craters<'py>(
     regolith_thickness: Bound<'py, numpy::PyArray1<f64>>,
     conserve_volume: bool,
     critical_slope: Option<f64>,
+    regolith_sources: Option<HashMap<String, bool>>,
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
     let n = craters.len();
     if rims.len() != n || fields.len() != n || scarp_radii.len() != n || scarp_heights.len() != n || wall_nominals.len() != n
@@ -138,6 +140,7 @@ pub fn form_craters<'py>(
         &regolith_thickness,
         conserve_volume,
         critical_slope,
+        regolith_sources,
     )
 }
 
