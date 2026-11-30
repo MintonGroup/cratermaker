@@ -67,6 +67,34 @@ class TestVersioning(unittest.TestCase):
             subprocess.run(["git", "tag", "v2026.11.1-alpha"], cwd=root, check=True, capture_output=True)
             self.assertEqual(get_version(repo_root=root), "2026.11.1-a0")
 
+    def test_set_version_runs_without_third_party_site_packages(self):
+        """set_version.py runs in a bare Python environment (python -I -S) before dependencies like numpy are installed."""
+        import sys
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            (root / "cratermaker").mkdir()
+            (root / "buildscripts").mkdir()
+            (root / "Cargo.toml").write_text('[workspace]\n[workspace.package]\nversion = "0.0.0"\n', encoding="utf-8")
+            (root / "cratermaker" / "_version_utils.py").write_text(
+                (_REPO_ROOT / "cratermaker" / "_version_utils.py").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            # Even if cratermaker/__init__.py imports missing third-party packages, set_version.py must not import it
+            (root / "cratermaker" / "__init__.py").write_text("import nonexistent_third_party_pkg\n", encoding="utf-8")
+            script = root / "buildscripts" / "set_version.py"
+            script.write_text(_SET_VERSION_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+
+            subprocess.run(
+                [sys.executable, "-I", "-S", str(script), "--cargo", "--version", "2026.11.1-a0"],
+                cwd=root,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn('version = "2026.11.1-a0"', (root / "Cargo.toml").read_text(encoding="utf-8"))
+            self.assertIn('"2026.11.1-a0"', (root / "cratermaker" / "_version.py").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

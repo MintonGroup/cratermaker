@@ -10,15 +10,19 @@ the workspace ``Cargo.toml`` before ``maturin`` builds wheels or source distribu
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import re
-import sys
 from pathlib import Path
 
 ROOT_PATH = Path(__file__).resolve().parents[1]
-if str(ROOT_PATH) not in sys.path:
-    sys.path.insert(0, str(ROOT_PATH))
-
-from cratermaker._version_utils import FALLBACK_VERSION, git_version  # noqa: E402
+_VERSION_UTILS_PATH = ROOT_PATH / "cratermaker" / "_version_utils.py"
+_SPEC = importlib.util.spec_from_file_location("_version_utils", _VERSION_UTILS_PATH)
+if _SPEC is None or _SPEC.loader is None:
+    raise RuntimeError(f"Could not load {_VERSION_UTILS_PATH}")
+_version_utils = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(_version_utils)
+FALLBACK_VERSION = _version_utils.FALLBACK_VERSION
+git_version = _version_utils.git_version
 
 
 def write_version_files(
