@@ -33,9 +33,11 @@ _N_SCARP = 72  # bearings of the variation of the ring scarp of multiring basins
 # (Orientale) is heavily degraded (freshness class D), and its field (about three times rougher in units of its relief than the
 # largest complex crater's on the floor, and 30% rougher on the wall and rim) is mostly the cratering and modification it has
 # accumulated, which leaves its rim indistinct. Basins therefore take the field of the largest complex crater of the model
-# (Langrenus), scaled to their relief, with the profiles of the basin anchors and the ring scarp (basicmoon._BASIN_ANCHORS,
-# basicmoon._SCARP).
+# (Langrenus), scaled to their post-relaxation relief, with the ring scarp of basicmoon._SCARP and physical wavelengths of wall
+# terraces and floor/ejecta textures capped above _BASIN_SCALE_MAX_DIAMETER so megabasins (South Pole-Aitken) do not get ~100 km
+# terrace steps or basin-wide noise hills.
 _TYPE_ALIASES = {"basin": "complex", "peakring": "complex", "ring": "complex", "multiring": "complex"}
+_BASIN_SCALE_MAX_DIAMETER = 500e3
 # The strength of the lobes of rim outlines varies from crater to crater more than the Gaussian draws of the model give: most
 # fresh complex craters are nearly round, a few are strongly lobate. The drawn outline (k <= _KMAX_RIM) is scaled by a lognormal
 # factor exp(sigma N - sigma^2), whose mean square is one, with sigma the scatter of the rms rim anomaly of fresh complex craters
@@ -183,23 +185,24 @@ _EJECTA_TEXTURE = {
 _TEXTURE_ENVELOPE = ((0.0, 0.5, 0.55, 0.9, 1.1, 1.5, 2.0), (0.36, 0.36, 0.30, 0.30, 0.27, 0.50, 0.50))
 _TEXTURE_ENVELOPE_WAVELENGTH = 2.1
 
-# Central peaks (built on the surface by the central peak model of the Rust crate, see central_peak.rs). The height of the
-# peak above the floor, as a fraction of the crater's relief (rim height + floor depth), follows the peaks of the fresh
-# craters of 36-139 km measured at the native SLDEM2015 spacing: 0.259 (D / 60 km)^0.89 with lognormal scatter 0.44. Above
-# the fitted range it is held at its value at 139 km (it would otherwise exceed the relief by 300 km); below it, it is
-# extrapolated, giving the smaller peaks of transitional craters. The envelope of a central peak is a Gaussian of standard
-# deviation _PEAK_WIDTH of the rim radius. Central peaks open into peak rings as craters grow from 200 to 300 km (see
-# basicmoon.peak_ring_layout), whose envelope is a Gaussian ring of standard deviation _PEAK_RING_WIDTH of the rim radius. The
-# widths are calibrated with the rest of the peak model (central_peak.rs, PeakModel) against the central peaks of fresh craters
-# and the peak rings of Schrodinger and Orientale (Lunar_Morphometry_Revisited, peak_model_calibrate.py). Multiring basins have a
-# peak ring (their innermost ring) with the height of the largest complex craters; the peak ring of Orientale is degraded, so its
-# height is a lower bound.
+# Central peaks and peak rings (built on the surface by the central peak model of the Rust crate, see central_peak.rs). The
+# height of an isolated central peak above the floor, as a fraction of the crater's relief (rim height + floor depth), follows the
+# peaks of the fresh craters of 36-139 km measured at the native SLDEM2015 spacing: 0.259 (D / 60 km)^0.89 with lognormal scatter
+# 0.44, held at its 139 km value above and extrapolated below. As central peaks open into peak rings across 200-300 km (see
+# basicmoon.peak_ring_layout), summit heights transition smoothly to _PEAK_RING_HEIGHT_RELIEF = 0.40 of the post-relaxation relief
+# with tighter scatter _PEAK_RING_HEIGHT_SIGMA_LN = 0.18 (a 360-degree ring of dozens of massifs averages out single-peak variance,
+# and the 3-D massif summits stand ~1.75x above the azimuthal-mean Gaussian ring height, giving ~2.3 km massifs in Schrodinger and
+# ~3.1 km Inner Rook massifs in Orientale; peak_model_calibrate.py), with extreme Monte Carlo draws capped below the rim.
 _PEAKED = ("transitional", "complex", "multiring")
 _PEAK_HEIGHT_RELIEF = 0.259
 _PEAK_HEIGHT_D_REF = 60e3
 _PEAK_HEIGHT_EXPONENT = 0.89
 _PEAK_HEIGHT_SIGMA_LN = 0.44
 _PEAK_HEIGHT_D_MAX = 139e3
+_PEAK_RING_HEIGHT_RELIEF = 0.40
+_PEAK_RING_HEIGHT_SIGMA_LN = 0.18
+_PEAK_MAX_RELIEF = 0.85
+_PEAK_RING_MAX_RELIEF = 0.65
 _PEAK_WIDTH = 0.108
 # The offset of a peak's center from the crater center: a two-dimensional Gaussian of standard deviation _PEAK_OFFSET_SIGMA
 # envelope widths in each direction (that of the peak model's calibration, central_peak.rs, PeakModel::offset_sigma), unrelated
@@ -217,7 +220,7 @@ _PEAK_RING_WIDTH = 0.134
 
 def _peak_height(diameter: float, relief: float, rng: np.random.Generator | None) -> float:
     """
-    Draw the height of a central peak.
+    Draw the summit height of a central peak or peak ring above the floor.
 
     Parameters
     ----------
@@ -231,13 +234,18 @@ def _peak_height(diameter: float, relief: float, rng: np.random.Generator | None
     Returns
     -------
     float
-        The height of the peak above the floor (m).
+        The height of the peak or peak-ring summit above the floor (m).
     """
     d = min(diameter, _PEAK_HEIGHT_D_MAX)
-    height = _PEAK_HEIGHT_RELIEF * (d / _PEAK_HEIGHT_D_REF) ** _PEAK_HEIGHT_EXPONENT * relief
+    central_ratio = _PEAK_HEIGHT_RELIEF * (d / _PEAK_HEIGHT_D_REF) ** _PEAK_HEIGHT_EXPONENT
+    ring_fraction, _ = peak_ring_layout(diameter)
+    ratio = (1.0 - ring_fraction) * central_ratio + ring_fraction * _PEAK_RING_HEIGHT_RELIEF
+    sigma_ln = (1.0 - ring_fraction) * _PEAK_HEIGHT_SIGMA_LN + ring_fraction * _PEAK_RING_HEIGHT_SIGMA_LN
+    height = ratio * relief
     if rng is not None:
-        height *= float(np.exp(_PEAK_HEIGHT_SIGMA_LN * rng.standard_normal()))
-    return max(height, 0.0)
+        height *= float(np.exp(sigma_ln * rng.standard_normal()))
+    max_ratio = (1.0 - ring_fraction) * _PEAK_MAX_RELIEF + ring_fraction * _PEAK_RING_MAX_RELIEF
+    return min(max(height, 0.0), max_ratio * max(relief, 0.0))
 
 
 def _crater_rng(crater: Crater, stream: int, fallback: np.random.Generator) -> np.random.Generator:
@@ -310,7 +318,11 @@ class RealMoonCrater(BasicMoonCrater):
         # last step, against the final crater.
         conserve_volume = kwargs.pop("conserve_volume", True)
         new = super().maker(crater=crater, morphology=morphology, conserve_volume=False, **kwargs)
-        rng = getattr(morphology if morphology is not None else new.morphology, "rng", None)
+        morph_obj = morphology if morphology is not None else new.morphology
+        mc_arg = kwargs.get("monte_carlo")
+        monte_carlo = mc_arg if mc_arg is not None else morph_obj.scaling.monte_carlo
+        compute_nominal = not monte_carlo
+        rng = None if compute_nominal else getattr(morph_obj, "rng", None)
         extra = {}
         peak_height, peak_width = new.peak_height, new.peak_width
         if kwargs.get("peak_height") is None:
@@ -322,9 +334,14 @@ class RealMoonCrater(BasicMoonCrater):
             peak_height = _peak_height(new.diameter, relief, rng) if peaked else 0.0
             peak_width = ((1.0 - ring_fraction) * _PEAK_WIDTH + ring_fraction * _PEAK_RING_WIDTH) * new.radius if peaked else 0.0
             extra.update(peak_height=peak_height, peak_width=peak_width, peak_ring_radius=new.peak_ring_radius if peaked else 0.0)
-        # The seed of the rim outline, field, wall levels and ring scarp variation, and for a crater with a peak, the offset of the
-        # peak's center, its elongation and the bearing of its long axis, and the seed of its noise
-        if rng is not None:
+        # Nominal craters (monte_carlo=False) get fixed seeds and centered, round peaks without touching the morphology RNG;
+        # Monte Carlo craters draw their seeds, peak offsets and elongations from `rng`.
+        if compute_nominal:
+            if kwargs.get("hfield_seed") is None:
+                extra["hfield_seed"] = 0
+            if peak_height > 0.0 and kwargs.get("peak_seed") is None:
+                extra["peak_seed"] = 0
+        elif rng is not None:
             if kwargs.get("hfield_seed") is None:
                 extra["hfield_seed"] = int(rng.integers(2**63))
             if peak_height > 0.0:
@@ -640,6 +657,7 @@ class RealMoonMorphology(BasicMoonMorphology):
         size = min(crater.diameter, _FLOOR_NOISE_MAX_DIAMETER) / _FLOOR_NOISE_REFERENCE_DIAMETER
         amplitude = _FLOOR_NOISE[kind] * size ** _FLOOR_NOISE_SIZE_SLOPE[kind]
         amplitude *= float(np.exp(_FLOOR_NOISE_SCATTER * rng.standard_normal()))
+        scale_cap = min(1.0, _BASIN_SCALE_MAX_DIAMETER / max(crater.diameter, 1.0))
         return realmoon_bindings.finish_texture(
             field=np.ascontiguousarray(X, dtype=np.float64),
             rho=np.ascontiguousarray(rho, dtype=np.float64),
@@ -651,17 +669,17 @@ class RealMoonMorphology(BasicMoonMorphology):
             floor_slope=_FLOOR_SPECTRAL_SLOPE,
             ejecta_blend=ejecta_blend,
             ejecta_rms=ejecta_rms,
-            ejecta_kappa_min=1.0 / _EJECTA_TEXTURE_MAX_WAVELENGTH,
+            ejecta_kappa_min=1.0 / (_EJECTA_TEXTURE_MAX_WAVELENGTH * scale_cap),
             ejecta_slope=_EJECTA_SPECTRAL_SLOPE,
             envelope_sigma=np.interp(rho, *_TEXTURE_ENVELOPE),
-            envelope_wavelength=_TEXTURE_ENVELOPE_WAVELENGTH,
+            envelope_wavelength=_TEXTURE_ENVELOPE_WAVELENGTH * scale_cap,
             floor_rho=float(floor_rho),
             floor_amplitude=amplitude,
-            island_kappa_min=1.0 / _FLOOR_ISLAND_WAVELENGTH[kind],
+            island_kappa_min=1.0 / (_FLOOR_ISLAND_WAVELENGTH[kind] * scale_cap),
             island_slope=_TEXTURE_SPECTRAL_SLOPE,
             island_threshold=_FLOOR_ISLAND_THRESHOLD[kind],
             island_edge=_FLOOR_ISLAND_EDGE[kind],
-            noise_kappa_min=1.0 / _FLOOR_NOISE_WAVELENGTH,
+            noise_kappa_min=1.0 / (_FLOOR_NOISE_WAVELENGTH * scale_cap),
             noise_slope=_FLOOR_NOISE_SLOPE,
             noise_fade=_FLOOR_NOISE_FADE,
         )
@@ -709,12 +727,14 @@ class RealMoonMorphology(BasicMoonMorphology):
             wall turbulence (see `RealMoonCrater.wall`); None if the wall holds fewer than two levels.
         """
         R = crater.radius
+        scale_cap = min(1.0, _BASIN_SCALE_MAX_DIAMETER / max(crater.diameter, 1.0))
+        spacing = _WALL_SPACING * scale_cap
         base = crater.floor_radius / R
         if crater.has_scarp:
             base = max(base, (crater.scarp_radius + crater.scarp_width) / R)
         levels = [1.0]
         while True:
-            nxt = levels[-1] - _WALL_SPACING * float(np.exp(_WALL_SPACING_SIGMA * rng.standard_normal()))
+            nxt = levels[-1] - spacing * float(np.exp(_WALL_SPACING_SIGMA * rng.standard_normal()))
             if nxt < base:
                 break
             levels.append(nxt)
@@ -729,7 +749,7 @@ class RealMoonMorphology(BasicMoonMorphology):
             dtype=np.float64,
         )
         drop = max((knots[0] - knots[-1]) / (len(levels) - 1), 0.0)
-        lobes = _WALL_WOBBLE * float(np.exp(_RIM_LOBE_SIGMA_LN * rng.standard_normal() - _RIM_LOBE_SIGMA_LN**2))
+        lobes = _WALL_WOBBLE * scale_cap * float(np.exp(_RIM_LOBE_SIGMA_LN * rng.standard_normal() - _RIM_LOBE_SIGMA_LN**2))
         data = np.empty((3, len(levels), n_theta))
         for j, rho in enumerate(levels):
             data[0, j] = rho * np.exp(self._periodic_noise(rng, n_theta, lobes, _WALL_WOBBLE_KMAX, _WALL_WOBBLE_SLOPE))
@@ -740,7 +760,7 @@ class RealMoonMorphology(BasicMoonMorphology):
         F = np.fft.rfft(data[[0, 2]], axis=-1)
         F[..., _WALL_FIELD_KMIN + 1 :] = 0.0
         data[[0, 2]] = np.fft.irfft(F, n=n_theta, axis=-1)
-        params = np.array([_WALL_TURBULENCE * drop, _WALL_TURBULENCE_WAVELENGTH, float(rng.integers(2**31))])
+        params = np.array([_WALL_TURBULENCE * drop, _WALL_TURBULENCE_WAVELENGTH * scale_cap, float(rng.integers(2**31))])
         return nominal, np.ascontiguousarray(data), params
 
     def _draw_hfield(
@@ -806,7 +826,8 @@ class RealMoonMorphology(BasicMoonMorphology):
         X = np.fft.irfft(F * n_theta, n=n_theta, axis=0)
         Fr = np.fft.rfft(X[:, 0])
         Fr[_KMAX_RIM + 1 :] = 0.0
-        Fr *= np.exp(_RIM_LOBE_SIGMA_LN * rng.standard_normal() - _RIM_LOBE_SIGMA_LN**2)
+        lobe_cap = min(1.0, _BASIN_SCALE_MAX_DIAMETER / max(diameter, 1.0))
+        Fr *= lobe_cap * np.exp(_RIM_LOBE_SIGMA_LN * rng.standard_normal() - _RIM_LOBE_SIGMA_LN**2)
         rim = np.exp(np.fft.irfft(Fr, n=n_theta))
         return np.ascontiguousarray(rim, dtype=np.float64), X
 
@@ -817,7 +838,8 @@ class RealMoonMorphology(BasicMoonMorphology):
         The scarp is the rim of the peak-ring basin inside the multiring basin, so it varies as the rim of a complex crater of
         its diameter (2 `scarp_radius`): its radius as that crater's rim outline, and its height as that crater's rim height, the field of the model at the
         rim crest (in units of the relief) over the basin's rim fraction of the relief, (rim height) / (rim height + floor
-        depth). The height is never negative.
+        depth), with low rim fractions floored at 0.30 and sector factors capped at 1.6 so the inner scarp never towers over the
+        main rim. The height is never negative.
 
         Parameters
         ----------
@@ -837,7 +859,7 @@ class RealMoonMorphology(BasicMoonMorphology):
         rim, X = self._draw_hfield(rng, "complex", 2.0 * crater.scarp_radius, _KMAX_RIM, _N_SCARP, np.array([0, 1 + i_crest]))
         relief = crater.rim_height - crater.floor_elevation
         rim_fraction = crater.rim_height / relief if relief > 0 else 1.0
-        height = np.clip(1.0 + X[:, 1] / max(rim_fraction, 1e-6), 0.0, None)
+        height = np.clip(1.0 + X[:, 1] / max(rim_fraction, 0.30), 0.0, 1.6)
         return np.ascontiguousarray(rim, dtype=np.float64), np.ascontiguousarray(height, dtype=np.float64)
 
     def _prepare_crater(self, crater: RealMoonCrater) -> None:

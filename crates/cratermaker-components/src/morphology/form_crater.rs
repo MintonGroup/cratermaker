@@ -107,6 +107,18 @@ pub trait CraterProfile: Sync {
         None
     }
 
+    /// Weight in `[0, 1]` with which the crater's ejecta is scaled on the mesh to balance its excavated volume (`1` for pure
+    /// cavity conservation, tapering smoothly to `0` across peak-ring to multiring basins as mantle rebound sets in).
+    fn volume_conservation_weight(&self) -> f64 {
+        if self.conserves_volume() { 1.0 } else { 0.0 }
+    }
+
+    /// Expected ratio of ejecta volume to post-relaxation cavity excavation volume on a flat plane (`1.0` for uncompensated
+    /// craters, > `1.0` across peak-ring basins where crustal thinning and mantle uplift shallow the final cavity).
+    fn target_ejecta_ratio(&self) -> f64 {
+        1.0
+    }
+
     /// Whether the crater's ejecta is scaled to balance the volume it excavates (when volume conservation is on).
     fn conserves_volume(&self) -> bool {
         true
@@ -123,10 +135,23 @@ impl CraterProfile for BasicMoonModel<'_> {
         self.crater.diameter
     }
 
-    /// A crater with a ring scarp is a multiring basin, whose final surface keeps little of its excavation (the floor rebounds
-    /// and is compensated), so its ejecta is not balanced against it.
+    /// Across peak-ring basins (250-500 km), crustal thinning and mantle rebound progressively decouple the post-relaxation
+    /// cavity from the ejecta blanket, reaching full exemption (weight 0) at multiring basins.
+    fn volume_conservation_weight(&self) -> f64 {
+        1.0 - self.crater.rebound_fraction()
+    }
+
+    fn target_ejecta_ratio(&self) -> f64 {
+        let s = self.crater.rebound_fraction();
+        if s > 0.0 && s < 1.0 {
+            self.crater.analytic_ejecta_to_cavity_ratio(true)
+        } else {
+            1.0
+        }
+    }
+
     fn conserves_volume(&self) -> bool {
-        !self.crater.has_scarp()
+        self.volume_conservation_weight() > 0.0
     }
 
     fn radius(&self) -> f64 {
@@ -178,10 +203,23 @@ impl CraterProfile for RealMoonModel<'_> {
         self.crater.diameter
     }
 
-    /// A crater with a ring scarp is a multiring basin, whose final surface keeps little of its excavation (the floor rebounds
-    /// and is compensated), so its ejecta is not balanced against it.
+    /// Across peak-ring basins (250-500 km), crustal thinning and mantle rebound progressively decouple the post-relaxation
+    /// cavity from the ejecta blanket, reaching full exemption (weight 0) at multiring basins.
+    fn volume_conservation_weight(&self) -> f64 {
+        1.0 - self.crater.rebound_fraction()
+    }
+
+    fn target_ejecta_ratio(&self) -> f64 {
+        let s = self.crater.rebound_fraction();
+        if s > 0.0 && s < 1.0 {
+            self.crater.analytic_ejecta_to_cavity_ratio(false)
+        } else {
+            1.0
+        }
+    }
+
     fn conserves_volume(&self) -> bool {
-        !self.crater.has_scarp()
+        self.volume_conservation_weight() > 0.0
     }
 
     fn radius(&self) -> f64 {
@@ -515,9 +553,13 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
 
     // A crater whose shape on this mesh removes no material (a net volume of zero or more, as happens when the rim uplift
     // outweighs a bowl that the mesh barely resolves) cannot be balanced by its ejecta, so it is not formed and the surface is
-    // left unchanged. Craters exempt from volume conservation (multiring basins, with a ring scarp) are formed regardless.
-    let conserve = options.conserve_volume && model.conserves_volume();
-    if conserve && !(excavated_volume < 0.0) {
+    // left unchanged. Large basins where mantle rebound dominates (weight < 0.5, including multiring basins) are formed regardless.
+    let w_conserve = if options.conserve_volume {
+        model.volume_conservation_weight().clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if w_conserve >= 0.5 && !(excavated_volume < 0.0) {
         return Ok(FormCraterOutcome {
             excavated_volume,
             conservation_factor: None,
@@ -544,11 +586,16 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
     thickness.mapv_inplace(|t| t.max(0.0));
 
     let ejecta_volume = face_volume(thickness.slice(s![..nf]), region.face_area);
-    // A crater whose profile has no ejecta has none to scale
-    let factor = if conserve && ejecta_volume > 0.0 {
+    // A crater whose profile has no ejecta has none to scale. Below 250 km (w_conserve == 1), the ejecta balances the mesh cavity
+    // directly; across peak-ring basins (250-500 km), conservation tapers smoothly to 1.0 as mantle rebound sets in.
+    let factor = if w_conserve <= 0.0 || !(ejecta_volume > 0.0) || !(excavated_volume < 0.0) {
+        1.0
+    } else if w_conserve >= 1.0 {
         (-excavated_volume / ejecta_volume).max(0.0)
     } else {
-        1.0
+        (model.target_ejecta_ratio() * -excavated_volume / ejecta_volume)
+            .max(0.0)
+            .powf(w_conserve)
     };
     thickness.mapv_inplace(|t| t * factor);
     state.ejecta_thickness += &thickness.slice(s![..nf]);

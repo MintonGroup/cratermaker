@@ -564,6 +564,7 @@ def sample_logfit_heteroskedastic(
     x_ref: float = 0.0,
     x_min: float | None = None,
     x_max: float | None = None,
+    upper_slope: float | None = None,
     deviate: float | None = None,
     **kwargs: Any,
 ) -> np.float64:
@@ -598,8 +599,12 @@ def sample_logfit_heteroskedastic(
     x_min, x_max : float, optional
         The range of x of the data the relation was fitted to. Outside it the polynomial is not extrapolated: the relation is
         evaluated at the nearest end of the range and, for the "loglog" scale (lengths), scaled in proportion to x (geometric
-        similarity); for the other scales the value at the end of the range is kept. The scatter is that at the end of the
-        range, in proportion. Default is no limit.
+        similarity), or as ``(x / x_max)**upper_slope`` above ``x_max`` when ``upper_slope`` is given; for the other scales the
+        value at the end of the range is kept. The scatter is that at the end of the range, in proportion. Default is no limit.
+    upper_slope : float, optional
+        Power-law exponent used to extrapolate ``"loglog"`` quantities above ``x_max`` (e.g. gravity- and relaxation-limited
+        vertical basin relief, which grows much more gently than geometric similarity). If None, ``1.0`` (geometric similarity)
+        is used.
     deviate : float, optional
         The standard normal deviate of the scatter (e.g. one correlated with that of another quantity). Default: drawn from
         `rng`.
@@ -630,8 +635,14 @@ def sample_logfit_heteroskedastic(
         y = np.exp(log_y)
     else:
         y = polyfunc(xval, *coefficients)
-    # Beyond the range of the data, lengths scale with x (geometric similarity)
-    scale = x / xc if fit_scale == "loglog" else 1.0
+    # Beyond the range of the data, lengths scale by geometric similarity below x_min and by upper_slope (default 1) above x_max
+    if fit_scale == "loglog":
+        if upper_slope is not None and x_max is not None:
+            scale = np.where(x > x_max, (x / xc) ** upper_slope, x / xc)
+        else:
+            scale = x / xc
+    else:
+        scale = 1.0
 
     if compute_nominal:
         return np.atleast_1d(y * scale)

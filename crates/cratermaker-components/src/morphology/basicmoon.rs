@@ -73,6 +73,11 @@ pub struct BasicMoonCrater {
     pub scarp_width: f64,
 }
 
+/// Diameter range (m) over which lunar peak-ring basins transition from local cavity volume conservation (D <= 250 km) to
+/// crustal-thinning and viscoelastic mantle-rebound compensation (D >= 500 km, where multiring scarps set in; Neumann et al.
+/// 2015; Freed et al. 2014; Trowbridge et al. 2020).
+pub const REBOUND_ONSET: (f64, f64) = (250e3, 500e3);
+
 impl BasicMoonCrater {
     /// Gradient (dz/dx east, dz/dy north) of the floor: descending at `floor_tilt` degrees towards `floor_tilt_bearing`.
     pub fn floor_gradient(&self) -> (f64, f64) {
@@ -84,6 +89,61 @@ impl BasicMoonCrater {
     /// Whether the crater has a ring scarp (the nested ring fault of a multiring basin).
     pub fn has_scarp(&self) -> bool {
         self.scarp_radius > 0.0
+    }
+
+    /// Fraction in `[0, 1]` to which mantle rebound and isostatic adjustment decouple the crater's post-relaxation cavity volume
+    /// from its ejecta volume (`0` below 250 km, rising smoothly across peak-ring basins to `1` at 500 km and for any crater with
+    /// a ring scarp).
+    pub fn rebound_fraction(&self) -> f64 {
+        if self.has_scarp() {
+            return 1.0;
+        }
+        if self.diameter <= REBOUND_ONSET.0 {
+            return 0.0;
+        }
+        if self.diameter >= REBOUND_ONSET.1 {
+            return 1.0;
+        }
+        let u = ((self.diameter / REBOUND_ONSET.0).ln() / (REBOUND_ONSET.1 / REBOUND_ONSET.0).ln()).clamp(0.0, 1.0);
+        u * u * (3.0 - 2.0 * u)
+    }
+
+    /// Ratio of the 1-D axisymmetric ejecta volume to the 1-D net cavity excavation volume on a flat plane (`1.0` when balanced,
+    /// rising above `1.0` across peak-ring basins whose post-relaxation cavity has been shallowed by mantle rebound).
+    pub fn analytic_ejecta_to_cavity_ratio(&self, include_peak: bool) -> f64 {
+        if !(self.radius > 0.0) || !(self.rim_height > 0.0) {
+            return 1.0;
+        }
+        let mut c = self.clone();
+        if !include_peak {
+            c.peak_height = 0.0;
+        }
+        let r_top = c.radius + (12.0 * c.rim_width).max(2.0 * c.radius);
+        let n_steps: usize = 256;
+        let dr = r_top / n_steps as f64;
+        let mut crater_int = 0.0;
+        for i in 0..n_steps {
+            let r = (i as f64 + 0.5) * dr;
+            let (h_crater, _) = basicmoon_parts_one(r, &c);
+            crater_int += r * h_crater;
+        }
+        let excavated = 2.0 * std::f64::consts::PI * crater_int * dr;
+        let ejp = if c.ejprofile.is_nan() {
+            -3.0
+        } else {
+            c.ejprofile.clamp(-6.0, -2.01)
+        };
+        let frac = if c.frac_ejrim.is_nan() {
+            0.3
+        } else {
+            c.frac_ejrim.clamp(0.0, 1.0)
+        };
+        let deposit = frac * 2.0 * std::f64::consts::PI * c.rim_height * c.radius * c.radius / (-ejp - 2.0);
+        if excavated < 0.0 && deposit > 0.0 {
+            (deposit / -excavated).max(1.0)
+        } else {
+            1.0
+        }
     }
 }
 

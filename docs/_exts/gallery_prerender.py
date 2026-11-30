@@ -25,21 +25,29 @@ How it works
 
 from __future__ import annotations
 
+import argparse
 import ast
+import hashlib
+import io
+import logging as std_logging
 import os
 import re
 import shutil
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from sphinx.util import logging
-from sphinx_gallery.gen_rst import get_md5sum
-
 if TYPE_CHECKING:
     from sphinx.application import Sphinx
 
-logger = logging.getLogger(__name__)
+try:
+    from sphinx.util import logging as sphinx_logging
+
+    logger = sphinx_logging.getLogger(__name__)
+except ImportError:  # pragma: no cover - standalone CLI / unit-test mode without Sphinx loaded
+    logger = std_logging.getLogger(__name__)
 
 _PRERENDER_COMMENT_RE = re.compile(r"^\s*#\s*cratermaker:\s*prerender\s*=\s*(true|false)\s*$", re.IGNORECASE | re.MULTILINE)
 _OFFLINEVIEWER_RE = re.compile(r"^([ \t]*\.\.[ \t]+offlineviewer::[ \t]+)\S*?images/(sphx_glr_\S+\.vtksz)[ \t]*$", re.MULTILINE)
@@ -79,15 +87,30 @@ def _calls_full_simulation(tree: ast.AST) -> bool:
     return False
 
 
-def _classify_example(py_file: Path) -> tuple[bool, bool]:
-    """Return ``(should_prerender, expects_vtksz)`` for ``py_file``."""
-    try:
-        source = py_file.read_text(encoding="utf-8")
-    except OSError:
-        return False, False
+def compute_text_md5(source: str | bytes) -> str:
+    """
+    Compute the text-mode MD5 checksum matching ``sphinx_gallery.gen_rst.get_md5sum(..., mode="t")``.
 
+    Universal newline translation converts ``\\r\\n`` and ``\\r`` to ``\\n`` so hashes match across platforms
+    without requiring ``sphinx_gallery`` to be imported in standalone/hook mode.
+    """
+    if isinstance(source, bytes):
+        raw_text = source.decode("utf-8", errors="surrogateescape")
+    else:
+        raw_text = source
+    normalized = io.StringIO(raw_text, newline=None).read()
+    return hashlib.md5(normalized.encode("utf-8", errors="surrogateescape")).hexdigest()
+
+
+def _file_text_md5(src_file: Path) -> str:
+    """Return the Sphinx-Gallery-compatible text MD5 of ``src_file``."""
+    return compute_text_md5(src_file.read_bytes())
+
+
+def _classify_source(source: str, filename: str = "<example>") -> tuple[bool, bool]:
+    """Return ``(should_prerender, expects_vtksz)`` for Python source text."""
     try:
-        tree = ast.parse(source, filename=str(py_file))
+        tree = ast.parse(source, filename=filename)
     except SyntaxError:
         return False, False
 
@@ -99,6 +122,15 @@ def _classify_example(py_file: Path) -> tuple[bool, bool]:
 
     enabled = has_show3d or _calls_full_simulation(tree)
     return enabled, has_show3d
+
+
+def _classify_example(py_file: Path) -> tuple[bool, bool]:
+    """Return ``(should_prerender, expects_vtksz)`` for ``py_file``."""
+    try:
+        source = py_file.read_text(encoding="utf-8")
+    except OSError:
+        return False, False
+    return _classify_source(source, filename=str(py_file))
 
 
 def should_prerender(py_file: Path) -> bool:
@@ -281,7 +313,7 @@ def restore_prerendered_examples(app: Sphinx) -> None:
                     md5_target.unlink()
                 continue
 
-            expected_md5 = get_md5sum(src_file, mode="t")
+            expected_md5 = _file_text_md5(src_file)
             if _cache_is_valid(cache_dir, fname, stem, expected_md5, expects_vtksz):
                 if not _target_is_complete(target_dir, fname, stem, expected_md5):
                     _restore_one_example(src_file, cache_dir, target_dir)
@@ -350,7 +382,7 @@ def save_prerendered_examples(app: Sphinx) -> None:
             target_dir = gallery_root / rel_subdir
             target_md5 = target_dir / f"{fname}.md5"
             target_rst = target_dir / f"{stem}.rst"
-            expected_md5 = get_md5sum(src_file, mode="t")
+            expected_md5 = _file_text_md5(src_file)
 
             if not target_md5.is_file() or target_md5.read_text(encoding="utf-8").strip() != expected_md5:
                 logger.warning("[gallery_prerender] Skipping save for '%s' (not executed or failed).", rel_path.as_posix())
@@ -422,3 +454,311 @@ def setup(app: Sphinx) -> dict[str, object]:
         "parallel_read_safe": True,
         "parallel_write_safe": True,
     }
+
+
+def _git_staged_blobs(repo_root: Path, prefixes: tuple[str, ...]) -> dict[str, str]:
+    """Return ``{posix_relpath: blob_sha}`` from the Git index for ``prefixes``."""
+    proc = subprocess.run(
+        ["git", "ls-files", "-s", "--", *prefixes],
+        cwd=repo_root,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    entries: dict[str, str] = {}
+    for line in proc.stdout.splitlines():
+        if not line.strip():
+            continue
+        meta, relpath = line.split("\t", 1)
+        parts = meta.split()
+        if len(parts) >= 2:
+            entries[relpath] = parts[1]
+    return entries
+
+
+def _git_read_blobs(repo_root: Path, shas: list[str]) -> dict[str, bytes]:
+    """Read multiple Git blob SHAs in a single ``git cat-file --batch`` invocation."""
+    if not shas:
+        return {}
+    unique_shas = list(dict.fromkeys(shas))
+    payload = "".join(f"{sha}\n" for sha in unique_shas).encode("ascii")
+    proc = subprocess.run(
+        ["git", "cat-file", "--batch"],
+        cwd=repo_root,
+        input=payload,
+        check=True,
+        capture_output=True,
+    )
+    buf = proc.stdout
+    pos = 0
+    out: dict[str, bytes] = {}
+    for _ in unique_shas:
+        nl = buf.index(b"\n", pos)
+        header = buf[pos:nl].decode("ascii").split()
+        sha = header[0]
+        if len(header) < 3 or header[1] == "missing":
+            pos = nl + 1
+            continue
+        size = int(header[2])
+        start = nl + 1
+        out[sha] = buf[start : start + size]
+        pos = start + size + 1  # trailing newline after blob payload
+    return out
+
+
+def _lfs_pointer_size(data: bytes) -> int | None:
+    """If ``data`` is a Git LFS pointer, return its declared byte size; otherwise return ``None``."""
+    if not data.startswith(_LFS_POINTER_PREFIX):
+        return None
+    for line in data.decode("utf-8", errors="replace").splitlines():
+        if line.startswith("size "):
+            try:
+                return int(line.split()[1])
+            except (IndexError, ValueError):
+                return 0
+    return 0
+
+
+def _check_working_tree_cache(examples_root: Path, prerender_root: Path) -> list[str]:
+    """Validate ``prerender_root`` against ``examples_root`` in the working tree."""
+    errors: list[str] = []
+    if not examples_root.is_dir():
+        return [f"Examples directory not found: {examples_root}"]
+
+    active_stems: dict[Path, set[str]] = {}
+    for src_file, expects_vtksz in _iter_prerender_candidates(examples_root):
+        rel_path = src_file.relative_to(examples_root)
+        rel_subdir = rel_path.parent
+        fname = src_file.name
+        stem = src_file.stem
+        active_stems.setdefault(rel_subdir, set()).add(stem)
+
+        cache_dir = prerender_root / rel_subdir
+        md5_file = cache_dir / f"{fname}.md5"
+        rst_file = cache_dir / f"{stem}.rst"
+        expected_md5 = _file_text_md5(src_file)
+
+        if not md5_file.is_file():
+            errors.append(f"{rel_path.as_posix()}: missing pre-rendered checksum '{md5_file.relative_to(prerender_root.parent)}'")
+            continue
+        actual_md5 = md5_file.read_text(encoding="utf-8").strip()
+        if actual_md5 != expected_md5:
+            errors.append(
+                f"{rel_path.as_posix()}: pre-rendered cache is stale (cached md5 {actual_md5[:8]} != source md5 {expected_md5[:8]})"
+            )
+        if not rst_file.is_file():
+            errors.append(f"{rel_path.as_posix()}: missing pre-rendered RST '{rst_file.relative_to(prerender_root.parent)}'")
+        else:
+            rst_text = rst_file.read_text(encoding="utf-8")
+            if normalize_rst_paths(rst_text) != rst_text:
+                errors.append(f"{rel_path.as_posix()}: '{rst_file.name}' contains non-portable offlineviewer path(s)")
+
+        images = _matching_images(cache_dir / "images", stem)
+        thumbs = _matching_thumbs(cache_dir / "images" / "thumb", stem)
+        if not images:
+            errors.append(f"{rel_path.as_posix()}: no pre-rendered images found for '{stem}' in '{cache_dir / 'images'}'")
+        elif expects_vtksz and not any(p.suffix == ".vtksz" for p in images):
+            errors.append(f"{rel_path.as_posix()}: calls show3d() but no '.vtksz' scene is cached for '{stem}'")
+        if not thumbs:
+            errors.append(f"{rel_path.as_posix()}: missing thumbnail for '{stem}' in '{cache_dir / 'images' / 'thumb'}'")
+
+        for asset in images + thumbs:
+            if _is_lfs_pointer(asset):
+                errors.append(
+                    f"{rel_path.as_posix()}: '{asset.name}' is an unfetched Git LFS pointer (run 'git lfs pull')"
+                )
+
+    if prerender_root.is_dir():
+        for md5_file in sorted(prerender_root.rglob("*.py.md5")):
+            rel_subdir = md5_file.parent.relative_to(prerender_root)
+            fname = md5_file.name[: -len(".md5")]
+            stem = Path(fname).stem
+            if stem not in active_stems.get(rel_subdir, set()):
+                errors.append(
+                    f"docs/_prerendered/{rel_subdir.as_posix()}/{md5_file.name}: orphaned pre-rendered cache (no matching active example)"
+                )
+
+    return errors
+
+
+def _check_staged_cache(repo_root: Path, examples_rel: str = "examples", prerender_rel: str = "docs/_prerendered") -> list[str]:
+    """Validate the staged Git index so commits cannot land out-of-sync ``examples/`` and ``docs/_prerendered/``."""
+    errors: list[str] = []
+    staged = _git_staged_blobs(repo_root, (examples_rel, prerender_rel))
+
+    ex_prefix = f"{examples_rel.rstrip('/')}/"
+    pre_prefix = f"{prerender_rel.rstrip('/')}/"
+
+    py_entries = {p: sha for p, sha in staged.items() if p.startswith(ex_prefix) and p.endswith(".py")}
+    md5_entries = {p: sha for p, sha in staged.items() if p.startswith(pre_prefix) and p.endswith(".py.md5")}
+    rst_entries = {p: sha for p, sha in staged.items() if p.startswith(pre_prefix) and p.endswith(".rst")}
+
+    text_blobs = _git_read_blobs(repo_root, [*py_entries.values(), *md5_entries.values(), *rst_entries.values()])
+
+    pre_files_by_dir: dict[str, list[str]] = {}
+    for p in staged:
+        if p.startswith(pre_prefix):
+            parent = os.path.dirname(p)
+            pre_files_by_dir.setdefault(parent, []).append(os.path.basename(p))
+
+    active_stems: dict[str, set[str]] = {}
+    asset_shas_to_check: list[tuple[str, str]] = []
+
+    for py_path in sorted(py_entries):
+        raw_py = text_blobs.get(py_entries[py_path], b"")
+        source = raw_py.decode("utf-8", errors="replace")
+        enabled, expects_vtksz = _classify_source(source, filename=py_path)
+        if not enabled:
+            continue
+
+        rel_from_examples = py_path[len(ex_prefix) :]
+        rel_subdir = os.path.dirname(rel_from_examples)
+        fname = os.path.basename(rel_from_examples)
+        stem = fname[: -len(".py")]
+        active_stems.setdefault(rel_subdir, set()).add(stem)
+
+        cache_dir = f"{pre_prefix.rstrip('/')}/{rel_subdir}" if rel_subdir else pre_prefix.rstrip("/")
+        md5_path = f"{cache_dir}/{fname}.md5"
+        rst_path = f"{cache_dir}/{stem}.rst"
+        expected_md5 = compute_text_md5(raw_py)
+
+        if md5_path not in md5_entries:
+            errors.append(f"{rel_from_examples}: missing staged checksum '{md5_path}' (did you run 'git add {prerender_rel}'?)")
+            continue
+
+        actual_md5 = text_blobs.get(md5_entries[md5_path], b"").decode("utf-8", errors="replace").strip()
+        if actual_md5 != expected_md5:
+            errors.append(
+                f"{rel_from_examples}: staged pre-rendered cache '{md5_path}' is stale "
+                f"(staged md5 {actual_md5[:8]} != staged source md5 {expected_md5[:8]})"
+            )
+
+        if rst_path not in rst_entries:
+            errors.append(f"{rel_from_examples}: missing staged RST '{rst_path}'")
+        else:
+            rst_text = text_blobs.get(rst_entries[rst_path], b"").decode("utf-8", errors="replace")
+            if normalize_rst_paths(rst_text) != rst_text:
+                errors.append(f"{rel_from_examples}: staged '{rst_path}' contains non-portable offlineviewer path(s)")
+
+        img_dir = f"{cache_dir}/images"
+        thumb_dir = f"{cache_dir}/images/thumb"
+        img_re = re.compile(rf"^sphx_glr_{re.escape(stem)}_\d+\..+$")
+        thumb_re = re.compile(rf"^sphx_glr_{re.escape(stem)}_thumb\..+$")
+        imgs = sorted(n for n in pre_files_by_dir.get(img_dir, []) if img_re.match(n))
+        thumbs = sorted(n for n in pre_files_by_dir.get(thumb_dir, []) if thumb_re.match(n))
+
+        if not imgs:
+            errors.append(f"{rel_from_examples}: no staged images found for '{stem}' under '{img_dir}/'")
+        elif expects_vtksz and not any(n.endswith(".vtksz") for n in imgs):
+            errors.append(f"{rel_from_examples}: calls show3d() but no staged '.vtksz' scene found under '{img_dir}/'")
+        if not thumbs:
+            errors.append(f"{rel_from_examples}: missing staged thumbnail for '{stem}' under '{thumb_dir}/'")
+
+        for n in imgs:
+            asset_path = f"{img_dir}/{n}"
+            asset_shas_to_check.append((asset_path, staged[asset_path]))
+        for n in thumbs:
+            asset_path = f"{thumb_dir}/{n}"
+            asset_shas_to_check.append((asset_path, staged[asset_path]))
+
+    asset_blobs = _git_read_blobs(repo_root, [sha for _, sha in asset_shas_to_check])
+    for asset_path, sha in asset_shas_to_check:
+        blob = asset_blobs.get(sha, b"")
+        ptr_size = _lfs_pointer_size(blob)
+        if len(blob) == 0 or (ptr_size is not None and ptr_size <= 0):
+            errors.append(f"{asset_path}: staged asset is empty")
+
+    for md5_path in sorted(md5_entries):
+        rel_from_pre = md5_path[len(pre_prefix) :]
+        rel_subdir = os.path.dirname(rel_from_pre)
+        fname = os.path.basename(rel_from_pre)[: -len(".md5")]
+        stem = Path(fname).stem
+        if stem not in active_stems.get(rel_subdir, set()):
+            errors.append(f"{md5_path}: orphaned staged pre-rendered cache (no matching staged active example)")
+
+    # Also warn/fail if examples or _prerendered are staged in this commit while _prerendered still has unstaged/untracked changes
+    staged_diff = subprocess.run(
+        ["git", "diff", "--cached", "--name-only", "--", examples_rel, prerender_rel],
+        cwd=repo_root,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    if staged_diff:
+        dirty_pre = subprocess.run(
+            ["git", "status", "--porcelain", "--", prerender_rel],
+            cwd=repo_root,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.splitlines()
+        unstaged = [line[3:] for line in dirty_pre if len(line) > 3 and (line[1] != " " or line[:2] == "??")]
+        if unstaged:
+            sample = ", ".join(unstaged[:5])
+            more = f" (+{len(unstaged) - 5} more)" if len(unstaged) > 5 else ""
+            errors.append(
+                f"{prerender_rel} has unstaged or untracked files while committing gallery changes: {sample}{more} "
+                f"(run 'git add {prerender_rel}')"
+            )
+
+    return errors
+
+
+def check_prerender_cache(
+    repo_root: Path | None = None,
+    *,
+    staged: bool = False,
+    examples_rel: str = "examples",
+    prerender_rel: str = "docs/_prerendered",
+) -> list[str]:
+    """
+    Check whether ``docs/_prerendered/`` is complete and up-to-date with ``examples/``.
+
+    Parameters
+    ----------
+    repo_root : Path, optional
+        Repository root directory. Defaults to two levels above ``docs/_exts/gallery_prerender.py``.
+    staged : bool, default False
+        If True, inspect the staged Git index rather than the working tree (intended for ``pre-commit`` hooks).
+    examples_rel : str, default "examples"
+        Path to the examples directory relative to ``repo_root``.
+    prerender_rel : str, default "docs/_prerendered"
+        Path to the pre-rendered cache directory relative to ``repo_root``.
+
+    Returns
+    -------
+    list[str]
+        Human-readable validation errors (empty when everything is up-to-date).
+    """
+    root = (Path(__file__).resolve().parents[2] if repo_root is None else Path(repo_root)).resolve()
+    if staged:
+        return _check_staged_cache(root, examples_rel=examples_rel, prerender_rel=prerender_rel)
+    return _check_working_tree_cache(root / examples_rel, root / prerender_rel)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entrypoint for checking pre-rendered gallery synchronization."""
+    parser = argparse.ArgumentParser(description="Verify that docs/_prerendered matches examples/.")
+    parser.add_argument("--check", action="store_true", help="Run the pre-rendered cache check (default action).")
+    parser.add_argument("--staged", action="store_true", help="Validate staged Git index blobs (for git pre-commit hooks).")
+    parser.add_argument("--repo-root", type=Path, default=None, help="Override repository root directory.")
+    args = parser.parse_args(argv)
+
+    errors = check_prerender_cache(repo_root=args.repo_root, staged=args.staged)
+    if errors:
+        mode = "staged Git index" if args.staged else "working tree"
+        print(f"[gallery_prerender] Documentation pre-render check failed ({mode}):", file=sys.stderr)
+        for err in errors:
+            print(f"  - {err}", file=sys.stderr)
+        print(
+            "\nTo update out-of-date gallery caches and stage them:\n"
+            "  make -C docs prerender            # or EXAMPLE=<number>, e.g. EXAMPLE=1.1\n"
+            "  git add docs/_prerendered\n",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

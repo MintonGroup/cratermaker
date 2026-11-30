@@ -296,14 +296,15 @@ class TestMorphology(unittest.TestCase):
             self.assertLess(abs(spread[1] / spread[0] - 1.0), 0.1)
 
     def test_ring_scarp(self):
-        # Only multiring basins have a ring scarp; its height grows in from 0 as they grow from 500 to 650 km
-        from cratermaker.components.morphology.basicmoon import _SCARP, scarp_layout
+        # Only multiring basins have a ring scarp; its height grows in from 0 as they grow from 500 to 650 km in proportion to relief
+        from cratermaker.components.morphology.basicmoon import _SCARP, _nominal_nonsimple_relief, scarp_layout
 
         self.assertEqual(scarp_layout(400e3, "complex"), (0.0, 0.0, 0.0))
         self.assertEqual(scarp_layout(500e3, "multiring")[1], 0.0)
-        heights = [scarp_layout(d, "multiring")[1] / d for d in np.geomspace(500e3, 700e3, 50)]
+        diameters = np.geomspace(500e3, 700e3, 50)
+        heights = [scarp_layout(d, "multiring")[1] for d in diameters]
         self.assertTrue(np.all(np.diff(heights) >= 0.0))
-        self.assertAlmostEqual(heights[-1], _SCARP["height_over_D"])
+        self.assertAlmostEqual(heights[-1] / _nominal_nonsimple_relief(diameters[-1]), _SCARP["height_over_relief"])
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             surface = Surface.maker(simdir=simdir, target=self.target, reset=True, gridlevel=self.gridlevel, ask_overwrite=False)
@@ -740,6 +741,69 @@ class TestRealMoon(unittest.TestCase):
         print(f"largest change beyond the floor: {outside.max():.3g} m of a {crater.peak_height:.0f} m peak")
         self.assertLess(outside.max(), 1e-2 * crater.peak_height)
         self.assertLess(abs(np.sum(change * area)) / np.sum(np.abs(change) * area), 1e-8)
+
+    def test_basin_post_relaxation_scaling_and_determinism(self):
+        """
+        Post-relaxation basin depths, rim heights, ejecta volumes and ring scarps vary smoothly from 100 to 2400 km without kinks
+        or inner-scarp overshoot, nominal realmoon craters are deterministic without touching the RNG, and peak rings do not gouge
+        an interior pit below the basin floor.
+        """
+        for name in ("basicmoon", "realmoon"):
+            morphology = Morphology.maker(name, rng_seed=19)
+            diameters = np.geomspace(100e3, 2400e3, 40)
+            rng_state = morphology.rng.bit_generator.state
+            craters = [morphology.Crater.maker(final_diameter=float(d), morphology=morphology, monte_carlo=False) for d in diameters]
+            self.assertEqual(morphology.rng.bit_generator.state, rng_state, f"{name} monte_carlo=False touched morphology.rng")
+            if name == "realmoon":
+                again = morphology.Crater.maker(final_diameter=float(diameters[-1]), morphology=morphology, monte_carlo=False)
+                self.assertEqual(craters[-1].peak_height, again.peak_height)
+                self.assertEqual(craters[-1].hfield_seed, again.hfield_seed)
+                self.assertEqual(craters[-1].peak_center_distance, 0.0)
+                self.assertEqual(craters[-1].peak_elongation, 1.0)
+            depths = np.array([-c.floor_elevation for c in craters])
+            rims = np.array([c.rim_height for c in craters])
+            # Post-relaxation floor depth and rim height increase monotonically with diameter (no Orientale shallowing kink)
+            self.assertTrue(np.all(np.diff(depths) > 0.0), f"{name} floor depth is not monotonic")
+            self.assertTrue(np.all(np.diff(rims) > 0.0), f"{name} rim height is not monotonic")
+            # South Pole-Aitken (~2400 km) post-relaxation pre-mare depth ~6.3 km, rim ~3.3 km
+            self.assertGreater(depths[-1], 5.5e3)
+            self.assertLess(depths[-1], 7.0e3)
+            self.assertGreater(rims[-1], 2.8e3)
+            self.assertLess(rims[-1], 4.0e3)
+
+            # Smooth crustal-rebound ejecta transition across 250-500 km (no jump at 500 km)
+            c499 = morphology.Crater.maker(final_diameter=499e3, morphology=morphology, monte_carlo=False)
+            c501 = morphology.Crater.maker(final_diameter=501e3, morphology=morphology, monte_carlo=False)
+            self.assertLess(abs(c501.frac_ejrim - c499.frac_ejrim), 2e-3)
+            self.assertLess(abs(c501.ejprofile - c499.ejprofile), 2e-3)
+
+            # Ring scarp crest stays below the main rim crest up to megabasin sizes
+            for d_basin in (650e3, 988.6e3, 2400e3):
+                b = morphology.Crater.maker(final_diameter=d_basin, morphology=morphology, monte_carlo=False)
+                r = np.linspace(0.0, 1.2 * b.radius, 600)
+                prof = morphology.crater_profile(b, r, bearings=np.zeros_like(r), include_crater=True, include_ejecta=True)
+                scarp_band = np.abs(r - b.scarp_radius) <= b.scarp_width
+                rim_band = np.abs(r - b.radius) <= b.rim_width
+                self.assertLess(prof[scarp_band].max(), prof[rim_band].max(), f"{name} scarp exceeds rim at D={d_basin}")
+
+        # Emplacing a megabasin (2400 km) with a peak ring in realmoon does not excavate a central pit below the basin floor
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                simdir=simdir,
+                surface="icosphere",
+                morphology="realmoon",
+                gridlevel=6,
+                ask_overwrite=False,
+                reset=True,
+                rng_seed=23,
+                save_observed=False,
+                save_emplaced=False,
+            )
+            spa = sim.Crater.maker(diameter=2400e3, location=(0.0, 0.0), monte_carlo=False)
+            sim.emplace(spa)
+            elev = np.asarray(sim.surface.face_elevation)
+            self.assertGreater(elev.min(), 1.35 * spa.floor_elevation)
+            self.assertLess(elev.max(), 1.6 * spa.rim_height)
 
 
 if __name__ == "__main__":

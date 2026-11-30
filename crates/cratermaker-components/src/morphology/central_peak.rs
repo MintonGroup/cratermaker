@@ -275,20 +275,38 @@ pub fn central_peak(region: &CraterRegionView<'_>, peak: &CentralPeak, model: &P
         slope_limited_envelope(columns.view(), critical_slope.view(), &view)?
     };
 
-    // Remove the peak's volume from the floor as a layer that thins to zero at its edge
-    let volume: f64 = peak_relief.iter().zip(region.face_area.iter()).map(|(&h, &a)| h * a).sum();
-    let taper: Vec<(usize, f64)> = (0..nf)
-        .filter_map(|f| {
-            let u = region.face_distance[f] / peak.floor_radius;
-            (u < 1.0).then(|| (f, (1.0 - u * u).powi(2)))
-        })
-        .collect();
-    let taper_volume: f64 = taper.iter().map(|&(f, w)| w * region.face_area[f]).sum();
+    // Remove the peak's volume from the floor for isolated central peaks (round == 0). As central peaks open into peak rings
+    // (round -> 1 over 200-300 km), GRAIL Bouguer anomalies and hydrocode/viscoelastic models show that the ring rides on deep
+    // crustal thinning and mantle uplift rather than local excavation of the inner basin floor (Neumann et al. 2015; Johnson et
+    // al. 2016), so floor removal tapers out as (1 - round) and centers under the opening ring rather than gouging a central pit.
+    let floor_share = 1.0 - round;
     change.assign(&peak_relief);
-    if taper_volume > 0.0 {
-        let layer = volume / taper_volume;
-        for &(f, w) in &taper {
-            change[f] -= layer * w;
+    if floor_share > 0.0 && peak.floor_radius > 0.0 {
+        let volume: f64 = floor_share * peak_relief.iter().zip(region.face_area.iter()).map(|(&h, &a)| h * a).sum::<f64>();
+        let support_radius = peak.floor_radius.max(peak.ring_radius + 2.0 * peak.width);
+        let taper: Vec<(usize, f64)> = (0..nf)
+            .filter_map(|f| {
+                let d = region.face_distance[f];
+                let u = d / support_radius;
+                if !(u < 1.0) {
+                    return None;
+                }
+                let edge = (1.0 - u * u).powi(2);
+                let ring_w = if peak.ring_radius > 0.0 && peak.width > 0.0 {
+                    let z = (d - peak.ring_radius) / (2.0 * peak.width);
+                    (1.0 - round) + round * (-0.5 * z * z).exp()
+                } else {
+                    1.0
+                };
+                Some((f, edge * ring_w))
+            })
+            .collect();
+        let taper_volume: f64 = taper.iter().map(|&(f, w)| w * region.face_area[f]).sum();
+        if taper_volume > 0.0 {
+            let layer = volume / taper_volume;
+            for &(f, w) in &taper {
+                change[f] -= layer * w;
+            }
         }
     }
     Ok(change)
