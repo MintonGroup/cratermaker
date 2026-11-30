@@ -1307,6 +1307,8 @@ class Simulation(CratermakerBase):
         local_region_color : str, optional
             The color of the outline of the local region of a |HiResLocalSurface|, drawn when the superdomain is shown and toggled
             by the "o" key. Only used when counting is included (the outline is drawn by the Counting plotter). Default is "cyan".
+        **kwargs : Any
+            |kwargs|
 
         Returns
         -------

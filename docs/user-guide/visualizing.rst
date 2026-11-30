@@ -1,5 +1,11 @@
 .. currentmodule:: cratermaker
 
+.. ipython:: python
+    :okwarning:
+    :suppress:
+
+    from cratermaker import cleanup
+    cleanup()
 
 
 .. image:: ../_images/visualizing_icon.svg
@@ -83,13 +89,16 @@ When using as a standalone tool (not embedded in a website like here), you can b
 
     sim = Simulation(
         simdir="quasimc",
-        quasimc_file="qmc_input.csv",
+        rng_seed=230982307,
         gridlevel=9,
         ask_overwrite=False,
         reset=True,
-        save_actions=None,
-        rng_seed=252346663,
+        quasimc_file="qmc_input.csv",
+        save_observed=False,
+        save_emplaced=False,
+        save_actions=[],
     )
+    sim.largest_crater = 200.0e3
     sim.run(age=4310, time_interval=10)
 
 This high resolution simulation could take many hours to run, and it would be inconvenient to re-run it just to export data. In a separate script, we can open up the old data and export it all to VTK format:
@@ -118,7 +127,11 @@ Here I've included a script for generating a movie of the surface evolution of t
     from cratermaker import Simulation
     from tqdm import tqdm
 
+    # Fraction of the frame height filled by the Moon's disk in the animation
+    MOON_FILL = 0.9
+
     simname = "quasimc"
+
 
     # Set up some spacey looking lighting and background
     pv.set_plot_theme("dark")
@@ -140,6 +153,8 @@ Here I've included a script for generating a movie of the surface evolution of t
 
     # Read in the Simulation data and iterate over all saved intervals
     sim = Simulation(simdir=simname, reset=False)
+
+    firstflag = True
     for interval in tqdm(
         range(sim.interval + 1),
         desc="Creating animation...",
@@ -156,30 +171,32 @@ Here I've included a script for generating a movie of the surface evolution of t
         pl = sim.pyvista_plotter(
             plotter=pl,
             interval=interval,
-            crater_style="impacts",  # This will create a neat effect where the new craters show an "impact flash" as they are added to the plot.
-            crater_type="emplaced",
-            crater_color="white",
+            include_counting=False,
             label=label,
-            time_label=True,  # Pare down the default label set to just time
+            time_label=True,  # Pare down the default label set to just time (in My before present)
             interval_label=False,
-            age_label=False,
+            elapsed_label=False,
             N_label=False,
             enable_interactive=False,  # Turns off interactive key events, which will otherwise cause the impact flashes to be turned off by default
         )
 
-        # Rotate all of the PyVista actors together using our rotation function
-        for n in ["Moon", "emplaced_impacts"]:
-            if n in pl.actors:
-                pl.actors[n].rotate_z(rotation_angle(frac=interval / sim.interval))
+        pl.actors["Moon"].rotate_z(rotation_angle(frac=interval / sim.interval))
 
-        if interval == 0:
-            pl.reset_camera()
-            pl.view_yz()
+        if firstflag:
+            # Place the camera on the +x axis (as view_yz) at the distance where the Moon's disk fills MOON_FILL of the frame height:
+            # the limb is seen at an angle alpha from the center with sin(alpha) = R / d, and tan(alpha) / tan(view_angle / 2) is
+            # the fraction of the half-height it fills
+            R = sim.target.radius
+            alpha = np.arctan(MOON_FILL * np.tan(np.radians(pl.camera.view_angle / 2)))
+            d = R / np.sin(alpha)
+            pl.camera_position = [(d, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 1.0)]
+            pl.camera.clipping_range = (d - 1.1 * R, d + 1.1 * R)
+            firstflag = False
+
         pl.show(auto_close=False)
         pl.write_frame()
 
     # Add a few extra frames at the end to let the animation linger on the final state
-    pl.remove_actor("emplaced_impacts")
     for _ in range(30):
         pl.write_frame()
 
