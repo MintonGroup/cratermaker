@@ -29,7 +29,7 @@ jobs:
       - name: Set version
         shell: bash
         run: |
-          python buildscripts/set_version.py
+          python buildscripts/set_version.py --cargo
 
       - name: Install openssl (Linux host only; manylinux builds use container deps)
         if: runner.os == 'Linux'
@@ -91,7 +91,7 @@ jobs:
       - name: Set version
         shell: bash
         run: |
-          python buildscripts/set_version.py
+          python buildscripts/set_version.py --cargo
 
       - name: Build sdist
         run: pipx run build --sdist

@@ -167,33 +167,35 @@ class CraterVariable:
             f"name={self.name} "
         )
 
-    def as_dict(self):
+    def as_dict(self, **kwargs):
         """
         Convert the variable attributes to a dictionary for serialization, excluding any attributes that are None.
 
         If both measured_diameter and measured_semimajor_axis are provided and consistent, only include measured_diameter. If both measured_radius and measured_semimajor_axis are provided and consistent, only include measured_radius. This is to avoid redundancy in the output.
         """
         dict_repr = {
-            "measured_orientation": self.measured_orientation,
-            "measured_location": self.measured_location,
-            "measured_rim_height": self.measured_rim_height,
-            "measured_floor_elevation": self.measured_floor_elevation,
-            "degradation_state": self.degradation_state,
+            "measured_orientation": self._measured_orientation,
+            "measured_location": self._measured_location,
+            "measured_rim_height": self._measured_rim_height,
+            "measured_floor_elevation": self._measured_floor_elevation,
+            "degradation_state": self._degradation_state,
         }
-        if self.measured_semimajor_axis is not None:
-            if self.measured_radius is not None and self.measured_radius == self.measured_semimajor_axis:
-                dict_repr["measured_diameter"] = self.measured_diameter
+        a = self._measured_semimajor_axis
+        if a is not None:
+            b = self._measured_semiminor_axis
+            if b is not None and a == b:
+                dict_repr["measured_diameter"] = a * 2.0
             else:
-                dict_repr["measured_semimajor_axis"] = self.measured_semimajor_axis
-                dict_repr["measured_semiminor_axis"] = self.measured_semiminor_axis
-        if self.production_time is not None:
-            dict_repr["production_time"] = self.production_time
-        if self.production_ND is not None:
-            dict_repr["production_ND"] = self.production_ND
-        if self.name is not None:
-            dict_repr["name"] = self.name
-        if self.production_sequence is not None:
-            dict_repr["production_sequence"] = self.production_sequence
+                dict_repr["measured_semimajor_axis"] = a
+                dict_repr["measured_semiminor_axis"] = b
+        if self._production_time is not None:
+            dict_repr["production_time"] = self._production_time
+        if self._production_ND is not None:
+            dict_repr["production_ND"] = self._production_ND
+        if self._name is not None:
+            dict_repr["name"] = self._name
+        if self._production_sequence is not None:
+            dict_repr["production_sequence"] = self._production_sequence
         return dict_repr
 
     @property
@@ -496,14 +498,14 @@ class Crater(ComponentBase):
             setattr(self._var, name, value)
             return
 
-    def as_dict(self, ignore_keys: list[str] | None = None, **kwargs) -> dict:
+    def as_dict(self, ignore_keys: list[str] | tuple[str] | None = None, **kwargs) -> dict:
         """
         Expose delegated attributes for serialization.
         """
-        base = {}
-        base.update(asdict(self._fixed))
-        base.update(self._var.as_dict())
-        if ignore_keys is not None:
+        fixed = self._fixed
+        base = {f.name: getattr(fixed, f.name) for f in _dataclass_fields(type(fixed))}
+        base.update(self._var.as_dict(**kwargs))
+        if ignore_keys:
             for key in ignore_keys:
                 base.pop(key, None)
         return base
@@ -987,6 +989,8 @@ class Crater(ComponentBase):
             name = args.pop("name", None)
             if crater is not None:
                 mt = crater.morphology_type
+            elif morphology_type is not None:
+                mt = morphology_type
             else:
                 mt = kwargs.pop("morphology_type", "UNKNOWN")
 
@@ -1456,24 +1460,87 @@ class Crater(ComponentBase):
         dims = dataset.dims
         if len(dims) > 1:
             raise ValueError(f"Dataset has more than one dimension: {dims}. Cannot convert to Crater objects.")
-        dimname = list(dims)[0]
-        craters = {}
+        dimname = next(iter(dims))
+        n_rows = dataset.sizes[dimname]
+        if n_rows == 0:
+            return []
+
+        from cratermaker.components.morphology import Morphology, MorphologyCrater
+
+        call_kwargs = dict(kwargs)
+        if issubclass(cls, MorphologyCrater):
+            morph_arg = call_kwargs.pop("morphology", None)
+            call_kwargs["morphology"] = Morphology.maker(morph_arg, **call_kwargs)
+
+        def _clean_column(arr: np.ndarray) -> list[Any]:
+            if arr.ndim == 0:
+                v = arr.item()
+                if v is None or v == "" or (isinstance(v, float) and math.isnan(v)):
+                    return [None] * n_rows
+                return [v] * n_rows
+            vals = arr.tolist()
+            if arr.dtype.kind == "f":
+                if not np.isnan(arr).any():
+                    return vals
+                return [None if (v is None or math.isnan(v)) else v for v in vals]
+            if arr.dtype.kind in ("i", "u", "b"):
+                return vals
+            return [
+                None if (v is None or v == "" or (isinstance(v, float) and math.isnan(v))) else v
+                for v in vals
+            ]
+
+        columns: dict[str, list[Any]] = {
+            k: _clean_column(np.asarray(var.values))
+            for k, var in dataset.data_vars.items()
+            if k not in ("isring", "parent")
+        }
+        coord_vals = np.atleast_1d(dataset.coords[dimname].values).tolist()
+        mtype_col = columns.get("morphology_type")
+
+        # Identify tuple component columns once rather than rebuilding dicts in _convert_tuple_vars per row
+        lon_col = columns.pop("longitude", None)
+        lat_col = columns.pop("latitude", None)
+        mlon_col = columns.pop("measured_longitude", None)
+        mlat_col = columns.pop("measured_latitude", None)
+        prod_d_col = columns.pop("production_D", None)
+        prod_n_col = columns.pop("production_N", None)
+        prod_nsd_col = columns.pop("production_N_stdev", None)
+        prod_t_col = columns.pop("production_time", None)
+        prod_tsd_col = columns.pop("production_time_stdev", None)
+        col_items = list(columns.items())
+
+        craters: dict[Any, Crater] = {}
         for i in tqdm(
-            range(dataset[dimname].size), desc="Converting xarray Dataset to Crater objects", unit="crater", position=0, leave=False
+            range(n_rows), desc="Converting xarray Dataset to Crater objects", unit="crater", position=0, leave=False
         ):
-            crater_dict = dataset.isel(indexers={dimname: i}).to_dict()
-            crater_data = {k: v["data"] for k, v in crater_dict["data_vars"].items()}
-            crater_data = _convert_tuple_vars(input_dict=crater_data, inverse=True)
-            for k, v in crater_data.items():
-                if v is not None and np.any(np.isreal(v)) and np.any(np.isnan(v)):
-                    crater_data[k] = None
-            crater_data = _drop_legacy_rings(crater_data)
-            if crater_data is None:
+            if mtype_col is not None and mtype_col[i] == "ring":
                 continue
-            crater_data[dimname] = crater_dict["coords"][dimname]["data"]
+
+            crater_data: dict[str, Any] = {k: vals[i] for k, vals in col_items if vals[i] is not None}
+            if lon_col is not None or lat_col is not None:
+                lon_v = lon_col[i] if lon_col is not None else None
+                lat_v = lat_col[i] if lat_col is not None else None
+                if lon_v is not None or lat_v is not None:
+                    crater_data["location"] = [lon_v, lat_v]
+            if mlon_col is not None or mlat_col is not None:
+                mlon_v = mlon_col[i] if mlon_col is not None else None
+                mlat_v = mlat_col[i] if mlat_col is not None else None
+                if mlon_v is not None or mlat_v is not None:
+                    crater_data["measured_location"] = [mlon_v, mlat_v]
+            if prod_d_col is not None and prod_n_col is not None:
+                pd_v, pn_v = prod_d_col[i], prod_n_col[i]
+                if pd_v is not None and pn_v is not None:
+                    pnsd_v = prod_nsd_col[i] if prod_nsd_col is not None and prod_nsd_col[i] is not None else 0.0
+                    crater_data["production_ND"] = [pd_v, pn_v, pnsd_v]
+            if prod_t_col is not None and prod_t_col[i] is not None:
+                ptsd_v = prod_tsd_col[i] if prod_tsd_col is not None and prod_tsd_col[i] is not None else 0.0
+                crater_data["production_time"] = [prod_t_col[i], ptsd_v]
+
+            crater_data[dimname] = coord_vals[i]
             # Values read from the dataset take priority over any keyword arguments of the same name
             crater = cls.maker(
-                **{**kwargs, **crater_data},
+                **{**call_kwargs, **crater_data},
                 conserve_volume=conserve_volume,
                 monte_carlo=False,
                 check_redundant_inputs=False,

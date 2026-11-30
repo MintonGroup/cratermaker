@@ -95,6 +95,62 @@ class TestCounting(unittest.TestCase):
             with self.assertRaises(TypeError):
                 counting.tally(region="not a region", quiet=True)
 
+    def test_to_xarray_and_from_xarray_roundtrip(self):
+        """Counting.to_xarray and Crater.from_xarray preserve dtypes, missing/optional fields, intervals, and legacy ring skips."""
+        import numpy as np
+        import xarray as xr
+
+        morphology = Morphology.maker("realmoon", rng_seed=17)
+        c1 = morphology.Crater.maker(final_diameter=1200.0, location=(10.0, -20.0), morphology=morphology, conserve_volume=False)
+        c2 = morphology.Crater.maker(
+            final_diameter=45e3,
+            location=(30.0, 40.0),
+            morphology=morphology,
+            conserve_volume=False,
+            name="NamedCrater",
+            ray_seed=42,
+            degradation_state=250.5,
+            production_time=(100.0, 5.0),
+            production_ND=(1000.0, 1e-3, 1e-4),
+            production_sequence=3,
+        )
+        self.assertEqual(Counting.to_xarray([]).sizes, {})
+
+        ds = Counting.to_xarray([c2, c1])
+        # Sorted by uint64 crater id, with long_name preserved
+        expected_ids = sorted([c1.id, c2.id])
+        np.testing.assert_array_equal(ds["id"].values, np.asarray(expected_ids, dtype=np.uint64))
+        self.assertEqual(ds["id"].attrs.get("long_name"), "Unique crater identification number")
+
+        # NetCDF round-trip with interval coordinate and 0-D interval-scoped time variables (as written by Counting.save)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            nc_path = f"{simdir}/craters.nc"
+            ds_interval = ds.expand_dims(dim="interval").assign_coords({"interval": [0]})
+            ds_interval["elapsed_time"] = xr.DataArray(data=[44.13], dims=["interval"], coords={"interval": [0]})
+            ds_interval.to_netcdf(nc_path, engine="h5netcdf")
+            loaded = morphology.Crater.from_file(nc_path, morphology=morphology)
+
+        by_id = {c.id: c for c in loaded}
+        self.assertEqual(set(by_id), {c1.id, c2.id})
+        self.assertIsNone(by_id[c1.id].name)
+        self.assertEqual(by_id[c1.id].morphology_type, c1.morphology_type)
+        self.assertEqual(by_id[c2.id].name, "NamedCrater")
+        self.assertEqual(by_id[c2.id].morphology_type, c2.morphology_type)
+        self.assertEqual(by_id[c2.id].ray_seed, 42)
+        self.assertAlmostEqual(by_id[c2.id].degradation_state, 250.5)
+        self.assertEqual(by_id[c2.id].production_time, (100.0, 5.0))
+        self.assertEqual(by_id[c2.id].production_ND, (1000.0, 1e-3, 1e-4))
+        self.assertEqual(by_id[c2.id].production_sequence, 3)
+
+        # Legacy ring rows ("morphology_type" == "ring") and "isring"/"parent" columns are dropped cleanly
+        ds_legacy = ds.assign(
+            morphology_type=("id", ["ring", by_id[expected_ids[1]].morphology_type]),
+            isring=("id", [True, False]),
+            parent=("id", [expected_ids[1], 0]),
+        )
+        kept = morphology.Crater.from_xarray(ds_legacy, morphology=morphology)
+        self.assertEqual([c.id for c in kept], [expected_ids[1]])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -21,6 +21,7 @@ help:
 	@echo "  html            to make standalone HTML files (reuses up-to-date pre-rendered gallery outputs)"
 	@echo "  prerender       run new/changed high-res examples and save outputs to _prerendered/ (optional: EXAMPLE=1.1)"
 	@echo "  prerender-force force re-run of high-res examples and update _prerendered/ (optional: EXAMPLE=1.1)"
+	@echo "  check-prerender verify that _prerendered/ is complete and matches examples/ (fast, no Sphinx build)"
 	@echo "  rtdhtml         Build html using same settings used on ReadtheDocs"
 	@echo "  rtdfast         Build html using same settings used on ReadtheDocs except with some options to speed things up"
 	@echo "  livehtml   Make standalone HTML files and rebuild the documentation when a change is detected. Also includes a livereload enabled web server"
@@ -64,37 +65,42 @@ clean:
 
 
 .PHONY: html
-html: version
+html:
 	$(SPHINXBUILD) -b html $(ALLSPHINXOPTS) $(BUILDDIR)/html
 	@echo
 	@echo "Build finished. The HTML pages are in $(BUILDDIR)/html."
 
 .PHONY: prerender
-prerender: version
+prerender:
 	CRATERMAKER_PRERENDER=1 CRATERMAKER_PRERENDER_FILTER="$(EXAMPLE)" $(SPHINXBUILD) -b html $(ALLSPHINXOPTS) $(BUILDDIR)/html
 	@echo
 	@echo "Pre-render finished. Updated 3D gallery scenes are in _prerendered/ and HTML pages are in $(BUILDDIR)/html."
 
 .PHONY: prerender-force
-prerender-force: version
+prerender-force:
 	CRATERMAKER_PRERENDER=1 CRATERMAKER_PRERENDER_FORCE=1 CRATERMAKER_PRERENDER_FILTER="$(EXAMPLE)" $(SPHINXBUILD) -b html $(ALLSPHINXOPTS) $(BUILDDIR)/html
 	@echo
 	@echo "Forced pre-render finished. Updated 3D gallery scenes are in _prerendered/ and HTML pages are in $(BUILDDIR)/html."
 
+.PHONY: check-prerender
+check-prerender:
+	python _exts/gallery_prerender.py --check
+	@echo "Pre-rendered gallery cache is up-to-date."
+
 .PHONY: rtdhtml
-rtdhtml: version
+rtdhtml:
 	READTHEDOCS=True $(SPHINXBUILD) -T -j 1 -E -W -v --keep-going -b html -d $(BUILDDIR)/doctrees -D language=en . $(BUILDDIR)/html
 	@echo
 	@echo "Build finished. The HTML pages are in $(BUILDDIR)/html."
 
 .PHONY: rtdfast
-rtdfast: version
+rtdfast:
 	READTHEDOCS=True $(SPHINXBUILD) -T -j 1 -W -v -b html -d $(BUILDDIR)/doctrees -D language=en . $(BUILDDIR)/html
 	@echo
 	@echo "Build finished. The HTML pages are in $(BUILDDIR)/html."
 
 .PHONY: livehtml
-livehtml: version
+livehtml:
 	# @echo "$(SPHINXATUOBUILD) -b html $(ALLSPHINXOPTS) $(BUILDDIR)/html"
 	$(SPHINXATUOBUILD) -b html $(ALLSPHINXOPTS) $(BUILDDIR)/html
 

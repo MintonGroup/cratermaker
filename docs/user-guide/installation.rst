@@ -83,17 +83,17 @@ If you plan to contribute to Cratermaker, or want to try out the latest features
 
 Some components of Cratermaker are built using Rust, and so you will need to have Rust installed on your system to build Cratermaker from source. Installation instructions for your operating system can be found in `the Rust documentation <https://www.rust-lang.org/tools/install>`__.
 
-The first time you install Cratermaker from source, you will need to generate the version file. Due to limitations of the Maturin build system, this must be done manually. You do this by running the following command in the root directory of the Cratermaker source code:
+For development, it's best to build and install the package in "editable" mode. To build and install an editable version from a fresh clone or source archive, run the following command in the root directory of the Cratermaker source code:
 
 .. code-block:: console
 
-    python buildscripts/set_version.py    
+    pip install -e .
 
-For development, it's best to build and install the package in "editable" mode. To build and install an editable version you can install Cratermaker from source using the following command:
+If you plan to edit or add documentation gallery examples, you can also install the repository's Git ``pre-commit`` hook so pre-rendered gallery caches are checked automatically before commits:
 
 .. code-block:: console
 
-    pip install -e .      
+    python buildscripts/install_hooks.py      
 
 Building documentation pages
 ----------------------------

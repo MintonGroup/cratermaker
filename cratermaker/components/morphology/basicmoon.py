@@ -31,56 +31,203 @@ _FLOOR_TILT_SIGMA = (0.366, -0.380, 50e3)
 _SKIP_WARNING_FACES = 50
 # The correlation between the scatter of the rim height and that of the floor depth about their size relations, by fit category:
 # the intrinsic correlation of the fresh craters, with their measurement errors (including the reference plane, which moves the
-# rim and floor together) removed (Lunar_Morphometry_Revisited, rim_floor_correlation.py, data/rim_floor_correlation.json). In
-# simple craters a high rim goes with a shallow floor (16-84% range -0.75 to -0.36); in transitional and complex craters the
-# correlation is poorly constrained (+0.03 to +0.72), and depends on the size of the reference plane systematic.
-_RIM_FLOOR_CORRELATION = {"simple": -0.619, "non-simple": 0.349}
-# The profiles of the largest craters. Above the range of the fresh craters the non-simple size relations are fitted to (x_max,
-# 138 km), the profile parameters (in proportion to the diameter or radius) move from those of the relations at x_max to those
-# of the peak-ring basin Schrodinger (340 km) and the multiring basin Orientale (989 km), interpolated in ln D, and keep those of
-# Orientale beyond it. The values are the medians of fits of the basic profile (with a Gaussian peak ring, and for Orientale its
-# ring scarp, see _SCARP) to narrow wedges of their H-field extracts out to 1.5 rim radii, avoiding younger craters and ray
-# trenches, each wedge with its own background level (Lunar_Morphometry_Revisited, hfield_wedge_fit.py). The relief (rim height
-# plus floor depth) of a wedge is well determined, but not how it divides between rim and floor: the relief is the median of the
-# wedges and the rim height is 0.31 of it, the median of the wedges of Orientale (that of Schrodinger is poorly constrained).
-# Both basins are degraded (freshness class D) and their floors hold later mare and volcanic deposits, so their
-# floor depths and peak-ring heights are lower bounds.
-_BASIN_ANCHORS = {
-    340.2e3: {  # Schrodinger: relief 0.0134 D
-        "rim_height_over_D": 0.00412,
-        "floor_depth_over_D": 0.00927,
-        "floor_radius_over_R": 0.735,
-        "rim_width_over_R": 0.144,
-        "wall_curvature": 0.609,
-        "floor_blend": 0.721,
+# rim and floor together, and the local terrain roughness under the rim) removed (Lunar_Morphometry_Revisited,
+# rim_floor_correlation.py, data/rim_floor_correlation.json). Simple craters are restricted to smooth surroundings (terrain rms <
+# 0.018 D), giving -0.496 (16-84% range -0.82 to -0.05); in transitional and complex craters, downweighting rough highland rims
+# reduces the intrinsic rim scatter to ~6-7% and gives +0.821 (-0.11 to +1.00, poorly constrained because rim scatter is small).
+_RIM_FLOOR_CORRELATION = {"simple": -0.496, "non-simple": 0.821}
+# Post-relaxation vertical scaling of large basins (> 136.6 km, above Langrenus, the largest fresh complex crater in the size
+# relations). Lunar peak-ring and multiring basins emerge from impact collapse in a subisostatic state and undergo viscoelastic
+# mantle inflow and isostatic adjustment over ~30-150 Myr (Freed et al. 2014; Johnson et al. 2016; Trowbridge et al. 2020), while
+# the two observed lunar basins with ring measurements (Schrodinger, 340 km, and Orientale, 989 km) are heavily degraded (class D)
+# and partially filled by mare volcanism. Until time-dependent viscoelastic relaxation is modeled explicitly, the baseline "fresh"
+# basin morphology represents the post-relaxation, pre-mare equilibrium state: horizontal dimensionless shape ratios (floor_radius
+# / R, rim_width / R, wall_curvature, floor_blend) stay anchored at the upper end of the fresh complex-crater relations (x_max =
+# 136.6 km), while both floor depth and rim height continue smoothly with the C^1 tangent power-law slope of the non-simple floor
+# depth relation at x_max (D^0.258, preserving rim / relief = 0.343). Without hand-tuned anchors, this reproduces the modeled
+# mare-free post-relaxation depths and rims of Freundlich-Sharonov (~582 km: floor -4.4 km, rim +2.3 km; Freed et al. 2014),
+# Orientale (~989 km: floor -5.0 km, rim +2.6 km; Johnson et al. 2016) and South Pole-Aitken (~2400 km: floor -6.3 km, rim +3.3 km
+# before 4.2 Gyr of superposed cratering, relaxing to ~-5.5 km / +2 km; Trowbridge et al. 2020).
+_NON_SIMPLE_X_MIN = 12060.776126394443
+_NON_SIMPLE_X_MAX = 136569.08247240804
+_NON_SIMPLE_FLOOR_COEFFS = (6.228704419081566, 0.043398512731655174, 0.009068374449593998)
+_NON_SIMPLE_RIM_COEFFS = (5.20361715198334, -0.11453436847617142, 0.025105808138771373)
+_NON_SIMPLE_VERTICAL_SLOPE = _NON_SIMPLE_FLOOR_COEFFS[1] + 2.0 * _NON_SIMPLE_FLOOR_COEFFS[2] * math.log(_NON_SIMPLE_X_MAX)
+
+# Ringless baseline morphometric size-relation parameters fitted to fresh lunar craters (Lunar_Morphometry_Revisited:
+# scripts/hfield_baseline.py and heteroskedastic_fit.py, data/morphometry_params.json), hoisted to module level so
+# BasicMoonCrater.maker does not reallocate them on every crater creation.
+_FLOOR_ELEVATION_PARAMS = {
+    "simple": {
+        "coefficients": [-3.979752385199293, 1.54381759221194, -0.03334186751664677],
+        "c": -3.9931109902489275,
+        "alpha": -0.26071155480588115,
+        "fit_scale": "loglog",
+        "scatter_model": "lognormal",
+        "x_min": 114.29288745466218,
+        "x_max": 15869.094334407944,
+        "x_ref": 8.389456184881865,
     },
-    988.6e3: {  # Orientale: relief 0.00588 D
-        "rim_height_over_D": 0.00181,
-        "floor_depth_over_D": 0.00407,
-        "floor_radius_over_R": 0.666,
-        "rim_width_over_R": 0.109,
-        "wall_curvature": 0.0,
-        "floor_blend": 0.939,
+    "non-simple": {
+        "coefficients": list(_NON_SIMPLE_FLOOR_COEFFS),
+        "c": -3.896394812514182,
+        "alpha": -0.5546987550121527,
+        "fit_scale": "loglog",
+        "scatter_model": "lognormal",
+        "x_min": _NON_SIMPLE_X_MIN,
+        "x_max": _NON_SIMPLE_X_MAX,
+        "x_ref": 10.30162133305592,
+        "upper_slope": _NON_SIMPLE_VERTICAL_SLOPE,
+    },
+}
+_RIM_HEIGHT_PARAMS = {
+    "simple": {
+        "coefficients": [-3.5542617608388096, 1.0093247782469095, 0.00444650891791272],
+        "c": -5.699394633460731,
+        "alpha": -0.19890505427968827,
+        "fit_scale": "loglog",
+        "scatter_model": "lognormal",
+        "x_min": 114.29288745466218,
+        "x_max": 12863.21277570362,
+        "x_ref": 7.950114248785894,
+    },
+    "non-simple": {
+        "coefficients": list(_NON_SIMPLE_RIM_COEFFS),
+        "c": -3.0876568483154343,
+        "alpha": 1.6511977607612571,
+        "fit_scale": "loglog",
+        "scatter_model": "normal",
+        "x_min": _NON_SIMPLE_X_MIN,
+        "x_max": _NON_SIMPLE_X_MAX,
+        "upper_slope": _NON_SIMPLE_VERTICAL_SLOPE,
+    },
+}
+_RIM_WIDTH_PARAMS = {
+    "simple": {
+        "coefficients": [-3.1580381994811417, 1.4800170697740265, -0.03936837662995788],
+        "c": -3.1229375645622865,
+        "alpha": 1.9553060602140493,
+        "fit_scale": "loglog",
+        "scatter_model": "normal",
+        "x_min": 114.29288745466218,
+        "x_max": 15869.094334407944,
+    },
+    "non-simple": {
+        "coefficients": [19.09819682376756, -3.0444968967088917, 0.18658559498130467],
+        "c": -4.019524610605341,
+        "alpha": 2.1406629022085246,
+        "fit_scale": "loglog",
+        "scatter_model": "normal",
+        "x_min": _NON_SIMPLE_X_MIN,
+        "x_max": _NON_SIMPLE_X_MAX,
+    },
+}
+# Smallest value / radius measured in the fresh crater data set, used as the floor of the sampled values.
+_MIN_RADIUS_FRACTION = {
+    "rim_width": {"simple": 0.1489, "non-simple": 0.0520},  # Cauchy, Orientale
+    "rim_height": {"simple": 0.0291, "non-simple": 0.0041},  # D123.9m in RUMKERDOME6, Orientale
+    "floor_radius": {"simple": 0.0119, "non-simple": 0.2850},  # D51.2m in NEWCRATER6, Mandel'shtam F
+}
+_FLOOR_RADIUS_PARAMS = {
+    "simple": {
+        "coefficients": [-1.977448632884101, 0.7739798351891516, 0.023992241532671363],
+        "c": -2.917365314699089,
+        "alpha": -0.46252594459213675,
+        "fit_scale": "loglog",
+        "scatter_model": "lognormal",
+        "x_min": 114.29288745466218,
+        "x_max": 15869.094334407944,
+        "x_ref": 8.389456184881865,
+    },
+    "non-simple": {
+        "coefficients": [-15.93569252908765, 3.5759345794649127, -0.11275862232298753],
+        "c": -4.112698583745451,
+        "alpha": -1.1089376740320276,
+        "fit_scale": "loglog",
+        "scatter_model": "lognormal",
+        "x_min": _NON_SIMPLE_X_MIN,
+        "x_max": _NON_SIMPLE_X_MAX,
+        "x_ref": 10.30162133305592,
+    },
+}
+_WALL_CURVATURE_PARAMS = {
+    "simple": {
+        "coefficients": [0.04276154426076039, 0.08274120819561653, -0.008220292162235484],
+        "c": -4.9704008369860535,
+        "alpha": 0.0,
+        "fit_scale": "logx",
+        "scatter_model": "normal",
+        "x_min": 114.29288745466218,
+        "x_max": 15869.094334407944,
+    },
+    "non-simple": {
+        "coefficients": [8.487150118544074, -1.6751371267568027, 0.08324044638098378],
+        "c": -5.749831239704206,
+        "alpha": 0.0,
+        "fit_scale": "logx",
+        "scatter_model": "normal",
+        "x_min": _NON_SIMPLE_X_MIN,
+        "x_max": _NON_SIMPLE_X_MAX,
+    },
+}
+_FLOOR_BLEND_PARAMS = {
+    "simple": {
+        "coefficients": [1.0970431931049336, -0.12376285402087304, 0.007579980711761793],
+        "c": -3.3198599210894835,
+        "alpha": 0.0,
+        "fit_scale": "logx",
+        "scatter_model": "normal",
+        "x_min": 114.29288745466218,
+        "x_max": 15869.094334407944,
+    },
+    "non-simple": {
+        "coefficients": [-8.446081548018446, 1.791107986657214, -0.08645564637214528],
+        "c": -3.7768924080345405,
+        "alpha": 0.0,
+        "fit_scale": "logx",
+        "scatter_model": "normal",
+        "x_min": _NON_SIMPLE_X_MIN,
+        "x_max": _NON_SIMPLE_X_MAX,
+    },
+}
+_PEAK_HEIGHT_PARAMS = {
+    "non-simple": {
+        "coefficients": [3446.114633388009, -888.9879125470408, 58.43540553673689],
+        "c": 49177.29323139237,
+        "alpha": 108.72351648253827,
+        "fit_scale": "logx",
+        "x_max": _NON_SIMPLE_X_MAX,
+    },
+}
+_PEAK_WIDTH_PARAMS = {
+    "non-simple": {
+        "coefficients": [370074.37674616196, -73224.92406382009, 3630.2460325568773],
+        "c": 3843578.4915611,
+        "alpha": 252.2461102371035,
+        "fit_scale": "logx",
+        "x_max": _NON_SIMPLE_X_MAX,
     },
 }
 
-# The ejecta of multiring basins: that of the profile fit of Orientale out to 2 rim radii. A basin's final surface keeps little of
-# its excavation (Orientale has 0.36e15 m^3 below the surrounding level, against 2.5e15 m^3 above it out to two radii: the floor
-# rebounds and is compensated), so its ejecta cannot be balanced against it, and craters with a ring scarp (multiring basins) are
-# not held to volume conservation.
+# The ejecta of multiring basins: that of the profile fit of Orientale out to 2 rim radii (giving ~2.0e6 km^3 total ejecta and
+# ~0.86e6 km^3 within 1-2 R on the post-relaxation Orientale profile, consistent with Johnson et al. 2016). Across peak-ring
+# basins (250-500 km), GRAIL Bouguer gravity anomalies show crustal thinning and mantle uplift turning on and growing continuously
+# into multiring basins (Neumann et al. 2015; Freed et al. 2014), decoupling the post-relaxation cavity volume from the excavated
+# ejecta blanket; volume conservation therefore transitions smoothly over _REBOUND_ONSET into _MULTIRING_EJECTA at 500 km.
+_REBOUND_ONSET = (250e3, 500e3)
 _MULTIRING_EJECTA = {"frac_ejrim": 0.4047612450358902, "ejprofile": -2.8211551267661767}
 
-# The ring scarp of multiring basins: the nested ring fault (Orientale's Outer Rook ring), an asymmetric ridge with an
-# inward-facing face (see basicmoon.rs, scarp_function). Its radius, height and face width are the medians of the wedge fits of
-# Orientale (see _BASIN_ANCHORS); as Orientale is degraded, the height is a lower bound. Its radius (0.682 of the rim radius) has
-# the lognormal scatter of the middle rings of the multiring basins of Neumann et al. (2015) (0.68-0.75 of the main ring in their
-# frame, where Orientale's Outer Rook ring is at 0.682). Multiring basins appear on the Moon from 500 to 650 km (Hertzsprung,
-# 571 km, is the smallest; Neumann et al. 2015, Johnson et al. 2018): the height of the scarp rises from 0 to its full value over
-# that range (a smooth step in ln D).
+# The ring scarp of multiring basins: the nested lithosphere-cutting normal fault (Orientale's Outer Rook ring), an asymmetric
+# ridge with an inward-facing face (see basicmoon.rs, scarp_function). Its radius (0.682 R, lognormal scatter 0.04) and face width
+# (0.074 R) come from the wedge fits of Orientale and the middle-ring catalog of Neumann et al. (2015). Because normal-fault offset
+# scales with lithospheric / basin relief rather than linearly with D (Johnson et al. 2016, 2018; Trowbridge et al. 2020), scarp
+# height is 0.30 of the crater's relief (~2.3 km at Orientale and ~2.9 km at South Pole-Aitken, keeping the Outer Rook crest below
+# the main rim at all basin sizes), rising smoothly from 0 to full strength across 500-650 km (Hertzsprung, 571 km, is the smallest
+# lunar multiring basin; Neumann et al. 2015; Johnson et al. 2018).
 _SCARP = {
     "radius_over_R": 0.682,
     "radius_sigma_ln": 0.04,
-    "height_over_D": 0.00210,
+    "height_over_relief": 0.30,
     "width_over_R": 0.074,
     "onset": (500e3, 650e3),
 }
@@ -89,22 +236,37 @@ _SCARP = {
 # a fraction of the rim radius, is 0.460 (D / 340 km)^0.107 with lognormal scatter 0.086: the slope and scatter are those of the
 # inner rings of the peak-ring and multiring basins of Neumann et al. (2015), whose ratio is nearly constant (the innermost ring of
 # a multiring basin is its peak ring), and the normalization is the geometric mean of those implied by the peak rings of
-# Schrodinger (0.476 at 340 km) and Orientale (its Inner Rook ring, 0.498 at 989 km) in the wedge fits of _BASIN_ANCHORS (their
-# ratio, 1.046, is below the 1.121 of the slope; the slope of the population is kept).
+# Schrodinger (0.476 at 340 km) and Orientale (its Inner Rook ring, 0.498 at 989 km) in the wedge fits (Lunar_Morphometry_Revisited,
+# hfield_wedge_fit.py). In basicmoon's axisymmetric Gaussian ring profile, the azimuthal-mean ring height is 0.22 of the crater's
+# relief (matching Schrodinger's sector median, 0.20, with lognormal scatter 0.18; realmoon's 3-D massif summits reach 0.40).
 _PEAK_RING_ONSET = (200e3, 300e3)
 _PEAK_RING_RATIO = 0.460
 _PEAK_RING_D_REF = 340.2e3
 _PEAK_RING_EXPONENT = 0.107
 _PEAK_RING_SIGMA_LN = 0.086
-# The width (standard deviation) of the Gaussian peak ring of the basic profile, as a fraction of the rim radius: that of the
-# peak ring of Schrodinger (Lunar_Morphometry_Revisited, peakring_measure.py)
 _PEAK_RING_WIDTH = 0.084
+_PEAK_RING_HEIGHT_RELIEF = 0.22
+_PEAK_RING_HEIGHT_SIGMA_LN = 0.18
 
 
 # The largest crater whose rings are measured (Orientale). Beyond it, the ring ratios are held at their values for Orientale
 # rather than extrapolated, and the scatter of the ring radii is held at its size for Orientale in m rather than in proportion
 # to the radius, so that megabasins (South Pole-Aitken) do not get ring positions that vary by tens of km.
 _RING_DATA_MAX_DIAMETER = 988.6e3
+
+
+def _nominal_nonsimple_relief(diameter: float) -> float:
+    """Nominal post-relaxation rim-to-floor relief (m) of a non-simple lunar crater or basin of diameter `diameter` (m)."""
+    d_clamped = min(max(diameter, _NON_SIMPLE_X_MIN), _NON_SIMPLE_X_MAX)
+    lx = math.log(d_clamped)
+    floor_depth = math.exp(_NON_SIMPLE_FLOOR_COEFFS[0] + _NON_SIMPLE_FLOOR_COEFFS[1] * lx + _NON_SIMPLE_FLOOR_COEFFS[2] * lx * lx)
+    rim_height = math.exp(_NON_SIMPLE_RIM_COEFFS[0] + _NON_SIMPLE_RIM_COEFFS[1] * lx + _NON_SIMPLE_RIM_COEFFS[2] * lx * lx)
+    relief = floor_depth + rim_height
+    if diameter < _NON_SIMPLE_X_MIN:
+        relief *= diameter / _NON_SIMPLE_X_MIN
+    elif diameter > _NON_SIMPLE_X_MAX:
+        relief *= (diameter / _NON_SIMPLE_X_MAX) ** _NON_SIMPLE_VERTICAL_SLOPE
+    return relief
 
 
 def _ring_scatter(diameter: float, sigma_ln: float, rng: Generator | None) -> float:
@@ -154,7 +316,9 @@ def peak_ring_layout(diameter: float, rng: Generator | None = None) -> tuple[flo
     return ring_fraction, ring_fraction * ratio * diameter / 2
 
 
-def scarp_layout(diameter: float, morphology_type: str, rng: Generator | None = None) -> tuple[float, float, float]:
+def scarp_layout(
+    diameter: float, morphology_type: str, rng: Generator | None = None, relief: float | None = None
+) -> tuple[float, float, float]:
     """
     The ring scarp of a crater (see _SCARP): only multiring basins have one.
 
@@ -168,6 +332,8 @@ def scarp_layout(diameter: float, morphology_type: str, rng: Generator | None = 
         The morphology type of the crater.
     rng : numpy.random.Generator, optional
         The random number generator for the scatter of the scarp radius. If None, the nominal radius is returned.
+    relief : float, optional
+        The rim-to-floor relief of the basin (m). If None, the nominal post-relaxation non-simple relief at `diameter` is used.
 
     Returns
     -------
@@ -176,38 +342,23 @@ def scarp_layout(diameter: float, morphology_type: str, rng: Generator | None = 
     """
     if morphology_type != "multiring":
         return 0.0, 0.0, 0.0
+    if relief is None:
+        relief = _nominal_nonsimple_relief(diameter)
     ratio = _SCARP["radius_over_R"] * _ring_scatter(diameter, _SCARP["radius_sigma_ln"], rng)
-    height = _SCARP["height_over_D"] * diameter * _log_step(diameter, _SCARP["onset"])
+    height = _SCARP["height_over_relief"] * max(relief, 0.0) * _log_step(diameter, _SCARP["onset"])
     return ratio * diameter / 2, height, _SCARP["width_over_R"] * diameter / 2
 
 
-def _basin_ratio(diameter: float, key: str, top_diameter: float, top_value: float) -> float:
-    """
-    A profile ratio of a crater larger than the range of the non-simple size relations (see _BASIN_ANCHORS).
-
-    Parameters
-    ----------
-    diameter : float
-        The diameter of the crater (m).
-    key : str
-        The ratio (a key of the _BASIN_ANCHORS entries).
-    top_diameter, top_value : float
-        The upper end of the range of the size relations, and the nominal ratio of the relation there.
-
-    Returns
-    -------
-    float
-        The ratio, interpolated in ln D between the anchors.
-    """
-    xs = [math.log(top_diameter), *(math.log(d) for d in _BASIN_ANCHORS)]
-    ys = [top_value, *(anchor[key] for anchor in _BASIN_ANCHORS.values())]
-    return float(np.interp(math.log(diameter), xs, ys))
-
-
-# Range of the ejecta profile exponent allowed by volume conservation (the volume budget of fresh craters gives -2.7 to -3.9)
-_EJPROFILE_RANGE = (-4.0, -2.5)
-# The steepest exponent allowed when no balance is possible within _EJPROFILE_RANGE
+# Bounds and penalty widths for the smooth volume-conservation solve (see BasicMoonCrater.maker).
+# Integrating r * (r / R)^ejprofile to infinity requires ejprofile < -2; _EJPROFILE_MAX keeps the tail from diverging far beyond
+# the emplaced region, and _EJPROFILE_LIMIT matches the steepest exponent allowed by basicmoon.rs. Among balanced solutions,
+# deviations from the nominal (frac_ejrim, ejprofile) are penalized smoothly in logit(frac_ejrim) and ln(-ejprofile - 2), which
+# grow symmetrically in log-odds / log-volume space and barrier-penalize starving the ejecta (frac_ejrim -> 0), eliminating
+# structural uplift (frac_ejrim -> 1), or approaching ejprofile -> -2.
+_EJPROFILE_MAX = -2.05
 _EJPROFILE_LIMIT = -6.0
+_FRAC_EJRIM_LOGIT_SIGMA = 0.35
+_EJPROFILE_LOG_SIGMA = 0.50
 # The exponent of the ejecta profile in the volume conservation solve (see BasicMoonCrater.maker) is iterated until it changes
 # by less than this, or for at most this many iterations
 _VOLUME_SOLVE_TOLERANCE = 1e-6
@@ -494,7 +645,7 @@ class BasicMoonCrater(MorphologyCrater):
         if crater is not None and isinstance(crater, BasicMoonCrater):
             for k in ["__class__", "kwargs", "morphology", "crater", "conserve_volume", "cls"]:
                 input_args.pop(k, None)
-            conserve_volume = conserve_volume and any(list(input_args.values()))
+            conserve_volume = conserve_volume and any(v is not None for v in input_args.values())
             # This is a copy operation, to use old values for any un-specified arguments
             floor_elevation = crater.floor_elevation if floor_elevation is None else floor_elevation
             floor_radius = crater.floor_radius if floor_radius is None else floor_radius
@@ -534,154 +685,15 @@ class BasicMoonCrater(MorphologyCrater):
         # extrapolated by geometric similarity. Wall curvature and floor blend only smooth the profile. Multiring basins are not
         # part of these fits.
 
-        floor_elevation_params = {
-            "simple": {
-                "coefficients": [-3.979752385199293, 1.54381759221194, -0.03334186751664677],
-                "c": -3.9931109902489275,
-                "alpha": -0.26071155480588115,
-                "fit_scale": "loglog",
-                "scatter_model": "lognormal",
-                "x_min": 114.29288745466218,
-                "x_max": 15869.094334407944,
-                "x_ref": 8.389456184881865,
-            },
-            "non-simple": {
-                "coefficients": [6.228704419081566, 0.043398512731655174, 0.009068374449593998],
-                "c": -3.896394812514182,
-                "alpha": -0.5546987550121527,
-                "fit_scale": "loglog",
-                "scatter_model": "lognormal",
-                "x_min": 12060.776126394443,
-                "x_max": 136569.08247240804,
-                "x_ref": 10.30162133305592,
-            },
-        }
-        rim_height_params = {
-            "simple": {
-                "coefficients": [-4.796922969834622, 1.451816414155027, -0.028410426419867563],
-                "c": -3.050412634099904,
-                "alpha": 0.04133920854978147,
-                "fit_scale": "loglog",
-                "scatter_model": "lognormal",
-                "x_min": 114.29288745466218,
-                "x_max": 15869.094334407944,
-                "x_ref": 8.389456184881865,
-            },
-            "non-simple": {
-                "coefficients": [-16.448212792700943, 3.9948614194744763, -0.16833861904099015],
-                "c": -0.5932181155690884,
-                "alpha": 1.6246168522237205,
-                "fit_scale": "loglog",
-                "scatter_model": "normal",
-                "x_min": 12060.776126394443,
-                "x_max": 136569.08247240804,
-            },
-        }
-        rim_width_params = {
-            "simple": {
-                "coefficients": [-3.1580381994811417, 1.4800170697740265, -0.03936837662995788],
-                "c": -3.1229375645622865,
-                "alpha": 1.9553060602140493,
-                "fit_scale": "loglog",
-                "scatter_model": "normal",
-                "x_min": 114.29288745466218,
-                "x_max": 15869.094334407944,
-            },
-            "non-simple": {
-                "coefficients": [19.09819682376756, -3.0444968967088917, 0.18658559498130467],
-                "c": -4.019524610605341,
-                "alpha": 2.1406629022085246,
-                "fit_scale": "loglog",
-                "scatter_model": "normal",
-                "x_min": 12060.776126394443,
-                "x_max": 136569.08247240804,
-            },
-        }
-        # Smallest value / radius measured in the fresh crater data set, used as the floor of the sampled values. The
-        # sampled values have additive noise, so without a floor they can occasionally reach zero or become negative.
-        min_radius_fraction = {
-            "rim_width": {"simple": 0.1489, "non-simple": 0.0520},  # Cauchy, Orientale
-            "rim_height": {"simple": 0.0291, "non-simple": 0.0041},  # D123.9m in RUMKERDOME6, Orientale
-            "floor_radius": {"simple": 0.0119, "non-simple": 0.2850},  # D51.2m in NEWCRATER6, Mandel'shtam F
-        }
-        floor_radius_params = {
-            "simple": {
-                "coefficients": [-1.977448632884101, 0.7739798351891516, 0.023992241532671363],
-                "c": -2.917365314699089,
-                "alpha": -0.46252594459213675,
-                "fit_scale": "loglog",
-                "scatter_model": "lognormal",
-                "x_min": 114.29288745466218,
-                "x_max": 15869.094334407944,
-                "x_ref": 8.389456184881865,
-            },
-            "non-simple": {
-                "coefficients": [-15.93569252908765, 3.5759345794649127, -0.11275862232298753],
-                "c": -4.112698583745451,
-                "alpha": -1.1089376740320276,
-                "fit_scale": "loglog",
-                "scatter_model": "lognormal",
-                "x_min": 12060.776126394443,
-                "x_max": 136569.08247240804,
-                "x_ref": 10.30162133305592,
-            },
-        }
-        wall_curvature_params = {
-            "simple": {
-                "coefficients": [0.04276154426076039, 0.08274120819561653, -0.008220292162235484],
-                "c": -4.9704008369860535,
-                "alpha": 0.0,
-                "fit_scale": "logx",
-                "scatter_model": "normal",
-                "x_min": 114.29288745466218,
-                "x_max": 15869.094334407944,
-            },
-            "non-simple": {
-                "coefficients": [8.487150118544074, -1.6751371267568027, 0.08324044638098378],
-                "c": -5.749831239704206,
-                "alpha": 0.0,
-                "fit_scale": "logx",
-                "scatter_model": "normal",
-                "x_min": 12060.776126394443,
-                "x_max": 136569.08247240804,
-            },
-        }
-        floor_blend_params = {
-            "simple": {
-                "coefficients": [1.0970431931049336, -0.12376285402087304, 0.007579980711761793],
-                "c": -3.3198599210894835,
-                "alpha": 0.0,
-                "fit_scale": "logx",
-                "scatter_model": "normal",
-                "x_min": 114.29288745466218,
-                "x_max": 15869.094334407944,
-            },
-            "non-simple": {
-                "coefficients": [-8.446081548018446, 1.791107986657214, -0.08645564637214528],
-                "c": -3.7768924080345405,
-                "alpha": 0.0,
-                "fit_scale": "logx",
-                "scatter_model": "normal",
-                "x_min": 12060.776126394443,
-                "x_max": 136569.08247240804,
-            },
-        }
-        peak_height_params = {
-            "non-simple": {
-                "coefficients": [3446.114633388009, -888.9879125470408, 58.43540553673689],
-                "c": 49177.29323139237,
-                "alpha": 108.72351648253827,
-                "fit_scale": "logx",
-            },
-        }
-        peak_width_params = {
-            "non-simple": {
-                "coefficients": [370074.37674616196, -73224.92406382009, 3630.2460325568773],
-                "c": 3843578.4915611,
-                "alpha": 252.2461102371035,
-                "fit_scale": "logx",
-            },
-        }
+        floor_elevation_params = _FLOOR_ELEVATION_PARAMS
+        rim_height_params = _RIM_HEIGHT_PARAMS
+        rim_width_params = _RIM_WIDTH_PARAMS
+        min_radius_fraction = _MIN_RADIUS_FRACTION
+        floor_radius_params = _FLOOR_RADIUS_PARAMS
+        wall_curvature_params = _WALL_CURVATURE_PARAMS
+        floor_blend_params = _FLOOR_BLEND_PARAMS
+        peak_height_params = _PEAK_HEIGHT_PARAMS
+        peak_width_params = _PEAK_WIDTH_PARAMS
         args = {}
         diameter_m = min(max(crater.diameter, morphology.valid_diameter_range[0]), morphology.valid_diameter_range[1])
         fcorrection = crater.diameter / diameter_m
@@ -691,23 +703,7 @@ class BasicMoonCrater(MorphologyCrater):
         else:
             fit_category = "simple"
 
-        # Craters larger than the range of the non-simple relations move towards the profiles of Schrodinger and Orientale (see
-        # _BASIN_ANCHORS): each drawn length is scaled by the ratio of the anchor profile to the nominal relation at the top of the
-        # range (so that the scatter of the relations is kept), and the shape factors are shifted by their difference.
         top_diameter = rim_height_params["non-simple"]["x_max"]
-        is_basin = fit_category == "non-simple" and crater.diameter > top_diameter
-
-        def nominal_at_top(params: dict) -> float:
-            return float(sample_logfit_heteroskedastic(top_diameter, compute_nominal=True, **params["non-simple"])[0])
-
-        def basin_scale(key: str, params: dict, scale_length: float) -> float:
-            top_ratio = nominal_at_top(params) / scale_length
-            return _basin_ratio(crater.diameter, key, top_diameter, top_ratio) / top_ratio
-
-        def basin_shift(key: str, params: dict) -> float:
-            top_value = nominal_at_top(params)
-            return _basin_ratio(crater.diameter, key, top_diameter, top_value) - top_value
-
         if crater.morphology_type == "multiring":
             frac_ejrim = _MULTIRING_EJECTA["frac_ejrim"] if frac_ejrim is None else frac_ejrim
             ejprofile = _MULTIRING_EJECTA["ejprofile"] if ejprofile is None else ejprofile
@@ -720,15 +716,24 @@ class BasicMoonCrater(MorphologyCrater):
             floor_deviate = rho * rim_deviate + math.sqrt(1.0 - rho**2) * independent
 
         if rim_height is None:
+            if fit_category == "non-simple" and crater.diameter > top_diameter:
+                min_rim = (
+                    min_radius_fraction["rim_height"][fit_category]
+                    * 0.5
+                    * top_diameter
+                    * (crater.diameter / top_diameter) ** _NON_SIMPLE_VERTICAL_SLOPE
+                )
+                rim_fcorr = fcorrection**_NON_SIMPLE_VERTICAL_SLOPE
+            else:
+                min_rim = min_radius_fraction["rim_height"][fit_category] * 0.5 * crater.diameter
+                rim_fcorr = fcorrection
             rim_height = max(
                 sample_logfit_heteroskedastic(
                     diameter_m, compute_nominal=compute_nominal, deviate=rim_deviate, **rim_height_params[fit_category]
                 )[0]
-                * fcorrection,
-                min_radius_fraction["rim_height"][fit_category] * 0.5 * crater.diameter,
+                * rim_fcorr,
+                min_rim,
             )
-            if is_basin:
-                rim_height *= basin_scale("rim_height_over_D", rim_height_params, top_diameter)
         args["rim_height"] = rim_height
 
         if rim_width is None:
@@ -739,8 +744,6 @@ class BasicMoonCrater(MorphologyCrater):
                 * fcorrection,
                 min_radius_fraction["rim_width"][fit_category] * 0.5 * crater.diameter,
             )
-            if is_basin:
-                rim_width *= basin_scale("rim_width_over_R", rim_width_params, top_diameter / 2)
         args["rim_width"] = rim_width
 
         # Try to approximately conserve volume when setting the ejecta thickness at the rim value
@@ -755,15 +758,18 @@ class BasicMoonCrater(MorphologyCrater):
         args["frac_ejrim"] = min(max(frac_ejrim, 0.0), 1.0)
 
         if floor_elevation is None:
+            floor_fcorr = (
+                fcorrection**_NON_SIMPLE_VERTICAL_SLOPE
+                if fit_category == "non-simple" and crater.diameter > top_diameter
+                else fcorrection
+            )
             floor_elevation = (
                 -sample_logfit_heteroskedastic(
                     diameter_m, compute_nominal=compute_nominal, deviate=floor_deviate, **floor_elevation_params[fit_category]
                 )[0]
-                * fcorrection
+                * floor_fcorr
             )
             floor_elevation = min(floor_elevation, 0.0)
-            if is_basin:
-                floor_elevation *= basin_scale("floor_depth_over_D", floor_elevation_params, top_diameter)
         args["floor_elevation"] = floor_elevation
 
         if floor_radius is None:
@@ -774,22 +780,28 @@ class BasicMoonCrater(MorphologyCrater):
                 * fcorrection,
                 min_radius_fraction["floor_radius"][fit_category] * 0.5 * crater.diameter,
             )
-            if is_basin:
-                floor_radius *= basin_scale("floor_radius_over_R", floor_radius_params, top_diameter / 2)
         args["floor_radius"] = min(floor_radius, 0.8 * crater.radius)
 
-        # The peak opens into a peak ring as craters grow (see peak_ring_layout). Complex craters and multiring basins take the
-        # height of the fit to central peaks (the peak ring of Orientale is degraded, so its height is only a lower bound), and the
-        # width of the peak moves from that of the fit to central peaks to that of the peak ring of Schrodinger as it opens.
+        # The peak opens into a peak ring as craters grow (see peak_ring_layout). Complex craters follow the central-peak fit
+        # below 200 km and blend smoothly across 200-300 km into a Gaussian peak ring of azimuthal-mean height
+        # _PEAK_RING_HEIGHT_RELIEF * relief, while the ring width transitions to that of Schrodinger (_PEAK_RING_WIDTH * R).
         peaked = crater.morphology_type in ("complex", "multiring")
         if peak_height is None:
             if peaked:
-                peak_height = max(
+                central_height = max(
                     sample_logfit_heteroskedastic(
                         diameter_m, compute_nominal=compute_nominal, rng=rng, **peak_height_params[fit_category]
                     )[0],
                     0.0,
                 )
+                ring_fraction, _ = peak_ring_layout(crater.diameter)
+                if ring_fraction > 0.0:
+                    ring_height = _PEAK_RING_HEIGHT_RELIEF * max(rim_height - floor_elevation, 0.0)
+                    if not compute_nominal:
+                        ring_height *= math.exp(_PEAK_RING_HEIGHT_SIGMA_LN * rng.standard_normal())
+                    peak_height = (1.0 - ring_fraction) * central_height + ring_fraction * ring_height
+                else:
+                    peak_height = central_height
             else:
                 peak_height = 0.0
         args["peak_height"] = peak_height
@@ -846,8 +858,6 @@ class BasicMoonCrater(MorphologyCrater):
                 ),
                 1.0,
             )
-            if is_basin:
-                wall_curvature = min(max(wall_curvature + basin_shift("wall_curvature", wall_curvature_params), 0.0), 1.0)
 
         args["wall_curvature"] = wall_curvature
 
@@ -861,14 +871,17 @@ class BasicMoonCrater(MorphologyCrater):
                 ),
                 1.0,
             )
-            if is_basin:
-                floor_blend = min(max(floor_blend + basin_shift("floor_blend", floor_blend_params), 0.0), 1.0)
 
         args["floor_blend"] = floor_blend
 
-        # The ring scarp of multiring basins (see scarp_layout)
+        # The ring scarp of multiring basins (see scarp_layout), scaled to the basin's own rim-to-floor relief
         if scarp_radius is None or scarp_height is None or scarp_width is None:
-            layout = scarp_layout(crater.diameter, crater.morphology_type, rng=None if compute_nominal else rng)
+            layout = scarp_layout(
+                crater.diameter,
+                crater.morphology_type,
+                rng=None if compute_nominal else rng,
+                relief=rim_height - floor_elevation,
+            )
             scarp_radius = layout[0] if scarp_radius is None else scarp_radius
             scarp_height = layout[1] if scarp_height is None else scarp_height
             scarp_width = layout[2] if scarp_width is None else scarp_width
@@ -884,22 +897,28 @@ class BasicMoonCrater(MorphologyCrater):
             **kwargs,
         )
 
-        # Adjust the ejecta so that its volume matches the volume excavated by the crater. Only the ejecta parameters are changed:
-        # first the exponent of the thickness profile, within the range supported by the volume budget of fresh craters
-        # (_EJPROFILE_RANGE); if the exponent needed is outside that range, it is held at the nearest end and the rim thickness
-        # (frac_ejrim) is solved for instead. The rim height and the rest of the crater are never changed. The structural uplift
-        # of the rim, (1 - frac_ejrim) * rim_height, is part of the crater, so its volume depends on frac_ejrim, and (weakly,
-        # through the split of the rim between the crater and the ejecta) on the exponent: the solution is iterated until the
-        # exponent no longer changes.
-        # Craters with a ring scarp (multiring basins) are not held to volume conservation (see _MULTIRING_EJECTA).
-        if conserve_volume and not crater.has_scarp:
+        # Adjust the ejecta so that its volume matches the volume excavated by the crater. Only the ejecta parameters
+        # (frac_ejrim and ejprofile) are changed; the rim height and the rest of the crater are never changed. The structural
+        # uplift of the rim, (1 - frac_ejrim) * rim_height, is part of the crater, so its volume depends on frac_ejrim, and
+        # (weakly, through the split of the rim between the crater and the ejecta) on the exponent. Rather than imposing hard
+        # box limits on ejprofile, volume-conserving (frac_ejrim, ejprofile) pairs are scored by a smooth quadratic penalty in
+        # logit(frac_ejrim) and ln(-ejprofile - 2) around their initial values, which smoothly resists pushing frac_ejrim too far
+        # below or above 0.3 while keeping ejprofile away from the non-integrable -2 boundary.
+        # Across peak-ring basins (250-500 km, _REBOUND_ONSET), mantle rebound progressively decouples the post-relaxation cavity
+        # from the ejecta blanket, blending smoothly into _MULTIRING_EJECTA at 500 km (where multiring basins are fully exempt).
+        rebound = 1.0 if crater.has_scarp else _log_step(crater.diameter, _REBOUND_ONSET)
+        if conserve_volume and rebound < 1.0:
             params = SimpleNamespace(**{name: getattr(crater, name) for name in _PROFILE_PARAMETERS})
             if not type(morphology).peak_in_profile:
                 params.peak_height = 0.0
-            lo, hi = _EJPROFILE_RANGE
 
             rim_area = 2 * np.pi * params.rim_height * params.radius**2
             frac0 = params.frac_ejrim
+            frac_ref = min(max(frac0, 1e-3), 1.0 - 1e-3)
+            logit0 = math.log(frac_ref / (1.0 - frac_ref))
+            ej_ref = min(max(params.ejprofile, _EJPROFILE_LIMIT), _EJPROFILE_MAX)
+            ln_p0 = math.log(-ej_ref - 2.0)
+
             # The quadrature points of the volume of the crater part do not depend on the rim thickness, so they are set up once
             # (with the default volume estimate; a morphology that overrides it is called for each rim thickness)
             quadrature = None
@@ -925,49 +944,47 @@ class BasicMoonCrater(MorphologyCrater):
                 """
                 The exponent that balances the volume for a rim thickness, the remaining imbalance, and whether it excavates.
 
-                The exponent is limited to [_EJPROFILE_LIMIT, hi]; the imbalance is the deposit plus the net volume of the
-                crater part (`excavated`), relative to the crater part.
+                The exponent is limited to [_EJPROFILE_LIMIT, _EJPROFILE_MAX]; the imbalance is the deposit plus the net volume
+                of the crater part (`excavated`), relative to the crater part.
                 """
                 if excavated >= 0.0:
                     return np.nan, np.inf, False
-                ejprofile = -2.0 - frac_ejrim * rim_area / -excavated if frac_ejrim > 0 else lo
-                ejprofile = min(max(ejprofile, _EJPROFILE_LIMIT), hi)
+                ejprofile = -2.0 - frac_ejrim * rim_area / -excavated if frac_ejrim > 0 else _EJPROFILE_LIMIT
+                ejprofile = min(max(ejprofile, _EJPROFILE_LIMIT), _EJPROFILE_MAX)
                 deposit = frac_ejrim * rim_area / (-ejprofile - 2)
                 return ejprofile, abs(deposit + excavated) / -excavated, True
 
             if params.rim_height > 0.0:
-                # The rim thickness and the exponent are chosen together. For each rim thickness on a grid, the exponent that
-                # balances the volume is found; the choice is, in order of preference: (1) an exact balance with the exponent
-                # in _EJPROFILE_RANGE, with the rim thickness closest to its initial value; (2) otherwise, the smallest
-                # imbalance among those whose crater part removes net volume (the exponent may then go to _EJPROFILE_LIMIT).
-                # Raising frac_ejrim moves volume from the structural uplift (part of the crater) to the ejecta, so a crater
-                # whose rim holds more volume than its cavity removes can still be balanced.
-                # The crater part depends (weakly) on the exponent, so the choice is made with the current exponent, the
-                # exponent is then converged at the chosen rim thickness, and the choice is made again with it, until it picks
-                # a rim thickness already converged. Of those converged, the preferred one is kept (near the limit of the
-                # exponent, the choice can alternate between neighboring rim thicknesses).
-                grid = np.unique(np.concatenate([[frac0], np.linspace(0.0, 1.0, 21)]))
-
-                def balanced(imbalance):
+                def balanced(imbalance: float) -> float:
                     """The imbalance, with one below 1e-9 (a balance to rounding error) as 0."""
                     return 0.0 if imbalance < 1e-9 else imbalance
 
-                def preference(f, ejprofile, imbalance):
-                    """Sort key of a (rim thickness, exponent, imbalance): an exact balance in range first, then the smallest imbalance."""
-                    return (not (imbalance == 0.0 and lo <= ejprofile <= hi), imbalance, abs(f - frac0))
+                def penalty(f: float, ejp: float) -> float:
+                    """Smooth prior cost in logit(frac_ejrim) and ln(-ejprofile - 2) around (frac0, ej0)."""
+                    if not (0.0 < f < 1.0):
+                        return math.inf
+                    df = (math.log(f / (1.0 - f)) - logit0) / _FRAC_EJRIM_LOGIT_SIGMA
+                    dp = (math.log(-ejp - 2.0) - ln_p0) / _EJPROFILE_LOG_SIGMA
+                    return df * df + dp * dp
 
-                def choose():
-                    """The (rim thickness, exponent, imbalance, excavates) of the preferred balance on the grid."""
-                    results = [(f, *candidate(f, v)) for f, v in zip(grid, crater_volumes(grid))]
-                    valid = [(f, e, balanced(d)) for f, e, d, ok in results if ok]
-                    return (*min(valid, key=lambda r: preference(*r)), True) if valid else (frac0, params.ejprofile, 0.0, False)
+                def evaluate_grid(grid: NDArray[np.float64]):
+                    """Best (frac_ejrim, ejprofile, imbalance, grid_index) on `grid`, or None if no point excavates."""
+                    valid = []
+                    for idx, (f, v) in enumerate(zip(grid, crater_volumes(grid))):
+                        ejp, imb, ok = candidate(float(f), v)
+                        if ok:
+                            valid.append((balanced(imb), penalty(float(f), ejp), abs(float(f) - frac0), float(f), ejp, idx))
+                    if not valid:
+                        return None
+                    imb, _, _, f_best, ejp_best, idx_best = min(valid)
+                    return f_best, ejp_best, imb, idx_best
 
-                def converge(f, ejprofile):
+                def converge(f: float, ejprofile: float) -> tuple[float, float]:
                     """The exponent that balances the volume at rim thickness f, iterated from `ejprofile`, and the imbalance."""
                     imbalance = np.inf
                     for _ in range(_VOLUME_SOLVE_ITERATIONS):
                         params.ejprofile = ejprofile
-                        updated, imbalance, excavates = candidate(f, crater_volumes([f])[0])
+                        updated, imbalance, excavates = candidate(f, crater_volumes(np.array([f]))[0])
                         if not excavates:
                             return ejprofile, np.inf
                         step, ejprofile = abs(updated - ejprofile), updated
@@ -975,15 +992,35 @@ class BasicMoonCrater(MorphologyCrater):
                             break
                     return ejprofile, balanced(imbalance)
 
-                frac, ejprofile, _, ok = choose()
-                converged = {}
-                while ok and frac not in converged:
-                    converged[frac] = converge(frac, ejprofile)
-                    params.ejprofile = converged[frac][0]
-                    frac, ejprofile, _, ok = choose()
-                if converged:
-                    frac = min(converged, key=lambda f: preference(f, *converged[f]))
-                    params.frac_ejrim, params.ejprofile = frac, converged[frac][0]
+                # Coarse vectorized scan across (0, 1] followed by local refinement around the minimum and fixed-point convergence
+                # of ejprofile at the chosen frac_ejrim.
+                coarse = np.unique(np.concatenate(([frac_ref], np.linspace(0.01, 0.99, 50), [1.0])))
+                best = evaluate_grid(coarse)
+                if best is not None:
+                    f_best, ejp_best, _, idx_best = best
+                    for _ in range(2):
+                        params.ejprofile = ejp_best
+                        lo_f = float(coarse[max(0, idx_best - 1)])
+                        hi_f = float(coarse[min(len(coarse) - 1, idx_best + 1)])
+                        fine = np.unique(np.concatenate(([f_best], np.linspace(lo_f, hi_f, 25))))
+                        refined = evaluate_grid(fine)
+                        if refined is None:
+                            break
+                        prev_ejp = ejp_best
+                        f_best, ejp_best, _, _ = refined
+                        if abs(ejp_best - prev_ejp) <= 1e-3:
+                            break
+                    ejp_conv, imb_conv = converge(f_best, ejp_best)
+                    if np.isfinite(imb_conv):
+                        params.frac_ejrim, params.ejprofile = f_best, ejp_conv
+                if rebound > 0.0:
+                    f_bal = min(max(params.frac_ejrim, 1e-4), 1.0 - 1e-4)
+                    f_mr = _MULTIRING_EJECTA["frac_ejrim"]
+                    logit_blend = (1.0 - rebound) * math.log(f_bal / (1.0 - f_bal)) + rebound * math.log(f_mr / (1.0 - f_mr))
+                    params.frac_ejrim = 1.0 / (1.0 + math.exp(-logit_blend))
+                    ejp_bal = min(max(params.ejprofile, _EJPROFILE_LIMIT), _EJPROFILE_MAX)
+                    ln_p_blend = (1.0 - rebound) * math.log(-ejp_bal - 2.0) + rebound * math.log(-_MULTIRING_EJECTA["ejprofile"] - 2.0)
+                    params.ejprofile = -2.0 - math.exp(ln_p_blend)
             kwargs["ejprofile"] = params.ejprofile
             kwargs["frac_ejrim"] = params.frac_ejrim
             crater = cls(crater=crater, morphology=morphology, **kwargs)
@@ -1755,7 +1792,7 @@ class BasicMoonMorphology(Morphology):
             points += [crater.peak_ring_radius + k * crater.peak_width for k in (-3.0, 0.0, 3.0)]
 
         if include_crater and not include_ejecta:
-            top = min(rmax, radius + 12 * rim_width)
+            top = min(rmax, radius + max(12 * rim_width, 2.0 * radius))
             if rim_outer < top:
                 points += list(np.linspace(rim_outer, top, 4))
         else:
@@ -1876,4 +1913,4 @@ class BasicMoonMorphology(Morphology):
 
         Craters with diameters outside the range will use the morphometric property models at the nearest boundary diameter.
         """
-        return (100.0, 1000.0e3)
+        return (100.0, 3000.0e3)
