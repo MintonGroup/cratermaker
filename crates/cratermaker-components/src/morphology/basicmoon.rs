@@ -38,6 +38,7 @@ const FRAYREDUCTION: f64 = 0.90;
 pub struct BasicMoonCrater {
     pub diameter: f64,
     pub radius: f64,
+    pub transient_radius: Option<f64>,
     pub floor_elevation: f64,
     pub floor_radius: f64,
     pub wall_curvature: f64,
@@ -77,6 +78,20 @@ pub struct BasicMoonCrater {
 /// crustal-thinning and viscoelastic mantle-rebound compensation (D >= 500 km, where multiring scarps set in; Neumann et al.
 /// 2015; Freed et al. 2014; Trowbridge et al. 2020).
 pub const REBOUND_ONSET: (f64, f64) = (250e3, 500e3);
+
+/// Ratio of transient crater depth to transient crater radius (`d_t = D_t / 3 = (2/3) R_t`; Hirabayashi et al. 2018).
+const TRANSIENT_DEPTH_OVER_RADIUS: f64 = 2.0 / 3.0;
+
+/// Maximum breccia lens thickness as a fraction of final floor depth for complex craters (`Kb/Kd - 1 = 0.32/0.19 - 1`;
+/// Richardson & Abramov 2020, Eq. 22).
+const COMPLEX_BRECCIA_DEPTH_RATIO: f64 = 0.32 / 0.19 - 1.0;
+
+/// Outer extent of the breccia lens as a fraction of the crater rim radius (Richardson & Abramov 2020, Section 2.4.1), leaving
+/// the outermost ~15% of the crater wall or terrace zone bare rock.
+const BRECCIA_OUTER_RADIUS_FRACTION: f64 = 0.85;
+
+/// Nominal final-to-transient radius ratio for simple craters, used only if `transient_radius` is absent.
+const DEFAULT_SIMPLE_ENLARGEMENT: f64 = 1.19;
 
 impl BasicMoonCrater {
     /// Gradient (dz/dx east, dz/dy north) of the floor: descending at `floor_tilt` degrees towards `floor_tilt_bearing`.
@@ -144,6 +159,56 @@ impl BasicMoonCrater {
         } else {
             1.0
         }
+    }
+
+    /// Thickness of the breccia lens beneath the final crater floor at radial distance `r` (m).
+    ///
+    /// Simple craters follow the parabolic transient-cavity breccia lens of Hirabayashi et al. (2018) cut off at the transient
+    /// crater radius `R_t` (Richardson & Abramov 2020, Section 2.4.1), with maximum thickness `max(0, D_t/3 - |floor_elevation|)`.
+    /// Transitional, complex, and basin craters follow Richardson & Abramov (2020, Eq. 22), with maximum thickness
+    /// `(0.32/0.19 - 1) * |floor_elevation|` across the flat floor, tapering smoothly to zero at `0.85 * R` (leaving the outer
+    /// terrace zone bare rock). When `include_peak_breccia` is true (axisymmetric `BasicMoonModel`), the central peak or peak
+    /// ring elevation above the floor is added as additional breccia/regolith. `rim_scale` warps the rim radius (`1.0` for
+    /// axisymmetric craters, `R_rim(theta) / R` for `RealMoonModel`).
+    #[inline]
+    pub fn breccia_lens_one(&self, r: f64, rim_scale: f64, include_peak_breccia: bool) -> f64 {
+        let radius = self.radius.max(1e-8);
+        let r_eff = radius * rim_scale.max(1e-3);
+        let rho = r / r_eff;
+        let floor_depth = (-self.floor_elevation).max(0.0);
+        if !(floor_depth > 0.0) {
+            return 0.0;
+        }
+        if !self.level_floor {
+            let r_t = self
+                .transient_radius
+                .filter(|&rt| rt > 0.0 && rt.is_finite())
+                .unwrap_or(radius / DEFAULT_SIMPLE_ENLARGEMENT);
+            let t_max = (TRANSIENT_DEPTH_OVER_RADIUS * r_t - floor_depth).max(0.0);
+            let rho_outer = (r_t / radius).clamp(0.5, 1.0);
+            if rho >= rho_outer || !(t_max > 0.0) {
+                return 0.0;
+            }
+            let u = rho / rho_outer;
+            return t_max * (1.0 - u * u);
+        }
+
+        let t_max = COMPLEX_BRECCIA_DEPTH_RATIO * floor_depth;
+        let rho_outer = BRECCIA_OUTER_RADIUS_FRACTION;
+        if rho >= rho_outer || !(t_max > 0.0) {
+            return 0.0;
+        }
+        let rho_floor = (self.floor_radius / radius).clamp(0.0, rho_outer);
+        let mut h = if rho <= rho_floor || !(rho_outer > rho_floor) {
+            t_max
+        } else {
+            t_max * (1.0 - smootherstep((rho - rho_floor) / (rho_outer - rho_floor)))
+        };
+        if include_peak_breccia && self.peak_height > 0.0 && self.peak_width > 0.0 {
+            let peak_elev = floorfunc(rho * radius, self.peak_width, self.peak_height, self.peak_ring_radius, 0.0);
+            h += peak_elev.max(0.0);
+        }
+        h
     }
 }
 
@@ -1092,6 +1157,7 @@ mod tests {
         let crater = BasicMoonCrater {
             diameter: 2000.0,
             radius: 1000.0,
+            transient_radius: Some(1000.0 / 1.19),
             floor_elevation: -347.0,
             floor_radius: 151.0,
             wall_curvature: 0.2,
@@ -1138,5 +1204,61 @@ mod tests {
                 "slope jumps by {max_step} between samples ({include_crater}, {include_ejecta})"
             );
         }
+    }
+
+    #[test]
+    fn breccia_lens_simple_and_complex_profiles() {
+        let simple = BasicMoonCrater {
+            diameter: 100.0,
+            radius: 50.0,
+            transient_radius: Some(42.0),
+            floor_elevation: -11.6,
+            floor_radius: 5.0,
+            wall_curvature: 0.2,
+            floor_blend: 0.5,
+            rim_width: 15.0,
+            rim_height: 3.3,
+            frac_ejrim: 0.3,
+            ejprofile: -3.0,
+            peak_height: 0.0,
+            peak_width: 0.0,
+            peak_ring_radius: 0.0,
+            peak_center_distance: 0.0,
+            peak_center_bearing: 0.0,
+            peak_elongation: 1.0,
+            peak_elongation_bearing: 0.0,
+            floor_tilt: 0.0,
+            floor_tilt_bearing: 0.0,
+            level_floor: false,
+            peak_seed: 0,
+            scarp_radius: 0.0,
+            scarp_height: 0.0,
+            scarp_width: 0.0,
+        };
+        let expected_max = (2.0 / 3.0) * 42.0 - 11.6;
+        assert!((simple.breccia_lens_one(0.0, 1.0, true) - expected_max).abs() < 1e-9);
+        assert!((simple.breccia_lens_one(21.0, 1.0, true) - 0.75 * expected_max).abs() < 1e-9);
+        assert_eq!(simple.breccia_lens_one(42.0, 1.0, true), 0.0);
+        assert_eq!(simple.breccia_lens_one(45.0, 1.0, true), 0.0);
+
+        let complex = BasicMoonCrater {
+            diameter: 50_000.0,
+            radius: 25_000.0,
+            transient_radius: Some(15_000.0),
+            floor_elevation: -2345.0,
+            floor_radius: 12_500.0,
+            level_floor: true,
+            peak_height: 1000.0,
+            peak_width: 2500.0,
+            peak_ring_radius: 0.0,
+            ..simple
+        };
+        let expected_floor = COMPLEX_BRECCIA_DEPTH_RATIO * 2345.0;
+        // At center with peak breccia enabled, peak height is added to the floor breccia lens
+        assert!((complex.breccia_lens_one(0.0, 1.0, true) - (expected_floor + 1000.0)).abs() < 1e-6);
+        // Without peak breccia (RealMoon path, where step 7 adds the 3D peak), floor thickness is returned
+        assert!((complex.breccia_lens_one(0.0, 1.0, false) - expected_floor).abs() < 1e-9);
+        // Outer terrace zone (>= 0.85 R) is bare rock
+        assert_eq!(complex.breccia_lens_one(0.85 * 25_000.0, 1.0, true), 0.0);
     }
 }

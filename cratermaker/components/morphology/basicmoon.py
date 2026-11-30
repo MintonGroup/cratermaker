@@ -368,6 +368,7 @@ _VOLUME_SOLVE_ITERATIONS = 10
 _PROFILE_PARAMETERS = (
     "diameter",
     "radius",
+    "transient_radius",
     "floor_elevation",
     "floor_radius",
     "wall_curvature",

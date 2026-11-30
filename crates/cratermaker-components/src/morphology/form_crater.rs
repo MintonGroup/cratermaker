@@ -107,6 +107,15 @@ pub trait CraterProfile: Sync {
         None
     }
 
+    /// Thickness of the breccia lens beneath the final crater floor at each face (m). Default is zero.
+    fn breccia_lens(
+        &self,
+        radial_distances: ArrayView1<'_, f64>,
+        _bearings: ArrayView1<'_, f64>,
+    ) -> Array1<f64> {
+        Array1::zeros(radial_distances.len())
+    }
+
     /// Weight in `[0, 1]` with which the crater's ejecta is scaled on the mesh to balance its excavated volume (`1` for pure
     /// cavity conservation, tapering smoothly to `0` across peak-ring to multiring basins as mantle rebound sets in).
     fn volume_conservation_weight(&self) -> f64 {
@@ -190,6 +199,14 @@ impl CraterProfile for BasicMoonModel<'_> {
             include_ejecta,
         )
     }
+
+    fn breccia_lens(
+        &self,
+        radial_distances: ArrayView1<'_, f64>,
+        _bearings: ArrayView1<'_, f64>,
+    ) -> Array1<f64> {
+        radial_distances.mapv(|r| self.crater.breccia_lens_one(r, 1.0, true))
+    }
 }
 
 /// The realistic lunar crater model: the basic profile warped by the rim outline, plus the field of variation of the crater.
@@ -272,6 +289,17 @@ impl CraterProfile for RealMoonModel<'_> {
             seed: self.crater.peak_seed,
         };
         peak.is_present().then_some(peak)
+    }
+
+    fn breccia_lens(
+        &self,
+        radial_distances: ArrayView1<'_, f64>,
+        bearings: ArrayView1<'_, f64>,
+    ) -> Array1<f64> {
+        Array1::from_shape_fn(radial_distances.len(), |i| {
+            let rim_scale = self.field.rim_at(bearings[i]);
+            self.crater.breccia_lens_one(radial_distances[i], rim_scale, false)
+        })
     }
 }
 
@@ -566,12 +594,16 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
         });
     }
 
-    // 3. Excavate any existing regolith down to the depth of the crater
+    // 3. Excavate any existing regolith down to the depth of the crater, then apply the breccia lens where the transient
+    // cavity penetrates below pre-existing regolith into bedrock.
+    let breccia = model.breccia_lens(region.face_distance, bearing.slice(s![..nf]));
     for f in 0..nf {
-        if elevation_change[f] < 0.0 {
-            state.regolith_thickness[f] =
-                (state.regolith_thickness[f] + elevation_change[f]).max(0.0);
-        }
+        let remaining = if elevation_change[f] < 0.0 {
+            (state.regolith_thickness[f] + elevation_change[f]).max(0.0)
+        } else {
+            state.regolith_thickness[f]
+        };
+        state.regolith_thickness[f] = remaining.max(breccia[f]);
     }
 
     // 4-5. Ejecta blanket and the degradation it causes
@@ -619,10 +651,13 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
     state.face_elevation += &elevation_change.slice(s![..nf]);
     state.node_elevation += &elevation_change.slice(s![nf..]);
 
-    // 7. Central peak or peak ring. It is not ejecta, so the regolith thickness is left unchanged.
+    // 7. Central peak or peak ring. Treated as additional breccia/regolith material.
     if let Some(peak) = model.central_peak() {
         let change = central_peak(region, &peak, &PeakModel::default())?;
         state.face_elevation += &change;
+        state
+            .regolith_thickness
+            .zip_mut_with(&change, |r, &dz| *r = (*r + dz).max(0.0));
         state.node_elevation = {
             let view = region.kernel_view(state.face_elevation.view(), state.node_elevation.view());
             interpolate_node_elevation_from_faces(&view)?

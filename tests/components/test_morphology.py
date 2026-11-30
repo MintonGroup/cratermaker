@@ -299,8 +299,8 @@ class TestMorphology(unittest.TestCase):
                 # On the deep floor (where ejecta is negligible), remaining regolith should be close to initial_regolith + elev
                 np.testing.assert_allclose(interior_regolith, initial_regolith + interior_elev, atol=25.0)
 
-    def test_crater_clamps_excavated_regolith_at_zero(self):
-        """A crater deeper than the pre-existing regolith layer must clamp excavated regolith at zero."""
+    def test_simple_crater_breccia_lens_and_bare_wall(self):
+        """A simple crater on thin regolith creates a parabolic breccia lens inside R_t and excavates the outer wall to bedrock."""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             sim = Simulation(
                 simdir=simdir,
@@ -327,11 +327,67 @@ class TestMorphology(unittest.TestCase):
             crater = sim.morphology.Crater.maker(diameter=2e3, location=(0.0, 0.0), monte_carlo=False)
             sim.morphology.form_crater(crater)
             self.assertTrue(np.all(sim.surface.regolith_thickness >= 0.0))
+
             region = sim.surface.extract_region(location=(0.0, 0.0), region_radius=crater.radius)
-            center = region.face_distance < 0.25 * crater.radius
+            r = region.face_distance
+            t = region.regolith_thickness
+            expected_max = max(0.0, crater.transient_diameter / 3.0 - abs(crater.floor_elevation))
+
+            # Center of the simple crater has the Hirabayashi/Richardson parabolic breccia lens
+            center = r < 0.15 * crater.radius
             self.assertTrue(np.any(center))
-            # 10 m regolith is completely excavated by a ~320 m deep crater
-            np.testing.assert_allclose(region.regolith_thickness[center], 0.0, atol=1e-6)
+            np.testing.assert_allclose(
+                t[center],
+                expected_max * (1.0 - (r[center] / crater.transient_radius) ** 2),
+                atol=10.0,
+            )
+
+            # Outer wall just beyond R_t (where the crater wall is already near/above the pre-impact surface) has no breccia lens,
+            # so regolith stays at or near the pre-existing 10 m layer (plus any minor inner-rim ejecta) rather than getting a lens.
+            outer_wall = (r > crater.transient_radius + 20.0) & (r < 0.92 * crater.radius)
+            self.assertTrue(np.any(outer_wall))
+            self.assertTrue(np.all(t[outer_wall] < 0.25 * expected_max))
+
+    def test_complex_crater_breccia_lens_and_peak_breccia(self):
+        """A complex crater forms a floor breccia lens (~0.684 * |floor_elevation|) with the central peak added as additional breccia."""
+        for model_name in morphology_models:
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+                sim = Simulation(
+                    simdir=simdir,
+                    surface="hireslocal",
+                    morphology=model_name,
+                    reset=True,
+                    local_location=(0.0, 0.0),
+                    local_radius=60e3,
+                    pix=1000.0,
+                    rng_seed=42,
+                    do_slope_collapse=False,
+                    ask_overwrite=False,
+                    save_observed=False,
+                    save_emplaced=False,
+                )
+                crater = sim.morphology.Crater.maker(diameter=50e3, location=(0.0, 0.0), monte_carlo=False)
+                sim.morphology.form_crater(crater)
+                self.assertTrue(np.all(sim.surface.regolith_thickness >= 0.0))
+
+                region = sim.surface.extract_region(location=(0.0, 0.0), region_radius=crater.radius)
+                r = region.face_distance
+                t = region.regolith_thickness
+                expected_floor = (0.32 / 0.19 - 1.0) * abs(crater.floor_elevation)
+
+                # Off-peak flat floor has ~expected_floor breccia lens thickness
+                floor_ring = (r > 0.25 * crater.radius) & (r < 0.45 * crater.radius)
+                self.assertTrue(np.any(floor_ring))
+                np.testing.assert_allclose(np.median(t[floor_ring]), expected_floor, rtol=0.15)
+
+                # Central peak adds breccia/regolith thickness above the surrounding flat floor
+                peak_zone = r < 0.1 * crater.radius
+                self.assertTrue(np.any(peak_zone))
+                self.assertGreater(
+                    np.max(t[peak_zone]),
+                    np.median(t[floor_ring]),
+                    f"{model_name}: central peak should add breccia/regolith thickness above the floor",
+                )
 
     def test_ejecta_thickness_alias_backwards_compatibility(self):
         """Accessing or plotting 'ejecta_thickness' resolves to 'regolith_thickness' with a DeprecationWarning."""
