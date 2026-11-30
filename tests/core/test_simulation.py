@@ -230,14 +230,14 @@ class TestSimulation(unittest.TestCase):
     def test_volume_conservation(self):
         # Craters and their ejecta, and the degradation they cause, only move material around, so a simulation should not change
         # the total volume of the surface beyond rounding error. Craters that the mesh resolves so poorly that their sampled shape
-        # removes no material are skipped, as their ejecta could not balance them. Multiring basins are not held to volume
-        # conservation (their final surface keeps little of their excavation), so craters are limited to sizes below the
-        # multiring transition. (Modeled on example 1.2.)
+        # removes no material are skipped, as their ejecta could not balance them. Peak-ring and multiring basins above 250 km
+        # undergo crustal thinning and mantle rebound (_REBOUND_ONSET) so their post-relaxation cavity is not held to local volume
+        # conservation; craters are therefore limited to <= 250 km here. (Modeled on example 1.2.)
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             sim = cratermaker.Simulation(
                 target="Moon",
                 morphology="basicmoon",
-                largest_crater=400e3,
+                largest_crater=250e3,
                 gridlevel=self.gridlevel,
                 save_observed=False,
                 save_emplaced=False,

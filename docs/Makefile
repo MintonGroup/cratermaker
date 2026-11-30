@@ -65,19 +65,19 @@ clean:
 
 
 .PHONY: html
-html: version
+html:
 	$(SPHINXBUILD) -b html $(ALLSPHINXOPTS) $(BUILDDIR)/html
 	@echo
 	@echo "Build finished. The HTML pages are in $(BUILDDIR)/html."
 
 .PHONY: prerender
-prerender: version
+prerender:
 	CRATERMAKER_PRERENDER=1 CRATERMAKER_PRERENDER_FILTER="$(EXAMPLE)" $(SPHINXBUILD) -b html $(ALLSPHINXOPTS) $(BUILDDIR)/html
 	@echo
 	@echo "Pre-render finished. Updated 3D gallery scenes are in _prerendered/ and HTML pages are in $(BUILDDIR)/html."
 
 .PHONY: prerender-force
-prerender-force: version
+prerender-force:
 	CRATERMAKER_PRERENDER=1 CRATERMAKER_PRERENDER_FORCE=1 CRATERMAKER_PRERENDER_FILTER="$(EXAMPLE)" $(SPHINXBUILD) -b html $(ALLSPHINXOPTS) $(BUILDDIR)/html
 	@echo
 	@echo "Forced pre-render finished. Updated 3D gallery scenes are in _prerendered/ and HTML pages are in $(BUILDDIR)/html."
@@ -88,19 +88,19 @@ check-prerender:
 	@echo "Pre-rendered gallery cache is up-to-date."
 
 .PHONY: rtdhtml
-rtdhtml: version
+rtdhtml:
 	READTHEDOCS=True $(SPHINXBUILD) -T -j 1 -E -W -v --keep-going -b html -d $(BUILDDIR)/doctrees -D language=en . $(BUILDDIR)/html
 	@echo
 	@echo "Build finished. The HTML pages are in $(BUILDDIR)/html."
 
 .PHONY: rtdfast
-rtdfast: version
+rtdfast:
 	READTHEDOCS=True $(SPHINXBUILD) -T -j 1 -W -v -b html -d $(BUILDDIR)/doctrees -D language=en . $(BUILDDIR)/html
 	@echo
 	@echo "Build finished. The HTML pages are in $(BUILDDIR)/html."
 
 .PHONY: livehtml
-livehtml: version
+livehtml:
 	# @echo "$(SPHINXATUOBUILD) -b html $(ALLSPHINXOPTS) $(BUILDDIR)/html"
 	$(SPHINXATUOBUILD) -b html $(ALLSPHINXOPTS) $(BUILDDIR)/html
 

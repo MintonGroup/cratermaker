@@ -1,0 +1,18 @@
+#!/bin/sh
+# Verify that pre-rendered Sphinx-Gallery documentation scenes in docs/_prerendered/
+# are staged and up-to-date with examples/ before committing.
+set -e
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+if [ -x "$REPO_ROOT/.venv/bin/python" ]; then
+    PYTHON="$REPO_ROOT/.venv/bin/python"
+elif command -v python3 >/dev/null 2>&1; then
+    PYTHON="python3"
+elif command -v python >/dev/null 2>&1; then
+    PYTHON="python"
+else
+    echo "[pre-commit] Error: no Python interpreter found to run gallery_prerender check." >&2
+    exit 1
+fi
+
+exec "$PYTHON" "$REPO_ROOT/docs/_exts/gallery_prerender.py" --check --staged --repo-root "$REPO_ROOT"

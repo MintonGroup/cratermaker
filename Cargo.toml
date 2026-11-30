@@ -1,3 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/cratermaker-components", "crates/cratermaker-py"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"

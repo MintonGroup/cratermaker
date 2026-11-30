@@ -58,9 +58,13 @@ class TestGalleryPrerenderCheck(unittest.TestCase):
             errs = gp.check_prerender_cache(root)
             self.assertTrue(any(".vtksz" in e for e in errs), errs)
 
-            # 2. Unfetched Git LFS pointer on disk
+            # 2. Valid Git LFS pointer passes in CI mode (require_lfs=False) unless empty, and fails when require_lfs=True
             vtksz.write_bytes(b"version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 123\n")
-            errs = gp.check_prerender_cache(root)
+            self.assertEqual(gp.check_prerender_cache(root, require_lfs=False), [])
+            errs = gp.check_prerender_cache(root, require_lfs=True)
+            self.assertTrue(any("LFS pointer" in e for e in errs), errs)
+            vtksz.write_bytes(b"version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 0\n")
+            errs = gp.check_prerender_cache(root, require_lfs=False)
             self.assertTrue(any("LFS pointer" in e for e in errs), errs)
             vtksz.write_bytes(b"PK\x03\x04fakevtksz")
 

@@ -48,6 +48,7 @@ What's New
 - Added ``Surface.find_nearest_nodes`` and ``Surface.find_nearest_faces`` for fast lookups of many points at once.
 - ``show3d`` changes: the outline of the local region of a hireslocal surface can be toggled with the "o" key, the surface is drawn as a light grey matte material, observed and emplaced craters are drawn separately, and the ``annotations`` and ``pickable`` arguments are now passed on to PyVista.
 - Added local high-resolution pre-rendering of documentation gallery examples (``docs/_exts/gallery_prerender.py``, ``make -C docs prerender``, ``make -C docs check-prerender``, and a ``pre-commit`` hook via ``buildscripts/install_hooks.py``) so interactive 3-D scenes and high-resolution simulations stay synchronized and can be served on Read the Docs within container memory limits. :issue:`158` :pull:`159` `David Minton`_
+- Installing from a fresh Git clone or source archive no longer requires running ``buildscripts/set_version.py`` first, and local documentation builds no longer modify tracked ``Cargo.toml`` files (preventing branch merge conflicts; CI release builds pass ``--cargo``). `David Minton`_
 
 
 :release:`v2026.11.0-alpha`

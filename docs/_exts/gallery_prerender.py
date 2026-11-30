@@ -31,6 +31,7 @@ import hashlib
 import io
 import logging as std_logging
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -519,7 +520,7 @@ def _lfs_pointer_size(data: bytes) -> int | None:
     return 0
 
 
-def _check_working_tree_cache(examples_root: Path, prerender_root: Path) -> list[str]:
+def _check_working_tree_cache(examples_root: Path, prerender_root: Path, *, require_lfs: bool = False) -> list[str]:
     """Validate ``prerender_root`` against ``examples_root`` in the working tree."""
     errors: list[str] = []
     if not examples_root.is_dir():
@@ -563,10 +564,16 @@ def _check_working_tree_cache(examples_root: Path, prerender_root: Path) -> list
             errors.append(f"{rel_path.as_posix()}: missing thumbnail for '{stem}' in '{cache_dir / 'images' / 'thumb'}'")
 
         for asset in images + thumbs:
-            if _is_lfs_pointer(asset):
-                errors.append(
-                    f"{rel_path.as_posix()}: '{asset.name}' is an unfetched Git LFS pointer (run 'git lfs pull')"
-                )
+            if asset.stat().st_size == 0:
+                errors.append(f"{rel_path.as_posix()}: '{asset.name}' is empty")
+            elif _is_lfs_pointer(asset):
+                ptr_size = _lfs_pointer_size(asset.read_bytes())
+                if ptr_size is None or ptr_size <= 0:
+                    errors.append(f"{rel_path.as_posix()}: '{asset.name}' is an invalid or empty Git LFS pointer")
+                elif require_lfs:
+                    errors.append(
+                        f"{rel_path.as_posix()}: '{asset.name}' is an unfetched Git LFS pointer (run 'git lfs pull')"
+                    )
 
     if prerender_root.is_dir():
         for md5_file in sorted(prerender_root.rglob("*.py.md5")):
@@ -598,8 +605,8 @@ def _check_staged_cache(repo_root: Path, examples_rel: str = "examples", prerend
     pre_files_by_dir: dict[str, list[str]] = {}
     for p in staged:
         if p.startswith(pre_prefix):
-            parent = os.path.dirname(p)
-            pre_files_by_dir.setdefault(parent, []).append(os.path.basename(p))
+            parent = posixpath.dirname(p)
+            pre_files_by_dir.setdefault(parent, []).append(posixpath.basename(p))
 
     active_stems: dict[str, set[str]] = {}
     asset_shas_to_check: list[tuple[str, str]] = []
@@ -612,8 +619,8 @@ def _check_staged_cache(repo_root: Path, examples_rel: str = "examples", prerend
             continue
 
         rel_from_examples = py_path[len(ex_prefix) :]
-        rel_subdir = os.path.dirname(rel_from_examples)
-        fname = os.path.basename(rel_from_examples)
+        rel_subdir = posixpath.dirname(rel_from_examples)
+        fname = posixpath.basename(rel_from_examples)
         stem = fname[: -len(".py")]
         active_stems.setdefault(rel_subdir, set()).add(stem)
 
@@ -670,8 +677,8 @@ def _check_staged_cache(repo_root: Path, examples_rel: str = "examples", prerend
 
     for md5_path in sorted(md5_entries):
         rel_from_pre = md5_path[len(pre_prefix) :]
-        rel_subdir = os.path.dirname(rel_from_pre)
-        fname = os.path.basename(rel_from_pre)[: -len(".md5")]
+        rel_subdir = posixpath.dirname(rel_from_pre)
+        fname = posixpath.basename(rel_from_pre)[: -len(".md5")]
         stem = Path(fname).stem
         if stem not in active_stems.get(rel_subdir, set()):
             errors.append(f"{md5_path}: orphaned staged pre-rendered cache (no matching staged active example)")
@@ -708,6 +715,7 @@ def check_prerender_cache(
     repo_root: Path | None = None,
     *,
     staged: bool = False,
+    require_lfs: bool = False,
     examples_rel: str = "examples",
     prerender_rel: str = "docs/_prerendered",
 ) -> list[str]:
@@ -720,6 +728,10 @@ def check_prerender_cache(
         Repository root directory. Defaults to two levels above ``docs/_exts/gallery_prerender.py``.
     staged : bool, default False
         If True, inspect the staged Git index rather than the working tree (intended for ``pre-commit`` hooks).
+    require_lfs : bool, default False
+        If True (working-tree mode), require Git LFS assets to be hydrated binary files rather than valid LFS pointer files.
+        Left False by default so CI runners with ``lfs: false`` can validate checksums, RSTs, filenames, and non-zero LFS
+        pointers without consuming Git LFS bandwidth.
     examples_rel : str, default "examples"
         Path to the examples directory relative to ``repo_root``.
     prerender_rel : str, default "docs/_prerendered"
@@ -733,7 +745,7 @@ def check_prerender_cache(
     root = (Path(__file__).resolve().parents[2] if repo_root is None else Path(repo_root)).resolve()
     if staged:
         return _check_staged_cache(root, examples_rel=examples_rel, prerender_rel=prerender_rel)
-    return _check_working_tree_cache(root / examples_rel, root / prerender_rel)
+    return _check_working_tree_cache(root / examples_rel, root / prerender_rel, require_lfs=require_lfs)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -741,10 +753,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Verify that docs/_prerendered matches examples/.")
     parser.add_argument("--check", action="store_true", help="Run the pre-rendered cache check (default action).")
     parser.add_argument("--staged", action="store_true", help="Validate staged Git index blobs (for git pre-commit hooks).")
+    parser.add_argument(
+        "--require-lfs",
+        action="store_true",
+        help="Require Git LFS assets in docs/_prerendered to be hydrated on disk rather than pointer files.",
+    )
     parser.add_argument("--repo-root", type=Path, default=None, help="Override repository root directory.")
     args = parser.parse_args(argv)
 
-    errors = check_prerender_cache(repo_root=args.repo_root, staged=args.staged)
+    errors = check_prerender_cache(repo_root=args.repo_root, staged=args.staged, require_lfs=args.require_lfs)
     if errors:
         mode = "staged Git index" if args.staged else "working tree"
         print(f"[gallery_prerender] Documentation pre-render check failed ({mode}):", file=sys.stderr)

@@ -88,7 +88,7 @@ build-backend = "maturin"
 [tool.maturin]
 python-source = "."
 include = [
-    "cratermaker/_version.py",
+    "cratermaker/_version*.py",
     "cratermaker/**/*.py",
     "pyproject.toml",
     "Cargo.toml",
