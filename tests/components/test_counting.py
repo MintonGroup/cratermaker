@@ -122,10 +122,11 @@ class TestCounting(unittest.TestCase):
         np.testing.assert_array_equal(ds["id"].values, np.asarray(expected_ids, dtype=np.uint64))
         self.assertEqual(ds["id"].attrs.get("long_name"), "Unique crater identification number")
 
-        # NetCDF round-trip with interval coordinate
+        # NetCDF round-trip with interval coordinate and 0-D interval-scoped time variables (as written by Counting.save)
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             nc_path = f"{simdir}/craters.nc"
             ds_interval = ds.expand_dims(dim="interval").assign_coords({"interval": [0]})
+            ds_interval["elapsed_time"] = xr.DataArray(data=[44.13], dims=["interval"], coords={"interval": [0]})
             ds_interval.to_netcdf(nc_path, engine="h5netcdf")
             loaded = morphology.Crater.from_file(nc_path, morphology=morphology)
 

@@ -1473,6 +1473,11 @@ class Crater(ComponentBase):
             call_kwargs["morphology"] = Morphology.maker(morph_arg, **call_kwargs)
 
         def _clean_column(arr: np.ndarray) -> list[Any]:
+            if arr.ndim == 0:
+                v = arr.item()
+                if v is None or v == "" or (isinstance(v, float) and math.isnan(v)):
+                    return [None] * n_rows
+                return [v] * n_rows
             vals = arr.tolist()
             if arr.dtype.kind == "f":
                 if not np.isnan(arr).any():
@@ -1490,7 +1495,7 @@ class Crater(ComponentBase):
             for k, var in dataset.data_vars.items()
             if k not in ("isring", "parent")
         }
-        coord_vals = np.asarray(dataset.coords[dimname].values).tolist()
+        coord_vals = np.atleast_1d(dataset.coords[dimname].values).tolist()
         mtype_col = columns.get("morphology_type")
 
         # Identify tuple component columns once rather than rebuilding dicts in _convert_tuple_vars per row
