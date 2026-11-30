@@ -48,6 +48,35 @@ class TestScale(unittest.TestCase):
         scaling = Scaling.maker(target=target, material="Sand")
         self.assertEqual(scaling.material, "Sand")
 
+    def test_scaling_inherits_projectile_target_and_syncs_target_setter(self):
+        """Scaling inherits target from a pre-built Projectile and keeps projectile.target in sync."""
+        from unittest.mock import patch
+
+        from cratermaker import Projectile
+
+        mars_proj = Projectile.maker("asteroids", target="Mars")
+        scaling = Scaling.maker(projectile=mars_proj)
+        self.assertIs(scaling.target, mars_proj.target)
+        self.assertIs(scaling.projectile, mars_proj)
+
+        # Updating scaling.target also updates scaling.projectile.target
+        scaling.target = "Mercury"
+        self.assertEqual(scaling.target.name, "Mercury")
+        self.assertIs(scaling.projectile.target, scaling.target)
+
+        # Creating a new Scaling with a projectile string does not instantiate Projectile twice
+        orig_proj_maker = Projectile.maker
+        proj_calls = 0
+
+        def proj_spy(*args, **kwargs):
+            nonlocal proj_calls
+            proj_calls += 1
+            return orig_proj_maker(*args, **kwargs)
+
+        with patch.object(Projectile, "maker", side_effect=proj_spy):
+            Scaling.maker("montecarlo", projectile="asteroids", target="Mars")
+        self.assertEqual(proj_calls, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

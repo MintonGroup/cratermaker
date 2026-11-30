@@ -50,7 +50,8 @@ What's New
 - Added local high-resolution pre-rendering of documentation gallery examples (``docs/_exts/gallery_prerender.py``, ``make -C docs prerender``, ``make -C docs check-prerender``, and a ``pre-commit`` hook via ``buildscripts/install_hooks.py``) so interactive 3-D scenes and high-resolution simulations stay synchronized and can be served on Read the Docs within container memory limits. :issue:`158` :pull:`159` `David Minton`_
 - Sped up ``Counting.to_xarray`` (by ~225 times) and ``Crater.from_xarray`` (by ~36 times) by replacing per-crater ``xarray.Dataset`` slicing/concatenation and deep ``dataclasses.asdict`` copies with single-pass columnar extraction, and preserved ``morphology_type`` when loading craters from saved files. `David Minton`_
 - Installing from a fresh Git clone or source archive no longer requires running ``buildscripts/set_version.py`` first, and local documentation builds no longer modify tracked ``Cargo.toml`` files (preventing branch merge conflicts; CI release builds pass ``--cargo``). `David Minton`_
-
+- Fixed bugs in the cross-linking behavior of embedded subcomponent objects of Simulation. :issue:`163` :pull:`164`. `David Minton`_
+- Updated Simulation icon and Visualization animation in documentation with more recent realmoon global QMC run results.
 
 :release:`v2026.11.0-alpha`
 ---------------------------

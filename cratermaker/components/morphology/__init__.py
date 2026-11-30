@@ -213,6 +213,8 @@ class MorphologyCrater(Crater):
         """
         from cratermaker.components.morphology import Morphology
 
+        if morphology is None and isinstance(crater, MorphologyCrater):
+            morphology = crater.morphology
         morphology = Morphology.maker(morphology, **kwargs)
         if relative_location is not None:
             if location is not None and check_redundant_inputs:
@@ -454,6 +456,7 @@ class Morphology(ComponentBase):
         from cratermaker.components.surface import Surface
 
         super().__init__(**kwargs)
+        object.__setattr__(self, "_surface", None)
         object.__setattr__(self, "_production", None)
         object.__setattr__(self, "_counting", None)
         object.__setattr__(self, "_scaling", None)
@@ -462,21 +465,24 @@ class Morphology(ComponentBase):
         object.__setattr__(self, "_save_emplaced", None)
         object.__setattr__(self, "_Crater", None)
 
-        # Because a Surface object is associated with a Counting object, we should first check to see if we are receiving a Counting object first so that we don't end up creating a spurious Surface object that we don't want.
+        # Combine kwargs with common_args so standalone subcomponents share rng, simdir, and ask_overwrite
+        kwargs = {**kwargs, **vars(self.common_args)}
+        if "target" not in kwargs or kwargs["target"] is None:
+            if isinstance(scaling, Scaling):
+                kwargs["target"] = scaling.target
+            elif isinstance(production, Production):
+                kwargs["target"] = production.target
+
+        # Because a Surface object is associated with a Counting object, check if we are receiving a Counting object first so that we don't create a spurious Surface object.
         if surface is None and isinstance(counting, Counting):
             self.surface = counting.surface
             self.counting = counting
         else:
             self.surface = Surface.maker(surface, **kwargs)
-            if counting is not None:
-                self.counting = Counting.maker(counting, surface=self.surface, **kwargs)
+            self.counting = Counting.maker(counting, surface=self.surface, **kwargs)
 
-        if self.counting is not None and self.counting.morphology is not self:
-            self.counting.morphology = self  # Associated counting and morphology with each other
-        else:
-            self.counting = Counting.maker(counting, surface=self.surface, morphology=self, **kwargs)
-
-        self.scaling = Scaling.maker(scaling, **kwargs)
+        scaling_kwargs = kwargs if isinstance(scaling, Scaling) else {**kwargs, "target": self.surface.target}
+        self.scaling = Scaling.maker(scaling, **scaling_kwargs)
 
         self.save_observed = save_observed
         self.save_emplaced = save_emplaced
@@ -486,9 +492,10 @@ class Morphology(ComponentBase):
         self.do_slope_collapse = do_slope_collapse
         if do_subpixel_degradation:
             # Be sure to use the associated Target object from the Surface object when initializing a new Production object
-            if not isinstance(production, Production):
-                kwargs["target"] = self.surface.target
-            self.production = Production.maker(production, **kwargs)
+            prod_kwargs = kwargs if isinstance(production, Production) else {**kwargs, "target": self.surface.target}
+            self.production = Production.maker(production, **prod_kwargs)
+            if self.production._Crater is None:
+                self.production._Crater = self.Crater
         return
 
     def __str__(self) -> str:
@@ -827,7 +834,10 @@ class Morphology(ComponentBase):
         if isinstance(surface, Surface):
             self._surface = surface
         elif surface is None or isinstance(surface, str):
-            self._surface = Surface.maker(surface)
+            surface_kwargs = vars(self.common_args)
+            if self._scaling is not None:
+                surface_kwargs = {**surface_kwargs, "target": self._scaling.target}
+            self._surface = Surface.maker(surface, **surface_kwargs)
         else:
             raise TypeError("surface must be an instance of Surface, a string, or None")
         self._queue_manager: self.CraterQueueManager | None = None
@@ -844,7 +854,10 @@ class Morphology(ComponentBase):
         if isinstance(production, Production):
             self._production = production
         elif production is None or isinstance(production, str):
-            self._production = Production.maker(production)
+            prod_kwargs = vars(self.common_args)
+            if self._surface is not None:
+                prod_kwargs = {**prod_kwargs, "target": self._surface.target}
+            self._production = Production.maker(production, **prod_kwargs)
         else:
             raise TypeError("production must be an instance of Production a string or None")
 
@@ -861,7 +874,7 @@ class Morphology(ComponentBase):
         if isinstance(counting, Counting):
             self._counting = counting
         elif isinstance(counting, str):
-            self._counting = Counting.maker(counting, surface=self.surface, Crater=self.Crater)
+            self._counting = Counting.maker(counting, surface=self.surface, **vars(self.common_args))
         elif counting is None:
             self.save_observed = False
             self._counting = None
@@ -961,13 +974,15 @@ class Morphology(ComponentBase):
         if self._Crater is None:
 
             class _WrappedMorphologyCrater(self._CraterType):
+                _morphology = self
+
                 @classmethod
-                def maker(cls: type[_WrappedMorphologyCrater], **kwargs):
+                def maker(cls: type[_WrappedMorphologyCrater], *args, **kwargs):
                     kwargs["morphology"] = self
                     if "conserve_volume" not in kwargs:
                         kwargs["conserve_volume"] = self.conserve_volume
                     kwargs = {**kwargs, **vars(self.common_args)}
-                    return self._CraterType.maker(**kwargs)
+                    return self._CraterType.maker(*args, **kwargs)
 
             self._Crater = _WrappedMorphologyCrater
 

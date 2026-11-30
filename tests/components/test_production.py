@@ -99,6 +99,19 @@ class TestProduction(unittest.TestCase):
             self.assertIn(model_name, production_models)
             self.assertIsInstance(production, Production)
 
+    def test_default_production_uses_target(self):
+        """Production.maker(None, target=...) selects the target-appropriate production model and version."""
+        mars_prod = Production.maker(target="Mars")
+        self.assertEqual(mars_prod.component_name, "neukum")
+        self.assertEqual(mars_prod.version, "Mars")
+
+        mercury_prod = Production.maker(target="Mercury")
+        self.assertEqual(mercury_prod.component_name, "neukum")
+        self.assertEqual(mercury_prod.version, "Projectile")
+
+        europa_prod = Production.maker(target="Europa")
+        self.assertEqual(europa_prod.component_name, "powerlaw")
+
 
 if __name__ == "__main__":
     unittest.main()
