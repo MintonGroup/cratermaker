@@ -1000,10 +1000,14 @@ const DEG_PSI_2: f64 = 1.2;
 // Smoothing width of the broken power law.
 const DEG_DELTA: f64 = 1.0e0;
 
+// Calibrated normalized visibility threshold Kv(r_b) / r_b^2 at the breakpoint radius DEG_RB (D = 1 km)
+// for (d/D)_cutoff = 0.050 (Minton et al. 2019, eq. 32; recalibrated with BasicMoonMorphology).
+const DEG_KV1: f64 = 0.1560765654825957;
+
 /// The amplitude of the smoothly broken power law, derived from the mare-scale degradation function of Minton et al. (2019)
 /// eq. (32) evaluated at the breakpoint radius.
 fn degradation_breakpoint_coefficient(fe: f64) -> f64 {
-    let kv1 = 0.30;
+    let kv1 = DEG_KV1;
     let neq1 = 0.0084;
     let eta = 3.2;
     let gamma = 2.0;

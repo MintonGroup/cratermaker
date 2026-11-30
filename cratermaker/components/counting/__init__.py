@@ -137,6 +137,7 @@ class Counting(ComponentBase):
         object.__setattr__(self, "_emplaced", [])
         object.__setattr__(self, "_observed", {})
         object.__setattr__(self, "_tagged_faces", {})
+        object.__setattr__(self, "_has_superdomain_tags", False)
         object.__setattr__(self, "_output_dir_name", "counting")
         object.__setattr__(self, "_output_file_prefix", "craters")
         object.__setattr__(self, "_output_file_extension", "nc")
@@ -231,6 +232,7 @@ class Counting(ComponentBase):
         self._emplaced = []
         self._observed = {}
         self._tagged_faces = {}
+        self._has_superdomain_tags = False
 
         super().reset(**kwargs)
         return
@@ -245,6 +247,7 @@ class Counting(ComponentBase):
             The interval number to load data from
         """
         self._tagged_faces = {}
+        self._has_superdomain_tags = True
         observed, emplaced = self.read_saved_output(interval=interval)
         if observed:
             interval = observed.interval.values[-1]
@@ -314,6 +317,8 @@ class Counting(ComponentBase):
 
         if tag_faces.size >= _MIN_FACE_FOR_COUNTING:
             count_superdomain = kwargs.pop("count_superdomain", self.count_superdomain)
+            if count_superdomain:
+                self._has_superdomain_tags = True
             is_local_face = None
             if not count_superdomain and not self.surface.is_global and "is_local_face" in self.surface.uxds.variables:
                 is_local_face = self.surface.uxds.variables["is_local_face"].data
@@ -424,7 +429,12 @@ class Counting(ComponentBase):
                 counting_bindings.clear_crater_ids(cid_data, ids_arr, np.ascontiguousarray(faces, dtype=np.int64))
             else:
                 active_faces = None
-                if not self.count_superdomain and not self.surface.is_global and hasattr(self.surface, "local") and self.surface.local is not None:
+                if (
+                    not (self.count_superdomain or self._has_superdomain_tags)
+                    and not self.surface.is_global
+                    and hasattr(self.surface, "local")
+                    and self.surface.local is not None
+                ):
                     active_faces = np.ascontiguousarray(self.surface.local.face_indices, dtype=np.int64)
                 counting_bindings.clear_crater_ids(cid_data, ids_arr, active_faces)
         for uid in ids_arr:
@@ -518,11 +528,12 @@ class Counting(ComponentBase):
         from cratermaker.components.surface import LocalSurface, Surface
 
         surface = self.surface
+        use_superdomain = bool(self.count_superdomain or kwargs.get("count_superdomain", False) or self._has_superdomain_tags)
         if region is None:
             is_full_tally = True
             if surface.uxds is None or "crater_id" not in surface.uxds.variables:
                 return
-            if not self.count_superdomain and not surface.is_global and hasattr(surface, "local") and surface.local is not None:
+            if not use_superdomain and not surface.is_global and hasattr(surface, "local") and surface.local is not None:
                 active_faces = np.ascontiguousarray(surface.local.face_indices, dtype=np.int64)
                 tags_complete = True
             else:
@@ -543,7 +554,7 @@ class Counting(ComponentBase):
                 tags_complete = False
             else:
                 is_local_domain = (
-                    not self.count_superdomain
+                    not use_superdomain
                     and not surface.is_global
                     and hasattr(surface, "local")
                     and surface.local is not None

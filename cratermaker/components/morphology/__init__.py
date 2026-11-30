@@ -392,7 +392,7 @@ class MorphologyCrater(Crater):
                 if active_faces is not None:
                     tags_complete = True
             if active_faces is None and not surface.is_global and hasattr(surface, "local") and surface.local is not None:
-                if counting is None or not counting.count_superdomain:
+                if counting is None or not (counting.count_superdomain or getattr(counting, "_has_superdomain_tags", False)):
                     active_faces = np.ascontiguousarray(surface.local.face_indices, dtype=np.int64)
                     tags_complete = True
 
@@ -832,7 +832,7 @@ class Morphology(ComponentBase):
                 self._queue_manager.pop_batch(batch)
                 nacumulated += len(batch)
                 if self.save_observed and nacumulated >= tally_cadence:
-                    self.counting.tally(quiet=False, **kwargs)
+                    self.counting.tally(**kwargs)
                     nacumulated = 0
 
             return
