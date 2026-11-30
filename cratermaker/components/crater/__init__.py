@@ -1227,6 +1227,8 @@ class Crater(ComponentBase):
 
         from cratermaker.components.surface import Surface
 
+        if surface is None and getattr(self, "morphology", None) is not None:
+            surface = self.morphology.surface
         surface = Surface.maker(surface)
         geod = Geod(a=surface.target.radius, b=surface.target.radius)
         theta = np.linspace(0.0, 360.0, num=n, endpoint=True)
@@ -1469,8 +1471,12 @@ class Crater(ComponentBase):
 
         call_kwargs = dict(kwargs)
         if issubclass(cls, MorphologyCrater):
-            morph_arg = call_kwargs.pop("morphology", None)
-            call_kwargs["morphology"] = Morphology.maker(morph_arg, **call_kwargs)
+            bound_morphology = getattr(cls, "_morphology", None)
+            if bound_morphology is not None:
+                call_kwargs["morphology"] = bound_morphology
+            else:
+                morph_arg = call_kwargs.pop("morphology", None)
+                call_kwargs["morphology"] = Morphology.maker(morph_arg, **call_kwargs)
 
         def _clean_column(arr: np.ndarray) -> list[Any]:
             if arr.ndim == 0:

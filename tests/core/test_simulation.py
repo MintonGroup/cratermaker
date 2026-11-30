@@ -503,6 +503,48 @@ class TestSimulation(unittest.TestCase):
                 msg="Failed repeatability of iteration 1 between the two sims",
             )
 
+    def test_resume_loads_saved_counting_data(self):
+        """Resuming a saved simulation with reset=False reloads saved observed and emplaced craters."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = cratermaker.Simulation(
+                simdir=simdir, gridlevel=self.gridlevel, ask_overwrite=False, save_actions=None, rng_seed=42
+            )
+            sim.emplace(diameter=500e3, location=(25.0, 30.0))
+            sim.save()
+            self.assertGreaterEqual(sim.counting.n_observed, 1)
+            self.assertGreaterEqual(sim.counting.n_emplaced, 1)
+
+            resumed = cratermaker.Simulation(simdir=simdir, reset=False, ask_overwrite=False)
+            self.assertEqual(resumed.surface.gridlevel, self.gridlevel)
+            self.assertEqual(resumed.counting.n_observed, sim.counting.n_observed)
+            self.assertEqual(resumed.counting.n_emplaced, sim.counting.n_emplaced)
+            self.assertIs(resumed.counting.emplaced[0].morphology, resumed.morphology)
+
+    def test_prebuilt_components_propagate_dependencies(self):
+        """Passing pre-built component instances to Simulation propagates their embedded dependencies."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            mars_surface = cratermaker.Surface.maker(
+                "icosphere", gridlevel=self.gridlevel, target="Mars", simdir=simdir, ask_overwrite=False
+            )
+            sim_from_surface = cratermaker.Simulation(
+                surface=mars_surface, simdir=simdir, ask_overwrite=False, save_actions=None, reset=False
+            )
+            self.assertIs(sim_from_surface.surface, mars_surface)
+            self.assertIs(sim_from_surface.target, mars_surface.target)
+            self.assertIs(sim_from_surface.scaling.target, mars_surface.target)
+            self.assertIs(sim_from_surface.production.target, mars_surface.target)
+            self.assertIs(sim_from_surface.projectile.target, mars_surface.target)
+
+            morph = cratermaker.Morphology.maker("realmoon", surface=mars_surface, simdir=simdir, ask_overwrite=False, rng_seed=7)
+            sim_from_morph = cratermaker.Simulation(
+                morphology=morph, simdir=simdir, ask_overwrite=False, save_actions=None, reset=False
+            )
+            self.assertIs(sim_from_morph.morphology, morph)
+            self.assertIs(sim_from_morph.surface, morph.surface)
+            self.assertIs(sim_from_morph.counting, morph.counting)
+            self.assertIs(sim_from_morph.scaling, morph.scaling)
+            self.assertIs(sim_from_morph.target, morph.surface.target)
+
 
 if __name__ == "__main__":
     unittest.main()

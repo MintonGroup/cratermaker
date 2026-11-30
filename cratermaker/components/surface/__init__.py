@@ -1712,7 +1712,7 @@ class Surface(ComponentBase):
     def target(self, value):
         from cratermaker.components.target import Target
 
-        self._target = Target.maker(value)
+        self._target = Target.maker(value, **vars(self.common_args))
         return
 
     @property
@@ -4253,7 +4253,7 @@ class LocalSurface(CratermakerBase):
 
         # If this is a local surface, we will use the Crater functionality to generate a polygon representation of it
         if self.is_local:
-            region = Crater.maker(radius=self.region_radius, location=self.location)
+            region = Crater.maker(radius=self.region_radius, location=self.location, target=self.target)
             geoms = region.to_geoseries(surface=self.surface, split_antimeridian=False, use_measured_properties=False).to_crs(
                 self.crs
             )
