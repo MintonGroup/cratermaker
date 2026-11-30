@@ -805,6 +805,50 @@ class TestRealMoon(unittest.TestCase):
             self.assertGreater(elev.min(), 1.35 * spa.floor_elevation)
             self.assertLess(elev.max(), 1.6 * spa.rim_height)
 
+    def test_embedded_crater_methods_preserve_linked_objects(self):
+        """Embedded Crater methods reuse their linked morphology and surface instead of constructing default ones."""
+        from unittest.mock import patch
+
+        from cratermaker.components.morphology.realmoon import RealMoonCrater
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surface = Surface.maker("icosphere", gridlevel=4, simdir=simdir, ask_overwrite=False)
+            for name in ("basicmoon", "realmoon"):
+                morphology = Morphology.maker(name, surface=surface, simdir=simdir, ask_overwrite=False, rng_seed=17)
+                crater = morphology.Crater.maker(diameter=50e3, location=(25.0, 30.0), conserve_volume=False)
+
+                with patch.object(Surface, "_generate_grid", side_effect=AssertionError("Unexpected grid generation")):
+                    # 1. to_geoseries() without surface= reuses crater.morphology.surface
+                    gs = crater.to_geoseries(follow_topography=True)
+                    self.assertEqual(len(gs), 1)
+
+                    # 2. Copying via crater.maker(...) / cls.maker(crater=...) preserves crater.morphology
+                    copied_kw = crater.maker(crater=crater, measured_radius=crater.radius * 1.1)
+                    self.assertIs(copied_kw.morphology, morphology)
+
+                    copied_pos = crater.maker(crater, measured_radius=crater.radius * 1.1)
+                    self.assertIs(copied_pos.morphology, morphology)
+
+                    # 3. Wrapped morphology.Crater.maker accepts positional crater argument
+                    copied_wrapped = morphology.Crater.maker(crater, measured_radius=crater.radius * 1.1)
+                    self.assertIs(copied_wrapped.morphology, morphology)
+
+            # 4. RealMoonCrater.maker without morphology= constructs a default morphology only once
+            orig_maker = Morphology.maker
+            new_morph_calls = 0
+
+            def counting_maker(morphology=None, **kwargs):
+                nonlocal new_morph_calls
+                if not isinstance(morphology, Morphology):
+                    new_morph_calls += 1
+                    kwargs.setdefault("surface", surface)
+                return orig_maker(morphology, **kwargs)
+
+            with patch.object(Morphology, "maker", side_effect=counting_maker):
+                c = RealMoonCrater.maker(diameter=50e3, location=(0.0, 0.0), conserve_volume=True, simdir=simdir, ask_overwrite=False)
+            self.assertEqual(new_morph_calls, 1)
+            self.assertIs(c.morphology.surface, surface)
+
 
 if __name__ == "__main__":
     unittest.main()

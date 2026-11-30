@@ -213,6 +213,8 @@ class MorphologyCrater(Crater):
         """
         from cratermaker.components.morphology import Morphology
 
+        if morphology is None and isinstance(crater, MorphologyCrater):
+            morphology = crater.morphology
         morphology = Morphology.maker(morphology, **kwargs)
         if relative_location is not None:
             if location is not None and check_redundant_inputs:
@@ -964,12 +966,12 @@ class Morphology(ComponentBase):
                 _morphology = self
 
                 @classmethod
-                def maker(cls: type[_WrappedMorphologyCrater], **kwargs):
+                def maker(cls: type[_WrappedMorphologyCrater], *args, **kwargs):
                     kwargs["morphology"] = self
                     if "conserve_volume" not in kwargs:
                         kwargs["conserve_volume"] = self.conserve_volume
                     kwargs = {**kwargs, **vars(self.common_args)}
-                    return self._CraterType.maker(**kwargs)
+                    return self._CraterType.maker(*args, **kwargs)
 
             self._Crater = _WrappedMorphologyCrater
 

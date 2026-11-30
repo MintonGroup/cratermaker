@@ -1227,6 +1227,8 @@ class Crater(ComponentBase):
 
         from cratermaker.components.surface import Surface
 
+        if surface is None and getattr(self, "morphology", None) is not None:
+            surface = self.morphology.surface
         surface = Surface.maker(surface)
         geod = Geod(a=surface.target.radius, b=surface.target.radius)
         theta = np.linspace(0.0, 360.0, num=n, endpoint=True)

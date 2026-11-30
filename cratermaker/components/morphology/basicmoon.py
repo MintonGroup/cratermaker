@@ -671,6 +671,8 @@ class BasicMoonCrater(MorphologyCrater):
             scarp_height = crater.scarp_height if scarp_height is None else scarp_height
             scarp_width = crater.scarp_width if scarp_width is None else scarp_width
 
+        if morphology is None and isinstance(crater, MorphologyCrater):
+            morphology = crater.morphology
         morphology = Morphology.maker(morphology, **kwargs)
         crater = super().maker(crater=crater, morphology=morphology, monte_carlo=monte_carlo, **kwargs)
         monte_carlo = monte_carlo if monte_carlo is not None else morphology.scaling.monte_carlo
