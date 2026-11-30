@@ -961,6 +961,8 @@ class Morphology(ComponentBase):
         if self._Crater is None:
 
             class _WrappedMorphologyCrater(self._CraterType):
+                _morphology = self
+
                 @classmethod
                 def maker(cls: type[_WrappedMorphologyCrater], **kwargs):
                     kwargs["morphology"] = self

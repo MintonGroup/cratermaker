@@ -1469,8 +1469,12 @@ class Crater(ComponentBase):
 
         call_kwargs = dict(kwargs)
         if issubclass(cls, MorphologyCrater):
-            morph_arg = call_kwargs.pop("morphology", None)
-            call_kwargs["morphology"] = Morphology.maker(morph_arg, **call_kwargs)
+            bound_morphology = getattr(cls, "_morphology", None)
+            if bound_morphology is not None:
+                call_kwargs["morphology"] = bound_morphology
+            else:
+                morph_arg = call_kwargs.pop("morphology", None)
+                call_kwargs["morphology"] = Morphology.maker(morph_arg, **call_kwargs)
 
         def _clean_column(arr: np.ndarray) -> list[Any]:
             if arr.ndim == 0:

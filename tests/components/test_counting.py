@@ -151,6 +151,24 @@ class TestCounting(unittest.TestCase):
         kept = morphology.Crater.from_xarray(ds_legacy, morphology=morphology)
         self.assertEqual([c.id for c in kept], [expected_ids[1]])
 
+    def test_bound_crater_from_xarray_reuses_morphology(self):
+        """morphology.Crater.from_xarray reuses its bound morphology without constructing a default one or regridding."""
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surface = Surface.maker("icosphere", gridlevel=4, simdir=simdir, ask_overwrite=False)
+            morphology = Morphology.maker("realmoon", surface=surface, simdir=simdir, ask_overwrite=False, rng_seed=17)
+            crater = morphology.Crater.maker(final_diameter=500e3, location=(25.0, 30.0), conserve_volume=False)
+            ds = Counting.to_xarray([crater])
+
+            with patch.object(Surface, "maker", side_effect=AssertionError("Surface.maker should not be called")):
+                loaded = morphology.Crater.from_xarray(ds)
+
+            self.assertEqual(len(loaded), 1)
+            self.assertEqual(loaded[0].id, crater.id)
+            self.assertIs(loaded[0].morphology, morphology)
+            self.assertEqual(surface.gridlevel, 4)
+
 
 if __name__ == "__main__":
     unittest.main()
