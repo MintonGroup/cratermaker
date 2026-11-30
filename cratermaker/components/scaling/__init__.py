@@ -56,6 +56,8 @@ class Scaling(ComponentBase):
         object.__setattr__(self, "_projectile", None)
         # combine the kwargs with the common_args, giving common_args priority
         kwargs = {**kwargs, **vars(self.common_args)}
+        if target is None and isinstance(projectile, Projectile):
+            target = projectile.target
         self._target = Target.maker(target, **kwargs)
         self._projectile = Projectile.maker(projectile, target=self.target, **kwargs)
 
@@ -102,6 +104,7 @@ class Scaling(ComponentBase):
         TypeError
             If the specified scaling component type is not a string or a subclass of Scaling.
         """
+        was_instance = isinstance(scaling, Scaling)
         if scaling is None:
             scaling = "montecarlo"
         scaling = super().maker(
@@ -113,10 +116,11 @@ class Scaling(ComponentBase):
             rng_state=rng_state,
             **kwargs,
         )
-        if projectile is not None:
-            scaling.projectile = projectile
-        if target is not None:
-            scaling.target = target
+        if was_instance:
+            if target is not None:
+                scaling.target = target
+            if projectile is not None:
+                scaling.projectile = projectile
 
         return scaling
 
@@ -182,6 +186,8 @@ class Scaling(ComponentBase):
         from cratermaker.components.target import Target
 
         self._target = Target.maker(value, **vars(self.common_args))
+        if self._projectile is not None:
+            self._projectile.target = self._target
         return
 
     @property

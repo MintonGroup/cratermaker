@@ -467,7 +467,13 @@ class HiResLocalSurface(Surface):
         # The ejecta reach is that of the nominal basicmoon crater, with the simulation's scaling (and so its projectiles), and
         # a generator of its own, so that the grid does not depend on the simulation's random draws
         sizing = Morphology.maker(
-            "basicmoon", surface=self, target=self.target, scaling=morphology.scaling, rng_seed=0, do_subpixel_degradation=False
+            "basicmoon",
+            surface=self,
+            target=self.target,
+            scaling=morphology.scaling,
+            simdir=self.simdir,
+            rng_seed=0,
+            do_subpixel_degradation=False,
         )
 
         # Disable MC scaling so that the superdomain scaling is always the same for a given set of surface parameters.
