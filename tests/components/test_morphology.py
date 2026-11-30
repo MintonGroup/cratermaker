@@ -849,6 +849,50 @@ class TestRealMoon(unittest.TestCase):
             self.assertEqual(new_morph_calls, 1)
             self.assertIs(c.morphology.surface, surface)
 
+    def test_standalone_morphology_dependency_propagation(self):
+        """Standalone Morphology propagates target, common_args, and Crater to its child components without duplicating Counting."""
+        from unittest.mock import patch
+
+        from cratermaker import Counting
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            mars_surface = Surface.maker("icosphere", gridlevel=4, target="Mars", simdir=simdir, ask_overwrite=False)
+
+            orig_counting_maker = Counting.maker
+            counting_calls = 0
+
+            def counting_spy(*args, **kwargs):
+                nonlocal counting_calls
+                counting_calls += 1
+                return orig_counting_maker(*args, **kwargs)
+
+            with patch.object(Counting, "maker", side_effect=counting_spy):
+                m = Morphology.maker(
+                    "realmoon",
+                    surface=mars_surface,
+                    counting="depthcount",
+                    simdir=simdir,
+                    ask_overwrite=False,
+                    rng_seed=42,
+                )
+
+            self.assertEqual(counting_calls, 1)
+            self.assertIs(m.scaling.target, mars_surface.target)
+            self.assertIs(m.scaling.projectile.target, mars_surface.target)
+            self.assertIs(m.production.target, mars_surface.target)
+            self.assertIs(m.production.Crater, m.Crater)
+            self.assertIs(m.scaling.rng, m.rng)
+            self.assertIs(m.counting.rng, m.rng)
+            self.assertIs(m.production.rng, m.rng)
+
+            # Setters propagate target and common_args
+            m.production = "neukum"
+            self.assertIs(m.production.target, mars_surface.target)
+            self.assertIs(m.production.rng, m.rng)
+            m.counting = "depthcount"
+            self.assertEqual(m.counting.simdir, m.simdir)
+            self.assertIs(m.counting.rng, m.rng)
+
 
 if __name__ == "__main__":
     unittest.main()

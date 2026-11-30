@@ -189,6 +189,32 @@ class Simulation(CratermakerBase):
         kwargs.update(unmatched)
         kwargs = {**kwargs, **vars(self.common_args)}
 
+        # Inherit embedded dependencies from any pre-built component instances passed by the caller
+        if isinstance(self.morphology, Morphology):
+            if surface is None:
+                self.surface = self.morphology.surface
+            if counting is None:
+                self.counting = self.morphology.counting
+            if scaling is None:
+                self.scaling = self.morphology.scaling
+            if production is None and self.morphology.production is not None:
+                self.production = self.morphology.production
+        if isinstance(self.counting, Counting):
+            if surface is None:
+                self.surface = self.counting.surface
+            if morphology is None and self.counting.morphology is not None:
+                self.morphology = self.counting.morphology
+        if isinstance(self.scaling, Scaling):
+            if projectile is None:
+                self.projectile = self.scaling.projectile
+            if target is None:
+                self.target = self.scaling.target
+        if target is None:
+            for comp in (self.surface, self.projectile, self.production):
+                if isinstance(comp, (Surface, Projectile, Production)) and comp.target is not None:
+                    self.target = comp.target
+                    break
+
         target_config = {**target_config, **kwargs}
         self.target = Target.maker(self.target, **target_config)
 
@@ -245,8 +271,6 @@ class Simulation(CratermakerBase):
             scaling=self.scaling,
             **morphology_config,
         )
-        if not self.is_new:
-            self.counting = Counting.maker(self.morphology.counting, surface=self.surface, reset=self.is_new, **counting_config)
 
         # If this is a variant of the HiResLocalSurface we need to check to see if it has a grid yet.
         # This is because when creating a new Surface object of this type, the grid generation is deferred until the Scaling and Morphology objects are initialized in order to set the superdomain properly.
@@ -258,6 +282,9 @@ class Simulation(CratermakerBase):
             )
             # The surface should now hav its is_new attribute set and will be set to True if it had to be regridded
             self.is_new = self.surface.is_new
+
+        if not self.is_new and self.counting is not None:
+            self.counting.load(interval=-1)
 
         self._max_crater_diameter_range = (min(self.surface.face_size), self.target.diameter)
         self.smallest_crater = max(self.smallest_crater, self._max_crater_diameter_range[0])
