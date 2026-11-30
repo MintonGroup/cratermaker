@@ -2,7 +2,6 @@
 resolver = "3"
 members = ["crates/cratermaker-components", "crates/cratermaker-gui", "crates/cratermaker-py"]
 
-[profile.release]
-codegen-units = 1
-lto = "fat"
-opt-level = 3
+[workspace.package]
+version = "0.0.0"
+edition = "2024"

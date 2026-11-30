@@ -8,8 +8,6 @@ When running simulations, sometimes you want to have certain tasks performed on 
 
 """
 
-from pathlib import Path
-
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -20,7 +18,7 @@ simdir = "simdata-1_10"
 sim = Simulation(
     surface="hireslocal",
     local_location=(0, 0),
-    pix=400.0,
+    pix=200.0,
     local_radius=100.0e3,
     simdir=simdir,
     ask_overwrite=False,

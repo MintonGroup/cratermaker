@@ -78,6 +78,71 @@ def _unique_indices(indices: NDArray, n_total: int) -> NDArray:
     return unique
 
 
+def _unit_vectors(lon: ArrayLike, lat: ArrayLike) -> NDArray[np.float64]:
+    """Cartesian unit vectors of points given by longitude and latitude in degrees."""
+    lon = np.deg2rad(np.asarray(lon, dtype=np.float64))
+    lat = np.deg2rad(np.asarray(lat, dtype=np.float64))
+    return np.column_stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
+
+
+# The height (inches, for a figure 1 inch wide) added to a plot for its colorbar (see LocalSurface.plot)
+_COLORBAR_HEIGHT = 0.22
+# Nodes of a new grid closer together than this fraction of the face size are merged (see _merge_coincident_nodes)
+_COINCIDENT_NODE_TOLERANCE = 1e-6
+
+
+def _merge_coincident_nodes(uxgrid: uxr.Grid, tolerance: float) -> uxr.Grid:
+    """
+    The grid with its coincident nodes merged.
+
+    The Voronoi tessellation of a set of points has a node at the circumcenter of each of their Delaunay triangles. Where four
+    or more points lie on a circle, as the points of a square lattice do (the faces of a hireslocal surface's local region),
+    their Delaunay triangles share a circumcenter, and the tessellation has two or more nodes there, joined by edges of zero
+    length. The nodes of such a group take different values when averaged from the faces around them, so the mesh drawn from
+    them is creased, and the faces' centers (computed from their nodes, with the repeated corners counted twice) are pulled off
+    the points they were generated from (by about 15% of the face size in a square lattice). Each group of nodes closer than
+    `tolerance` (radians) is replaced by one node, and the repeated corners of the faces are dropped.
+    """
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+    from uxarray.constants import INT_FILL_VALUE
+
+    lon, lat = np.radians(uxgrid.node_lon.values), np.radians(uxgrid.node_lat.values)
+    xyz = np.c_[np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)]
+    pairs = cKDTree(xyz).query_pairs(r=tolerance, output_type="ndarray")
+    if len(pairs) == 0:
+        return uxgrid
+    n_node = len(xyz)
+    graph = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n_node, n_node))
+    _, group = connected_components(graph, directed=False)
+    # Each group keeps its first node, in the original order
+    keep = np.sort(np.unique(group, return_index=True)[1])
+    representative = np.empty(group.max() + 1, dtype=np.int64)
+    representative[group[keep]] = np.arange(len(keep))
+    new_index = representative[group]
+
+    conn = np.asarray(uxgrid.face_node_connectivity.values)
+    valid = conn >= 0
+    mapped = np.where(valid, new_index[np.where(valid, conn, 0)], -1)
+    # Drop each corner that repeats the one before it (cyclically, the first one comparing with the last)
+    n_valid = valid.sum(axis=1)
+    previous = np.roll(mapped, 1, axis=1)
+    previous[:, 0] = mapped[np.arange(len(mapped)), n_valid - 1]
+    kept = valid & (mapped != previous)
+    order = np.argsort(~kept, axis=1, kind="stable")
+    compact = np.take_along_axis(np.where(kept, mapped, INT_FILL_VALUE), order, axis=1)
+    compact = compact[:, : kept.sum(axis=1).max()].astype(conn.dtype)
+    merged = uxr.Grid.from_topology(uxgrid.node_lon.values[keep], uxgrid.node_lat.values[keep], compact, fill_value=INT_FILL_VALUE)
+    merged.attrs.update(uxgrid.attrs)
+    return merged
+
+
+# The number of values that depend only on a mesh (the pixel-to-face maps of rasters, the duals of meshes) kept by a surface
+# (see LocalSurface._surface_cache_get)
+_SURFACE_CACHE_SIZE = 6
+
+
 class Surface(ComponentBase):
     _registry: dict[str, type[Surface]] = {}
 
@@ -130,6 +195,8 @@ class Surface(ComponentBase):
         object.__setattr__(self, "_edge_indices", None)
         object.__setattr__(self, "_node_tree", None)
         object.__setattr__(self, "_face_tree", None)
+        object.__setattr__(self, "_node_kdtree", None)
+        object.__setattr__(self, "_face_kdtree", None)
         object.__setattr__(self, "_face_area", None)
         object.__setattr__(self, "_face_size", None)
         object.__setattr__(self, "_face_bin_indices", None)
@@ -552,25 +619,20 @@ class Surface(ComponentBase):
         """
         return self._full().apply_diffusion(kdiff)
 
-    def slope_collapse(self, critical_slope_angle: FloatLike = 35.0) -> None:
+    def slope_collapse(self, critical_slope_angle: FloatLike = 40.0) -> None:
         """
         Collapse all slopes larger than the critical slope angle.
 
         Parameters
         ----------
-        critical_slope_angle : float
-            The critical slope angle (angle of repose) in degrees.
+        critical_slope_angle : float, optional
+            The critical slope angle (angle of repose) in degrees. Default is 40.0.
         """
         return self._full().slope_collapse(critical_slope_angle)
 
     def compute_slope(self) -> NDArray[np.float64]:
         """
-        Compute the slope of the surface.
-
-        Returns
-        -------
-        NDArray[np.float64]
-            The slope of all faces in degrees.
+        Compute the slope of the surface and store it as a new variable "face_slope" in degrees.
         """
         return self._full().compute_slope()
 
@@ -701,6 +763,52 @@ class Surface(ComponentBase):
 
         return face_ind.item()
 
+    def find_nearest_nodes(self, lon: ArrayLike, lat: ArrayLike) -> NDArray[np.int64]:
+        """
+        Find the indices of the nearest nodes to many points at once.
+
+        The nearest node on the sphere is the one whose unit vector is nearest in Cartesian space, so the search uses a k-d tree
+        on the nodes' unit vectors, built on first use. It is much faster than :py:meth:`find_nearest_node` for many points.
+
+        Parameters
+        ----------
+        lon, lat : array-like
+            The longitudes and latitudes of the points in degrees.
+
+        Returns
+        -------
+        NDArray[np.int64]
+            The index of the nearest node to each point.
+        """
+        if self._node_kdtree is None:
+            from scipy.spatial import cKDTree
+
+            self._node_kdtree = cKDTree(np.column_stack([self.node_x, self.node_y, self.node_z]) / self.radius)
+        return self._node_kdtree.query(_unit_vectors(lon, lat))[1]
+
+    def find_nearest_faces(self, lon: ArrayLike, lat: ArrayLike) -> NDArray[np.int64]:
+        """
+        Find the indices of the faces whose centers are nearest to many points at once.
+
+        As with :py:meth:`find_nearest_face`, this can return a neighbor of the face that contains a point. The search uses a
+        k-d tree on the unit vectors of the face centers, built on first use.
+
+        Parameters
+        ----------
+        lon, lat : array-like
+            The longitudes and latitudes of the points in degrees.
+
+        Returns
+        -------
+        NDArray[np.int64]
+            The index of the nearest face to each point.
+        """
+        if self._face_kdtree is None:
+            from scipy.spatial import cKDTree
+
+            self._face_kdtree = cKDTree(np.column_stack([self.face_x, self.face_y, self.face_z]) / self.radius)
+        return self._face_kdtree.query(_unit_vectors(lon, lat))[1]
+
     def interpolate_node_elevation_from_faces(self) -> None:
         """
         Update node elevations by area-weighted averaging of adjacent face elevations.
@@ -716,24 +824,19 @@ class Surface(ComponentBase):
 
     def get_random_location_on_face(self, face_index: int, **kwargs: Any) -> float | tuple[float, float] | ArrayLike:
         """
-        Generate a random coordinate within a given face of a the mesh.
+        Generate a random coordinate within a given face of the mesh.
 
         Parameters
         ----------
-        grid : uxarray.Grid
-            The grid object containing the mesh information.
         face_index : int | NDArray[np.int64]
-            The index or array of indices of the face within the grid to obtain the random sample.
-        size : int or tuple of ints, optional
-            The number of samples to generate. If size is None (the default), a single tuple is returned. If size is greater than 1,
-            then an array of tuples is returned. The default is 1.
+            The index or array of indices of the face within the grid to obtain the random sample. One location is generated per face index.
         **kwargs : Any
             |kwargs|
 
         Returns
         -------
-        (lon,lat) or ndarray[(lon,lat)] of given size
-            A pair or array of pairs of longitude and latitude values in degrees.
+        NDArray
+            A structured array with fields "lon" and "lat" (in degrees), with one entry per face index.
 
         Notes
         -----
@@ -797,6 +900,8 @@ class Surface(ComponentBase):
             Interval number to append to the data file name. Default is 0.
         time_variables : dict, optional
             Dictionary containing one or more variable name and value pairs. These will be added to the dataset along the time dimension. Default is None.
+        filename : str, optional
+            The path to the output file. If None, the default output file name for the interval is used. Default is None.
         **kwargs : Any
             |kwargs|
         """
@@ -1045,7 +1150,7 @@ class Surface(ComponentBase):
         Parameters
         ----------
         variable_name : str, optional
-            The name of the variable to plot. If the name of the variable is not already stored on the surface mesh, then the `variable` argument must also be passed. Default is None, which will plot a greyscale image of the surface.
+            The name of the variable to plot. If the name of the variable is not already stored on the surface mesh, then the `variable` argument must also be passed. Default is None, which will plot the surface with a uniform light grey matte material.
         variable: (n_face) array, optional
             An array face values that will be used to color the surface mesh. This is required if `variable_name` is not stored on the mesh.
         interval : int | None, optional
@@ -1053,7 +1158,7 @@ class Surface(ComponentBase):
         theme : str, optional
             The PyVista theme to use for the plot. If None, the default PyVista theme will be used. Default is "cratermaker".
         transparent_background : bool, optional
-            If True, the background of the plot will be transparent. Default is False.
+            If True, the background of the plot will be transparent. Default is None, which will use the default background setting for the chosen plot theme.
         plotter : pv.Plotter, optional
             An existing PyVista Plotter object to use for the plot. If None, a new Plotter object will be created. Default is None.
         enable_interactive : bool, optional
@@ -1136,10 +1241,10 @@ class Surface(ComponentBase):
 
         Parameters
         ----------
-        bearings : FloatLike or ArrayLike
-            Initial bearing from the reference point to the target point or points in degrees.
         distances : FloatLike or ArrayLike
             Great circle distance from the reference point to the target point or points in meters.
+        bearings : FloatLike or ArrayLike
+            Initial bearing from the reference point to the target point or points in degrees.
         reference_location : PairOfFloats
             Longitude and latitude of the reference point in degrees.
 
@@ -1291,6 +1396,7 @@ class Surface(ComponentBase):
 
         threshold = min(10 ** np.floor(np.log10(self.pix / self.radius)), 1e-15)
         uxgrid = uxr.Grid.from_points(points, method="spherical_voronoi", threshold=threshold)
+        uxgrid = _merge_coincident_nodes(uxgrid, tolerance=_COINCIDENT_NODE_TOLERANCE * self.pix / self.radius)
 
         uxgrid.attrs["_id"] = self._id
         self._write_grid_file(uxgrid=uxgrid)
@@ -1346,6 +1452,13 @@ class Surface(ComponentBase):
             self._generate_grid(**kwargs)
 
         return regrid
+
+    @property
+    def is_global(self) -> bool:
+        """Whether the surface's mesh covers the whole sphere at its resolution (True; False for surfaces whose fine mesh is a
+        local region, such as hireslocal).
+        """
+        return True
 
     def _full(self) -> LocalSurface:
         return LocalSurface(
@@ -1564,7 +1677,8 @@ class Surface(ComponentBase):
         The hash id of the grid. This is used for determining if the grid needs to be regridded.
         """
         combined = ":".join(str(v) for v in self._hashvars)
-        combined += ":v2026.2.0"  # Add version number because of API changes
+        # The version of the grid geometry (2026.11.1: coincident nodes merged; see _merge_coincident_nodes)
+        combined += ":v2026.11.1"
         hash_object = hashlib.sha256(combined.encode())
         return hash_object.hexdigest()
 
@@ -1657,7 +1771,7 @@ class Surface(ComponentBase):
 
     @property
     def face_size(self) -> NDArray[np.float64]:
-        """The effective size of each face in meters, which s simply the square root of the face area, but is useful for certain comparisons and is equivalent to the `pix` variable from CTEM."""
+        """The effective size of each face in meters, which is simply the square root of the face area, but is useful for certain comparisons and is equivalent to the `pix` variable from CTEM."""
         if self._face_size is None:
             self._compute_face_size()
         return self._face_size
@@ -1877,7 +1991,7 @@ class Surface(ComponentBase):
         """
         The number of nodes that make up each face.
 
-        Dimensions: `(n_node, )`
+        Dimensions: `(n_face, )`
         """
         if self._n_nodes_per_face is None:
             self._n_nodes_per_face = self.uxgrid.n_nodes_per_face.data
@@ -2042,7 +2156,7 @@ class Surface(ComponentBase):
         name : str
             The name of the target body.
         location : tuple[float, float] | None, optional
-            The location of the center of the LAEA projection in degrees. If None, a global CRS is returned. Default is None.
+            The location of the center of the azimuthal equidistant projection in degrees. If None, a global CRS is returned. Default is None.
         """
         if location is None:
             wkt = (
@@ -2301,8 +2415,8 @@ class LocalSurface(CratermakerBase):
             Units of the data variable that will be saved as an attribute if this is new data. If the data already exists on the surface, this will be ignored.
         isfacedata : bool, optional, default True
             Flag to indicate whether the data is face data or node data. This is only needed if `data` is a scalar, otherwise it is ignored
-        overwrite : bool, optional, default False
-            By default, new data is added to the old data. This flag indicates that the data should be overwritten, replacing any old data with the new data.
+        overwrite : bool, optional, default True
+            If True, the data is overwritten, replacing any old data with the new data. If False, new data is added to the old data.
         fill_value : float, optional
             The fill value to use for new data variables. Default is 0.0.
         dtype : data-type, optional
@@ -2505,6 +2619,8 @@ class LocalSurface(CratermakerBase):
 
         Parameters
         ----------
+        name : str
+            The name of the tag variable to perform the remove operation on.
         tag : str
             The tag to be removed.
         """
@@ -2569,14 +2685,14 @@ class LocalSurface(CratermakerBase):
         )
         return
 
-    def slope_collapse(self, critical_slope_angle: FloatLike = 35.0) -> NDArray:
+    def slope_collapse(self, critical_slope_angle: FloatLike = 40.0) -> NDArray:
         """
         Collapse all slopes larger than the critical slope angle.
 
         Parameters
         ----------
-        critical_slope_angle : float
-            The critical slope angle (angle of repose) in degrees.
+        critical_slope_angle : float, optional
+            The critical slope angle (angle of repose) in degrees. Default is 40.0.
         """
         try:
             critical_slope = np.tan(np.deg2rad(critical_slope_angle))
@@ -2615,6 +2731,8 @@ class LocalSurface(CratermakerBase):
 
         Parameters
         ----------
+        model : str
+            The noise model to use. Options are "turbulence"
         noise_width : float
             The spatial wavelength of the noise.
         noise_height : float
@@ -2634,7 +2752,7 @@ class LocalSurface(CratermakerBase):
                 x=x,
                 y=y,
                 z=z,
-                noise_height=noise_height / self.surface.radius,
+                noise_height=noise_height,
                 noise_width=noise_width / self.surface.radius,
                 freq=2.0,
                 pers=0.5,
@@ -2810,9 +2928,8 @@ class LocalSurface(CratermakerBase):
         Returns
         -------
         NDArray[np.float64]
-            The face and node elevation points of the reference sphere, or the original elevation points is the reference region is too small
+            The face and node elevation points of the reference sphere, or the original elevation points if the reference region is too small
         """
-
         if reference_radius is None:
             reference_radius = self.region_radius
 
@@ -2960,7 +3077,7 @@ class LocalSurface(CratermakerBase):
         Parameters
         ----------
         variable : str or NDArray[np.float64]
-            The variable to compute the radial gradient of. This can be a string (the name of a variable in the surface data) or an array of values the same size as the number of faces in the grid.
+            The variable to compute the azimuthal gradient of. This can be a string (the name of a variable in the surface data) or an array of values the same size as the number of faces in the grid.
 
         Returns
         -------
@@ -2990,7 +3107,7 @@ class LocalSurface(CratermakerBase):
         """
         Export the surface view data to a specified file format and stores it in the default export directory.
 
-        If the format is "VTK," the data will be exported using the :py:meth:`Surface.to_vtk` method. Otherwise, it will use the :py:meth:`Surface.to_vector_file` to export the data.
+        If the format is "VTK," the data will be exported using the :py:meth:`Surface.to_vtk_file` method. Otherwise, it will use the :py:meth:`Surface.to_vector_file` to export the data.
 
         Parameters
         ----------
@@ -3136,6 +3253,51 @@ class LocalSurface(CratermakerBase):
                 **to_file_kwargs if to_file_kwargs is not None else {},
             )
         return
+
+    def to_vtk_dual_mesh(self, uxds: UxDataset | None = None, interval: int | None = None) -> pv.PolyData:
+        """
+        The dual of the mesh as a PyVista mesh, for display: one polygon for each node, joining the centers of the faces around
+        it (uxarray's `Grid.get_dual`), each raised by its face's elevation, with the face variables as its point data.
+
+        The mesh itself is drawn from its nodes, whose elevations are averages of the faces around them, so its surface is
+        smoothed by about a face; the dual shows each face at its own elevation. The dual's polygons depend only on the mesh,
+        and are cached on the surface (see `_surface_cache_get`).
+
+        Parameters
+        ----------
+        uxds : UxDataset, optional
+            The dataset to show. If None, the currently loaded data of the region (or the saved data of `interval`). Default
+            is None.
+        interval : int, optional
+            The interval to load, if no dataset is given. Default is None.
+
+        Returns
+        -------
+        pyvista.PolyData
+            The dual mesh, with a point for each face of the region.
+        """
+        if uxds is None:
+            uxds = self.uxds if interval is None else self.read_saved_output(interval=interval, reset=False).isel(interval=0)
+        key = ("dual", *self._grid_key(self.uxgrid))
+        polygons = self._surface_cache_get(key)
+        if polygons is None:
+            # The dual's faces (one around each node of the mesh: triangles, and squares where four faces of a square lattice
+            # meet), as VTK polygons [n, i_1, ..., i_n]
+            conn = np.asarray(self.uxgrid.get_dual().face_node_connectivity.values)
+            n = (conn >= 0).sum(axis=1)
+            rows = n >= 3
+            conn, n = conn[rows], n[rows]
+            cells = np.column_stack([n, np.where(conn >= 0, conn, 0)])
+            polygons = cells[np.arange(cells.shape[1])[None, :] <= n[:, None]]
+            self._surface_cache_set(key, polygons)
+        face_xyz = np.c_[self.face_x, self.face_y, self.face_z]
+        up = face_xyz / np.linalg.norm(face_xyz, axis=1)[:, None]
+        points = face_xyz + (np.asarray(uxds["face_elevation"].data)[:, None] * up if "face_elevation" in uxds else 0.0)
+        mesh = pv.PolyData(points, polygons)
+        for v in uxds.data_vars:
+            if uxds[v].dtype != np.dtype("bool") and uxds[v].ndim > 0 and uxds[v].shape[0] == self.n_face:
+                mesh.point_data[v] = uxds[v].data
+        return mesh
 
     def to_vtk_mesh(self, uxds: UxDataset | None = None, interval: int | None = None, **kwargs: Any) -> vtkUnstructuredGrid:
         """
@@ -3334,20 +3496,12 @@ class LocalSurface(CratermakerBase):
 
         W, H = self.get_raster_dims()
         if self.is_global:
-            # Splitting doesn't work well and makes a hash of the raster. So we'll just drop the periodic elements instead
-            gdf = uxda.to_geodataframe(engine="geopandas", periodic_elements="exclude").set_crs(self.crs)
+            crs = self.crs
             xmin, xmax = -180.0, 180.0
             ymin, ymax = -90.0, 90.0
-            # Get the approximate pixel size based on the number of faces
-            npix = self.surface.n_face
-            pix_area = 4.0 * np.pi * (self.surface.radius**2) / npix
-            pix = np.sqrt(pix_area)
-            deg_per_pix = 180.0 * pix / (np.pi * self.surface.radius)
-            xres = yres = deg_per_pix
-
             transform = from_bounds(xmin, ymin, xmax, ymax, W, H)
         else:
-            gdf = uxda.to_geodataframe(engine="geopandas", periodic_elements="ignore").set_crs(self.surface.crs).to_crs(self.crs)
+            crs = self.crs
             pix = self.pix
             # The raster pixels are exactly the mesh spacing, with an odd number of them so that one is centered on the
             # region's center. The local mesh is a nearly square lattice of faces centered there, so this puts pixel centers on
@@ -3357,35 +3511,97 @@ class LocalSurface(CratermakerBase):
             # A border of 4 * pix ensures that the pixels along the border of the local region are plotted in full.
             n_half = int(np.ceil((self.region_radius + 4 * pix) / pix))
             W = H = 2 * n_half + 1
-            xres = yres = pix
             R = 0.5 * W * pix
             xmin, xmax = -R, R
             ymin, ymax = -R, R
             # upper-left at (-R, +R); y increases downward in rasters
-            transform = Affine.translation(-R, R) * Affine.scale(xres, -yres)
-
-        vals = gdf[uxda.name].to_numpy()
-        geoms = gdf.geometry.values
-        shapes = [
-            (geom, float(val))
-            for geom, val in zip(geoms, vals, strict=False)
-            if (geom is not None) and (not geom.is_empty) and np.isfinite(val)
-        ]
+            transform = Affine(pix, 0.0, -R, 0.0, -pix, R)
         extent = (xmin, xmax, ymin, ymax)
 
-        # For a local region, the pixels are centered on the faces and the same size, so assigning each pixel the face that
-        # contains its center gives every pixel exactly its own face. With all_touched, each face would also claim the pixels
-        # around its edges, and those pixels would take the value of whichever neighboring face happened to be drawn last,
-        # which creates seams. A global raster can have faces smaller than a pixel, so it uses all_touched to avoid gaps.
-        raster = rasterize(
+        # Each pixel takes the value of the face it is assigned (see `_raster_face_index`), which depends only on the mesh and
+        # the raster, so it is computed once and reused for every variable and interval
+        index = self._raster_face_index(uxda.uxgrid, W, H, transform, crs)
+        values = np.asarray(uxda.values, dtype=np.float32)
+        raster = np.full((H, W), np.nan, dtype=np.float32)
+        inside = index >= 0
+        raster[inside] = values[index[inside]]
+        return raster, extent, transform, crs
+
+    def _raster_face_index(self, uxgrid: uxr.Grid, W: int, H: int, transform: Any, crs: CRS) -> NDArray[np.int32]:
+        """
+        The index of the face each pixel of a raster takes its value from (-1 where none), cached on the surface for the mesh and
+        the raster (see `_surface_cache_get`), so that it is reused by every region object made for them.
+
+        The faces are rasterized as polygons (their nodes projected to the raster's CRS), burning in their indices. For a local
+        region, the pixels are centered on the faces and the same size, so assigning each pixel the face that contains its
+        center gives every pixel exactly its own face. With all_touched, each face would also claim the pixels around its edges,
+        and those pixels would take the value of whichever neighboring face happened to be drawn last, which creates seams. A
+        global raster can have faces smaller than a pixel, so it uses all_touched to avoid gaps, and leaves out the faces that
+        cross the antimeridian (splitting them makes a hash of the raster).
+        """
+        from rasterio.features import rasterize
+
+        key = ("raster", *self._grid_key(uxgrid), W, H, tuple(transform)[:6], str(crs))
+        cached = self._surface_cache_get(key)
+        if cached is not None:
+            return cached
+        node_lon = np.asarray(uxgrid.node_lon.values, dtype=np.float64)
+        node_lat = np.asarray(uxgrid.node_lat.values, dtype=np.float64)
+
+        if self.is_global:
+            x, y = node_lon, node_lat
+        else:
+            x, y = Transformer.from_crs(self.surface.crs, crs, always_xy=True).transform(node_lon, node_lat)
+        conn = np.asarray(uxgrid.face_node_connectivity.values)
+        n_nodes = (conn >= 0).sum(axis=1)
+        keep = n_nodes >= 3
+        if self.is_global:
+            keep[np.asarray(uxgrid.antimeridian_face_indices, dtype=np.int64)] = False
+        # The polygons, built for the faces with each number of nodes at once, and drawn in face order
+        shapes = [None] * uxgrid.n_face
+        for k in np.unique(n_nodes[keep]):
+            faces = np.flatnonzero(keep & (n_nodes == k))
+            nodes = conn[faces, :k]
+            rings = np.stack([x[nodes], y[nodes]], axis=-1)
+            rings = np.concatenate([rings, rings[:, :1]], axis=1).tolist()
+            for f, ring in zip(faces.tolist(), rings, strict=True):
+                shapes[f] = ({"type": "Polygon", "coordinates": [ring]}, f)
+        shapes = [shape for shape in shapes if shape is not None]
+        index = rasterize(
             shapes=shapes,
             out_shape=(H, W),
             transform=transform,
-            fill=np.nan,
-            dtype=np.float32,
+            fill=-1,
+            dtype=np.int32,
             all_touched=self.is_global,
         )
-        return raster, extent, transform, gdf.crs
+        self._surface_cache_set(key, index)
+        return index
+
+    @staticmethod
+    def _grid_key(uxgrid: uxr.Grid) -> tuple:
+        """A key identifying a mesh (its sizes and a checksum of its node coordinates), for the caches of `_surface_cache_get`."""
+        return (
+            uxgrid.n_face,
+            uxgrid.n_node,
+            float(np.sum(uxgrid.node_lon.values, dtype=np.float64)),
+            float(np.sum(uxgrid.node_lat.values, dtype=np.float64)),
+        )
+
+    def _surface_cache_get(self, key: tuple) -> Any:
+        """
+        A value cached on the surface (shared by every region object made for it) for things that depend only on a mesh, such
+        as the pixel-to-face map of a raster or the dual of the mesh; None if it is not cached. The most recent
+        _SURFACE_CACHE_SIZE values are kept.
+        """
+        return self.surface.__dict__.setdefault("_mesh_cache", {}).get(key)
+
+    def _surface_cache_set(self, key: tuple, value: Any) -> None:
+        """Cache a value on the surface (see `_surface_cache_get`)."""
+        cache = self.surface.__dict__.setdefault("_mesh_cache", {})
+        cache[key] = value
+        while len(cache) > _SURFACE_CACHE_SIZE:
+            cache.pop(next(iter(cache)))
 
     def get_raster_dims(self) -> tuple[int, int]:
         """
@@ -3432,27 +3648,12 @@ class LocalSurface(CratermakerBase):
         variable_name : str, optional
             The name of the variable to rasterize. Default is "face_elevation".
         """
-        import matplotlib.pyplot as plt
         import rasterio as rio
-        from cartopy import crs as ccrs
 
         def _write_dataset(uxda, output_filename, **kwargs):
-            if self.is_global:
-                projection = ccrs.PlateCarree()
-            else:
-                projection = ccrs.AzimuthalEquidistant(central_longitude=self.location[0], central_latitude=self.location[1])
-
-            raster, extent, transform, crs = self.to_raster(uxda, **kwargs)
+            raster, _, transform, crs = self.to_raster(variable_name=variable_name, uxda=uxda, **kwargs)
 
             H, W = raster.shape
-
-            fig = plt.figure(figsize=(W, H), dpi=1)
-
-            ax = fig.add_axes([0, 0, 1, 1], projection=projection)
-            ax.set_axis_off()
-            fig.subplots_adjust(left=0, right=1, bottom=0, top=1)
-            ax.set_extent(extent, crs=projection)
-
             profile = {
                 "driver": "GTiff",
                 "height": H,
@@ -3503,7 +3704,7 @@ class LocalSurface(CratermakerBase):
         time_variables : dict, optional
             Dictionary containing one or more variable name and value pairs. These will be added to the dataset along the time dimension. Default is None.
         filename : Path | str, optional
-            The path to the output file. If None, the file will be saved to the default
+            The path to the output file. If None, the default output file name for the interval is used. Default is None.
         **kwargs : Any
             |kwargs|
         """
@@ -3626,7 +3827,6 @@ class LocalSurface(CratermakerBase):
         import matplotlib.pyplot as plt
         from matplotlib import rc_context, rcParams
         from matplotlib.colors import LightSource, Normalize
-        from scipy.ndimage import gaussian_filter
 
         if scalebar is None:
             scalebar = True
@@ -3676,7 +3876,6 @@ class LocalSurface(CratermakerBase):
             ret = self.to_raster(uxda=uxds["face_elevation"].load())
             elevation = ret[0]
             extent = ret[1]
-            elevation = gaussian_filter(elevation, sigma=2, mode="constant", cval=np.nan)
             H, W = elevation.shape
             azimuth = kwargs.pop("azimuth", 300)
             solar_angle = kwargs.pop("solar_angle", 20.0)
@@ -3712,10 +3911,13 @@ class LocalSurface(CratermakerBase):
         if minimum_plot_width is not None:
             dpi = max(minimum_plot_width, W)
 
-        # Plot with (1, 1) inch figure and dpi=resolution for exact pixel size
+        # Plot with a figure 1 inch wide, as tall as the raster's aspect ratio (2:1 for a global map), plus room for the
+        # colorbar beneath it, and dpi=resolution for exact pixel size
         ax_width_inches = 1.0
         if ax is None:
-            _, ax = plt.subplots(figsize=(1, 1), dpi=dpi, frameon=False, layout="constrained")
+            raster_height, raster_width = np.shape(cvals)[:2]
+            fig_height = raster_height / raster_width + (_COLORBAR_HEIGHT if colorbar else 0.0)
+            _, ax = plt.subplots(figsize=(1, fig_height), dpi=dpi, frameon=False, layout="constrained")
         else:
             # An axes supplied by the caller can be any size, so scale the text and line elements to its actual width
             ax_width_inches = ax.get_position().width * ax.figure.get_figwidth()
@@ -3824,7 +4026,7 @@ class LocalSurface(CratermakerBase):
         Parameters
         ----------
         variable_name : str | None, optional
-            The name of the variable to plot. If the name of the variable is not already stored on the surface mesh, then the `variable` argument must also be passed. Default is None, which will plot a greyscale image of the surface.
+            The name of the variable to plot. If the name of the variable is not already stored on the surface mesh, then the `variable` argument must also be passed. Default is None, which will plot the surface with a uniform light grey matte material.
         variable : (n_face) array, optional
             An array face values that will be used to color the surface mesh. This is required if `variable_name` is not a face variable that is already saved in the the uxds dataset. Default is None.
         interval : int | None, optional
@@ -3870,7 +4072,7 @@ class LocalSurface(CratermakerBase):
                 scalar_bar_actor = plotter.scalar_bars[old_title]
             scalar_names = [""]  # Add entry for no scalars
             for v in mesh_actor.mapper.dataset.array_names:
-                if v in mesh_actor.mapper.dataset.cell_data:
+                if v in mesh_actor.mapper.dataset.point_data:
                     scalar_names.append(v)
             scalar_names = list(set(scalar_names))  # Remove duplicates
             scalar_names.sort()
@@ -3954,21 +4156,15 @@ class LocalSurface(CratermakerBase):
         else:
             uxds = self.read_saved_output(interval=interval).isel(interval=0)
             interval = None
-        mesh = self.to_vtk_mesh(uxds)
+        # The surface is shown as the dual of the mesh, each face at its own elevation (see `to_vtk_dual_mesh`), with the face
+        # variables at its points
+        mesh = self.to_vtk_dual_mesh(uxds)
 
         if new_plotter or setup_plotter:
             reset_view(plotter)
 
-        face_variables = []
-        component_variables = []
-        for v in uxds.data_vars:
-            if uxds[v].dtype is np.dtype("bool"):
-                continue
-            if uxds[v].ndim > 0 and uxds[v].shape[0] == self.n_face:
-                mesh.cell_data[v] = uxds[v].data
-                face_variables.append(v)
-                if uxds[v].ndim == 2:
-                    component_variables.append(v)
+        face_variables = [v for v in mesh.point_data.keys() if v in uxds.data_vars]
+        component_variables = [v for v in face_variables if uxds[v].ndim == 2]
 
         component = kwargs.pop("component", None)
         if variable_name is not None and variable_name in face_variables:
@@ -3981,7 +4177,7 @@ class LocalSurface(CratermakerBase):
                 variable = np.asarray(variable, dtype=np.float64)
                 if variable.shape[0] != self.n_face:
                     raise ValueError("variable must be a string or an array with the same size as the number of faces in the grid")
-                mesh.cell_data[variable_name] = variable
+                mesh.point_data[variable_name] = variable
                 title = variable_name
                 if variable.ndim == 2:
                     component = 0 if component is None else component
@@ -4002,8 +4198,13 @@ class LocalSurface(CratermakerBase):
             "name": self.target.name,
             "show_edges": False,
             "show_scalar_bar": False,
-            "color": "grey",
-            "pbr": True,
+            # A light grey, matte (purely diffuse) surface, which shows the topography with more contrast against the dark
+            # background than a physically based material under the camera lights
+            "color": "#e0e0e0",
+            "pbr": False,
+            "ambient": 0.05,
+            "diffuse": 1.0,
+            "specular": 0.0,
             "smooth_shading": True,
             **add_mesh_kwargs,
         }
@@ -4160,17 +4361,17 @@ class LocalSurface(CratermakerBase):
 
         Parameters
         ----------
-        bearing : FloatLike | ArrayLike
-            One or more initial bearing values from the reference point to the target point or points in degrees.
-        distance : FloatLike | ArrayLike
+        distances : FloatLike | ArrayLike
             One or more great circle distance from the reference point to the target point or points in meters.
+        bearings : FloatLike | ArrayLike
+            One or more initial bearing values from the reference point to the target point or points in degrees.
         reference_location : PairOfFloats | None, optional
             One pair of longitude and latitude of the reference point in degrees. If None, then the center of the local region will be used. Default is None.
 
         Returns
         -------
-        tuple or list of tuples the same length as bearing and distance.
-            longitude and latitude as a tuple of floats in degrees.
+        NDArray
+            Longitude and latitude of the target point or points in degrees, the same length as bearings and distances.
         """
         if reference_location is None:
             if self.is_local:
@@ -4427,7 +4628,7 @@ class LocalSurface(CratermakerBase):
 
     @property
     def face_lon(self) -> NDArray:
-        """Longitude of the center of the faces in the viewin degrees."""
+        """Longitude of the center of the faces in the view in degrees."""
         return self.surface.face_lon[self.face_indices]
 
     @property
@@ -4649,10 +4850,10 @@ class LocalSurface(CratermakerBase):
     @property
     def crs(self) -> CRS:
         """
-        Return a local Azimuthal Equidistant (LAEA) CRS centered on `self.location` (in meters).
+        Return a local Azimuthal Equidistant (AEQD) CRS centered on `self.location` (in meters).
 
         If `self.location` is not set, fall back to the parent `Surface` geographic CRS.
-        The LAEA CRS uses the target body's spherical radius.
+        The AEQD CRS uses the target body's spherical radius.
         """
         if self._crs is None:
             self._crs = self.surface.get_crs(
@@ -4679,8 +4880,6 @@ class LocalSurface(CratermakerBase):
         -------
         UxDataset
             An initialized UxDataset object containing the grid and data.
-        Dataset
-            The xarray Dataset containing only the local surface data.
         """
         if self.is_local:
             uxds_global = self.surface.read_saved_output(interval=interval, **kwargs)
@@ -4940,7 +5139,7 @@ class DataComposer(AbstractContextManager):
         """
         Adds elevation data to eventually be applied to the surface.
 
-        The data isn't applied until ``finish`` is called or, if appplicable, ``self`` exits the ``with`` context.
+        The data isn't applied until ``finish`` is called or, if applicable, ``self`` exits the ``with`` context.
 
         Parameters
         ----------
@@ -4973,7 +5172,7 @@ class DataComposer(AbstractContextManager):
         """
         Adds data to eventually be applied to the surface.
 
-        The data isn't applied until ``finish`` is called or, if appplicable, ``self`` exits the ``with`` context.
+        The data isn't applied until ``finish`` is called or, if applicable, ``self`` exits the ``with`` context.
 
         Parameters
         ----------
@@ -4991,7 +5190,7 @@ class DataComposer(AbstractContextManager):
         overwrite : bool, optional, default True
             By default, new data is added to the old data. This flag indicates that the data should be overwritten, replacing any old data with the new data.
         resampling_order: int, optional, default 0
-            Order of the resampling of data from the raster file to the surface face locations using scipy.ndimage.map_coordinates. Default is 1 (bilinear). Other common options are 0 (nearest neighbor), 3 (cubic), etc. up to 5. See `scipy.ndimage.map_coordinates <https://docs.scipy.org/doc/scipy/reference/generated/scipy.ndimage.map_coordinates.html>`_ for more details.
+            Order of the resampling of data from the raster file to the surface face locations using scipy.ndimage.map_coordinates. Default is 0 (nearest neighbor). Other common options are 1 (bilinear), 3 (cubic), etc. up to 5. See `scipy.ndimage.map_coordinates <https://docs.scipy.org/doc/scipy/reference/generated/scipy.ndimage.map_coordinates.html>`_ for more details.
         **kwargs : Any
             |kwargs|
         """

@@ -13,8 +13,7 @@
 !cratermaker/components/
 !cratermaker/components/crater/
 !cratermaker/components/morphology/
-!cratermaker/components/morphology/psd1d_coeffs.nc
-!cratermaker/components/morphology/psd2d_coeffs.nc
+!cratermaker/components/morphology/hfield_model.nc
 !cratermaker/components/production/
 !cratermaker/components/projectile/
 !cratermaker/components/scaling/
@@ -69,6 +68,16 @@ cratermaker/_version.py
 !docs/_templates/
 !docs/_templates/autosummary/
 !docs/_exts/
+!docs/_prerendered/
+!docs/_prerendered/**/
+!docs/_prerendered/**/*.vtksz
+!docs/_prerendered/**/*.png
+!docs/_prerendered/**/*.png
+!docs/_prerendered/**/*.json
+!docs/_prerendered/**/*.md5
+!docs/_prerendered/**/*.rst
+!docs/_prerendered/**/*.ipynb
+
 !docs/user-guide/
 !docs/qmc_selected_basins.csv
 !docs/qmc_with_copernicus.csv
@@ -105,6 +114,8 @@ docs/_images/local_surface_hillshade_ejecta_thickness000000.png
 !buildscripts/
 !buildscripts/*.py
 !buildscripts/*.sh
+!.githooks/
+!.githooks/*
 !.github/
 !.github/workflows/
 !.github/workflows/*.yml
