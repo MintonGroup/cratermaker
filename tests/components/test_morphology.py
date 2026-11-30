@@ -246,10 +246,120 @@ class TestMorphology(unittest.TestCase):
                             morphology.form_crater(crater)
                     variables = surface.uxds.variables
                     results.append(
-                        [variables[name].data.copy() for name in ("face_elevation", "node_elevation", "ejecta_thickness")]
+                        [variables[name].data.copy() for name in ("face_elevation", "node_elevation", "regolith_thickness")]
                     )
             for sequential, batched in zip(*results, strict=True):
                 np.testing.assert_array_equal(batched, sequential, err_msg=f"{model_name}: batched result differs")
+
+    def test_crater_excavates_regolith_only_to_crater_depth(self):
+        """A shallow crater on a thick pre-existing regolith layer must only excavate down to the crater's depth."""
+        for model_name in morphology_models:
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+                sim = Simulation(
+                    simdir=simdir,
+                    surface="hireslocal",
+                    morphology=model_name,
+                    reset=True,
+                    local_location=(0.0, 0.0),
+                    local_radius=5e3,
+                    pix=100.0,
+                    rng_seed=1234,
+                    do_slope_collapse=False,
+                    ask_overwrite=False,
+                    save_observed=False,
+                    save_emplaced=False,
+                )
+                initial_regolith = 1000.0
+                sim.surface.add_data(
+                    name="regolith_thickness",
+                    long_name="regolith thickness",
+                    units="m",
+                    data=initial_regolith,
+                    isfacedata=True,
+                    overwrite=True,
+                )
+                # 2 km simple crater has floor depth ~320 m, well shallower than 1000 m initial regolith
+                crater = sim.morphology.Crater.maker(diameter=2e3, location=(0.0, 0.0), monte_carlo=False)
+                sim.morphology.form_crater(crater)
+
+                region = sim.surface.extract_region(location=(0.0, 0.0), region_radius=2e3)
+                interior = region.face_distance < 0.5 * crater.radius
+                self.assertTrue(np.any(interior))
+                interior_regolith = region.regolith_thickness[interior]
+                interior_elev = region.face_elevation[interior]
+                # Pre-existing regolith must be reduced by excavation depth, NOT zeroed out
+                self.assertTrue(
+                    np.all(interior_regolith > 0.0),
+                    f"{model_name}: regolith was completely zeroed inside a crater shallower than the regolith layer",
+                )
+                self.assertTrue(
+                    np.all(interior_regolith < initial_regolith),
+                    f"{model_name}: regolith was not excavated inside the crater",
+                )
+                # On the deep floor (where ejecta is negligible), remaining regolith should be close to initial_regolith + elev
+                np.testing.assert_allclose(interior_regolith, initial_regolith + interior_elev, atol=25.0)
+
+    def test_crater_clamps_excavated_regolith_at_zero(self):
+        """A crater deeper than the pre-existing regolith layer must clamp excavated regolith at zero."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                simdir=simdir,
+                surface="hireslocal",
+                morphology="basicmoon",
+                reset=True,
+                local_location=(0.0, 0.0),
+                local_radius=5e3,
+                pix=100.0,
+                rng_seed=1234,
+                do_slope_collapse=False,
+                ask_overwrite=False,
+                save_observed=False,
+                save_emplaced=False,
+            )
+            sim.surface.add_data(
+                name="regolith_thickness",
+                long_name="regolith thickness",
+                units="m",
+                data=10.0,
+                isfacedata=True,
+                overwrite=True,
+            )
+            crater = sim.morphology.Crater.maker(diameter=2e3, location=(0.0, 0.0), monte_carlo=False)
+            sim.morphology.form_crater(crater)
+            self.assertTrue(np.all(sim.surface.regolith_thickness >= 0.0))
+            region = sim.surface.extract_region(location=(0.0, 0.0), region_radius=crater.radius)
+            center = region.face_distance < 0.25 * crater.radius
+            self.assertTrue(np.any(center))
+            # 10 m regolith is completely excavated by a ~320 m deep crater
+            np.testing.assert_allclose(region.regolith_thickness[center], 0.0, atol=1e-6)
+
+    def test_ejecta_thickness_alias_backwards_compatibility(self):
+        """Accessing or plotting 'ejecta_thickness' resolves to 'regolith_thickness' with a DeprecationWarning."""
+        import warnings
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surface = Surface.maker(
+                simdir=simdir, target=self.target, reset=True, gridlevel=self.gridlevel, ask_overwrite=False
+            )
+            morphology = Morphology.maker(morphology="basicmoon", surface=surface, rng_seed=42)
+            crater = morphology.Crater.maker(diameter=100e3, location=(0.0, 0.0), monte_carlo=False)
+            morphology.form_crater(crater)
+
+            self.assertIn("regolith_thickness", surface.uxds.data_vars)
+            self.assertNotIn("ejecta_thickness", surface.uxds.data_vars)
+
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always", DeprecationWarning)
+                alias_vals = surface.ejecta_thickness
+            self.assertTrue(any(issubclass(w.category, DeprecationWarning) for w in caught))
+            np.testing.assert_array_equal(alias_vals, surface.regolith_thickness)
+
+            region = surface.extract_region(location=(0.0, 0.0), region_radius=100e3)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always", DeprecationWarning)
+                local_alias_vals = region.ejecta_thickness
+            self.assertTrue(any(issubclass(w.category, DeprecationWarning) for w in caught))
+            np.testing.assert_array_equal(local_alias_vals, region.regolith_thickness)
 
     def test_form_craters_rejects_overlapping_regions(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:

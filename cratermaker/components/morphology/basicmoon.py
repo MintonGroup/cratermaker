@@ -1321,8 +1321,13 @@ class BasicMoonMorphology(Morphology):
             return
 
         surface = regions[0].surface
-        if "ejecta_thickness" not in surface.uxds.data_vars:
-            surface._add_new_data("ejecta_thickness", long_name="ejecta thickness", units="m", data=0.0, isfacedata=True)
+        if "regolith_thickness" not in surface.uxds.data_vars:
+            if "ejecta_thickness" in surface.uxds.data_vars:
+                surface._uxds = surface._uxds.rename({"ejecta_thickness": "regolith_thickness"})
+                if surface._uxds["regolith_thickness"].attrs.get("long_name") == "ejecta thickness":
+                    surface._uxds["regolith_thickness"].attrs["long_name"] = "regolith thickness"
+            else:
+                surface._add_new_data("regolith_thickness", long_name="regolith thickness", units="m", data=0.0, isfacedata=True)
         variables = surface.uxds.variables
 
         def _global_indices(indices, n_total):
@@ -1338,7 +1343,7 @@ class BasicMoonMorphology(Morphology):
             ray_seeds=ray_seeds,
             face_elevation=variables["face_elevation"].data,
             node_elevation=variables["node_elevation"].data,
-            ejecta_thickness=variables["ejecta_thickness"].data,
+            regolith_thickness=variables["regolith_thickness"].data,
             conserve_volume=kwargs.get("conserve_volume", self.conserve_volume),
             critical_slope=float(np.tan(np.deg2rad(self._CRITICAL_SLOPE_ANGLE))) if self.do_slope_collapse else None,
         )

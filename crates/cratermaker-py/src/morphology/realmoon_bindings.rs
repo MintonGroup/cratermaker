@@ -80,7 +80,7 @@ pub fn realmoon_profile<'py>(
 /// * `wall_nominals`, `wall_levels`, `wall_params` - The wall levels of each crater (see `realmoon_profile`; empty for none).
 /// * The other arguments are those of `basicmoon_bindings.form_craters`.
 #[pyfunction]
-#[pyo3(signature = (craters, rims, fields, scarp_radii, scarp_heights, wall_nominals, wall_levels, wall_params, rho_max, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, ejecta_thickness, conserve_volume, critical_slope=None))]
+#[pyo3(signature = (craters, rims, fields, scarp_radii, scarp_heights, wall_nominals, wall_levels, wall_params, rho_max, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, critical_slope=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn form_craters<'py>(
     py: Python<'py>,
@@ -99,7 +99,7 @@ pub fn form_craters<'py>(
     ray_seeds: Vec<Option<u64>>,
     face_elevation: Bound<'py, numpy::PyArray1<f64>>,
     node_elevation: Bound<'py, numpy::PyArray1<f64>>,
-    ejecta_thickness: Bound<'py, numpy::PyArray1<f64>>,
+    regolith_thickness: Bound<'py, numpy::PyArray1<f64>>,
     conserve_volume: bool,
     critical_slope: Option<f64>,
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
@@ -135,7 +135,7 @@ pub fn form_craters<'py>(
         &ray_seeds,
         &face_elevation,
         &node_elevation,
-        &ejecta_thickness,
+        &regolith_thickness,
         conserve_volume,
         critical_slope,
     )

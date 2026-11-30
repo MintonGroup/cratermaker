@@ -90,6 +90,42 @@ _COLORBAR_HEIGHT = 0.22
 # Nodes of a new grid closer together than this fraction of the face size are merged (see _merge_coincident_nodes)
 _COINCIDENT_NODE_TOLERANCE = 1e-6
 
+# Deprecated surface variable names mapped to their canonical replacements.
+_VARIABLE_ALIASES: dict[str, str] = {
+    "ejecta_thickness": "regolith_thickness",
+}
+
+
+def _resolve_variable_name(name: str, uxds: UxDataset | None = None, *, stacklevel: int = 3) -> str:
+    """
+    Resolve a deprecated surface variable alias to its canonical name.
+
+    Parameters
+    ----------
+    name : str
+        The requested variable name.
+    uxds : UxDataset, optional
+        If given and `name` is already present directly in `uxds`, `name` is returned unchanged.
+    stacklevel : int, optional
+        Stack level for the deprecation warning.
+
+    Returns
+    -------
+    str
+        The canonical variable name.
+    """
+    canonical = _VARIABLE_ALIASES.get(name)
+    if canonical is None:
+        return name
+    if uxds is not None and name in uxds and canonical not in uxds:
+        return name
+    warnings.warn(
+        f"Surface variable '{name}' has been renamed to '{canonical}'; using '{canonical}' instead.",
+        DeprecationWarning,
+        stacklevel=stacklevel,
+    )
+    return canonical
+
 
 def _merge_coincident_nodes(uxgrid: uxr.Grid, tolerance: float) -> uxr.Grid:
     """
@@ -321,9 +357,11 @@ class Surface(ComponentBase):
         if not hasattr(self, "uxds"):
             raise AttributeError(f"{type(self).__name__!s} has no attribute {name!r}")
         uxds = object.__getattribute__(self, "uxds")
-        if name in uxds:
-            # Access the underlying Variable directly; uxds[name] constructs a new UxDataArray on every call, which is slow.
-            return uxds.variables[name].data
+        if uxds is not None:
+            resolved = _resolve_variable_name(name, uxds)
+            if resolved in uxds:
+                # Access the underlying Variable directly; uxds[name] constructs a new UxDataArray on every call, which is slow.
+                return uxds.variables[resolved].data
         raise AttributeError(f"{type(self).__name__!s} has no attribute {name!r}")
 
     def saved_output_files(self, **kwargs: Any) -> list[Path]:
@@ -2370,21 +2408,23 @@ class LocalSurface(CratermakerBase):
             Name of the attribute to get.
         """
         uxds = self.surface.uxds
-        if name in uxds:
-            # Access the underlying Variable directly; uxds[name] constructs a new UxDataArray on every call, which is slow.
-            arr = uxds.variables[name].data
-            if arr.ndim >= 1:
-                if arr.shape[0] == self.surface.n_face:
-                    return arr[self.face_indices, ...]
-                elif arr.shape[0] == self.surface.n_node:
-                    return arr[self.node_indices, ...]
-                elif arr.shape[0] == self.surface.n_edge:
-                    return arr[self.edge_indices, ...]
-                else:
-                    raise AttributeError(
-                        f"Cannot match attribute {name!r} with shape {arr.shape} to face, node, or edge data of the surface"
-                    )
-            return arr
+        if uxds is not None:
+            resolved = _resolve_variable_name(name, uxds)
+            if resolved in uxds:
+                # Access the underlying Variable directly; uxds[name] constructs a new UxDataArray on every call, which is slow.
+                arr = uxds.variables[resolved].data
+                if arr.ndim >= 1:
+                    if arr.shape[0] == self.surface.n_face:
+                        return arr[self.face_indices, ...]
+                    elif arr.shape[0] == self.surface.n_node:
+                        return arr[self.node_indices, ...]
+                    elif arr.shape[0] == self.surface.n_edge:
+                        return arr[self.edge_indices, ...]
+                    else:
+                        raise AttributeError(
+                            f"Cannot match attribute {name!r} with shape {arr.shape} to face, node, or edge data of the surface"
+                        )
+                return arr
         raise AttributeError(f"{type(self).__name__!s} has no attribute {name!r}")
 
     def add_data(
@@ -2427,6 +2467,7 @@ class LocalSurface(CratermakerBase):
             |kwargs|
 
         """
+        name = _resolve_variable_name(name, self.surface.uxds)
         if isinstance(data, DatasetReader | str | os.PathLike | list):
             with self.data_composer() as composer:
                 composer.add_data(
@@ -2676,8 +2717,8 @@ class LocalSurface(CratermakerBase):
         delta_face_elevation = surface_bindings.apply_diffusion(face_kappa=kdiff, face_variable=self.face_elevation, region=self)
         self.update_elevation(delta_face_elevation)
         self.add_data(
-            name="ejecta_thickness",
-            long_name="ejecta thickness",
+            name="regolith_thickness",
+            long_name="regolith thickness",
             units="m",
             data=delta_face_elevation,
             positive_only=True,
@@ -2702,8 +2743,8 @@ class LocalSurface(CratermakerBase):
         delta_face_elevation = surface_bindings.slope_collapse(critical_slope=critical_slope, region=self)
         self.update_elevation(delta_face_elevation)
         self.add_data(
-            name="ejecta_thickness",
-            long_name="ejecta thickness",
+            name="regolith_thickness",
+            long_name="regolith thickness",
             units="m",
             data=delta_face_elevation,
             positive_only=True,
@@ -3492,6 +3533,7 @@ class LocalSurface(CratermakerBase):
             return
 
         if uxda is None:
+            variable_name = _resolve_variable_name(variable_name, self.uxds)
             uxda = self.uxds[variable_name].load()
 
         W, H = self.get_raster_dims()
@@ -3671,6 +3713,7 @@ class LocalSurface(CratermakerBase):
 
         # load data and select the face-based variables
         uxds = self.read_saved_output(interval=interval, reset=False)
+        variable_name = _resolve_variable_name(variable_name, uxds)
         interval_numbers = uxds.interval.data
         file_extension = "tif"
 
@@ -3838,6 +3881,8 @@ class LocalSurface(CratermakerBase):
             interval = uxds.interval.data.item()
             uxds = uxds.sel(interval=interval)
 
+        if variable_name is not None:
+            variable_name = _resolve_variable_name(variable_name, uxds)
         if variable_name is not None and variable_name not in uxds:
             raise ValueError(f"Variable '{variable_name}' not found in the surface data.")
         if variable_name is None and plot_style == "map":
@@ -4169,6 +4214,8 @@ class LocalSurface(CratermakerBase):
         face_variables = [v for v in mesh.point_data.keys() if v in uxds.data_vars]
         component_variables = [v for v in face_variables if uxds[v].ndim == 2]
 
+        if variable_name is not None and variable is None:
+            variable_name = _resolve_variable_name(variable_name, uxds)
         component = kwargs.pop("component", None)
         if variable_name is not None and variable_name in face_variables:
             title = _set_title(uxds, variable_name)
@@ -4916,6 +4963,11 @@ class LocalSurface(CratermakerBase):
                 # Ensure that the tags are the correct data type
                 if "layer" in ds[v].dims:
                     uxds[v] = uxds[v].astype(np.uint64)
+            for old_name, new_name in _VARIABLE_ALIASES.items():
+                if old_name in uxds.data_vars and new_name not in uxds.data_vars:
+                    uxds = uxds.rename({old_name: new_name})
+                    if uxds[new_name].attrs.get("long_name") == old_name.replace("_", " "):
+                        uxds[new_name].attrs["long_name"] = new_name.replace("_", " ")
         return uxds
 
     @property
