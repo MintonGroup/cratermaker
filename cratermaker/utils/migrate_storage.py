@@ -344,7 +344,8 @@ def migrate_counting_storage(
                 emp_tbl, tv_e = _read_legacy_counting_nc(emp_files[iv])
                 tvars.update(tv_e)
             if obs_tbl is not None or emp_tbl is not None:
-                store.save_interval(int(iv), observed=obs_tbl, emplaced=emp_tbl, time_variables=tvars)
+                store.save_interval(int(iv), observed=obs_tbl, emplaced=emp_tbl, time_variables=tvars, flush=False)
+        store.flush()
 
         verified = False
         if verify:
@@ -354,7 +355,13 @@ def migrate_counting_storage(
                 else sorted(set(np.linspace(0, len(all_intervals) - 1, min(10, len(all_intervals)), dtype=int).tolist()))
             )
             reopened = counting_bindings.CountingStore(str(staging_path), shard_size=shard_size)
-            for pos in check_positions:
+            v_iter = tqdm(
+                check_positions,
+                desc="Verifying counting",
+                unit="interval",
+                disable=not show_progress,
+            )
+            for pos in v_iter:
                 iv = all_intervals[pos]
                 if iv in obs_files:
                     ref_tbl, _ = _read_legacy_counting_nc(obs_files[iv])

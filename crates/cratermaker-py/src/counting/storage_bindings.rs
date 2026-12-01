@@ -179,13 +179,14 @@ impl PyCountingStore {
         Ok(Self { inner })
     }
 
-    #[pyo3(signature = (interval, observed=None, emplaced=None, time_variables=None))]
+    #[pyo3(signature = (interval, observed=None, emplaced=None, time_variables=None, flush=true))]
     pub fn save_interval(
         &mut self,
         interval: i64,
         observed: Option<&Bound<'_, PyAny>>,
         emplaced: Option<&Bound<'_, PyAny>>,
         time_variables: Option<&Bound<'_, PyDict>>,
+        flush: bool,
     ) -> PyResult<()> {
         let obs_tbl = match observed {
             Some(o) if !o.is_none() => Some(py_to_crater_table(o)?),
@@ -205,7 +206,13 @@ impl PyCountingStore {
             }
         }
         self.inner
-            .save_interval(interval, obs_tbl.as_ref(), emp_tbl.as_ref(), &tv_map)
+            .save_interval(interval, obs_tbl.as_ref(), emp_tbl.as_ref(), &tv_map, flush)
+            .map_err(|e| PyErr::new::<PyRuntimeError, _>(e))
+    }
+
+    pub fn flush(&mut self) -> PyResult<()> {
+        self.inner
+            .flush()
             .map_err(|e| PyErr::new::<PyRuntimeError, _>(e))
     }
 

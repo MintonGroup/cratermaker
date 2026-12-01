@@ -1,7 +1,6 @@
-//! Pure-Rust Apache Parquet sharded crater counting store.
+//! Pure-Rust Apache Parquet sharded crater counting store (fully columnar, low-memory).
 //!
-//! Eliminates per-interval file explosion and immutable crater duplication by splitting
-//! crater records into:
+//! Splits crater records into:
 //! - `catalog_<interval:06d>.parquet`: Append-only fixed crater properties written ONCE per crater `id`
 //!   (with `interval_emplaced` replacing separate `emplaced_craters*.nc` files).
 //! - `observed_<interval:06d>.parquet`: Keyframe + sparse delta log of evolving/measured crater states
@@ -22,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// A typed nullable column value for crater tables.
 #[derive(Clone, Debug)]
@@ -35,7 +34,6 @@ pub enum CellValue {
 }
 
 impl CellValue {
-    /// Bit-exact equality (treating NaN == NaN and comparing f64 by raw bits).
     pub fn bit_eq(&self, other: &Self) -> bool {
         match (self, other) {
             (CellValue::F64(a), CellValue::F64(b)) => match (a, b) {
@@ -60,16 +58,6 @@ impl CellValue {
                 | CellValue::Bool(None)
                 | CellValue::Str(None)
         )
-    }
-
-    pub fn none_of_kind(&self) -> Self {
-        match self {
-            CellValue::F64(_) => CellValue::F64(None),
-            CellValue::I64(_) => CellValue::I64(None),
-            CellValue::U64(_) => CellValue::U64(None),
-            CellValue::Bool(_) => CellValue::Bool(None),
-            CellValue::Str(_) => CellValue::Str(None),
-        }
     }
 
     pub fn col_kind(&self) -> ColKind {
@@ -101,16 +89,6 @@ impl ColKind {
             ColKind::U64 => ArrowDataType::UInt64,
             ColKind::Bool => ArrowDataType::Boolean,
             ColKind::Str => ArrowDataType::Utf8,
-        }
-    }
-
-    fn none_cell(self) -> CellValue {
-        match self {
-            ColKind::F64 => CellValue::F64(None),
-            ColKind::I64 => CellValue::I64(None),
-            ColKind::U64 => CellValue::U64(None),
-            ColKind::Bool => CellValue::Bool(None),
-            ColKind::Str => CellValue::Str(None),
         }
     }
 }
@@ -160,44 +138,113 @@ impl ColData {
         }
     }
 
-    fn new_empty(kind: ColKind) -> Self {
+    fn new_nulls(kind: ColKind, n: usize) -> Self {
         match kind {
-            ColKind::F64 => ColData::F64(Vec::new()),
-            ColKind::I64 => ColData::I64(Vec::new()),
-            ColKind::U64 => ColData::U64(Vec::new()),
-            ColKind::Bool => ColData::Bool(Vec::new()),
-            ColKind::Str => ColData::Str(Vec::new()),
+            ColKind::F64 => ColData::F64(vec![None; n]),
+            ColKind::I64 => ColData::I64(vec![None; n]),
+            ColKind::U64 => ColData::U64(vec![None; n]),
+            ColKind::Bool => ColData::Bool(vec![None; n]),
+            ColKind::Str => ColData::Str(vec![None; n]),
         }
     }
 
-    fn push(&mut self, val: CellValue) -> Result<(), String> {
-        match (self, val) {
-            (ColData::F64(v), CellValue::F64(x)) => v.push(x),
-            (ColData::I64(v), CellValue::I64(x)) => v.push(x),
-            (ColData::U64(v), CellValue::U64(x)) => v.push(x),
-            (ColData::Bool(v), CellValue::Bool(x)) => v.push(x),
-            (ColData::Str(v), CellValue::Str(x)) => v.push(x),
-            (ColData::F64(v), CellValue::I64(x)) => v.push(x.map(|n| n as f64)),
-            (ColData::F64(v), CellValue::U64(x)) => v.push(x.map(|n| n as f64)),
+    fn push_null(&mut self) {
+        match self {
+            ColData::F64(v) => v.push(None),
+            ColData::I64(v) => v.push(None),
+            ColData::U64(v) => v.push(None),
+            ColData::Bool(v) => v.push(None),
+            ColData::Str(v) => v.push(None),
+        }
+    }
+
+    fn push_from(&mut self, other: &ColData, idx: usize) -> Result<(), String> {
+        match (self, other) {
+            (ColData::F64(dst), ColData::F64(src)) => dst.push(src[idx]),
+            (ColData::I64(dst), ColData::I64(src)) => dst.push(src[idx]),
+            (ColData::U64(dst), ColData::U64(src)) => dst.push(src[idx]),
+            (ColData::Bool(dst), ColData::Bool(src)) => dst.push(src[idx]),
+            (ColData::Str(dst), ColData::Str(src)) => dst.push(src[idx].clone()),
+            (ColData::F64(dst), ColData::I64(src)) => dst.push(src[idx].map(|x| x as f64)),
+            (ColData::F64(dst), ColData::U64(src)) => dst.push(src[idx].map(|x| x as f64)),
             (dst, src) => {
-                if src.is_none() {
-                    match dst {
-                        ColData::F64(v) => v.push(None),
-                        ColData::I64(v) => v.push(None),
-                        ColData::U64(v) => v.push(None),
-                        ColData::Bool(v) => v.push(None),
-                        ColData::Str(v) => v.push(None),
-                    }
-                } else {
-                    return Err(format!(
-                        "Column type mismatch: expected {:?}, got {:?}",
-                        dst.kind(),
-                        src.col_kind()
-                    ));
-                }
+                return Err(format!(
+                    "Column type mismatch: expected {:?}, got {:?}",
+                    dst.kind(),
+                    src.kind()
+                ));
             }
         }
         Ok(())
+    }
+
+    fn extend_from(&mut self, other: &ColData) -> Result<(), String> {
+        match (self, other) {
+            (ColData::F64(dst), ColData::F64(src)) => dst.extend_from_slice(src),
+            (ColData::I64(dst), ColData::I64(src)) => dst.extend_from_slice(src),
+            (ColData::U64(dst), ColData::U64(src)) => dst.extend_from_slice(src),
+            (ColData::Bool(dst), ColData::Bool(src)) => dst.extend_from_slice(src),
+            (ColData::Str(dst), ColData::Str(src)) => dst.extend(src.iter().cloned()),
+            (ColData::F64(dst), ColData::I64(src)) => {
+                dst.extend(src.iter().map(|x| x.map(|n| n as f64)))
+            }
+            (ColData::F64(dst), ColData::U64(src)) => {
+                dst.extend(src.iter().map(|x| x.map(|n| n as f64)))
+            }
+            (dst, src) => {
+                return Err(format!(
+                    "Column type mismatch: expected {:?}, got {:?}",
+                    dst.kind(),
+                    src.kind()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn filter_by_mask(&self, mask: &[bool]) -> Self {
+        match self {
+            ColData::F64(v) => ColData::F64(
+                v.iter()
+                    .zip(mask.iter())
+                    .filter_map(|(&x, &keep)| keep.then_some(x))
+                    .collect(),
+            ),
+            ColData::I64(v) => ColData::I64(
+                v.iter()
+                    .zip(mask.iter())
+                    .filter_map(|(&x, &keep)| keep.then_some(x))
+                    .collect(),
+            ),
+            ColData::U64(v) => ColData::U64(
+                v.iter()
+                    .zip(mask.iter())
+                    .filter_map(|(&x, &keep)| keep.then_some(x))
+                    .collect(),
+            ),
+            ColData::Bool(v) => ColData::Bool(
+                v.iter()
+                    .zip(mask.iter())
+                    .filter_map(|(&x, &keep)| keep.then_some(x))
+                    .collect(),
+            ),
+            ColData::Str(v) => ColData::Str(
+                v.iter()
+                    .zip(mask.iter())
+                    .filter_map(|(x, &keep)| keep.then(|| x.clone()))
+                    .collect(),
+            ),
+        }
+    }
+
+    fn any_some(&self) -> bool {
+        match self {
+            ColData::F64(v) => v.iter().any(|x| x.is_some()),
+            ColData::I64(v) => v.iter().any(|x| x.is_some()),
+            ColData::U64(v) => v.iter().any(|x| x.is_some()),
+            ColData::Bool(v) => v.iter().any(|x| x.is_some()),
+            ColData::Str(v) => v.iter().any(|x| x.is_some()),
+        }
     }
 
     fn to_arrow(&self) -> ArrayRef {
@@ -278,19 +325,6 @@ impl CraterTable {
     pub fn len(&self) -> usize {
         self.ids.len()
     }
-
-    /// Convert columnar table to row map keyed by crater `id`.
-    fn to_row_map(&self) -> BTreeMap<u64, BTreeMap<String, CellValue>> {
-        let mut out = BTreeMap::new();
-        for (i, &id) in self.ids.iter().enumerate() {
-            let mut row = BTreeMap::new();
-            for (k, col) in &self.columns {
-                row.insert(k.clone(), col.get(i));
-            }
-            out.insert(id, row);
-        }
-        out
-    }
 }
 
 fn is_dynamic_column(name: &str) -> bool {
@@ -299,6 +333,164 @@ fn is_dynamic_column(name: &str) -> bool {
             name,
             "degradation_state" | "visibility" | "is_observable" | "crater_age"
         )
+}
+
+#[derive(Clone, Debug, Default)]
+struct ColumnarCatalog {
+    ids: Vec<u64>,
+    interval_emplaced: Vec<i64>,
+    columns: BTreeMap<String, ColData>,
+}
+
+impl ColumnarCatalog {
+    fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    fn schema_map(&self) -> BTreeMap<String, ColKind> {
+        self.columns.iter().map(|(k, v)| (k.clone(), v.kind())).collect()
+    }
+
+    fn append_row_from_table(&mut self, id: u64, interval_emplaced: i64, tbl: &CraterTable, row_idx: usize) -> Result<(), String> {
+        let cur_len = self.ids.len();
+        // Ensure any new columns in `tbl` exist in `self.columns` backfilled with nulls
+        for (k, col) in &tbl.columns {
+            self.columns
+                .entry(k.clone())
+                .or_insert_with(|| ColData::new_nulls(col.kind(), cur_len));
+        }
+        self.ids.push(id);
+        self.interval_emplaced.push(interval_emplaced);
+        for (k, dst_col) in &mut self.columns {
+            if let Some(src_col) = tbl.columns.get(k) {
+                dst_col.push_from(src_col, row_idx)?;
+            } else {
+                dst_col.push_null();
+            }
+        }
+        Ok(())
+    }
+
+    fn filter_by_mask(&self, mask: &[bool]) -> Self {
+        let ids: Vec<u64> = self
+            .ids
+            .iter()
+            .zip(mask.iter())
+            .filter_map(|(&x, &keep)| keep.then_some(x))
+            .collect();
+        let interval_emplaced: Vec<i64> = self
+            .interval_emplaced
+            .iter()
+            .zip(mask.iter())
+            .filter_map(|(&x, &keep)| keep.then_some(x))
+            .collect();
+        let columns = self
+            .columns
+            .iter()
+            .map(|(k, v)| (k.clone(), v.filter_by_mask(mask)))
+            .collect();
+        Self {
+            ids,
+            interval_emplaced,
+            columns,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct ColumnarObservedLog {
+    intervals: Vec<i64>,
+    ids: Vec<u64>,
+    is_keyframe: Vec<bool>,
+    is_removed: Vec<bool>,
+    columns: BTreeMap<String, ColData>,
+}
+
+impl ColumnarObservedLog {
+    fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    fn schema_map(&self) -> BTreeMap<String, ColKind> {
+        self.columns.iter().map(|(k, v)| (k.clone(), v.kind())).collect()
+    }
+
+    fn append_active_row(
+        &mut self,
+        interval: i64,
+        id: u64,
+        is_keyframe: bool,
+        dyn_cols: &[(&String, &ColData)],
+        row_idx: usize,
+    ) -> Result<(), String> {
+        let cur_len = self.ids.len();
+        for &(k, col) in dyn_cols {
+            self.columns
+                .entry(k.clone())
+                .or_insert_with(|| ColData::new_nulls(col.kind(), cur_len));
+        }
+        self.intervals.push(interval);
+        self.ids.push(id);
+        self.is_keyframe.push(is_keyframe);
+        self.is_removed.push(false);
+        for (k, dst_col) in &mut self.columns {
+            if let Some(&(_, src_col)) = dyn_cols.iter().find(|&&(dk, _)| dk == k) {
+                dst_col.push_from(src_col, row_idx)?;
+            } else {
+                dst_col.push_null();
+            }
+        }
+        Ok(())
+    }
+
+    fn append_tombstone(&mut self, interval: i64, id: u64) {
+        self.intervals.push(interval);
+        self.ids.push(id);
+        self.is_keyframe.push(false);
+        self.is_removed.push(true);
+        for dst_col in self.columns.values_mut() {
+            dst_col.push_null();
+        }
+    }
+
+    fn filter_by_mask(&self, mask: &[bool]) -> Self {
+        let intervals = self
+            .intervals
+            .iter()
+            .zip(mask.iter())
+            .filter_map(|(&x, &keep)| keep.then_some(x))
+            .collect();
+        let ids = self
+            .ids
+            .iter()
+            .zip(mask.iter())
+            .filter_map(|(&x, &keep)| keep.then_some(x))
+            .collect();
+        let is_keyframe = self
+            .is_keyframe
+            .iter()
+            .zip(mask.iter())
+            .filter_map(|(&x, &keep)| keep.then_some(x))
+            .collect();
+        let is_removed = self
+            .is_removed
+            .iter()
+            .zip(mask.iter())
+            .filter_map(|(&x, &keep)| keep.then_some(x))
+            .collect();
+        let columns = self
+            .columns
+            .iter()
+            .map(|(k, v)| (k.clone(), v.filter_by_mask(mask)))
+            .collect();
+        Self {
+            intervals,
+            ids,
+            is_keyframe,
+            is_removed,
+            columns,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -346,22 +538,6 @@ impl Default for CountingManifest {
     }
 }
 
-#[derive(Clone, Debug)]
-struct CatalogRow {
-    id: u64,
-    interval_emplaced: i64, // -1 if never in emplaced list
-    fields: BTreeMap<String, CellValue>,
-}
-
-#[derive(Clone, Debug)]
-struct ObservedLogRow {
-    interval: i64,
-    id: u64,
-    is_keyframe: bool,
-    is_removed: bool,
-    fields: BTreeMap<String, CellValue>,
-}
-
 fn parquet_writer_props() -> WriterProperties {
     WriterProperties::builder()
         .set_compression(Compression::ZSTD(ZstdLevel::try_new(3).unwrap()))
@@ -398,53 +574,35 @@ fn read_parquet_batches(path: &Path) -> Result<Vec<RecordBatch>, String> {
     Ok(out)
 }
 
-fn write_catalog_shard(
-    path: &Path,
-    rows: &[CatalogRow],
-    schema_map: &BTreeMap<String, ColKind>,
-) -> Result<(), String> {
+fn write_catalog_parquet(path: &Path, cat: &ColumnarCatalog) -> Result<(), String> {
     let mut fields = vec![
         Field::new("id", ArrowDataType::UInt64, false),
         Field::new("interval_emplaced", ArrowDataType::Int64, false),
     ];
-    for (k, &kind) in schema_map {
-        fields.push(Field::new(k, kind.arrow_type(), true));
-    }
-    let schema = Arc::new(Schema::new(fields));
-
-    let ids: Vec<u64> = rows.iter().map(|r| r.id).collect();
-    let ivs: Vec<i64> = rows.iter().map(|r| r.interval_emplaced).collect();
     let mut arrays: Vec<ArrayRef> = vec![
-        Arc::new(UInt64Array::from(ids)),
-        Arc::new(Int64Array::from(ivs)),
+        Arc::new(UInt64Array::from(cat.ids.clone())),
+        Arc::new(Int64Array::from(cat.interval_emplaced.clone())),
     ];
-
-    for (k, &kind) in schema_map {
-        let mut col = ColData::new_empty(kind);
-        for r in rows {
-            let val = r
-                .fields
-                .get(k)
-                .cloned()
-                .unwrap_or_else(|| kind.none_cell());
-            col.push(val)?;
-        }
+    for (k, col) in &cat.columns {
+        fields.push(Field::new(k, col.kind().arrow_type(), true));
         arrays.push(col.to_arrow());
     }
-
+    let schema = Arc::new(Schema::new(fields));
     let batch = RecordBatch::try_new(schema, arrays)
         .map_err(|e| format!("Failed to build catalog RecordBatch: {e}"))?;
     write_parquet_atomic(path, &batch)
 }
 
-fn read_catalog_shard(
+fn read_catalog_parquet(
     path: &Path,
     schema_map: &BTreeMap<String, ColKind>,
-) -> Result<Vec<CatalogRow>, String> {
+) -> Result<ColumnarCatalog, String> {
     let batches = read_parquet_batches(path)?;
-    let mut rows = Vec::new();
+    let mut out = ColumnarCatalog::default();
+    for (k, &kind) in schema_map {
+        out.columns.insert(k.clone(), ColData::new_nulls(kind, 0));
+    }
     for batch in batches {
-        let n = batch.num_rows();
         let ids = batch
             .column_by_name("id")
             .ok_or("Missing 'id' column in catalog shard")?
@@ -453,82 +611,57 @@ fn read_catalog_shard(
             .column_by_name("interval_emplaced")
             .ok_or("Missing 'interval_emplaced' column in catalog shard")?
             .as_primitive::<Int64Type>();
-
-        let mut cols: BTreeMap<String, ColData> = BTreeMap::new();
+        out.ids.extend(ids.values().iter().copied());
+        out.interval_emplaced.extend(ivs.values().iter().copied());
         for (k, &kind) in schema_map {
             if let Some(arr) = batch.column_by_name(k) {
-                cols.insert(k.clone(), ColData::from_arrow(arr, kind)?);
+                let col = ColData::from_arrow(arr, kind)?;
+                out.columns.get_mut(k).unwrap().extend_from(&col)?;
+            } else {
+                let n = batch.num_rows();
+                let dst = out.columns.get_mut(k).unwrap();
+                for _ in 0..n {
+                    dst.push_null();
+                }
             }
-        }
-
-        for i in 0..n {
-            let mut fields = BTreeMap::new();
-            for (k, col) in &cols {
-                fields.insert(k.clone(), col.get(i));
-            }
-            rows.push(CatalogRow {
-                id: ids.value(i),
-                interval_emplaced: ivs.value(i),
-                fields,
-            });
         }
     }
-    Ok(rows)
+    Ok(out)
 }
 
-fn write_observed_shard(
-    path: &Path,
-    rows: &[ObservedLogRow],
-    schema_map: &BTreeMap<String, ColKind>,
-) -> Result<(), String> {
+fn write_observed_parquet(path: &Path, log: &ColumnarObservedLog) -> Result<(), String> {
     let mut fields = vec![
         Field::new("interval", ArrowDataType::Int64, false),
         Field::new("id", ArrowDataType::UInt64, false),
         Field::new("is_keyframe", ArrowDataType::Boolean, false),
         Field::new("is_removed", ArrowDataType::Boolean, false),
     ];
-    for (k, &kind) in schema_map {
-        fields.push(Field::new(k, kind.arrow_type(), true));
-    }
-    let schema = Arc::new(Schema::new(fields));
-
-    let ivs: Vec<i64> = rows.iter().map(|r| r.interval).collect();
-    let ids: Vec<u64> = rows.iter().map(|r| r.id).collect();
-    let kfs: Vec<bool> = rows.iter().map(|r| r.is_keyframe).collect();
-    let rems: Vec<bool> = rows.iter().map(|r| r.is_removed).collect();
     let mut arrays: Vec<ArrayRef> = vec![
-        Arc::new(Int64Array::from(ivs)),
-        Arc::new(UInt64Array::from(ids)),
-        Arc::new(BooleanArray::from(kfs)),
-        Arc::new(BooleanArray::from(rems)),
+        Arc::new(Int64Array::from(log.intervals.clone())),
+        Arc::new(UInt64Array::from(log.ids.clone())),
+        Arc::new(BooleanArray::from(log.is_keyframe.clone())),
+        Arc::new(BooleanArray::from(log.is_removed.clone())),
     ];
-
-    for (k, &kind) in schema_map {
-        let mut col = ColData::new_empty(kind);
-        for r in rows {
-            let val = r
-                .fields
-                .get(k)
-                .cloned()
-                .unwrap_or_else(|| kind.none_cell());
-            col.push(val)?;
-        }
+    for (k, col) in &log.columns {
+        fields.push(Field::new(k, col.kind().arrow_type(), true));
         arrays.push(col.to_arrow());
     }
-
+    let schema = Arc::new(Schema::new(fields));
     let batch = RecordBatch::try_new(schema, arrays)
         .map_err(|e| format!("Failed to build observed RecordBatch: {e}"))?;
     write_parquet_atomic(path, &batch)
 }
 
-fn read_observed_shard(
+fn read_observed_parquet(
     path: &Path,
     schema_map: &BTreeMap<String, ColKind>,
-) -> Result<Vec<ObservedLogRow>, String> {
+) -> Result<ColumnarObservedLog, String> {
     let batches = read_parquet_batches(path)?;
-    let mut rows = Vec::new();
+    let mut out = ColumnarObservedLog::default();
+    for (k, &kind) in schema_map {
+        out.columns.insert(k.clone(), ColData::new_nulls(kind, 0));
+    }
     for batch in batches {
-        let n = batch.num_rows();
         let ivs = batch
             .column_by_name("interval")
             .ok_or("Missing 'interval' column in observed shard")?
@@ -546,42 +679,53 @@ fn read_observed_shard(
             .ok_or("Missing 'is_removed' column in observed shard")?
             .as_boolean();
 
-        let mut cols: BTreeMap<String, ColData> = BTreeMap::new();
+        out.intervals.extend(ivs.values().iter().copied());
+        out.ids.extend(ids.values().iter().copied());
+        for i in 0..batch.num_rows() {
+            out.is_keyframe.push(kfs.value(i));
+            out.is_removed.push(rems.value(i));
+        }
         for (k, &kind) in schema_map {
             if let Some(arr) = batch.column_by_name(k) {
-                cols.insert(k.clone(), ColData::from_arrow(arr, kind)?);
+                let col = ColData::from_arrow(arr, kind)?;
+                out.columns.get_mut(k).unwrap().extend_from(&col)?;
+            } else {
+                let n = batch.num_rows();
+                let dst = out.columns.get_mut(k).unwrap();
+                for _ in 0..n {
+                    dst.push_null();
+                }
             }
-        }
-
-        for i in 0..n {
-            let mut fields = BTreeMap::new();
-            for (k, col) in &cols {
-                fields.insert(k.clone(), col.get(i));
-            }
-            rows.push(ObservedLogRow {
-                interval: ivs.value(i),
-                id: ids.value(i),
-                is_keyframe: kfs.value(i),
-                is_removed: rems.value(i),
-                fields,
-            });
         }
     }
-    Ok(rows)
+    Ok(out)
+}
+
+/// Cached read-side columnar catalog shard + O(1) id lookup table.
+struct CachedCatalogShard {
+    data: ColumnarCatalog,
+    id_to_row: HashMap<u64, usize>,
 }
 
 /// Pure-Rust Apache Parquet sharded store for Cratermaker `Counting` data.
 pub struct CountingStore {
     root_dir: PathBuf,
     manifest: CountingManifest,
-    /// In-memory index of crater IDs already recorded in catalog shards (id -> fixed fields).
-    known_catalog: Option<HashMap<u64, BTreeMap<String, CellValue>>>,
-    /// Cached active catalog shard rows (avoids re-reading active shard on every append).
-    active_catalog_rows: Option<Vec<CatalogRow>>,
-    /// Cached active observed shard rows.
-    active_observed_rows: Option<Vec<ObservedLogRow>>,
-    /// Cached previous interval's observed evolving fields (`id -> fields`) for fast delta diffing.
-    last_observed_state: Option<(i64, BTreeMap<u64, BTreeMap<String, CellValue>>)>,
+    /// Lightweight set of crater IDs already recorded in catalog shards (8 bytes/crater).
+    known_ids: Option<HashSet<u64>>,
+    /// Active (unsealed) catalog shard held columnar in memory.
+    active_catalog: Option<ColumnarCatalog>,
+    active_catalog_dirty: bool,
+    /// Active (unsealed) observed shard held columnar in memory.
+    active_observed: Option<ColumnarObservedLog>,
+    active_observed_dirty: bool,
+    /// Last interval's observed evolving state (`id -> Vec<CellValue>` ordered by `last_observed_cols`).
+    last_observed_cols: Vec<String>,
+    last_observed_rows: Option<HashMap<u64, Vec<CellValue>>>,
+    /// Read cache for catalog shards (file -> columnar data + id->row map) so repeated `load_observed` is O(1).
+    read_catalog_cache: Mutex<HashMap<String, Arc<CachedCatalogShard>>>,
+    /// Read cache for observed shards.
+    read_observed_cache: Mutex<HashMap<String, Arc<ColumnarObservedLog>>>,
 }
 
 impl CountingStore {
@@ -611,10 +755,15 @@ impl CountingStore {
         Ok(Self {
             root_dir,
             manifest,
-            known_catalog: None,
-            active_catalog_rows: None,
-            active_observed_rows: None,
-            last_observed_state: None,
+            known_ids: None,
+            active_catalog: None,
+            active_catalog_dirty: false,
+            active_observed: None,
+            active_observed_dirty: false,
+            last_observed_cols: Vec::new(),
+            last_observed_rows: None,
+            read_catalog_cache: Mutex::new(HashMap::new()),
+            read_observed_cache: Mutex::new(HashMap::new()),
         })
     }
 
@@ -632,72 +781,135 @@ impl CountingStore {
         Self::write_manifest_atomic(&self.root_dir, &self.manifest)
     }
 
-    fn ensure_known_catalog(&mut self) -> Result<(), String> {
-        if self.known_catalog.is_some() {
+    /// Flush any pending in-memory active shard buffers to disk.
+    pub fn flush(&mut self) -> Result<(), String> {
+        if self.active_catalog_dirty {
+            if let (Some(meta), Some(cat)) =
+                (self.manifest.catalog_shards.last_mut(), self.active_catalog.as_ref())
+            {
+                meta.schema = cat.schema_map();
+                meta.n_rows = cat.len();
+                let path = self.root_dir.join(&meta.file);
+                write_catalog_parquet(&path, cat)?;
+                self.read_catalog_cache.lock().unwrap().remove(&meta.file);
+            }
+            self.active_catalog_dirty = false;
+        }
+        if self.active_observed_dirty {
+            if let (Some(meta), Some(obs)) =
+                (self.manifest.observed_shards.last_mut(), self.active_observed.as_ref())
+            {
+                meta.schema = obs.schema_map();
+                meta.n_rows = obs.len();
+                let path = self.root_dir.join(&meta.file);
+                write_observed_parquet(&path, obs)?;
+                self.read_observed_cache.lock().unwrap().remove(&meta.file);
+            }
+            self.active_observed_dirty = false;
+        }
+        self.save_manifest()
+    }
+
+    fn ensure_known_ids(&mut self) -> Result<(), String> {
+        if self.known_ids.is_some() {
             return Ok(());
         }
-        let mut map = HashMap::new();
+        let mut set = HashSet::new();
         for shard in &self.manifest.catalog_shards {
-            let rows = read_catalog_shard(&self.root_dir.join(&shard.file), &shard.schema)?;
-            for r in rows {
-                map.insert(r.id, r.fields);
+            // Read ONLY the `id` column from each catalog shard
+            let path = self.root_dir.join(&shard.file);
+            let batches = read_parquet_batches(&path)?;
+            for batch in batches {
+                if let Some(col) = batch.column_by_name("id") {
+                    for &id in col.as_primitive::<UInt64Type>().values() {
+                        set.insert(id);
+                    }
+                }
             }
         }
-        self.known_catalog = Some(map);
+        self.known_ids = Some(set);
         Ok(())
     }
 
-    fn ensure_active_catalog_rows(&mut self) -> Result<(), String> {
-        if self.active_catalog_rows.is_some() {
+    fn ensure_active_catalog(&mut self) -> Result<(), String> {
+        if self.active_catalog.is_some() {
             return Ok(());
         }
         if let Some(last) = self.manifest.catalog_shards.last() {
-            let rows = read_catalog_shard(&self.root_dir.join(&last.file), &last.schema)?;
-            self.active_catalog_rows = Some(rows);
+            let data = read_catalog_parquet(&self.root_dir.join(&last.file), &last.schema)?;
+            self.active_catalog = Some(data);
         } else {
-            self.active_catalog_rows = Some(Vec::new());
+            self.active_catalog = Some(ColumnarCatalog::default());
         }
         Ok(())
     }
 
-    fn ensure_active_observed_rows(&mut self) -> Result<(), String> {
-        if self.active_observed_rows.is_some() {
+    fn ensure_active_observed(&mut self) -> Result<(), String> {
+        if self.active_observed.is_some() {
             return Ok(());
         }
         if let Some(last) = self.manifest.observed_shards.last() {
-            let rows = read_observed_shard(&self.root_dir.join(&last.file), &last.schema)?;
-            self.active_observed_rows = Some(rows);
+            let data = read_observed_parquet(&self.root_dir.join(&last.file), &last.schema)?;
+            self.active_observed = Some(data);
         } else {
-            self.active_observed_rows = Some(Vec::new());
+            self.active_observed = Some(ColumnarObservedLog::default());
         }
         Ok(())
     }
 
-    /// Truncate any saved counting data at or after `interval` (for clean overwrite/rewind).
+    fn get_cached_catalog_shard(&self, meta: &CatalogShardMeta) -> Result<Arc<CachedCatalogShard>, String> {
+        if let Some(cached) = self.read_catalog_cache.lock().unwrap().get(&meta.file) {
+            return Ok(Arc::clone(cached));
+        }
+        let data = read_catalog_parquet(&self.root_dir.join(&meta.file), &meta.schema)?;
+        let mut id_to_row = HashMap::with_capacity(data.ids.len());
+        for (idx, &id) in data.ids.iter().enumerate() {
+            id_to_row.entry(id).or_insert(idx);
+        }
+        let entry = Arc::new(CachedCatalogShard { data, id_to_row });
+        self.read_catalog_cache
+            .lock().unwrap()
+            .insert(meta.file.clone(), Arc::clone(&entry));
+        Ok(entry)
+    }
+
+    fn get_cached_observed_shard(&self, meta: &ObservedShardMeta) -> Result<Arc<ColumnarObservedLog>, String> {
+        if let Some(cached) = self.read_observed_cache.lock().unwrap().get(&meta.file) {
+            return Ok(Arc::clone(cached));
+        }
+        let data = Arc::new(read_observed_parquet(
+            &self.root_dir.join(&meta.file),
+            &meta.schema,
+        )?);
+        self.read_observed_cache
+            .lock().unwrap()
+            .insert(meta.file.clone(), Arc::clone(&data));
+        Ok(data)
+    }
+
+    /// Truncate any saved counting data at or after `interval`.
     pub fn truncate_from(&mut self, interval: i64) -> Result<(), String> {
+        self.flush()?;
         self.manifest.observed_intervals.retain(|&iv| iv < interval);
         self.manifest.emplaced_intervals.retain(|&iv| iv < interval);
         self.manifest.time_variables.retain(|&iv, _| iv < interval);
 
-        // Truncate catalog shards
         let mut new_cat = Vec::new();
         for mut shard in self.manifest.catalog_shards.drain(..) {
             let path = self.root_dir.join(&shard.file);
             if shard.start_interval >= interval {
                 let _ = fs::remove_file(&path);
             } else if shard.max_interval >= interval {
-                let rows = read_catalog_shard(&path, &shard.schema)?;
-                let kept: Vec<CatalogRow> = rows
-                    .into_iter()
-                    .filter(|r| r.interval_emplaced < interval)
-                    .collect();
+                let data = read_catalog_parquet(&path, &shard.schema)?;
+                let mask: Vec<bool> = data.interval_emplaced.iter().map(|&iv| iv < interval).collect();
+                let kept = data.filter_by_mask(&mask);
                 shard.intervals.retain(|&iv| iv < interval);
-                if kept.is_empty() {
+                if kept.len() == 0 {
                     let _ = fs::remove_file(&path);
                 } else {
                     shard.n_rows = kept.len();
                     shard.max_interval = shard.intervals.last().copied().unwrap_or(shard.start_interval);
-                    write_catalog_shard(&path, &kept, &shard.schema)?;
+                    write_catalog_parquet(&path, &kept)?;
                     new_cat.push(shard);
                 }
             } else {
@@ -706,24 +918,21 @@ impl CountingStore {
         }
         self.manifest.catalog_shards = new_cat;
 
-        // Truncate observed shards
         let mut new_obs = Vec::new();
         for mut shard in self.manifest.observed_shards.drain(..) {
             let path = self.root_dir.join(&shard.file);
             if shard.keyframe_interval >= interval {
                 let _ = fs::remove_file(&path);
             } else if shard.intervals.last().copied().unwrap_or(-1) >= interval {
-                let rows = read_observed_shard(&path, &shard.schema)?;
-                let kept: Vec<ObservedLogRow> = rows
-                    .into_iter()
-                    .filter(|r| r.interval < interval)
-                    .collect();
+                let data = read_observed_parquet(&path, &shard.schema)?;
+                let mask: Vec<bool> = data.intervals.iter().map(|&iv| iv < interval).collect();
+                let kept = data.filter_by_mask(&mask);
                 shard.intervals.retain(|&iv| iv < interval);
                 if shard.intervals.is_empty() {
                     let _ = fs::remove_file(&path);
                 } else {
                     shard.n_rows = kept.len();
-                    write_observed_shard(&path, &kept, &shard.schema)?;
+                    write_observed_parquet(&path, &kept)?;
                     new_obs.push(shard);
                 }
             } else {
@@ -732,23 +941,28 @@ impl CountingStore {
         }
         self.manifest.observed_shards = new_obs;
 
-        // Invalidate caches
-        self.known_catalog = None;
-        self.active_catalog_rows = None;
-        self.active_observed_rows = None;
-        self.last_observed_state = None;
+        self.known_ids = None;
+        self.active_catalog = None;
+        self.active_catalog_dirty = false;
+        self.active_observed = None;
+        self.active_observed_dirty = false;
+        self.last_observed_rows = None;
+        self.read_catalog_cache.lock().unwrap().clear();
+        self.read_observed_cache.lock().unwrap().clear();
         self.save_manifest()
     }
 
     /// Save observed and/or emplaced crater tables for an interval.
+    /// Set `flush = false` during bulk migration (calling `store.flush()` at the end) to avoid
+    /// rewriting active shards on every interval.
     pub fn save_interval(
         &mut self,
         interval: i64,
         observed: Option<&CraterTable>,
         emplaced: Option<&CraterTable>,
         time_variables: &BTreeMap<String, f64>,
+        flush: bool,
     ) -> Result<(), String> {
-        // If overwriting or rewinding to an existing/earlier interval, truncate cleanly
         let max_obs = self.manifest.observed_intervals.last().copied();
         let max_emp = self.manifest.emplaced_intervals.last().copied();
         let max_any = match (max_obs, max_emp) {
@@ -761,57 +975,16 @@ impl CountingStore {
             }
         }
 
-        self.ensure_known_catalog()?;
+        self.ensure_known_ids()?;
 
-        // 1. Append new craters (from emplaced, plus any unseen craters in observed) to catalog shard
-        let mut new_catalog_rows: Vec<CatalogRow> = Vec::new();
-        let mut new_cat_schema_additions: BTreeMap<String, ColKind> = BTreeMap::new();
+        // 1. Append new craters (emplaced + unseen observed) to columnar catalog shard
+        let has_emp = emplaced.is_some_and(|e| !e.is_empty());
+        let has_unseen_obs = observed.is_some_and(|o| {
+            let known = self.known_ids.as_ref().unwrap();
+            o.ids.iter().any(|id| !known.contains(id))
+        });
 
-        if let Some(emp) = emplaced {
-            if !emp.is_empty() {
-                let emp_map = emp.to_row_map();
-                let known = self.known_catalog.as_mut().unwrap();
-                for (id, row) in emp_map {
-                    for (k, v) in &row {
-                        new_cat_schema_additions
-                            .entry(k.clone())
-                            .or_insert_with(|| v.col_kind());
-                    }
-                    // Store every emplaced crater with its exact interval_emplaced
-                    known.entry(id).or_insert_with(|| row.clone());
-                    new_catalog_rows.push(CatalogRow {
-                        id,
-                        interval_emplaced: interval,
-                        fields: row,
-                    });
-                }
-                self.manifest.emplaced_intervals.push(interval);
-            }
-        }
-
-        if let Some(obs) = observed {
-            if !obs.is_empty() {
-                let obs_map = obs.to_row_map();
-                let known = self.known_catalog.as_mut().unwrap();
-                for (id, row) in obs_map {
-                    if !known.contains_key(&id) {
-                        for (k, v) in &row {
-                            new_cat_schema_additions
-                                .entry(k.clone())
-                                .or_insert_with(|| v.col_kind());
-                        }
-                        known.insert(id, row.clone());
-                        new_catalog_rows.push(CatalogRow {
-                            id,
-                            interval_emplaced: -1,
-                            fields: row,
-                        });
-                    }
-                }
-            }
-        }
-
-        if !new_catalog_rows.is_empty() {
+        if has_emp || has_unseen_obs {
             let need_new_cat_shard = match self.manifest.catalog_shards.last() {
                 None => true,
                 Some(last) => self
@@ -821,160 +994,167 @@ impl CountingStore {
             };
 
             if need_new_cat_shard {
+                // Flush previous active catalog shard before starting a new one
+                if self.active_catalog_dirty {
+                    if let (Some(meta), Some(cat)) =
+                        (self.manifest.catalog_shards.last_mut(), self.active_catalog.as_ref())
+                    {
+                        meta.schema = cat.schema_map();
+                        meta.n_rows = cat.len();
+                        write_catalog_parquet(&self.root_dir.join(&meta.file), cat)?;
+                        self.read_catalog_cache.lock().unwrap().remove(&meta.file);
+                    }
+                    self.active_catalog_dirty = false;
+                }
                 let file = format!("catalog_{interval:06}.parquet");
-                let path = self.root_dir.join(&file);
-                write_catalog_shard(&path, &new_catalog_rows, &new_cat_schema_additions)?;
                 self.manifest.catalog_shards.push(CatalogShardMeta {
                     file,
                     start_interval: interval,
                     min_interval: interval,
                     max_interval: interval,
                     intervals: vec![interval],
-                    schema: new_cat_schema_additions,
-                    n_rows: new_catalog_rows.len(),
+                    schema: BTreeMap::new(),
+                    n_rows: 0,
                 });
-                self.active_catalog_rows = Some(new_catalog_rows);
+                self.active_catalog = Some(ColumnarCatalog::default());
             } else {
-                self.ensure_active_catalog_rows()?;
-                let active_rows = self.active_catalog_rows.as_mut().unwrap();
-                active_rows.extend(new_catalog_rows);
-                let meta = self.manifest.catalog_shards.last_mut().unwrap();
-                for (k, v) in new_cat_schema_additions {
-                    meta.schema.entry(k).or_insert(v);
-                }
-                if !meta.intervals.contains(&interval) {
-                    meta.intervals.push(interval);
-                }
-                meta.min_interval = meta.min_interval.min(interval);
-                meta.max_interval = meta.max_interval.max(interval);
-                meta.n_rows = active_rows.len();
-                let path = self.root_dir.join(&meta.file);
-                write_catalog_shard(&path, active_rows, &meta.schema)?;
+                self.ensure_active_catalog()?;
             }
-        }
 
-        // 2. Write observed crater keyframe / sparse delta to observed shard
-        if let Some(obs) = observed {
-            if !obs.is_empty() {
-                let obs_full = obs.to_row_map();
-                let known = self.known_catalog.as_ref().unwrap();
+            let cat = self.active_catalog.as_mut().unwrap();
+            let known = self.known_ids.as_mut().unwrap();
 
-                // Extract evolving/differing fields for each observed crater
-                let mut cur_evolving: BTreeMap<u64, BTreeMap<String, CellValue>> = BTreeMap::new();
-                let mut obs_schema_additions: BTreeMap<String, ColKind> = BTreeMap::new();
-                for (id, row) in &obs_full {
-                    let cat_row = known.get(id);
-                    let mut dyn_fields = BTreeMap::new();
-                    for (k, v) in row {
-                        let differs_from_cat = match cat_row.and_then(|c| c.get(k)) {
-                            Some(cv) => !v.bit_eq(cv),
-                            None => true,
-                        };
-                        if is_dynamic_column(k) || differs_from_cat {
-                            obs_schema_additions
-                                .entry(k.clone())
-                                .or_insert_with(|| v.col_kind());
-                            dyn_fields.insert(k.clone(), v.clone());
+            if let Some(emp) = emplaced {
+                if !emp.is_empty() {
+                    for (i, &id) in emp.ids.iter().enumerate() {
+                        known.insert(id);
+                        cat.append_row_from_table(id, interval, emp, i)?;
+                    }
+                    self.manifest.emplaced_intervals.push(interval);
+                }
+            }
+            if let Some(obs) = observed {
+                if !obs.is_empty() {
+                    for (i, &id) in obs.ids.iter().enumerate() {
+                        if known.insert(id) {
+                            cat.append_row_from_table(id, -1, obs, i)?;
                         }
                     }
-                    cur_evolving.insert(*id, dyn_fields);
                 }
+            }
 
-                // Warm last_observed_state if reopening from disk
-                if self.last_observed_state.is_none() {
+            let meta = self.manifest.catalog_shards.last_mut().unwrap();
+            if !meta.intervals.contains(&interval) {
+                meta.intervals.push(interval);
+            }
+            meta.min_interval = meta.min_interval.min(interval);
+            meta.max_interval = meta.max_interval.max(interval);
+            meta.schema = cat.schema_map();
+            meta.n_rows = cat.len();
+            self.active_catalog_dirty = true;
+        }
+
+        // 2. Write observed crater keyframe / sparse delta to columnar observed shard
+        if let Some(obs) = observed {
+            if !obs.is_empty() {
+                let dyn_cols: Vec<(&String, &ColData)> = obs
+                    .columns
+                    .iter()
+                    .filter(|(k, _)| is_dynamic_column(k))
+                    .collect();
+                let dyn_col_names: Vec<String> = dyn_cols.iter().map(|(k, _)| (*k).clone()).collect();
+
+                // Warm last_observed_rows if reopening an existing store
+                if self.last_observed_rows.is_none() {
                     if let Some(&prev_iv) = self.manifest.observed_intervals.last() {
-                        let prev_state = self.reconstruct_observed_evolving(prev_iv)?;
-                        self.last_observed_state = Some((prev_iv, prev_state));
+                        let (cols, rows) = self.reconstruct_observed_evolving_rows(prev_iv)?;
+                        self.last_observed_cols = cols;
+                        self.last_observed_rows = Some(rows);
                     }
                 }
 
                 let need_new_obs_shard = match self.manifest.observed_shards.last() {
                     None => true,
-                    Some(last) => self
-                        .manifest
-                        .shard_size
-                        .is_some_and(|sz| last.intervals.len() >= sz),
+                    Some(last) => {
+                        self.manifest
+                            .shard_size
+                            .is_some_and(|sz| last.intervals.len() >= sz)
+                            || self.last_observed_cols != dyn_col_names
+                    }
                 };
 
                 if need_new_obs_shard {
-                    let mut rows = Vec::with_capacity(cur_evolving.len());
-                    for (&id, fields) in &cur_evolving {
-                        rows.push(ObservedLogRow {
-                            interval,
-                            id,
-                            is_keyframe: true,
-                            is_removed: false,
-                            fields: fields.clone(),
-                        });
+                    if self.active_observed_dirty {
+                        if let (Some(meta), Some(olog)) =
+                            (self.manifest.observed_shards.last_mut(), self.active_observed.as_ref())
+                        {
+                            meta.schema = olog.schema_map();
+                            meta.n_rows = olog.len();
+                            write_observed_parquet(&self.root_dir.join(&meta.file), olog)?;
+                            self.read_observed_cache.lock().unwrap().remove(&meta.file);
+                        }
+                        self.active_observed_dirty = false;
+                    }
+                    let mut olog = ColumnarObservedLog::default();
+                    let mut cur_map = HashMap::with_capacity(obs.ids.len());
+                    for (i, &id) in obs.ids.iter().enumerate() {
+                        olog.append_active_row(interval, id, true, &dyn_cols, i)?;
+                        let vals: Vec<CellValue> =
+                            dyn_cols.iter().map(|(_, col)| col.get(i)).collect();
+                        cur_map.insert(id, vals);
                     }
                     let file = format!("observed_{interval:06}.parquet");
-                    let path = self.root_dir.join(&file);
-                    write_observed_shard(&path, &rows, &obs_schema_additions)?;
+                    let schema = olog.schema_map();
+                    let n_rows = olog.len();
                     self.manifest.observed_shards.push(ObservedShardMeta {
                         file,
                         keyframe_interval: interval,
                         intervals: vec![interval],
-                        schema: obs_schema_additions,
-                        n_rows: rows.len(),
+                        schema,
+                        n_rows,
                     });
-                    self.active_observed_rows = Some(rows);
+                    self.active_observed = Some(olog);
+                    self.active_observed_dirty = true;
+                    self.last_observed_cols = dyn_col_names;
+                    self.last_observed_rows = Some(cur_map);
                 } else {
-                    self.ensure_active_observed_rows()?;
-                    let prev_map = self
-                        .last_observed_state
-                        .as_ref()
-                        .map(|(_, m)| m);
+                    self.ensure_active_observed()?;
+                    let olog = self.active_observed.as_mut().unwrap();
+                    let prev_map = self.last_observed_rows.as_ref();
+                    let mut cur_map = HashMap::with_capacity(obs.ids.len());
 
-                    let mut delta_rows = Vec::new();
-                    // Added or modified craters
-                    for (&id, fields) in &cur_evolving {
+                    for (i, &id) in obs.ids.iter().enumerate() {
+                        let vals: Vec<CellValue> =
+                            dyn_cols.iter().map(|(_, col)| col.get(i)).collect();
                         let unchanged = match prev_map.and_then(|pm| pm.get(&id)) {
-                            Some(pf) => {
-                                pf.len() == fields.len()
-                                    && fields
-                                        .iter()
-                                        .all(|(k, v)| pf.get(k).is_some_and(|pv| v.bit_eq(pv)))
+                            Some(pv) => {
+                                pv.len() == vals.len()
+                                    && pv.iter().zip(vals.iter()).all(|(a, b)| a.bit_eq(b))
                             }
                             None => false,
                         };
                         if !unchanged {
-                            delta_rows.push(ObservedLogRow {
-                                interval,
-                                id,
-                                is_keyframe: false,
-                                is_removed: false,
-                                fields: fields.clone(),
-                            });
+                            olog.append_active_row(interval, id, false, &dyn_cols, i)?;
                         }
+                        cur_map.insert(id, vals);
                     }
-                    // Removed craters (tombstones)
+
                     if let Some(pm) = prev_map {
                         for &old_id in pm.keys() {
-                            if !cur_evolving.contains_key(&old_id) {
-                                delta_rows.push(ObservedLogRow {
-                                    interval,
-                                    id: old_id,
-                                    is_keyframe: false,
-                                    is_removed: true,
-                                    fields: BTreeMap::new(),
-                                });
+                            if !cur_map.contains_key(&old_id) {
+                                olog.append_tombstone(interval, old_id);
                             }
                         }
                     }
 
-                    let active_rows = self.active_observed_rows.as_mut().unwrap();
-                    active_rows.extend(delta_rows);
                     let meta = self.manifest.observed_shards.last_mut().unwrap();
-                    for (k, v) in obs_schema_additions {
-                        meta.schema.entry(k).or_insert(v);
-                    }
                     meta.intervals.push(interval);
-                    meta.n_rows = active_rows.len();
-                    let path = self.root_dir.join(&meta.file);
-                    write_observed_shard(&path, active_rows, &meta.schema)?;
+                    meta.schema = olog.schema_map();
+                    meta.n_rows = olog.len();
+                    self.active_observed_dirty = true;
+                    self.last_observed_rows = Some(cur_map);
                 }
 
-                self.last_observed_state = Some((interval, cur_evolving));
                 self.manifest.observed_intervals.push(interval);
             }
         }
@@ -984,7 +1164,11 @@ impl CountingStore {
                 .time_variables
                 .insert(interval, time_variables.clone());
         }
-        self.save_manifest()
+
+        if flush {
+            self.flush()?;
+        }
+        Ok(())
     }
 
     pub fn get_saved_interval_numbers(&self) -> (Vec<i64>, Vec<i64>) {
@@ -1007,39 +1191,48 @@ impl CountingStore {
         }
     }
 
-    fn reconstruct_observed_evolving(
+    fn reconstruct_observed_evolving_rows(
         &self,
         interval: i64,
-    ) -> Result<BTreeMap<u64, BTreeMap<String, CellValue>>, String> {
+    ) -> Result<(Vec<String>, HashMap<u64, Vec<CellValue>>), String> {
         let shard = self
             .manifest
             .observed_shards
             .iter()
             .find(|s| s.intervals.contains(&interval))
             .ok_or_else(|| format!("Observed interval {interval} not found"))?;
-        let rows = read_observed_shard(&self.root_dir.join(&shard.file), &shard.schema)?;
+        let olog = self.get_cached_observed_shard(shard)?;
+        let col_names: Vec<String> = olog.columns.keys().cloned().collect();
+        let col_refs: Vec<&ColData> = col_names.iter().map(|k| &olog.columns[k]).collect();
 
-        let mut active: BTreeMap<u64, BTreeMap<String, CellValue>> = BTreeMap::new();
-        for r in rows {
-            if r.interval > interval {
+        let mut active: HashMap<u64, usize> = HashMap::new();
+        for i in 0..olog.len() {
+            if olog.intervals[i] > interval {
                 break;
             }
-            if r.is_removed {
-                active.remove(&r.id);
+            let id = olog.ids[i];
+            if olog.is_removed[i] {
+                active.remove(&id);
             } else {
-                active.insert(r.id, r.fields);
+                active.insert(id, i);
             }
         }
-        Ok(active)
+
+        let mut out = HashMap::with_capacity(active.len());
+        for (id, row_i) in active {
+            let vals: Vec<CellValue> = col_refs.iter().map(|c| c.get(row_i)).collect();
+            out.insert(id, vals);
+        }
+        Ok((col_names, out))
     }
 
-    /// Load the exact `emplaced` crater table for `interval`.
+    /// Load the exact `emplaced` crater table for `interval` (columnar, fast).
     pub fn load_emplaced(&self, interval: i64) -> Result<CraterTable, String> {
         if !self.manifest.emplaced_intervals.contains(&interval) {
             return Ok(CraterTable::default());
         }
-        let mut matched: BTreeMap<u64, BTreeMap<String, CellValue>> = BTreeMap::new();
-        let mut kinds: BTreeMap<String, ColKind> = BTreeMap::new();
+        let mut out_ids = Vec::new();
+        let mut out_cols: BTreeMap<String, ColData> = BTreeMap::new();
 
         for shard in &self.manifest.catalog_shards {
             if interval < shard.min_interval || interval > shard.max_interval {
@@ -1048,90 +1241,156 @@ impl CountingStore {
             if !shard.intervals.contains(&interval) {
                 continue;
             }
-            let rows = read_catalog_shard(&self.root_dir.join(&shard.file), &shard.schema)?;
-            for (k, &v) in &shard.schema {
-                kinds.entry(k.clone()).or_insert(v);
+            let cached = self.get_cached_catalog_shard(shard)?;
+            let cat = &cached.data;
+            let mut matched_idx = Vec::new();
+            for (i, &iv) in cat.interval_emplaced.iter().enumerate() {
+                if iv == interval {
+                    matched_idx.push(i);
+                }
             }
-            for r in rows {
-                if r.interval_emplaced == interval {
-                    matched.insert(r.id, r.fields);
+            if matched_idx.is_empty() {
+                continue;
+            }
+            let prev_len = out_ids.len();
+            for (k, col) in &cat.columns {
+                out_cols
+                    .entry(k.clone())
+                    .or_insert_with(|| ColData::new_nulls(col.kind(), prev_len));
+            }
+            for &ri in &matched_idx {
+                out_ids.push(cat.ids[ri]);
+                for (k, dst_col) in &mut out_cols {
+                    if let Some(src_col) = cat.columns.get(k) {
+                        dst_col.push_from(src_col, ri)?;
+                    } else {
+                        dst_col.push_null();
+                    }
                 }
             }
         }
 
-        rows_to_table(&matched, &kinds)
+        if out_ids.is_empty() {
+            return Ok(CraterTable::default());
+        }
+        // Sort by id (matches Counting.to_xarray) and drop all-null columns
+        let mut order: Vec<usize> = (0..out_ids.len()).collect();
+        order.sort_unstable_by_key(|&i| out_ids[i]);
+        let sorted_ids: Vec<u64> = order.iter().map(|&i| out_ids[i]).collect();
+        let mut sorted_cols = BTreeMap::new();
+        for (k, col) in out_cols {
+            if !col.any_some() {
+                continue;
+            }
+            let mut c = ColData::new_nulls(col.kind(), 0);
+            for &i in &order {
+                c.push_from(&col, i)?;
+            }
+            sorted_cols.insert(k, c);
+        }
+        Ok(CraterTable {
+            ids: sorted_ids,
+            columns: sorted_cols,
+        })
     }
 
-    /// Load the exact `observed` crater table for `interval` (joining evolving fields with fixed catalog fields).
+    /// Load the exact `observed` crater table for `interval` (columnar, cached catalog joins).
     pub fn load_observed(&self, interval: i64) -> Result<CraterTable, String> {
         if !self.manifest.observed_intervals.contains(&interval) {
             return Ok(CraterTable::default());
         }
-        let evolving = self.reconstruct_observed_evolving(interval)?;
-        if evolving.is_empty() {
+        let shard = self
+            .manifest
+            .observed_shards
+            .iter()
+            .find(|s| s.intervals.contains(&interval))
+            .ok_or_else(|| format!("Observed interval {interval} not found"))?;
+        let olog = self.get_cached_observed_shard(shard)?;
+
+        // Replay log up to `interval`, tracking last row index per surviving id
+        let mut active_row: HashMap<u64, usize> = HashMap::new();
+        for i in 0..olog.len() {
+            if olog.intervals[i] > interval {
+                break;
+            }
+            let id = olog.ids[i];
+            if olog.is_removed[i] {
+                active_row.remove(&id);
+            } else {
+                active_row.insert(id, i);
+            }
+        }
+        if active_row.is_empty() {
             return Ok(CraterTable::default());
         }
 
-        let needed_ids: HashSet<u64> = evolving.keys().copied().collect();
-        let mut merged: BTreeMap<u64, BTreeMap<String, CellValue>> = BTreeMap::new();
-        let mut kinds: BTreeMap<String, ColKind> = BTreeMap::new();
+        let mut sorted_ids: Vec<u64> = active_row.keys().copied().collect();
+        sorted_ids.sort_unstable();
+        let n = sorted_ids.len();
 
-        // Join fixed columns from catalog shards (only shards with start_interval <= interval)
-        for shard in &self.manifest.catalog_shards {
-            if shard.start_interval > interval {
+        // Collect relevant catalog shards (cached in memory!)
+        let mut cat_shards: Vec<Arc<CachedCatalogShard>> = Vec::new();
+        let mut fixed_kinds: BTreeMap<String, ColKind> = BTreeMap::new();
+        for cs in &self.manifest.catalog_shards {
+            if cs.start_interval > interval {
                 break;
             }
-            let rows = read_catalog_shard(&self.root_dir.join(&shard.file), &shard.schema)?;
-            for r in rows {
-                if needed_ids.contains(&r.id) {
-                    for (k, &v) in &shard.schema {
-                        kinds.entry(k.clone()).or_insert(v);
-                    }
-                    merged.entry(r.id).or_insert(r.fields);
+            let cached = self.get_cached_catalog_shard(cs)?;
+            for (k, &kind) in &cs.schema {
+                if !olog.columns.contains_key(k) {
+                    fixed_kinds.entry(k.clone()).or_insert(kind);
+                }
+            }
+            cat_shards.push(cached);
+        }
+
+        // Map each surviving id -> (cat_shard_idx, row_idx) in O(1) per shard
+        let mut id_loc: Vec<Option<(usize, usize)>> = vec![None; n];
+        for (pos, &id) in sorted_ids.iter().enumerate() {
+            for (si, cs) in cat_shards.iter().enumerate() {
+                if let Some(&ri) = cs.id_to_row.get(&id) {
+                    id_loc[pos] = Some((si, ri));
+                    break;
                 }
             }
         }
 
-        // Overlay evolving/measured columns from observed shard
-        for (id, dyn_fields) in evolving {
-            let entry = merged.entry(id).or_default();
-            for (k, v) in dyn_fields {
-                kinds.entry(k.clone()).or_insert_with(|| v.col_kind());
-                entry.insert(k, v);
+        let mut out_cols: BTreeMap<String, ColData> = BTreeMap::new();
+
+        // Populate fixed columns from catalog shards
+        for (k, kind) in fixed_kinds {
+            let mut dst = ColData::new_nulls(kind, 0);
+            for loc in &id_loc {
+                if let Some((si, ri)) = *loc {
+                    if let Some(src_col) = cat_shards[si].data.columns.get(&k) {
+                        dst.push_from(src_col, ri)?;
+                        continue;
+                    }
+                }
+                dst.push_null();
+            }
+            if dst.any_some() {
+                out_cols.insert(k, dst);
             }
         }
 
-        rows_to_table(&merged, &kinds)
-    }
-}
-
-fn rows_to_table(
-    rows: &BTreeMap<u64, BTreeMap<String, CellValue>>,
-    kinds: &BTreeMap<String, ColKind>,
-) -> Result<CraterTable, String> {
-    if rows.is_empty() {
-        return Ok(CraterTable::default());
-    }
-    let ids: Vec<u64> = rows.keys().copied().collect();
-    let mut columns: BTreeMap<String, ColData> = BTreeMap::new();
-
-    for (k, &kind) in kinds {
-        // Skip columns that are completely null for this subset (matches Counting.to_xarray behavior)
-        let any_present = rows
-            .values()
-            .any(|r| r.get(k).is_some_and(|v| !v.is_none()));
-        if !any_present {
-            continue;
+        // Populate evolving/measured columns from observed log
+        for (k, src_col) in &olog.columns {
+            let mut dst = ColData::new_nulls(src_col.kind(), 0);
+            for &id in &sorted_ids {
+                let ri = active_row[&id];
+                dst.push_from(src_col, ri)?;
+            }
+            if dst.any_some() {
+                out_cols.insert(k.clone(), dst);
+            }
         }
-        let mut col = ColData::new_empty(kind);
-        for r in rows.values() {
-            let val = r.get(k).cloned().unwrap_or_else(|| kind.none_cell());
-            col.push(val)?;
-        }
-        columns.insert(k.clone(), col);
-    }
 
-    Ok(CraterTable { ids, columns })
+        Ok(CraterTable {
+            ids: sorted_ids,
+            columns: out_cols,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1164,14 +1423,14 @@ mod tests {
         let dir = temp_dir("roundtrip");
         let mut store = CountingStore::open_or_create(&dir, Some(3)).unwrap();
 
-        // Interval 0: emplace 1, 2; observe 1, 2
         let emp0 = make_table(&[(1, 100.0, "simple", 5.0), (2, 250.0, "complex", 12.0)]);
         let obs0 = emp0.clone();
         let mut tv0 = BTreeMap::new();
         tv0.insert("time".into(), 3800.0);
-        store.save_interval(0, Some(&obs0), Some(&emp0), &tv0).unwrap();
+        store
+            .save_interval(0, Some(&obs0), Some(&emp0), &tv0, false)
+            .unwrap();
 
-        // Interval 1: emplace 3; crater 1 unchanged, crater 2 degraded, crater 3 added
         let emp1 = make_table(&[(3, 50.0, "simple", 2.5)]);
         let obs1 = make_table(&[
             (1, 100.0, "simple", 5.0),
@@ -1179,16 +1438,14 @@ mod tests {
             (3, 50.0, "simple", 2.5),
         ]);
         store
-            .save_interval(1, Some(&obs1), Some(&emp1), &BTreeMap::new())
+            .save_interval(1, Some(&obs1), Some(&emp1), &BTreeMap::new(), false)
             .unwrap();
 
-        // Interval 2: crater 1 obliterated (removed), crater 2 unchanged, crater 3 degraded
         let obs2 = make_table(&[(2, 250.0, "complex", 11.25), (3, 50.0, "simple", 1.8)]);
         store
-            .save_interval(2, Some(&obs2), None, &BTreeMap::new())
+            .save_interval(2, Some(&obs2), None, &BTreeMap::new(), false)
             .unwrap();
 
-        // Interval 3 (new shard!): emplace 4; observe 2, 3, 4
         let emp3 = make_table(&[(4, 400.0, "complex", 20.0)]);
         let obs3 = make_table(&[
             (2, 250.0, "complex", 11.0),
@@ -1196,10 +1453,9 @@ mod tests {
             (4, 400.0, "complex", 20.0),
         ]);
         store
-            .save_interval(3, Some(&obs3), Some(&emp3), &BTreeMap::new())
+            .save_interval(3, Some(&obs3), Some(&emp3), &BTreeMap::new(), true)
             .unwrap();
 
-        // Reopen from disk and verify every interval bit-identically
         let reopened = CountingStore::open_or_create(&dir, Some(3)).unwrap();
         assert_eq!(
             reopened.get_saved_interval_numbers(),
@@ -1208,14 +1464,12 @@ mod tests {
 
         let g_obs2 = reopened.load_observed(2).unwrap();
         assert_eq!(g_obs2.ids, vec![2, 3]);
-        assert_eq!(
-            g_obs2.columns["measured_rim_height"].get(0).bit_eq(&CellValue::F64(Some(11.25))),
-            true
-        );
-        assert_eq!(
-            g_obs2.columns["morphology_type"].get(0).bit_eq(&CellValue::Str(Some("complex".into()))),
-            true
-        );
+        assert!(g_obs2.columns["measured_rim_height"]
+            .get(0)
+            .bit_eq(&CellValue::F64(Some(11.25))));
+        assert!(g_obs2.columns["morphology_type"]
+            .get(0)
+            .bit_eq(&CellValue::Str(Some("complex".into()))));
 
         let g_obs3 = reopened.load_observed(3).unwrap();
         assert_eq!(g_obs3.ids, vec![2, 3, 4]);
@@ -1224,7 +1478,6 @@ mod tests {
         assert_eq!(g_emp1.ids, vec![3]);
         assert!(reopened.load_emplaced(2).unwrap().is_empty());
 
-        // Truncate back to interval 2 and verify clean removal
         let mut reopened_mut = CountingStore::open_or_create(&dir, Some(3)).unwrap();
         reopened_mut.truncate_from(2).unwrap();
         assert_eq!(
