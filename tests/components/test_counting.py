@@ -98,6 +98,7 @@ class TestCounting(unittest.TestCase):
     def test_to_xarray_and_from_xarray_roundtrip(self):
         """Counting.to_xarray and Crater.from_xarray preserve dtypes, missing/optional fields, intervals, and legacy ring skips."""
         import numpy as np
+        import numpy as np
         import xarray as xr
 
         morphology = Morphology.maker("realmoon", rng_seed=17)
@@ -333,6 +334,73 @@ class TestCounting(unittest.TestCase):
             self.assertEqual(ax_cnt.get_xlim(), xlim_expected)
             self.assertEqual(ax_cnt.get_ylim(), ylim_expected)
             plt.close(ax_cnt.figure)
+
+
+class TestCountingParquetStore(unittest.TestCase):
+    def test_parquet_save_load_and_migrate(self):
+        """Counting saves to sharded Parquet, reloads exact Crater objects, and migrates legacy NetCDF counting files."""
+        import shutil
+        import tempfile
+        from pathlib import Path
+
+        import numpy as np
+        import xarray as xr
+
+        from cratermaker import Simulation, migrate_counting_storage
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                simdir=simdir,
+                gridlevel=4,
+                morphology="basicmoon",
+                rng_seed=123,
+                ask_overwrite=False,
+                save_actions=None,
+                save_observed=True,
+                save_emplaced=True,
+                reset=True,
+            )
+            sim.run(age=3800.0, ninterval=3)
+
+            self.assertTrue(sim.counting.parquet_store_path.exists())
+            obs_ivs, emp_ivs = sim.counting.get_saved_interval_numbers()
+            self.assertIsNotNone(obs_ivs)
+            self.assertIsNotNone(emp_ivs)
+
+            obs_ds, emp_ds = sim.counting.read_saved_output(interval=-1)
+            self.assertGreater(obs_ds.sizes["id"], 0)
+            self.assertGreater(emp_ds.sizes["id"], 0)
+
+            # Export legacy NetCDF counting files from the saved datasets, remove parquet store, and test migration
+            cdir = sim.counting.output_dir
+            obs_all, emp_all = sim.counting.read_saved_output(interval=None)
+            shutil.rmtree(sim.counting.parquet_store_path)
+            sim.counting._counting_store = None
+
+            if isinstance(obs_all, dict):
+                for iv, ds in obs_all.items():
+                    ds.to_netcdf(cdir / f"observed_craters{iv:06d}.nc")
+            elif obs_all is not None and len(obs_all) > 0:
+                iv = int(obs_all.interval.values[0])
+                obs_all.to_netcdf(cdir / f"observed_craters{iv:06d}.nc")
+            if isinstance(emp_all, dict):
+                for iv, ds in emp_all.items():
+                    ds.to_netcdf(cdir / f"emplaced_craters{iv:06d}.nc")
+            elif emp_all is not None and len(emp_all) > 0:
+                iv = int(emp_all.interval.values[0])
+                emp_all.to_netcdf(cdir / f"emplaced_craters{iv:06d}.nc")
+
+            self.assertFalse(sim.counting._has_parquet_store())
+            res = migrate_counting_storage(simdir, shard_size=2, verify="all", remove_legacy=True, show_progress=False)
+            self.assertTrue(res["verified"])
+            self.assertTrue(sim.counting._has_parquet_store())
+            self.assertEqual(list(cdir.glob("observed_craters*.nc")), [])
+            self.assertEqual(list(cdir.glob("emplaced_craters*.nc")), [])
+
+            # Reopen and verify exact match
+            obs_after, emp_after = sim.counting.read_saved_output(interval=-1)
+            np.testing.assert_array_equal(obs_after.coords["id"].values, obs_ds.coords["id"].values)
+            np.testing.assert_array_equal(emp_after.coords["id"].values, emp_ds.coords["id"].values)
 
 
 if __name__ == "__main__":

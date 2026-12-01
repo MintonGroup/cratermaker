@@ -95,6 +95,9 @@ _VARIABLE_ALIASES: dict[str, str] = {
     "ejecta_thickness": "regolith_thickness",
 }
 
+# Surface variables that are constant across all intervals and stored once in `/static/`.
+_STATIC_VAR_NAMES: frozenset[str] = frozenset({"is_local_face", "is_local_node"})
+
 
 def _resolve_variable_name(name: str, uxds: UxDataset | None = None, *, stacklevel: int = 3) -> str:
     """
@@ -266,6 +269,9 @@ class Surface(ComponentBase):
         object.__setattr__(self, "_grid_file_prefix", "grid")
         object.__setattr__(self, "_output_file_extension", "nc")
         object.__setattr__(self, "_is_new", None)
+        object.__setattr__(self, "_shard_size", kwargs.pop("shard_size", 50))
+        object.__setattr__(self, "_storage_precision", kwargs.pop("storage_precision", None))
+        object.__setattr__(self, "_surface_store", None)
 
         self._output_file_pattern = [
             f"{self._output_file_prefix}*.{self._output_file_extension}",
@@ -385,6 +391,9 @@ class Surface(ComponentBase):
             |kwargs|
         """
         super().reset(**kwargs)
+        object.__setattr__(self, "_surface_store", None)
+        if self.zarr_store_path.exists():
+            shutil.rmtree(self.zarr_store_path, ignore_errors=True)
 
         # Remove all old data from the dataset
         varlist = list(self.uxds.data_vars)
@@ -398,8 +407,9 @@ class Surface(ComponentBase):
                 long_name=entry["long_name"],
                 units=entry["units"],
                 isfacedata=entry["isfacedata"],
-                save_to_file=True,
+                save_to_file=False,
             )
+        self._save_data(self.uxds, interval=0)
         self.is_new = True
 
         return
@@ -1507,41 +1517,101 @@ class Surface(ComponentBase):
             self, face_indices=slice(None), node_indices=slice(None), edge_indices=slice(None), **vars(self.common_args)
         )
 
+    def _has_zarr_store(self) -> bool:
+        """Return True if a Zarr v3 sharded surface store exists in the output directory."""
+        return (self.zarr_store_path / "cratermaker_index.json").exists()
+
+    def _get_surface_store(self, create: bool = True):
+        """Return the Rust Zarr v3 SurfaceStore for this surface, creating it if requested."""
+        store = self._surface_store
+        if store is not None and self._has_zarr_store():
+            return store
+        if not create and not self._has_zarr_store():
+            return None
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        store = surface_bindings.SurfaceStore(
+            str(self.zarr_store_path),
+            shard_size=self._shard_size,
+            storage_precision=self._storage_precision,
+        )
+        object.__setattr__(self, "_surface_store", store)
+        return store
+
+    def get_saved_interval_numbers(self) -> tuple[list[int] | None, ...] | None:
+        """Return saved interval numbers from the Zarr store if present, else legacy NetCDF files."""
+        if self._has_zarr_store():
+            store = self._get_surface_store(create=False)
+            return (store.get_saved_interval_numbers(), [])
+        return super().get_saved_interval_numbers()
+
+    def get_time_variables(self, interval: int | None = None, **kwargs: Any) -> xr.DataArray | None:
+        """Return saved time variables (metadata-only O(1) read when using the Zarr store)."""
+        if self._has_zarr_store():
+            store = self._get_surface_store(create=False)
+            tv_map = store.get_time_variables(interval=interval)
+            if not tv_map:
+                return xr.DataArray()
+            intervals = sorted(tv_map.keys())
+            all_keys = sorted({k for d in tv_map.values() for k in d})
+            coord_dict = {
+                k: ("interval", np.asarray([tv_map[iv].get(k, np.nan) for iv in intervals], dtype=np.float64))
+                for k in all_keys
+            }
+            return xr.DataArray(
+                data=np.asarray(intervals, dtype=np.int64),
+                dims=["interval"],
+                name="interval",
+                coords=coord_dict,
+            )
+        return super().get_time_variables(interval=interval, **kwargs)
+
     def _save_data(
         self, ds: xr.Dataset | xr.DataArray, interval: int = 0, filename: Path | None = None, reset: bool = False, **kwargs: Any
     ) -> None:
         """
         Save the data to the specified directory.
 
-        Parameters
-        ----------
-        ds : xr.Dataset or xr.DataArray
-            The data to be saved.
-        interval : int, Default is 0.
-            Interval number to append to the data file name. Default is 0.
-        filename : Path | None = None
-            The name of the data file. If None, the name will be generated from the variable name and interval number.
-        **kwargs : Any
-            |kwargs|
-
-        Notes
-        -----
-        This function first saves to a temporary file and then moves that file to the final destination. This is done to avoid file
-        locking issues with NetCDF files.
+        When `filename` is None (default), writes to the Rust Zarr v3 keyframe-sharded store (`surface.zarr`).
+        When an explicit `filename` is provided, writes a standalone NetCDF4 file to that path.
         """
         if isinstance(ds, xr.DataArray):
             ds = ds.to_dataset()
 
+        if filename is None:
+            ds_squeezed = ds.isel(interval=0) if "interval" in ds.dims else ds
+            time_variables: dict[str, float] = {}
+            static_vars: dict[str, tuple[list[str], NDArray, dict[str, Any]]] = {}
+            dynamic_vars: dict[str, tuple[list[str], NDArray, dict[str, Any]]] = {}
+
+            for name in ds.data_vars:
+                da = ds[name]
+                if da.dims == ("interval",):
+                    val = np.asarray(da.values).ravel()[0]
+                    time_variables[name] = float(val)
+                    continue
+                da_val = ds_squeezed[name]
+                arr = np.ascontiguousarray(da_val.values)
+                dims = list(da_val.dims)
+                attrs = dict(da_val.attrs)
+                if name in _STATIC_VAR_NAMES:
+                    static_vars[name] = (dims, arr, attrs)
+                else:
+                    dynamic_vars[name] = (dims, arr, attrs)
+
+            store = self._get_surface_store(create=True)
+            if static_vars:
+                store.save_static(static_vars)
+            store.save_interval(int(interval), dynamic_vars, time_variables)
+            return
+
+        # Explicit custom filename -> write standalone NetCDF4 file
         if "interval" not in ds.dims:
             ds = ds.expand_dims(["interval"])
         if "interval" not in ds.coords:
             ds = ds.assign_coords({"interval": [interval]})
 
         ds.load()
-        if filename is None:
-            filename = self.output_filename(interval)
-        else:
-            filename = Path(filename)
+        filename = Path(filename)
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True, **kwargs) as temp_dir:
             data_file = self.output_dir / filename
             if data_file.exists():
@@ -1556,7 +1626,7 @@ class Surface(ComponentBase):
 
             temp_file = Path(temp_dir) / filename
 
-            comp = {"zlib": True, "complevel": 9}
+            comp = {"zlib": True, "complevel": 1, "shuffle": True}
             encoding = dict.fromkeys(ds_file.data_vars, comp)
             ds_file.to_netcdf(temp_file, encoding=encoding, **kwargs)
             ds_file.close()
@@ -1744,6 +1814,11 @@ class Surface(ComponentBase):
     def grid_file(self):
         """Path to the grid file."""
         return self.output_dir / f"{self._grid_file_prefix}.{self._output_file_extension}"
+
+    @property
+    def zarr_store_path(self) -> Path:
+        """Path to the sharded Zarr v3 surface history store."""
+        return self.output_dir / f"{self._output_file_prefix}.zarr"
 
     @property
     def target(self):
@@ -3202,8 +3277,13 @@ class LocalSurface(CratermakerBase):
         if ask_overwrite is not None:
             self.ask_overwrite = ask_overwrite
 
+        saved = self.surface.get_saved_interval_numbers()
+        saved_intervals = saved[0] if saved and saved[0] else []
         if interval is not None:
-            self.surface.save(interval=interval, **kwargs, skip_actions=True)
+            if interval < 0 and saved_intervals:
+                interval = saved_intervals[interval]
+            if interval >= 0 and interval not in saved_intervals:
+                self.surface.save(interval=interval, **kwargs, skip_actions=True)
         if driver.upper() in ["VTK", "VTP"]:
             self.to_vtk_file(
                 interval=interval,
@@ -4236,7 +4316,22 @@ class LocalSurface(CratermakerBase):
         if interval is None:
             uxds = self.uxds
         else:
-            uxds = self.read_saved_output(interval=interval).isel(interval=0)
+            lazy_vars = None
+            if self.surface._has_zarr_store():
+                # to_vtk_dual_mesh only uses face variables; skip node_elevation (up to 50% of I/O)
+                if not enable_interactive:
+                    lazy_vars = ["face_elevation"]
+                    if variable_name is not None and variable is None:
+                        resolved_vn = _resolve_variable_name(variable_name, self.uxds)
+                        if resolved_vn not in lazy_vars:
+                            lazy_vars.append(resolved_vn)
+                elif self.uxds is not None:
+                    lazy_vars = [
+                        v
+                        for v in self.uxds.data_vars
+                        if "n_face" in self.uxds[v].dims and v not in _STATIC_VAR_NAMES and self.uxds[v].dtype != np.dtype("bool")
+                    ] or None
+            uxds = self.read_saved_output(interval=interval, variables=lazy_vars).isel(interval=0)
             interval = None
         # The surface is shown as the dual of the mesh, each face at its own elevation (see `to_vtk_dual_mesh`), with the face
         # variables at its points
@@ -4310,6 +4405,63 @@ class LocalSurface(CratermakerBase):
             if hasattr(prop, k):
                 setattr(prop, k, v)
         return plotter
+
+    def _update_pyvista_mesh_interval(
+        self,
+        plotter: pv.Plotter,
+        prev_interval: int,
+        new_interval: int,
+        step_state: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """
+        Update an existing PyVista surface actor in place when stepping between intervals in `show3d()`.
+
+        Uses Rust `SurfaceStore.step_interval()` for O(1) incremental XOR stepping when backed by `surface.zarr`,
+        avoiding mesh/polygon reconstruction and skipping unused node variables.
+        """
+        mesh_actor = plotter.actors.get(self.target.name)
+        if mesh_actor is None:
+            return None
+        mesh = mesh_actor.mapper.dataset
+        face_vars = [v for v in mesh.point_data.keys() if v != "Normals"]
+        if "face_elevation" not in face_vars:
+            face_vars.append("face_elevation")
+
+        new_arrays: dict[str, NDArray] = {}
+        if self.surface._has_zarr_store():
+            store = self.surface._get_surface_store(create=False)
+            if step_state is None:
+                step_state = store.load_interval(int(prev_interval), var_names=face_vars, include_static=False)
+            step_state = store.step_interval(int(prev_interval), int(new_interval), step_state, var_names=face_vars)
+            for v, (_dims, arr, _attrs) in step_state.items():
+                new_arrays[v] = arr[self.face_indices] if self.is_local else arr
+        else:
+            uxds = self.read_saved_output(interval=new_interval).isel(interval=0)
+            for v in face_vars:
+                if v in uxds:
+                    new_arrays[v] = np.asarray(uxds[v].data)
+
+        if "face_elevation" in new_arrays:
+            geom_key = ("dual_geom", *self._grid_key(self.uxgrid))
+            geom = self._surface_cache_get(geom_key)
+            if geom is None:
+                face_xyz = np.c_[self.face_x, self.face_y, self.face_z]
+                up = face_xyz / np.linalg.norm(face_xyz, axis=1)[:, None]
+                geom = (face_xyz, up)
+                self._surface_cache_set(geom_key, geom)
+            face_xyz, up = geom
+            mesh.points = face_xyz + new_arrays["face_elevation"][:, None] * up
+            if "Normals" in mesh.point_data:
+                mesh.compute_normals(cell_normals=False, point_normals=True, inplace=True)
+
+        for v, arr in new_arrays.items():
+            if v in mesh.point_data:
+                mesh.point_data[v] = arr
+
+        if mesh_actor.mapper.GetScalarVisibility() and mesh_actor.mapper.array_name in mesh.point_data:
+            mesh_actor.mapper.scalar_range = mesh.get_data_range(arr_var=mesh_actor.mapper.array_name)
+        mesh.Modified()
+        return step_state
 
     def export_region_polygon(self, driver: str = "GPKG", **kwargs: Any) -> None:
         """
@@ -4573,8 +4725,22 @@ class LocalSurface(CratermakerBase):
         # remove grid file from the list, as it is not removed during reset
         if self.grid_file in output_files:
             output_files.remove(self.grid_file)
+        if self.surface.zarr_store_path.exists() and self.surface.zarr_store_path not in output_files:
+            output_files.append(self.surface.zarr_store_path)
 
         return output_files
+
+    def get_saved_interval_numbers(self) -> tuple[list[int] | None, ...] | None:
+        """Return saved interval numbers from the Zarr store if present, else legacy NetCDF files."""
+        if self.surface._has_zarr_store():
+            return self.surface.get_saved_interval_numbers()
+        return super().get_saved_interval_numbers()
+
+    def get_time_variables(self, interval: int | None = None, **kwargs: Any) -> xr.DataArray | None:
+        """Return saved time variables from the Zarr store if present, else legacy NetCDF files."""
+        if self.surface._has_zarr_store():
+            return self.surface.get_time_variables(interval=interval, **kwargs)
+        return super().get_time_variables(interval=interval, **kwargs)
 
     def get_location_extents(self) -> tuple[float, float, float, float]:
         """
@@ -4947,7 +5113,13 @@ class LocalSurface(CratermakerBase):
             )
         return self._crs
 
-    def read_saved_output(self, interval: int | None = None, reset: bool = False, **kwargs: Any) -> uxr.UxDataset:
+    def read_saved_output(
+        self,
+        interval: int | None = None,
+        reset: bool = False,
+        variables: list[str] | None = None,
+        **kwargs: Any,
+    ) -> uxr.UxDataset:
         """
         Read the saved local surface data from disk for a given interval number and return it as a UxDataset.
 
@@ -4957,6 +5129,8 @@ class LocalSurface(CratermakerBase):
             Interval number of data file to read. Default is None (all intervals are read).
         reset : bool, optional
             Flag to indicate whether to reset the surface. If True it reads in the grid but creates an empty dataset and saves it to interval 0. Default is False.
+        variables : list[str] | None, optional
+            Optional list of variable names to lazy-load (supported by the Zarr v3 store). Default is None (all variables).
         **kwargs : Any
             |kwargs|
 
@@ -4966,42 +5140,78 @@ class LocalSurface(CratermakerBase):
             An initialized UxDataset object containing the grid and data.
         """
         if self.is_local:
-            uxds_global = self.surface.read_saved_output(interval=interval, **kwargs)
+            uxds_global = self.surface.read_saved_output(interval=interval, reset=reset, variables=variables, **kwargs)
             if not reset:
-                return uxr.UxDataset(uxds_global.sel(n_face=self.face_indices), uxgrid=self.uxgrid)
+                if "n_face" in uxds_global.dims:
+                    return uxr.UxDataset(uxds_global.sel(n_face=self.face_indices), uxgrid=self.uxgrid)
+                return uxr.UxDataset(uxds_global, uxgrid=self.uxgrid)
             else:
                 return uxr.UxDataset(uxgrid=self.uxgrid)
 
-        if reset:
-            interval = 0
-            filename = self.output_dir / self.output_filename(interval)
-            filename.unlink(missing_ok=True)
-        files = super().read_saved_output(interval=interval, **kwargs)
-        if isinstance(files, tuple):
-            ds, grid = files
-        else:
-            grid = files
-            ds = None
-        if grid is None:
-            raise ValueError("No grid file found.")
-        uxgrid = uxr.Grid.from_dataset(grid)
+        # Reuse the in-memory grid when available to avoid re-reading grid.nc (60-210 MB) on every interval load
+        uxgrid = self.surface.uxgrid
+        if uxgrid is None:
+            if not self.grid_file.exists():
+                raise ValueError("No grid file found.")
+            with xr.open_dataset(self.grid_file, engine="h5netcdf") as grid_ds:
+                grid_ds.load()
+                uxgrid = uxr.Grid.from_dataset(grid_ds)
 
-        if ds is None:
-            reset = True
         if reset:
-            uxds = uxr.UxDataset(uxgrid=uxgrid)
+            filename = self.output_dir / self.output_filename(0)
+            filename.unlink(missing_ok=True)
+            object.__setattr__(self.surface, "_surface_store", None)
+            if self.surface.zarr_store_path.exists():
+                shutil.rmtree(self.surface.zarr_store_path, ignore_errors=True)
+            return uxr.UxDataset(uxgrid=uxgrid)
+
+        if self.surface._has_zarr_store():
+            store = self.surface._get_surface_store(create=False)
+            saved_intervals = store.get_saved_interval_numbers()
+            if not saved_intervals:
+                return uxr.UxDataset(uxgrid=uxgrid)
+
+            if interval is None:
+                target_intervals = saved_intervals
+            elif interval < 0:
+                target_intervals = [saved_intervals[interval]]
+            elif interval in saved_intervals:
+                target_intervals = [interval]
+            else:
+                return uxr.UxDataset(uxgrid=uxgrid)
+
+            tv_all = store.get_time_variables(interval=None)
+            ds_list = []
+            for iv in target_intervals:
+                loaded = store.load_interval(int(iv), var_names=variables, include_static=(variables is None))
+                data_vars: dict[str, Any] = {}
+                for vname, (dims, arr, attrs) in loaded.items():
+                    data_vars[vname] = (["interval", *dims], arr[np.newaxis, ...], attrs)
+                for tk, tv in tv_all.get(int(iv), {}).items():
+                    data_vars[tk] = (["interval"], np.array([tv], dtype=np.float64))
+                ds_list.append(xr.Dataset(data_vars=data_vars, coords={"interval": [int(iv)]}))
+
+            ds = ds_list[0] if len(ds_list) == 1 else xr.concat(ds_list, dim="interval", join="outer")
         else:
-            uxds = uxr.UxDataset.from_xarray(ds, uxgrid=uxgrid)
-            for v in uxds.data_vars:
-                uxds[v].attrs = ds[v].attrs.copy()
-                # Ensure that the tags are the correct data type
-                if "layer" in ds[v].dims:
-                    uxds[v] = uxds[v].astype(np.uint64)
-            for old_name, new_name in _VARIABLE_ALIASES.items():
-                if old_name in uxds.data_vars and new_name not in uxds.data_vars:
-                    uxds = uxds.rename({old_name: new_name})
-                    if uxds[new_name].attrs.get("long_name") == old_name.replace("_", " "):
-                        uxds[new_name].attrs["long_name"] = new_name.replace("_", " ")
+            files = super().read_saved_output(interval=interval, **kwargs)
+            if isinstance(files, tuple):
+                ds, _grid = files
+            else:
+                ds = None
+            if ds is None:
+                return uxr.UxDataset(uxgrid=uxgrid)
+
+        uxds = uxr.UxDataset.from_xarray(ds, uxgrid=uxgrid)
+        for v in uxds.data_vars:
+            uxds[v].attrs = ds[v].attrs.copy()
+            # Ensure that the tags are the correct data type
+            if "layer" in ds[v].dims:
+                uxds[v] = uxds[v].astype(np.uint64)
+        for old_name, new_name in _VARIABLE_ALIASES.items():
+            if old_name in uxds.data_vars and new_name not in uxds.data_vars:
+                uxds = uxds.rename({old_name: new_name})
+                if uxds[new_name].attrs.get("long_name") == old_name.replace("_", " "):
+                    uxds[new_name].attrs["long_name"] = new_name.replace("_", " ")
         return uxds
 
     @property
@@ -5066,6 +5276,11 @@ class LocalSurface(CratermakerBase):
     def grid_file(self):
         """Path to the grid file."""
         return self.output_dir / f"{self._grid_file_prefix}.{self._output_file_extension}"
+
+    @property
+    def zarr_store_path(self) -> Path:
+        """Path to the sharded Zarr v3 surface history store."""
+        return self.output_dir / f"{self._output_file_prefix}.zarr"
 
     @property
     def pix(self) -> float:

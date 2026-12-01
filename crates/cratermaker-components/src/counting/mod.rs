@@ -1,3 +1,5 @@
+pub mod storage;
+
 use crate::ArrayResult;
 use crate::crater::Crater;
 use crate::surface::{LocalSurfaceView, fit_reference_plane};

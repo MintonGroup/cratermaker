@@ -141,6 +141,8 @@ class Counting(ComponentBase):
         object.__setattr__(self, "_output_dir_name", "counting")
         object.__setattr__(self, "_output_file_prefix", "craters")
         object.__setattr__(self, "_output_file_extension", "nc")
+        object.__setattr__(self, "_shard_size", kwargs.pop("shard_size", 50))
+        object.__setattr__(self, "_counting_store", None)
         object.__setattr__(self, "_surface", None)
         object.__setattr__(self, "_morphology", None)
         object.__setattr__(self, "_count_superdomain", False)
@@ -233,9 +235,150 @@ class Counting(ComponentBase):
         self._observed = {}
         self._tagged_faces = {}
         self._has_superdomain_tags = False
+        object.__setattr__(self, "_counting_store", None)
+        if self.parquet_store_path.exists():
+            import shutil
+
+            shutil.rmtree(self.parquet_store_path, ignore_errors=True)
 
         super().reset(**kwargs)
         return
+
+    @property
+    def parquet_store_path(self) -> Path:
+        """Path to the sharded Apache Parquet counting store."""
+        return self.output_dir / f"{self._output_file_prefix}.parquet"
+
+    def _has_parquet_store(self) -> bool:
+        return (self.parquet_store_path / "cratermaker_counting_index.json").exists()
+
+    def _get_counting_store(self, create: bool = True):
+        store = self._counting_store
+        if store is not None and self._has_parquet_store():
+            return store
+        if not create and not self._has_parquet_store():
+            return None
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        store = counting_bindings.CountingStore(
+            str(self.parquet_store_path),
+            shard_size=self._shard_size,
+        )
+        object.__setattr__(self, "_counting_store", store)
+        return store
+
+    def saved_output_files(self, **kwargs: Any) -> list[Path]:
+        output_files = super().saved_output_files(**kwargs)
+        if self.parquet_store_path.exists() and self.parquet_store_path not in output_files:
+            output_files.append(self.parquet_store_path)
+        return output_files
+
+    def get_saved_interval_numbers(self) -> tuple[list[int] | None, list[int] | None]:
+        if self._has_parquet_store():
+            store = self._get_counting_store(create=False)
+            obs_ivs, emp_ivs = store.get_saved_interval_numbers()
+            return (obs_ivs if obs_ivs else None, emp_ivs if emp_ivs else None)
+        return super().get_saved_interval_numbers()
+
+    def get_time_variables(self, interval: int | None = None, **kwargs: Any):
+        if self._has_parquet_store():
+            store = self._get_counting_store(create=False)
+            tv_map = store.get_time_variables(interval=interval)
+            if not tv_map:
+                empty = xr.DataArray()
+                return (empty, empty)
+            intervals = sorted(tv_map.keys())
+            all_keys = sorted({k for d in tv_map.values() for k in d})
+            coord_dict = {
+                k: ("interval", np.asarray([tv_map[iv].get(k, np.nan) for iv in intervals], dtype=np.float64))
+                for k in all_keys
+            }
+            tda = xr.DataArray(
+                data=np.asarray(intervals, dtype=np.int64),
+                dims=["interval"],
+                name="interval",
+                coords=coord_dict,
+            )
+            return (tda, tda)
+        return super().get_time_variables(interval=interval, **kwargs)
+
+    @staticmethod
+    def _xarray_to_table(ds: xr.Dataset) -> tuple[np.ndarray, dict[str, Any]] | None:
+        if ds is None or len(ds.data_vars) == 0 or "id" not in ds.coords or ds.coords["id"].size == 0:
+            return None
+        ds0 = ds.isel(interval=0) if "interval" in ds.dims else ds
+        ids = np.ascontiguousarray(ds0.coords["id"].values, dtype=np.uint64)
+        cols: dict[str, Any] = {}
+        for name in ds0.data_vars:
+            da = ds0[name]
+            if "id" not in da.dims:
+                continue
+            arr = np.asarray(da.values)
+            if arr.dtype.kind in ("U", "S", "O"):
+                cols[name] = arr.tolist()
+            else:
+                cols[name] = np.ascontiguousarray(arr)
+        return ids, cols
+
+    @staticmethod
+    def _table_to_xarray(
+        ids: np.ndarray,
+        cols: dict[str, Any],
+        interval: int,
+        time_vars: dict[str, float] | None = None,
+    ) -> xr.Dataset:
+        if len(ids) == 0:
+            return xr.Dataset()
+        data_vars: dict[str, Any] = {}
+        for name, vals in cols.items():
+            arr = np.asarray(vals, dtype=object) if isinstance(vals, list) else np.asarray(vals)
+            data_vars[name] = (("interval", "id"), arr[np.newaxis, :])
+        if time_vars:
+            for tk, tv in time_vars.items():
+                data_vars[tk] = (("interval",), np.array([tv], dtype=np.float64))
+        return xr.Dataset(
+            data_vars=data_vars,
+            coords={
+                "id": (("id",), np.asarray(ids, dtype=np.uint64), {"long_name": _TALLY_LONG_NAME}),
+                "interval": (("interval",), np.array([int(interval)], dtype=np.int64)),
+            },
+        )
+
+    def read_saved_output(self, interval: int | None = None, **kwargs: Any) -> tuple[xr.Dataset | dict | None, xr.Dataset | dict | None]:
+        if not self._has_parquet_store():
+            return super().read_saved_output(interval=interval, **kwargs)
+
+        store = self._get_counting_store(create=False)
+        obs_ivs, emp_ivs = store.get_saved_interval_numbers()
+        tv_all = store.get_time_variables(interval=None)
+
+        def _load_kind(ivs: list[int], loader) -> xr.Dataset | dict[int, xr.Dataset] | None:
+            if not ivs:
+                return None
+            if interval is not None:
+                if interval < 0:
+                    target = ivs[interval]
+                elif interval in ivs:
+                    target = interval
+                else:
+                    return xr.Dataset()
+                ids, cols = loader(int(target))
+                return self._table_to_xarray(ids, cols, int(target), tv_all.get(int(target)))
+
+            # interval is None -> load all saved intervals
+            if len(ivs) == 1:
+                iv = int(ivs[0])
+                ids, cols = loader(iv)
+                return self._table_to_xarray(ids, cols, iv, tv_all.get(iv))
+            out_dict: dict[int, xr.Dataset] = {}
+            for iv in ivs:
+                ids, cols = loader(int(iv))
+                out_dict[int(iv)] = self._table_to_xarray(ids, cols, int(iv), tv_all.get(int(iv)))
+            return out_dict
+
+        return (
+            _load_kind(obs_ivs, store.load_observed),
+            _load_kind(emp_ivs, store.load_emplaced),
+        )
 
     def load(self, interval: int, **kwargs: Any) -> None:
         """
@@ -748,23 +891,23 @@ class Counting(ComponentBase):
 
         self.remove_complex_data()
 
-        if crater_type == "observed":
-            iterator = zip([self.observed], ["observed"], strict=True)
-        elif crater_type == "emplaced":
-            iterator = zip([self.emplaced], ["emplaced"], strict=True)
-        elif crater_type == "both":
-            iterator = zip([self.observed, self.emplaced], ["observed", "emplaced"], strict=True)
-        for craters, crater_type in iterator:
-            if craters:
-                filename = self.output_dir / f"{crater_type}_{self.output_filename(interval)}"
-                ds = self.to_xarray(craters)
-                ds = ds.expand_dims(dim="interval").assign_coords({"interval": [interval]})
-                if time_variables is not None:
-                    for k, v in time_variables.items():
-                        ds[k] = xr.DataArray(data=[v], name=k, dims=["interval"], coords={"interval": [interval]})
-                if filename.exists():
-                    filename.unlink()
-                ds.to_netcdf(filename)
+        obs_tbl = None
+        emp_tbl = None
+        if crater_type in ("observed", "both") and self.observed:
+            obs_tbl = self._xarray_to_table(self.to_xarray(self.observed))
+        if crater_type in ("emplaced", "both") and self.emplaced:
+            emp_tbl = self._xarray_to_table(self.to_xarray(self.emplaced))
+
+        if obs_tbl is not None or emp_tbl is not None:
+            store = self._get_counting_store(create=True)
+            tv_clean = {k: float(v) for k, v in (time_variables or {}).items() if v is not None}
+            store.save_interval(
+                int(interval),
+                observed=obs_tbl,
+                emplaced=emp_tbl,
+                time_variables=tv_clean,
+            )
+
         save_args = {"interval": interval, **kwargs}
         super().save(**save_args)
         return

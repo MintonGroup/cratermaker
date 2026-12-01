@@ -55,15 +55,16 @@ class TestSimulation(unittest.TestCase):
             )
 
             sim.save()
-            filename = (
-                Path(sim.surface.output_dir)
-                / f"{sim.surface._output_file_prefix}{sim.interval:06d}.{sim.surface._output_file_extension}"
-            )
-            self.assertTrue(filename.exists())
-            with xr.open_dataset(filename, engine="h5netcdf") as ds:
-                ds = ds.isel(interval=-1)
-                np.testing.assert_array_equal(ds["node_elevation"].values, np.ones(sim.surface.uxds.uxgrid.n_node))
-                np.testing.assert_array_equal(ds["face_elevation"].values, np.ones(sim.surface.uxds.uxgrid.n_face))
+            self.assertTrue(sim.surface.zarr_store_path.exists())
+            ds = sim.surface.read_saved_output(interval=sim.interval).isel(interval=-1)
+            np.testing.assert_array_equal(ds["node_elevation"].values, np.ones(sim.surface.uxds.uxgrid.n_node))
+            np.testing.assert_array_equal(ds["face_elevation"].values, np.ones(sim.surface.uxds.uxgrid.n_face))
+
+            # Verify lazy single-variable loading skips unrequested variables
+            ds_lazy = sim.surface.read_saved_output(interval=sim.interval, variables=["face_elevation"]).isel(interval=-1)
+            self.assertIn("face_elevation", ds_lazy.data_vars)
+            self.assertNotIn("node_elevation", ds_lazy.data_vars)
+            np.testing.assert_array_equal(ds_lazy["face_elevation"].values, np.ones(sim.surface.uxds.uxgrid.n_face))
 
         return
 
@@ -285,16 +286,16 @@ class TestSimulation(unittest.TestCase):
         # generator saved with the simulation is restored, not replaced by one freshly seeded (and advanced by the setup)
         kw = dict(morphology="basicmoon", rng_seed=230982307, gridlevel=4, ask_overwrite=False, save_actions=[], do_counting=True)
 
-        def interval_craters(simdir, interval):
-            with xr.open_dataset(Path(simdir) / "counting" / f"emplaced_craters{interval:06d}.nc") as ds:
-                return np.sort(ds["diameter"].values.ravel())
+        def interval_craters(sim_obj, interval):
+            _obs, emp = sim_obj.counting.read_saved_output(interval=interval)
+            return np.sort(emp["diameter"].values.ravel())
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as continuous, tempfile.TemporaryDirectory(
             ignore_cleanup_errors=True
         ) as resumed:
-            sim = cratermaker.Simulation(simdir=continuous, reset=True, **kw)
-            sim.run(time_start=4310, time_end=4290, time_interval=10)
-            final_state = sim.rng.bit_generator.state
+            sim_cont = cratermaker.Simulation(simdir=continuous, reset=True, **kw)
+            sim_cont.run(time_start=4310, time_end=4290, time_interval=10)
+            final_state = sim_cont.rng.bit_generator.state
 
             sim = cratermaker.Simulation(simdir=resumed, reset=True, **kw)
             sim.run(time_start=4310, time_end=4300, time_interval=10)
@@ -304,7 +305,7 @@ class TestSimulation(unittest.TestCase):
             self.assertEqual(sim.rng.bit_generator.state, saved_state)
             sim.run(time_start=4310, time_end=4290, time_interval=10)
             self.assertEqual(sim.rng.bit_generator.state, final_state)
-            np.testing.assert_array_equal(interval_craters(continuous, 2), interval_craters(resumed, 2))
+            np.testing.assert_array_equal(interval_craters(sim_cont, 2), interval_craters(sim, 2))
 
     def test_crater_size_limits(self):
         # The smallest and largest crater sizes given to the constructor are applied, limited to the surface and the target, and

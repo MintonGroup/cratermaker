@@ -78,6 +78,9 @@ docs = [
     'trame>=2.5.2',
 ]
 
+[project.scripts]
+cratermaker = "cratermaker.cli:main"
+
 [project.urls]
 Repository = 'https://github.com/MintonGroup/cratermaker'
 

@@ -26,7 +26,17 @@ from cratermaker.utils.visualization_utils import CratermakerTheme
 
 _COMPONENT_NAMES = ["crater", "counting", "morphology", "production", "projectile", "scaling", "surface", "target"]
 
-__all__ = ["Simulation", "__version__"] + [n.capitalize() for n in _COMPONENT_NAMES]
+__all__ = ["Simulation", "__version__", "migrate_counting_storage", "migrate_surface_storage"] + [
+    n.capitalize() for n in _COMPONENT_NAMES
+]
+
+
+def __getattr__(name: str):
+    if name in ("migrate_counting_storage", "migrate_surface_storage"):
+        from cratermaker.utils import migrate_storage
+
+        return getattr(migrate_storage, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # This will suppress the warning issued by xarray starting in version 2023.12.0 about the change in the API regarding .dims

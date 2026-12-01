@@ -730,3 +730,123 @@ class TestNoise(unittest.TestCase):
             self.assertGreater(elevation.std(), 1e3)
             self.assertLess(np.abs(elevation).max(), 3 * 10e3)
             self.assertAlmostEqual(np.sum(elevation * sim.surface.face_area) / np.sum(sim.surface.face_area), 0.0, delta=1e-6 * 10e3)
+
+
+class TestZarrSurfaceStore(unittest.TestCase):
+    def test_zarr_multi_interval_bit_exact_and_lazy_load(self):
+        """Multi-interval Zarr v3 store preserves bit-identical float64 data and supports lazy variable reads."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surf = Surface.maker("icosphere", gridlevel=4, simdir=simdir, ask_overwrite=False, reset=True, shard_size=3)
+            expected = []
+            for iv in range(6):
+                vals = np.linspace(-100.0 + iv, 100.0 + iv, surf.n_face, dtype=np.float64)
+                surf.update_elevation(vals, overwrite=True)
+                surf.save(interval=iv, time_variables={"time": 3800.0 - 10.0 * iv, "elapsed_time": 10.0 * iv})
+                expected.append(vals.copy())
+
+            self.assertTrue(surf.zarr_store_path.exists())
+            self.assertEqual(surf.get_saved_interval_numbers()[0], list(range(6)))
+
+            # Metadata-only time variables
+            tda = surf.get_time_variables(interval=3)
+            self.assertEqual(float(tda["time"].values[0]), 3770.0)
+
+            # Bit-exact random access across shard boundaries
+            for iv, ref in enumerate(expected):
+                ds = surf.read_saved_output(interval=iv).isel(interval=0)
+                np.testing.assert_array_equal(ds["face_elevation"].values.view(np.uint64), ref.view(np.uint64))
+
+            # Lazy single-variable load (skips unrequested mesh arrays like node_elevation)
+            ds_lazy = surf.read_saved_output(interval=4, variables=["face_elevation"]).isel(interval=0)
+            self.assertIn("face_elevation", ds_lazy.data_vars)
+            self.assertNotIn("node_elevation", ds_lazy.data_vars)
+            np.testing.assert_array_equal(ds_lazy["face_elevation"].values.view(np.uint64), expected[4].view(np.uint64))
+
+    def test_zarr_storage_precision_keeps_keyframes_and_latest_exact(self):
+        """With storage_precision set, intermediate frames stay within tolerance while keyframes and latest are bit-exact."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surf = Surface.maker(
+                "icosphere",
+                gridlevel=4,
+                simdir=simdir,
+                ask_overwrite=False,
+                reset=True,
+                shard_size=10,
+                storage_precision=1e-3,
+            )
+            elev = np.full(surf.n_face, 50.0, dtype=np.float64)
+            history = []
+            for iv in range(5):
+                elev = elev + 1e-5  # sub-threshold global diffusion
+                if iv == 2:
+                    elev[0] -= 25.0  # large crater
+                surf.update_elevation(elev, overwrite=True)
+                surf.save(interval=iv)
+                history.append(elev.copy())
+
+            # Keyframe (0) and latest (4) must be strictly bit-identical
+            ds0 = surf.read_saved_output(interval=0).isel(interval=0)
+            ds4 = surf.read_saved_output(interval=4).isel(interval=0)
+            np.testing.assert_array_equal(ds0["face_elevation"].values.view(np.uint64), history[0].view(np.uint64))
+            np.testing.assert_array_equal(ds4["face_elevation"].values.view(np.uint64), history[4].view(np.uint64))
+
+            # Intermediate interval (2) stays within tolerance and exact where crater formed
+            ds2 = surf.read_saved_output(interval=2).isel(interval=0)
+            self.assertEqual(ds2["face_elevation"].values[0], history[2][0])
+            self.assertLess(np.max(np.abs(ds2["face_elevation"].values - history[2])), 1e-3)
+
+    def test_legacy_netcdf_backwards_compatibility(self):
+        """Surface seamlessly reads legacy surface*.nc directories when surface.zarr is absent."""
+        import shutil
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surf = Surface.maker("icosphere", gridlevel=4, simdir=simdir, ask_overwrite=False, reset=True)
+            vals = np.arange(surf.n_face, dtype=np.float64)
+            surf.update_elevation(vals, overwrite=True)
+
+            # Remove zarr store and write a legacy NetCDF interval file via explicit filename
+            shutil.rmtree(surf.zarr_store_path)
+            surf._surface_store = None
+            surf.save(interval=0, filename="surface000000.nc", time_variables={"time": 3500.0})
+
+            self.assertFalse(surf._has_zarr_store())
+            self.assertEqual(surf.get_saved_interval_numbers()[0], [0])
+            ds = surf.read_saved_output(interval=0).isel(interval=0)
+            np.testing.assert_array_equal(ds["face_elevation"].values, vals)
+
+    def test_migrate_surface_storage_tool(self):
+        """migrate_surface_storage converts legacy surface*.nc files to surface.zarr bit-identically and preserves grid.nc."""
+        import shutil
+
+        from cratermaker.utils.migrate_storage import main as migrate_cli
+        from cratermaker.utils.migrate_storage import migrate_surface_storage
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surf = Surface.maker("icosphere", gridlevel=4, simdir=simdir, ask_overwrite=False, reset=True)
+            shutil.rmtree(surf.zarr_store_path)
+            surf._surface_store = None
+
+            expected = []
+            for iv in range(4):
+                vals = np.linspace(-50.0 + iv, 50.0 + iv, surf.n_face, dtype=np.float64)
+                surf.update_elevation(vals, overwrite=True)
+                surf.save(interval=iv, filename=f"surface{iv:06d}.nc", time_variables={"time": 3800.0 - 10.0 * iv})
+                expected.append(vals.copy())
+
+            res = migrate_surface_storage(simdir, shard_size=2, verify="all", remove_legacy=True, show_progress=False)
+            self.assertEqual(res["n_intervals"], 4)
+            self.assertTrue(res["verified"])
+            self.assertEqual(res["removed_legacy_files"], 4)
+            self.assertTrue(surf.grid_file.exists())
+            self.assertTrue(surf.zarr_store_path.exists())
+            self.assertEqual(list(surf.output_dir.glob("surface[0-9]*.nc")), [])
+
+            # Reopen surface and confirm bit-identical reads from migrated store
+            reopened = Surface.maker("icosphere", gridlevel=4, simdir=simdir, ask_overwrite=False, reset=False)
+            self.assertEqual(reopened.get_saved_interval_numbers()[0], [0, 1, 2, 3])
+            for iv, ref in enumerate(expected):
+                ds = reopened.read_saved_output(interval=iv).isel(interval=0)
+                np.testing.assert_array_equal(ds["face_elevation"].values.view(np.uint64), ref.view(np.uint64))
+
+            # Also verify CLI entrypoint returns non-zero when target already exists without --overwrite
+            self.assertEqual(migrate_cli([simdir, "--quiet"]), 1)
