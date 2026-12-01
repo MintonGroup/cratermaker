@@ -9,8 +9,8 @@
 //!    [`form_crater`]).
 //! 2. Compute the excavated volume. A crater that does not excavate any net volume on the mesh (which can happen when the
 //!    mesh barely resolves it) is not formed, because its ejecta could not balance it.
-//! 3. Clear any existing ejecta from the crater interior.
-//! 4. Compute the ejecta blanket (optionally modulated by rays), scale it to conserve volume, and record its thickness.
+//! 3. Excavate any existing regolith down to the depth of the crater.
+//! 4. Compute the ejecta blanket (optionally modulated by rays), scale it to conserve volume, and record its thickness in the regolith layer.
 //! 5. Degrade the pre-existing surface by ejecta burial and by the crater's degradation function (two diffusion steps).
 //! 6. Add the crater and ejecta to the surface.
 //! 7. Add the crater's central peak or peak ring, if its model has one (see [`crate::morphology::central_peak`]).
@@ -107,6 +107,21 @@ pub trait CraterProfile: Sync {
         None
     }
 
+    /// Thickness of the breccia lens beneath the final crater floor at each face (m), excluding any central peak or peak ring.
+    fn breccia_lens(
+        &self,
+        radial_distances: ArrayView1<'_, f64>,
+        _bearings: ArrayView1<'_, f64>,
+    ) -> Array1<f64> {
+        Array1::zeros(radial_distances.len())
+    }
+
+    /// Additional regolith/breccia thickness contributed by a profile-embedded central peak or peak ring (m). Models that build
+    /// their peak separately via [`Self::central_peak`] leave this zero.
+    fn profile_peak_breccia(&self, radial_distances: ArrayView1<'_, f64>) -> Array1<f64> {
+        Array1::zeros(radial_distances.len())
+    }
+
     /// Weight in `[0, 1]` with which the crater's ejecta is scaled on the mesh to balance its excavated volume (`1` for pure
     /// cavity conservation, tapering smoothly to `0` across peak-ring to multiring basins as mantle rebound sets in).
     fn volume_conservation_weight(&self) -> f64 {
@@ -190,6 +205,18 @@ impl CraterProfile for BasicMoonModel<'_> {
             include_ejecta,
         )
     }
+
+    fn breccia_lens(
+        &self,
+        radial_distances: ArrayView1<'_, f64>,
+        _bearings: ArrayView1<'_, f64>,
+    ) -> Array1<f64> {
+        radial_distances.mapv(|r| self.crater.breccia_lens_one(r, 1.0))
+    }
+
+    fn profile_peak_breccia(&self, radial_distances: ArrayView1<'_, f64>) -> Array1<f64> {
+        radial_distances.mapv(|r| self.crater.peak_breccia_one(r))
+    }
 }
 
 /// The realistic lunar crater model: the basic profile warped by the rim outline, plus the field of variation of the crater.
@@ -272,6 +299,17 @@ impl CraterProfile for RealMoonModel<'_> {
             seed: self.crater.peak_seed,
         };
         peak.is_present().then_some(peak)
+    }
+
+    fn breccia_lens(
+        &self,
+        radial_distances: ArrayView1<'_, f64>,
+        bearings: ArrayView1<'_, f64>,
+    ) -> Array1<f64> {
+        Array1::from_shape_fn(radial_distances.len(), |i| {
+            let rim_scale = self.field.rim_at(bearings[i]);
+            self.crater.breccia_lens_one(radial_distances[i], rim_scale)
+        })
     }
 }
 
@@ -415,7 +453,29 @@ impl CraterRegionView<'_> {
 pub struct CraterSurfaceState {
     pub face_elevation: Array1<f64>,
     pub node_elevation: Array1<f64>,
-    pub ejecta_thickness: Array1<f64>,
+    pub regolith_thickness: Array1<f64>,
+}
+
+/// Which processes contribute to the surface's `regolith_thickness` layer during crater formation.
+#[derive(Clone, Copy, Debug)]
+pub struct RegolithSources {
+    pub ejecta: bool,
+    pub breccia_lens: bool,
+    pub central_peak: bool,
+    pub diffusion: bool,
+    pub slope_collapse: bool,
+}
+
+impl Default for RegolithSources {
+    fn default() -> Self {
+        Self {
+            ejecta: true,
+            breccia_lens: true,
+            central_peak: true,
+            diffusion: true,
+            slope_collapse: true,
+        }
+    }
 }
 
 /// Options controlling crater formation.
@@ -426,6 +486,8 @@ pub struct FormCraterOptions {
     pub ray_seed: Option<u64>,
     /// Critical slope (rise over run) for slope collapse. If `None`, slopes are not collapsed.
     pub critical_slope: Option<f64>,
+    /// Which processes contribute to `regolith_thickness`.
+    pub regolith_sources: RegolithSources,
 }
 
 /// What happened when a crater was formed.
@@ -442,7 +504,7 @@ pub struct FormCraterOutcome {
 ///
 /// * `model` - The morphology model's crater profile.
 /// * `region` - The geometry of the region the crater is formed on.
-/// * `state` - The current face and node elevations and face ejecta thickness of the region. Updated in place.
+/// * `state` - The current face and node elevations and face regolith thickness of the region. Updated in place.
 /// * `options` - Volume conservation, ray, and slope collapse options.
 ///
 /// # Returns
@@ -459,7 +521,7 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
     let nf = region.n_face();
     let nn = region.n_node();
     if state.face_elevation.len() != nf
-        || state.ejecta_thickness.len() != nf
+        || state.regolith_thickness.len() != nf
         || state.node_elevation.len() != nn
     {
         return Err("the surface state arrays do not match the size of the region".to_string());
@@ -566,9 +628,24 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
         });
     }
 
-    // 3. Remove any existing ejecta from the crater interior
-    for f in inner_crater_faces(region, radius) {
-        state.ejecta_thickness[f] = 0.0;
+    // 3. Excavate any existing regolith down to the depth of the crater, then optionally apply the breccia lens (where the
+    // transient cavity penetrates below pre-existing regolith into bedrock) and any profile-embedded central peak / peak ring.
+    let reg = options.regolith_sources;
+    for f in 0..nf {
+        if elevation_change[f] < 0.0 {
+            state.regolith_thickness[f] =
+                (state.regolith_thickness[f] + elevation_change[f]).max(0.0);
+        }
+    }
+    if reg.breccia_lens {
+        let breccia = model.breccia_lens(region.face_distance, bearing.slice(s![..nf]));
+        for f in 0..nf {
+            state.regolith_thickness[f] = state.regolith_thickness[f].max(breccia[f]);
+        }
+    }
+    if reg.central_peak {
+        let peak_breccia = model.profile_peak_breccia(region.face_distance);
+        state.regolith_thickness += &peak_breccia;
     }
 
     // 4-5. Ejecta blanket and the degradation it causes
@@ -598,16 +675,18 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
             .powf(w_conserve)
     };
     thickness.mapv_inplace(|t| t * factor);
-    state.ejecta_thickness += &thickness.slice(s![..nf]);
+    if reg.ejecta {
+        state.regolith_thickness += &thickness.slice(s![..nf]);
+    }
 
     let burial: Array1<f64> = thickness
         .slice(s![..nf])
         .mapv(|t| model.burial_degradation(t));
-    diffuse(region, state, &burial)?;
+    diffuse(region, state, &burial, reg.diffusion)?;
 
     let k_degradation = model.degradation();
     let degradation: Array1<f64> = intensity.slice(s![..nf]).mapv(|i| k_degradation * i);
-    diffuse(region, state, &degradation)?;
+    diffuse(region, state, &degradation, reg.diffusion)?;
 
     elevation_change += &thickness;
     let conservation_factor = Some(factor);
@@ -616,10 +695,15 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
     state.face_elevation += &elevation_change.slice(s![..nf]);
     state.node_elevation += &elevation_change.slice(s![nf..]);
 
-    // 7. Central peak or peak ring. It is not ejecta, so the ejecta thickness is left unchanged.
+    // 7. Central peak or peak ring. Treated as additional breccia/regolith material when enabled.
     if let Some(peak) = model.central_peak() {
         let change = central_peak(region, &peak, &PeakModel::default())?;
         state.face_elevation += &change;
+        if reg.central_peak {
+            state
+                .regolith_thickness
+                .zip_mut_with(&change, |r, &dz| *r = (*r + dz).max(0.0));
+        }
         state.node_elevation = {
             let view = region.kernel_view(state.face_elevation.view(), state.node_elevation.view());
             interpolate_node_elevation_from_faces(&view)?
@@ -632,7 +716,7 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
             let view = region.kernel_view(state.face_elevation.view(), state.node_elevation.view());
             slope_collapse(critical_slope, &view)?
         };
-        apply_face_change(region, state, &delta);
+        apply_face_change(region, state, &delta, reg.slope_collapse);
     }
 
     Ok(FormCraterOutcome {
@@ -646,6 +730,7 @@ fn diffuse(
     region: &CraterRegionView<'_>,
     state: &mut CraterSurfaceState,
     kdiff: &Array1<f64>,
+    track_regolith: bool,
 ) -> Result<(), String> {
     if kdiff.iter().any(|&k| k < 0.0) {
         return Err("kdiff must be greater than 0.0".to_string());
@@ -658,67 +743,32 @@ fn diffuse(
         let view = region.kernel_view(state.face_elevation.view(), state.node_elevation.view());
         apply_diffusion(kdiff.view(), state.face_elevation.view(), &view)?
     };
-    apply_face_change(region, state, &delta);
+    apply_face_change(region, state, &delta, track_regolith);
     Ok(())
 }
 
-/// Adds a face elevation change, re-interpolates the node elevations, and adds the change to the ejecta thickness (which is kept
-/// non-negative), as `LocalSurface.update_elevation` followed by `add_data(..., positive_only=True)` does after a diffusion or
-/// slope collapse step.
+/// Adds a face elevation change, re-interpolates the node elevations, and optionally adds the change to the regolith thickness
+/// (which is kept non-negative), as `LocalSurface.update_elevation` followed by `add_data(..., positive_only=True)` does after a
+/// diffusion or slope collapse step.
 fn apply_face_change(
     region: &CraterRegionView<'_>,
     state: &mut CraterSurfaceState,
     delta: &Array1<f64>,
+    track_regolith: bool,
 ) {
     state.face_elevation += delta;
     state.node_elevation = {
         let view = region.kernel_view(state.face_elevation.view(), state.node_elevation.view());
         interpolate_node_elevation_from_faces(&view).expect("interpolation does not fail")
     };
-    state
-        .ejecta_thickness
-        .zip_mut_with(delta, |e, &d| *e = (*e + d).max(0.0));
+    if track_regolith {
+        state
+            .regolith_thickness
+            .zip_mut_with(delta, |r, &d| *r = (*r + d).max(0.0));
+    }
 }
 
 /// Volume of a face elevation change: the sum of each face's elevation change times its area.
 fn face_volume(elevation: ArrayView1<'_, f64>, face_area: ArrayView1<'_, f64>) -> f64 {
     elevation.dot(&face_area)
-}
-
-/// Local indices of the faces of the crater interior, as `LocalSurface.extract_subregion(radius)` selects them: the faces within
-/// `radius` of the center plus every face that shares a face, node, or edge with them, in increasing order.
-///
-/// The region is built from a larger radius with the same kind of buffer, so all of these faces lie inside it.
-fn inner_crater_faces(region: &CraterRegionView<'_>, radius: f64) -> Vec<usize> {
-    let nf = region.n_face();
-    let mut inside = vec![false; nf];
-    let mark = |f: i64, inside: &mut Vec<bool>| {
-        if f >= 0 && (f as usize) < nf {
-            inside[f as usize] = true;
-        }
-    };
-    for seed in 0..nf {
-        if region.face_distance[seed] > radius {
-            continue;
-        }
-        inside[seed] = true;
-        for &f in region.face_face_connectivity.row(seed) {
-            mark(f, &mut inside);
-        }
-        for &node in region.face_node_connectivity.row(seed) {
-            if node >= 0 {
-                for &f in region.node_face_connectivity.row(node as usize) {
-                    mark(f, &mut inside);
-                }
-            }
-        }
-        for &edge in region.face_edge_connectivity.row(seed) {
-            if edge >= 0 {
-                for &f in region.edge_face_connectivity.row(edge as usize) {
-                    mark(f, &mut inside);
-                }
-            }
-        }
-    }
-    (0..nf).filter(|&f| inside[f]).collect()
 }

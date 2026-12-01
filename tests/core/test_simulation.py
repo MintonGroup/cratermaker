@@ -441,13 +441,13 @@ class TestSimulation(unittest.TestCase):
 
         return
 
-    def test_positive_only_ejecta(self):
+    def test_positive_only_regolith(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             sim = cratermaker.Simulation(
                 simdir=simdir, gridlevel=self.gridlevel, ask_overwrite=False, save_actions=None, save_observed=False
             )
             sim.run(age=4310)
-            self.assertFalse(any(sim.surface.ejecta_thickness < 0))
+            self.assertFalse(any(sim.surface.regolith_thickness < 0))
 
         return
 
