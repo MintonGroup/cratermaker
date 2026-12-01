@@ -3,10 +3,10 @@
 What's New
 ==========
 
-:release:`v2026.11.1-alpha`
+:release:`v2026.12.0`
 ---------------------------
 
-.. _whats-new.2026.11.1-alpha:
+.. _whats-new.2026.12.0:
 
 - RealMoonMorphology is now the default morphology model for Cratermaker. 
  
@@ -57,6 +57,19 @@ What's New
    - Fixed a ``uint64 == ""`` comparison and ``UxDataset`` rebuild bottleneck in ``LocalSurface.add_tag``, ``remove_tag`` and ``sort_tags``, and cached ``desloped_face_elevation`` locally on ``LocalSurface`` rather than writing to the global dataset.
    - Updated crater rim and floor elevation measurements to use the median across 12 azimuthal sectors of each sector's 90th-percentile crest height and morphology-aware floor quantiles (avoiding central peaks, peak rings and floor hummocks), recalibrated ``DepthCount.measure_degradation_state`` and ``DepthCount.visibility_function`` across simple, transitional, complex, peak-ring and multiring craters ($40\text{ m}$ to $1000\text{ km}$), and updated the mare degradation breakpoint visibility constant in ``BasicMoonMorphology`` to match.
 - Updated Simulation icon and Visualization animation in documentation with more recent realmoon global QMC run results.
+- Replaced per-interval NetCDF simulation outputs with a new Rust-backed storage architecture and added a unified command-line interface. `David Minton`_
+
+   - Time-varying surface fields are now stored in a Rust-backed **Zarr v3** keyframe and XOR-delta sharded store (``surface/surface.zarr``) alongside the static ``surface/grid.nc`` UGRID mesh, and crater counting records are stored in **Apache Parquet** (``counting/craters.parquet``), significantly reducing disk usage and enabling fast interval lookup and O(1) incremental stepping in ``show3d``.
+   - Added Rust-backed variable-length per-face ragged datasets (``RaggedFaceData``, persisted in ``surface.zarr/ragged_shards/``) supporting ``"scalar"``, ``"record"``, and ``"nested"`` schemas via ``Surface.add_ragged_data``, ``Surface.get_ragged``, ``Surface.read_saved_ragged``, and ``LocalSurface.get_ragged_csr`` / ``get_ragged_awkward``. Migrated ``crater_id`` tracking off fixed-depth arrays onto ``RaggedFaceData``, removing the per-face layer cap.
+   - Added the ``cratermaker`` CLI (``info``, ``show3d``, ``plot``, and ``migrate``) and Python migration helpers (``migrate_surface_storage`` and ``migrate_counting_storage``) to convert legacy NetCDF simulations created with versions prior to 2026.12.0.
+
+- Major performance, startup, memory, and export improvements across Rust and Python components. `David Minton`_
+
+   - Moved icosphere Voronoi mesh generation, Deserno point distribution, coincident-node merging, and spherical KD-tree indexing (``SphericalKDTree``) into Rust, speeding up high-resolution icosphere generation by ~23× and spatial queries by ~30×.
+   - Sped up ejecta volume-balance solving in Rust by exploiting algebraic linearity in ``frac_ejrim`` and eliminating redundant ``BasicMoonCrater`` initialization.
+   - Added lazy module exports (PEP 562) and deferred heavy visualization/GIS imports, cutting ``import cratermaker`` startup time from ~4.4 s to ~0.03 s. Made ``Surface._is_same_grid`` metadata-only (eliminating redundant ``grid.nc`` loads on reload) while strengthening grid-match validation with structural counts, Zarr manifest checks, and ``hireslocal`` superdomain parameters.
+   - Switched crater batching in ``CraterQueueManager`` to lazy ``LocalSurface`` evaluation, reducing peak memory usage by up to 52% during large simulations.
+   - Fixed and accelerated export utilities across ``Surface``, ``LocalSurface``, ``Counting``, and ``Simulation``, including single-pass columnar SCC/CSV export and activating ``Counting.to_vector_file`` for GeoPackage and Shapefile export.
 
 :release:`v2026.11.0-alpha`
 ---------------------------

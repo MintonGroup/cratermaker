@@ -97,6 +97,22 @@ As an example of how these are structured, take the diagram shown above of a sin
     node_face_connectivity[0:6] = [[1, 0, 2], [0, 3, 2], [0, 4, 3], [5, 4, 0], [6, 5, 0], [6, 0, 1]]
     edge_node_connectivity[0:6] = [[0, 1], [0, 2], [0, 3], [0, 4], [0, 5], [0, 6]]
 
+.. _ug-surface-storage:
+
+Data storage and ragged per-face data
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+On disk, a |Surface| separates static mesh geometry from time-varying data inside its output directory (``surface/`` by default). The mesh topology and coordinates are written once to a UGRID NetCDF file (``grid.nc``), while time-dependent fields saved across simulation intervals are stored in a Rust-backed Zarr v3 store (``surface.zarr``) using keyframe and XOR-delta sharding for compact storage and fast interval lookup via :py:meth:`~cratermaker.components.surface.Surface.read_saved_output`.
+
+In memory, fixed-shape dense arrays (one value per face or node, such as ``face_elevation``, ``node_elevation``, and ``regolith_thickness``) live in :py:attr:`~cratermaker.components.surface.Surface.uxds` and are accessible directly as attributes on the surface. For variable-length per-face data — where each face may hold a different number of entries without a fixed layer cap (such as overlapping ``crater_id`` tags, stratigraphic record stacks, or nested layer populations) — Cratermaker uses Rust-backed ``RaggedFaceData`` containers attached to :py:attr:`~cratermaker.components.surface.Surface.ragged` and persisted inside ``surface.zarr/ragged_shards/``. You can create, inspect, and load ragged datasets with:
+
+- :py:meth:`~cratermaker.components.surface.Surface.add_ragged_data`: Attach a new ragged dataset with ``kind="scalar"`` (1D list per face), ``kind="record"`` (typed record stack per face), or ``kind="nested"`` (two-level nested records per face).
+- :py:meth:`~cratermaker.components.surface.Surface.get_ragged`: Retrieve an attached ``RaggedFaceData`` object, which provides ``face_lengths()``, ``total_outer_len()``, ``to_csr()`` (compressed sparse row NumPy arrays), and ``to_awkward()`` (optional ``awkward.Array`` view).
+- :py:meth:`~cratermaker.components.surface.LocalSurface.get_ragged_csr` / :py:meth:`~cratermaker.components.surface.LocalSurface.get_ragged_awkward`: Slice a ragged dataset directly to the faces of a :py:class:`~cratermaker.components.surface.LocalSurface` view.
+- :py:meth:`~cratermaker.components.surface.Surface.read_saved_ragged`: Reload saved ragged datasets for any interval from ``surface.zarr``.
+
+.. note::
+    Migrating legacy simulation outputs is **required for simulations created with versions prior to 2026.12.0**, which stored surface intervals as separate NetCDF files (``surface/surface*.nc``) rather than in ``surface/surface.zarr``. Convert legacy runs to the Zarr v3 and ragged storage format using the CLI (``cratermaker migrate /path/to/simdir``) or Python (:py:func:`~cratermaker.migrate_surface_storage`). See :ref:`ug-migrating-legacy-runs` and :ref:`ug-cli-migrate` for full details and options.
 
 In the next section we will describe the different types of surfaces that can be created in Cratermaker, and how they are used.
 
@@ -465,6 +481,64 @@ Cratermaker saves the face and node elevations independently of the mesh geometr
     print(cartesian)
 
 This could be used to visualize the surface using a 3D plotting library, such as Matplotlib or Plotly. The Cartesian coordinates will have the elevations applied, so you can see the topography of the surface.
+
+.. _ug-surface-example-retrieving-data:
+
+Retrieving data from a Simulation's Surface
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+In practice, you will often inspect a |Surface| that belongs to a :ref:`Simulation <ug-simulation>`. Below we run a small, coarse simulation and retrieve both dense fields and ragged per-face data (such as ``crater_id``) from ``sim.surface``, as well as historical snapshots saved in ``surface.zarr``.
+
+.. ipython:: python
+    :okwarning:
+    :suppress:
+
+    cleanup()
+
+.. ipython:: python
+    :okwarning:
+
+    from cratermaker import Simulation
+
+    sim = Simulation(gridlevel=5, rng_seed=42, ask_overwrite=False, quiet=True)
+    sim.run(age=3800, ninterval=2)
+
+    surf = sim.surface
+    print("Dense variables:", list(surf.uxds.data_vars))
+    print(f"face_elevation range: {float(surf.face_elevation.min()):.1f} to {float(surf.face_elevation.max()):.1f} m")
+    print("Ragged datasets:", list(surf.ragged.keys()))
+
+You can inspect any saved interval from ``surface.zarr`` with :py:meth:`~cratermaker.components.surface.Surface.read_saved_output` (passing ``interval=0`` for the initial state or ``interval=-1`` for the latest saved interval):
+
+.. ipython:: python
+    :okwarning:
+
+    ds_init = surf.read_saved_output(interval=0)
+    ds_final = surf.read_saved_output(interval=-1)
+    print(f"Initial face_elevation std: {float(ds_init['face_elevation'].std()):.1f} m")
+    print(f"Final face_elevation std:   {float(ds_final['face_elevation'].std()):.1f} m")
+
+To query variable-length per-face data such as ``crater_id``, retrieve the ``RaggedFaceData`` container with :py:meth:`~cratermaker.components.surface.Surface.get_ragged` and export it to CSR arrays with ``to_csr()`` (or slice it to a local region with :py:meth:`~cratermaker.components.surface.LocalSurface.get_ragged_csr`):
+
+.. ipython:: python
+    :okwarning:
+
+    crater_ids = surf.get_ragged("crater_id")
+    lengths = crater_ids.face_lengths()
+    print(f"Total crater tags: {crater_ids.total_outer_len()}, max per face: {int(lengths.max())}")
+
+    offsets, cols, *_ = crater_ids.to_csr()
+    values = cols["values"]
+    f = int(lengths.argmax())
+    print(f"Crater IDs on face {f}: {values[offsets[f]:offsets[f + 1]]}")
+
+    loc = (float(surf.face_lon[f]), float(surf.face_lat[f]))
+    region = surf.extract_region(location=loc, region_radius=200e3)
+    reg_offsets, reg_cols, *_ = region.get_ragged_csr("crater_id")
+    print(f"Local region has {region.n_face} faces and {reg_cols['values'].size} crater tags")
+
+    saved_ragged = surf.read_saved_ragged(interval=-1)
+    print("Saved ragged datasets at latest interval:", list(saved_ragged.keys()))
 
 .. _ug-surface-seealso:
 
