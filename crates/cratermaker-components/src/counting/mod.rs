@@ -638,6 +638,155 @@ pub fn tally_measure_craters(
     Ok((measurements, orphans))
 }
 
+/// Ragged CSR variant of `tally_craters`: reads unlimited overlapping `crater_id` tags per face
+/// directly from `(crater_id_offsets, crater_id_values)` CSR slices.
+#[allow(clippy::too_many_arguments)]
+pub fn tally_craters_ragged(
+    craters: &[TallyCraterInput],
+    face_elevation: ArrayView1<'_, f64>,
+    face_area: ArrayView1<'_, f64>,
+    face_lon: ArrayView1<'_, f64>,
+    face_lat: ArrayView1<'_, f64>,
+    face_face_connectivity: ArrayView2<'_, i64>,
+    crater_id_offsets: &[u64],
+    crater_id_values: &[u64],
+    surface_radius: f64,
+    active_faces: Option<ArrayView1<'_, i64>>,
+    tags_complete_in_active: bool,
+) -> Result<(Vec<TallyCraterMeasurement>, Vec<u64>), String> {
+    let n_face = face_elevation.len();
+    if face_area.len() != n_face
+        || face_lon.len() != n_face
+        || face_lat.len() != n_face
+        || face_face_connectivity.nrows() != n_face
+        || crater_id_offsets.len() != n_face + 1
+    {
+        return Err("global surface arrays must all match n_face".to_string());
+    }
+
+    let elev_cow = face_elevation.as_standard_layout();
+    let area_cow = face_area.as_standard_layout();
+    let lon_cow = face_lon.as_standard_layout();
+    let lat_cow = face_lat.as_standard_layout();
+    let ff_cow = face_face_connectivity.as_standard_layout();
+
+    let elev_slice = elev_cow.as_slice().ok_or("non-contiguous face_elevation")?;
+    let area_slice = area_cow.as_slice().ok_or("non-contiguous face_area")?;
+    let lon_slice = lon_cow.as_slice().ok_or("non-contiguous face_lon")?;
+    let lat_slice = lat_cow.as_slice().ok_or("non-contiguous face_lat")?;
+    let ff_slice = ff_cow
+        .as_slice()
+        .ok_or("non-contiguous face_face_connectivity")?;
+    let ff_ncols = ff_cow.ncols();
+
+    let n_craters = craters.len();
+    let mut id_to_idx: HashMap<u64, usize> = HashMap::with_capacity(n_craters * 2);
+    for (k, c) in craters.iter().enumerate() {
+        id_to_idx.insert(c.id, k);
+    }
+
+    let mut tagged_faces: Vec<Vec<usize>> = vec![Vec::new(); n_craters];
+    let mut orphan_set: HashSet<u64> = HashSet::new();
+    let mut evaluated: Vec<bool> = vec![active_faces.is_none() || tags_complete_in_active; n_craters];
+
+    if let Some(sub_faces) = active_faces {
+        let mut any_evaluated = false;
+        for &f_raw in sub_faces.iter() {
+            if f_raw < 0 || (f_raw as usize) >= n_face {
+                return Err(format!("active face index {f_raw} out of range [0, {n_face})"));
+            }
+            let f = f_raw as usize;
+            let s = crater_id_offsets[f] as usize;
+            let e = crater_id_offsets[f + 1] as usize;
+            for &id in &crater_id_values[s..e] {
+                if id == 0 {
+                    continue;
+                }
+                if let Some(&k) = id_to_idx.get(&id) {
+                    evaluated[k] = true;
+                    any_evaluated = true;
+                    if tags_complete_in_active && tagged_faces[k].last() != Some(&f) {
+                        tagged_faces[k].push(f);
+                    }
+                } else {
+                    orphan_set.insert(id);
+                }
+            }
+        }
+        if any_evaluated && !tags_complete_in_active {
+            for f in 0..n_face {
+                let s = crater_id_offsets[f] as usize;
+                let e = crater_id_offsets[f + 1] as usize;
+                for &id in &crater_id_values[s..e] {
+                    if id == 0 {
+                        continue;
+                    }
+                    if let Some(&k) = id_to_idx.get(&id)
+                        && evaluated[k]
+                        && tagged_faces[k].last() != Some(&f)
+                    {
+                        tagged_faces[k].push(f);
+                    }
+                }
+            }
+        }
+    } else {
+        for f in 0..n_face {
+            let s = crater_id_offsets[f] as usize;
+            let e = crater_id_offsets[f + 1] as usize;
+            for &id in &crater_id_values[s..e] {
+                if id == 0 {
+                    continue;
+                }
+                if let Some(&k) = id_to_idx.get(&id) {
+                    if tagged_faces[k].last() != Some(&f) {
+                        tagged_faces[k].push(f);
+                    }
+                } else {
+                    orphan_set.insert(id);
+                }
+            }
+        }
+    }
+
+    let measurements: Vec<TallyCraterMeasurement> = (0..n_craters)
+        .into_par_iter()
+        .map(|k| {
+            let has_tags = !tagged_faces[k].is_empty();
+            if !evaluated[k] || !has_tags {
+                return TallyCraterMeasurement {
+                    evaluated: evaluated[k],
+                    has_tags,
+                    rim_height: -f64::MAX,
+                    floor_elevation: f64::MAX,
+                };
+            }
+            let (rim_height, floor_elevation) = measure_single_crater_global(
+                &craters[k],
+                &tagged_faces[k],
+                elev_slice,
+                area_slice,
+                lon_slice,
+                lat_slice,
+                ff_slice,
+                ff_ncols,
+                n_face,
+                surface_radius,
+            );
+            TallyCraterMeasurement {
+                evaluated: true,
+                has_tags: true,
+                rim_height,
+                floor_elevation,
+            }
+        })
+        .collect();
+
+    let mut orphans: Vec<u64> = orphan_set.into_iter().collect();
+    orphans.sort_unstable();
+    Ok((measurements, orphans))
+}
+
 /// Clears all occurrences of `remove_ids` in `crater_id` `(n_face, n_layer)` in place.
 /// If `face_indices` is `Some`, only those rows are modified; otherwise all rows are scanned in parallel.
 pub fn remove_crater_ids(

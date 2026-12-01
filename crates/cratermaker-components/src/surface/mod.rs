@@ -1,3 +1,4 @@
+pub mod ragged;
 pub mod storage;
 
 use crate::{ArrayResult, ArrayResult2D};

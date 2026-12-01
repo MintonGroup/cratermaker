@@ -1,6 +1,6 @@
 use cratermaker_components::counting::{
     CountingRegionView, TallyCraterInput, measure_rim_and_floor_region, remove_crater_ids,
-    tally_measure_craters,
+    tally_craters_ragged as tally_measure_craters_ragged, tally_measure_craters,
 };
 use cratermaker_components::crater::Crater;
 use numpy::{PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
@@ -226,4 +226,103 @@ pub fn clear_crater_ids<'py>(
 
     py.detach(|| remove_crater_ids(&mut cid_view, rem_slice, idx_v))
         .map_err(PyValueError::new_err)
+}
+
+#[pyfunction]
+#[pyo3(signature = (
+    ids,
+    lons,
+    lats,
+    measured_radii,
+    is_simple,
+    face_elevation,
+    face_area,
+    face_lon,
+    face_lat,
+    face_face_connectivity,
+    crater_id_offsets,
+    crater_id_values,
+    surface_radius,
+    active_faces=None,
+    tags_complete_in_active=false,
+))]
+#[allow(clippy::too_many_arguments)]
+pub fn tally_craters_ragged<'py>(
+    py: Python<'py>,
+    ids: PyReadonlyArray1<'py, u64>,
+    lons: PyReadonlyArray1<'py, f64>,
+    lats: PyReadonlyArray1<'py, f64>,
+    measured_radii: PyReadonlyArray1<'py, f64>,
+    is_simple: PyReadonlyArray1<'py, bool>,
+    face_elevation: PyReadonlyArray1<'py, f64>,
+    face_area: PyReadonlyArray1<'py, f64>,
+    face_lon: PyReadonlyArray1<'py, f64>,
+    face_lat: PyReadonlyArray1<'py, f64>,
+    face_face_connectivity: PyReadonlyArray2<'py, i64>,
+    crater_id_offsets: PyReadonlyArray1<'py, u64>,
+    crater_id_values: PyReadonlyArray1<'py, u64>,
+    surface_radius: f64,
+    active_faces: Option<PyReadonlyArray1<'py, i64>>,
+    tags_complete_in_active: bool,
+) -> PyResult<(
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<bool>>,
+    Bound<'py, PyArray1<bool>>,
+    Bound<'py, PyArray1<u64>>,
+)> {
+    let ids_a = ids.as_array();
+    let lons_a = lons.as_array();
+    let lats_a = lats.as_array();
+    let radii_a = measured_radii.as_array();
+    let simple_a = is_simple.as_array();
+    let n = ids_a.len();
+    if lons_a.len() != n || lats_a.len() != n || radii_a.len() != n || simple_a.len() != n {
+        return Err(PyValueError::new_err(
+            "ids, lons, lats, measured_radii, and is_simple must all have the same length",
+        ));
+    }
+    let craters: Vec<TallyCraterInput> = (0..n)
+        .map(|k| TallyCraterInput {
+            id: ids_a[k],
+            lon_deg: lons_a[k],
+            lat_deg: lats_a[k],
+            measured_radius: radii_a[k],
+            is_simple: simple_a[k],
+        })
+        .collect();
+
+    let elev_v = face_elevation.as_array();
+    let area_v = face_area.as_array();
+    let lon_v = face_lon.as_array();
+    let lat_v = face_lat.as_array();
+    let ff_v = face_face_connectivity.as_array();
+    let off_s = crater_id_offsets.as_slice()?;
+    let val_s = crater_id_values.as_slice()?;
+    let active_v = active_faces.as_ref().map(|a| a.as_array());
+
+    let (measurements, orphans) = py
+        .detach(|| {
+            tally_measure_craters_ragged(
+                &craters,
+                elev_v,
+                area_v,
+                lon_v,
+                lat_v,
+                ff_v,
+                off_s,
+                val_s,
+                surface_radius,
+                active_v,
+                tags_complete_in_active,
+            )
+        })
+        .map_err(PyValueError::new_err)?;
+
+    let rim_heights = PyArray1::from_iter(py, measurements.iter().map(|m| m.rim_height));
+    let floor_elevs = PyArray1::from_iter(py, measurements.iter().map(|m| m.floor_elevation));
+    let evaluated = PyArray1::from_iter(py, measurements.iter().map(|m| m.evaluated));
+    let has_tags = PyArray1::from_iter(py, measurements.iter().map(|m| m.has_tags));
+    let orphan_arr = PyArray1::from_vec(py, orphans);
+    Ok((rim_heights, floor_elevs, evaluated, has_tags, orphan_arr))
 }

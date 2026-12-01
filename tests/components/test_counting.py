@@ -198,19 +198,18 @@ class TestCounting(unittest.TestCase):
             ]
             self.assertEqual(counting.n_observed, 4)
 
-            cid = surface.uxds["crater_id"].data
+            cid = surface.get_ragged("crater_id")
             center_face = surface.find_nearest_face((0, 0))
-            row = cid[center_face]
-            present = {int(x) for x in row if x > 0}
+            present = {int(x) for x in cid.unique_u64(np.array([center_face], dtype=np.int64))}
             self.assertEqual(present, {c.id for c in emplaced})
 
             # Remove two craters at once via remove_many
             counting.remove_many([emplaced[0].id, emplaced[2].id])
             self.assertEqual(set(counting.observed), {emplaced[1].id, emplaced[3].id})
-            self.assertFalse(np.any(cid == emplaced[0].id))
-            self.assertFalse(np.any(cid == emplaced[2].id))
-            self.assertTrue(np.any(cid == emplaced[1].id))
-            self.assertTrue(np.any(cid == emplaced[3].id))
+            self.assertFalse(cid.contains_u64(emplaced[0].id))
+            self.assertFalse(cid.contains_u64(emplaced[2].id))
+            self.assertTrue(cid.contains_u64(emplaced[1].id))
+            self.assertTrue(cid.contains_u64(emplaced[3].id))
 
     def test_depthcount_degradation_and_visibility_accuracy(self):
         """DepthCount recovers applied diffusion K on simple and peaked complex craters and removes craters once K >= Kv."""
@@ -317,9 +316,8 @@ class TestCounting(unittest.TestCase):
             self.assertIn(c_inner.id, counting.observed)
             self.assertIn(c_edge.id, counting.observed)
 
-            # Simulate c_inner's tags being completely overwritten on the 8-layer stack before tally runs
-            cid = surface.uxds.variables["crater_id"].data
-            cid[cid == c_inner.id] = 0
+            # Simulate c_inner's tags being completely removed before tally runs
+            surface.remove_tag("crater_id", c_inner.id)
             counting.tally(quiet=True)
             self.assertNotIn(c_inner.id, counting.observed)
             self.assertIn(c_edge.id, counting.observed)

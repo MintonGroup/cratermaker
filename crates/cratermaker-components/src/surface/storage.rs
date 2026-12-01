@@ -9,6 +9,7 @@
 //!   - `keyframe/<var>`: Full Zarr v3 typed arrays (directly readable by `xarray.open_zarr`).
 //!   - `deltas/<interval:06d>/`: Per-variable adaptive XOR deltas (`unchanged`, `sparse_xor`, or `dense_xor` with byte-shuffle).
 
+use crate::surface::ragged::{RaggedCol, RaggedCsr, RaggedDtype, RaggedFaceData, RaggedSchema};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -241,6 +242,23 @@ struct ShardEntry {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+struct RaggedDatasetMeta {
+    schema: RaggedSchema,
+    n_face: usize,
+    attrs: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct RaggedShardEntry {
+    shard_name: String,
+    keyframe_interval: i64,
+    intervals: Vec<i64>,
+    datasets: BTreeMap<String, RaggedDatasetMeta>,
+    /// Per-interval map: interval -> (dataset_name -> number of changed faces; 0 = unchanged)
+    deltas: BTreeMap<i64, BTreeMap<String, usize>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct StoreManifest {
     format: String,
     shard_size: Option<usize>,
@@ -249,6 +267,8 @@ struct StoreManifest {
     static_vars: BTreeMap<String, VarSchema>,
     time_variables: BTreeMap<i64, BTreeMap<String, f64>>,
     shards: Vec<ShardEntry>,
+    #[serde(default)]
+    ragged_shards: Vec<RaggedShardEntry>,
 }
 
 impl Default for StoreManifest {
@@ -261,6 +281,7 @@ impl Default for StoreManifest {
             static_vars: BTreeMap::new(),
             time_variables: BTreeMap::new(),
             shards: Vec::new(),
+            ragged_shards: Vec::new(),
         }
     }
 }
@@ -422,6 +443,9 @@ pub struct SurfaceStore {
     /// In-memory cache of the last saved interval's reconstructed state (for fast O(N) diffing).
     last_interval: Option<i64>,
     last_reconstructed: HashMap<String, VarData>,
+    /// In-memory cache of the last saved ragged state for sparse per-face diffing.
+    last_ragged_interval: Option<i64>,
+    last_ragged: BTreeMap<String, RaggedFaceData>,
 }
 
 impl SurfaceStore {
@@ -470,6 +494,8 @@ impl SurfaceStore {
             manifest,
             last_interval: None,
             last_reconstructed: HashMap::new(),
+            last_ragged_interval: None,
+            last_ragged: BTreeMap::new(),
         })
     }
 
@@ -763,7 +789,45 @@ impl SurfaceStore {
         self.manifest.has_latest_exact = false;
         self.last_interval = None;
         self.last_reconstructed.clear();
+        self.truncate_ragged_from(interval)?;
         self.save_manifest()
+    }
+
+    fn truncate_ragged_from(&mut self, interval: i64) -> Result<(), String> {
+        let mut new_rshards = Vec::new();
+        for mut shard in self.manifest.ragged_shards.drain(..) {
+            if shard.keyframe_interval >= interval {
+                let shard_dir = self.root_dir.join("ragged_shards").join(&shard.shard_name);
+                if shard_dir.exists() {
+                    let _ = fs::remove_dir_all(&shard_dir);
+                }
+            } else {
+                let removed: Vec<i64> = shard
+                    .intervals
+                    .iter()
+                    .copied()
+                    .filter(|&iv| iv >= interval)
+                    .collect();
+                for iv in removed {
+                    shard.deltas.remove(&iv);
+                    let delta_dir = self
+                        .root_dir
+                        .join("ragged_shards")
+                        .join(&shard.shard_name)
+                        .join("deltas")
+                        .join(format!("{iv:06}"));
+                    if delta_dir.exists() {
+                        let _ = fs::remove_dir_all(&delta_dir);
+                    }
+                }
+                shard.intervals.retain(|&iv| iv < interval);
+                new_rshards.push(shard);
+            }
+        }
+        self.manifest.ragged_shards = new_rshards;
+        self.last_ragged_interval = None;
+        self.last_ragged.clear();
+        Ok(())
     }
 
     /// Save an interval's dynamic variables and optional scalar time variables.
@@ -1184,6 +1248,327 @@ impl SurfaceStore {
         // Crossing shard boundary or non-adjacent -> load directly from target shard
         self.load_interval_raw(to_interval, var_names, true)
     }
+
+    // ---- Ragged per-face dataset persistence (`ragged_shards/`) ----
+
+    fn write_ragged_col(&self, path: &str, col: &RaggedCol) -> Result<u64, String> {
+        let data = match col {
+            RaggedCol::F64(v) => VarData::F64(v.clone()),
+            RaggedCol::F32(v) => VarData::F32(v.clone()),
+            RaggedCol::U64(v) => VarData::U64(v.clone()),
+            RaggedCol::I64(v) => VarData::I64(v.clone()),
+            RaggedCol::U32(v) => VarData::U32(v.clone()),
+            RaggedCol::I32(v) => VarData::I32(v.clone()),
+            RaggedCol::Bool(v) => VarData::Bool(v.clone()),
+        };
+        let payload = VarPayload {
+            dims: vec!["n_elem".to_string()],
+            shape: vec![col.len()],
+            attrs: serde_json::Map::new(),
+            data,
+        };
+        self.write_typed_array(path, &payload)
+    }
+
+    fn read_ragged_col(&self, path: &str, dtype: RaggedDtype) -> Result<RaggedCol, String> {
+        let array = Array::open(self.store.clone(), path)
+            .map_err(|e| format!("Failed to open ragged Zarr array {path}: {e}"))?;
+        let shape = array.shape();
+        if shape.is_empty() || shape[0] == 0 {
+            return Ok(RaggedCol::new_empty(dtype));
+        }
+        let schema = VarSchema {
+            dims: vec!["n_elem".to_string()],
+            shape: vec![shape[0] as usize],
+            dtype: dtype.as_str().to_string(),
+            attrs: serde_json::Map::new(),
+        };
+        let vd = self.read_typed_array(path, &schema)?;
+        Ok(match vd {
+            VarData::F64(v) => RaggedCol::F64(v),
+            VarData::F32(v) => RaggedCol::F32(v),
+            VarData::U64(v) => RaggedCol::U64(v),
+            VarData::I64(v) => RaggedCol::I64(v),
+            VarData::U32(v) => RaggedCol::U32(v),
+            VarData::I32(v) => RaggedCol::I32(v),
+            VarData::Bool(v) => RaggedCol::Bool(v),
+        })
+    }
+
+    fn write_ragged_csr(&self, group_path: &str, csr: &RaggedCsr) -> Result<(), String> {
+        self.ensure_group(group_path)?;
+        self.write_ragged_col(
+            &format!("{group_path}/outer_offsets"),
+            &RaggedCol::U64(csr.outer_offsets.clone()),
+        )?;
+        for (k, col) in &csr.outer_cols {
+            self.write_ragged_col(&format!("{group_path}/outer__{k}"), col)?;
+        }
+        if let Some(ioff) = &csr.inner_offsets {
+            self.write_ragged_col(
+                &format!("{group_path}/inner_offsets"),
+                &RaggedCol::U64(ioff.clone()),
+            )?;
+            for (k, col) in &csr.inner_cols {
+                self.write_ragged_col(&format!("{group_path}/inner__{k}"), col)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn read_ragged_csr(
+        &self,
+        group_path: &str,
+        meta: &RaggedDatasetMeta,
+        n_face: usize,
+    ) -> Result<RaggedCsr, String> {
+        let outer_offsets = match self.read_ragged_col(&format!("{group_path}/outer_offsets"), RaggedDtype::U64)? {
+            RaggedCol::U64(v) => v,
+            _ => unreachable!(),
+        };
+        let mut outer_cols = BTreeMap::new();
+        let mut inner_offsets = None;
+        let mut inner_cols = BTreeMap::new();
+
+        match &meta.schema {
+            RaggedSchema::Scalar { dtype } => {
+                let c = self.read_ragged_col(&format!("{group_path}/outer__values"), *dtype)?;
+                outer_cols.insert("values".to_string(), c);
+            }
+            RaggedSchema::Record { fields } => {
+                for (k, &dt) in fields {
+                    let c = self.read_ragged_col(&format!("{group_path}/outer__{k}"), dt)?;
+                    outer_cols.insert(k.clone(), c);
+                }
+            }
+            RaggedSchema::NestedRecord {
+                outer_fields,
+                inner_fields,
+                ..
+            } => {
+                for (k, &dt) in outer_fields {
+                    let c = self.read_ragged_col(&format!("{group_path}/outer__{k}"), dt)?;
+                    outer_cols.insert(k.clone(), c);
+                }
+                let ioff = match self.read_ragged_col(&format!("{group_path}/inner_offsets"), RaggedDtype::U64)? {
+                    RaggedCol::U64(v) => v,
+                    _ => unreachable!(),
+                };
+                inner_offsets = Some(ioff);
+                for (k, &dt) in inner_fields {
+                    let c = self.read_ragged_col(&format!("{group_path}/inner__{k}"), dt)?;
+                    inner_cols.insert(k.clone(), c);
+                }
+            }
+        }
+
+        Ok(RaggedCsr {
+            schema: meta.schema.clone(),
+            n_face,
+            attrs: meta.attrs.clone(),
+            outer_offsets,
+            outer_cols,
+            inner_offsets,
+            inner_cols,
+        })
+    }
+
+    /// Save all attached ragged per-face datasets for `interval` using sharded keyframes + sparse per-face CSR deltas.
+    pub fn save_ragged_interval(
+        &mut self,
+        interval: i64,
+        ragged_map: &BTreeMap<String, RaggedFaceData>,
+    ) -> Result<(), String> {
+        if ragged_map.is_empty() {
+            return Ok(());
+        }
+        // If overwriting/rewinding an earlier ragged interval, truncate cleanly
+        if let Some(last_iv) = self
+            .manifest
+            .ragged_shards
+            .last()
+            .and_then(|s| s.intervals.last())
+            .copied()
+        {
+            if interval <= last_iv {
+                self.truncate_ragged_from(interval)?;
+            }
+        }
+
+        // Warm cache on reopen
+        if self.last_ragged_interval.is_none() {
+            if let Some(last_iv) = self
+                .manifest
+                .ragged_shards
+                .last()
+                .and_then(|s| s.intervals.last())
+                .copied()
+            {
+                let loaded = self.load_ragged_interval(last_iv, None)?;
+                self.last_ragged = loaded;
+                self.last_ragged_interval = Some(last_iv);
+            }
+        }
+
+        let new_datasets: BTreeMap<String, RaggedDatasetMeta> = ragged_map
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    RaggedDatasetMeta {
+                        schema: v.schema(),
+                        n_face: v.n_face(),
+                        attrs: v.attrs().clone(),
+                    },
+                )
+            })
+            .collect();
+
+        let mut need_new_shard =
+            self.manifest.ragged_shards.is_empty() || self.last_ragged_interval.is_none();
+        if !need_new_shard {
+            let active = self.manifest.ragged_shards.last().unwrap();
+            if let Some(sz) = self.manifest.shard_size {
+                if active.intervals.len() >= sz {
+                    need_new_shard = true;
+                }
+            }
+            if !need_new_shard && active.datasets.len() != new_datasets.len() {
+                need_new_shard = true;
+            }
+            if !need_new_shard {
+                for (k, nd) in &new_datasets {
+                    match active.datasets.get(k) {
+                        Some(od) if od.schema == nd.schema && od.n_face == nd.n_face => {}
+                        _ => {
+                            need_new_shard = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        if need_new_shard {
+            self.ensure_group("/ragged_shards")?;
+            let shard_name = format!("ragged_shard_{interval:06}");
+            let shard_path = format!("/ragged_shards/{shard_name}");
+            let kf_path = format!("{shard_path}/keyframe");
+            let deltas_path = format!("{shard_path}/deltas");
+            self.ensure_group(&shard_path)?;
+            self.ensure_group(&kf_path)?;
+            self.ensure_group(&deltas_path)?;
+
+            for (name, rdata) in ragged_map {
+                let csr = rdata.to_csr(None)?;
+                self.write_ragged_csr(&format!("{kf_path}/{name}"), &csr)?;
+            }
+
+            self.manifest.ragged_shards.push(RaggedShardEntry {
+                shard_name,
+                keyframe_interval: interval,
+                intervals: vec![interval],
+                datasets: new_datasets,
+                deltas: BTreeMap::new(),
+            });
+        } else {
+            let shard_name = self.manifest.ragged_shards.last().unwrap().shard_name.clone();
+            let delta_group = format!("/ragged_shards/{shard_name}/deltas/{interval:06}");
+            let mut delta_counts = BTreeMap::new();
+            let mut created_delta_group = false;
+
+            for (name, rdata) in ragged_map {
+                let prev = self
+                    .last_ragged
+                    .get(name)
+                    .ok_or_else(|| format!("Missing cached ragged dataset '{name}'"))?;
+                let changed = rdata.diff_faces(prev)?;
+                delta_counts.insert(name.clone(), changed.len());
+                if !changed.is_empty() {
+                    if !created_delta_group {
+                        self.ensure_group(&delta_group)?;
+                        created_delta_group = true;
+                    }
+                    let var_grp = format!("{delta_group}/{name}");
+                    self.ensure_group(&var_grp)?;
+                    self.write_u32_array(&format!("{var_grp}/face_ids"), &changed)?;
+                    let idx_i64: Vec<i64> = changed.iter().map(|&x| x as i64).collect();
+                    let patch_csr = rdata.to_csr(Some(&idx_i64))?;
+                    self.write_ragged_csr(&format!("{var_grp}/patch"), &patch_csr)?;
+                }
+            }
+
+            let active = self.manifest.ragged_shards.last_mut().unwrap();
+            active.intervals.push(interval);
+            active.deltas.insert(interval, delta_counts);
+            // Refresh attrs (e.g. if a PopulationRegistry grew during the run)
+            for (k, nd) in new_datasets {
+                active.datasets.insert(k, nd);
+            }
+        }
+
+        self.last_ragged = ragged_map.clone();
+        self.last_ragged_interval = Some(interval);
+        self.save_manifest()
+    }
+
+    /// List ragged dataset names saved at `interval`.
+    pub fn list_ragged_names(&self, interval: i64) -> Vec<String> {
+        self.manifest
+            .ragged_shards
+            .iter()
+            .find(|s| s.intervals.contains(&interval))
+            .map(|s| s.datasets.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Reconstruct ragged per-face datasets at `interval` (optionally filtering by `names`).
+    pub fn load_ragged_interval(
+        &self,
+        interval: i64,
+        names: Option<&[String]>,
+    ) -> Result<BTreeMap<String, RaggedFaceData>, String> {
+        let Some(shard) = self
+            .manifest
+            .ragged_shards
+            .iter()
+            .find(|s| s.intervals.contains(&interval))
+        else {
+            return Ok(BTreeMap::new());
+        };
+        let pos = shard.intervals.iter().position(|&iv| iv == interval).unwrap();
+        let kf_prefix = format!("/ragged_shards/{}/keyframe", shard.shard_name);
+
+        let mut out = BTreeMap::new();
+        for (name, meta) in &shard.datasets {
+            if let Some(filter) = names {
+                if !filter.contains(name) {
+                    continue;
+                }
+            }
+            let kf_csr = self.read_ragged_csr(&format!("{kf_prefix}/{name}"), meta, meta.n_face)?;
+            let mut rdata = RaggedFaceData::from_csr(&kf_csr)?;
+
+            for &step_iv in &shard.intervals[1..=pos] {
+                let n_changed = shard
+                    .deltas
+                    .get(&step_iv)
+                    .and_then(|m| m.get(name))
+                    .copied()
+                    .unwrap_or(0);
+                if n_changed == 0 {
+                    continue;
+                }
+                let var_grp = format!("/ragged_shards/{}/deltas/{step_iv:06}/{name}", shard.shard_name);
+                let face_ids = self.read_u32_array(&format!("{var_grp}/face_ids"))?;
+                let patch_csr =
+                    self.read_ragged_csr(&format!("{var_grp}/patch"), meta, face_ids.len())?;
+                rdata.apply_patch(&face_ids, &patch_csr)?;
+            }
+            out.insert(name.clone(), rdata);
+        }
+        Ok(out)
+    }
 }
 
 fn dir_disk_bytes(dir: &Path) -> u64 {
@@ -1367,6 +1752,122 @@ mod tests {
         assert_eq!(store.get_saved_interval_numbers(), vec![0, 1, 2, 3]);
         let l3 = store.load_interval(3, None, false).unwrap();
         assert_eq!(l3["face_elevation"].data, VarData::F64(vec![999.0; n]));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_ragged_sharded_persistence_and_truncate() {
+        use crate::surface::ragged::{RaggedCol, RaggedDtype, RaggedFaceData};
+
+        let dir = temp_store_dir("ragged");
+        let mut store = SurfaceStore::open_or_create(&dir, Some(3), None).unwrap();
+
+        let n = 64usize;
+        let mut cid = RaggedFaceData::new_scalar(n, RaggedDtype::U64, serde_json::Map::new());
+        let mut strat_attrs = serde_json::Map::new();
+        strat_attrs.insert(
+            "registry".into(),
+            serde_json::json!({"materials": ["mare", "anorthosite"]}),
+        );
+        let mut outer_schema = BTreeMap::new();
+        outer_schema.insert("thickness_m".into(), RaggedDtype::F64);
+        let mut inner_schema = BTreeMap::new();
+        inner_schema.insert("pop_id".into(), RaggedDtype::U32);
+        inner_schema.insert("volume_m3".into(), RaggedDtype::F64);
+        let mut strat = RaggedFaceData::new_nested(
+            n,
+            outer_schema,
+            "populations".into(),
+            inner_schema,
+            strat_attrs,
+        );
+
+        let mut cid_history = Vec::new();
+        let mut strat_history = Vec::new();
+
+        for iv in 0..7i64 {
+            // Add > 8 overlapping crater IDs on face 0 over time, plus sparse changes
+            cid.push_u64(&[0, (iv + 1) % (n as i64)], (iv as u64 + 1) * 10)
+                .unwrap();
+            if iv == 3 {
+                cid.push_u64(&[0], 101).unwrap();
+                cid.push_u64(&[0], 102).unwrap();
+                cid.push_u64(&[0], 103).unwrap();
+                cid.push_u64(&[0], 104).unwrap();
+                cid.push_u64(&[0], 105).unwrap();
+            }
+            if iv == 5 {
+                cid.remove_u64(&[20], Some(&[0])).unwrap();
+            }
+
+            // Update nested stratigraphy on face (iv % 4)
+            let face = (iv as usize) % 4;
+            let mut outer = BTreeMap::new();
+            outer.insert(
+                "thickness_m".into(),
+                RaggedCol::F64(vec![1.5 + iv as f64, 0.25]),
+            );
+            let mut inner = BTreeMap::new();
+            inner.insert("pop_id".into(), RaggedCol::U32(vec![0, 1, 0]));
+            inner.insert("volume_m3".into(), RaggedCol::F64(vec![10.0, 2.0, 5.0]));
+            strat
+                .set_face_nested(face, outer, vec![0, 2, 3], inner)
+                .unwrap();
+
+            cid_history.push(cid.to_csr(None).unwrap());
+            strat_history.push(strat.to_csr(None).unwrap());
+
+            let mut vars = BTreeMap::new();
+            vars.insert("face_elevation".into(), make_f64(&["n_face"], &[n], vec![iv as f64; n]));
+            store.save_interval(iv, &vars, &BTreeMap::new()).unwrap();
+
+            let mut ragged = BTreeMap::new();
+            ragged.insert("crater_id".into(), cid.clone());
+            ragged.insert("stratigraphy".into(), strat.clone());
+            store.save_ragged_interval(iv, &ragged).unwrap();
+        }
+
+        // Reopen from disk and verify every interval bit-exact
+        let reopened = SurfaceStore::open_or_create(&dir, Some(3), None).unwrap();
+        assert_eq!(
+            reopened.list_ragged_names(6),
+            vec!["crater_id".to_string(), "stratigraphy".to_string()]
+        );
+        for iv in 0..7i64 {
+            let loaded = reopened.load_ragged_interval(iv, None).unwrap();
+            assert_eq!(loaded["crater_id"].to_csr(None).unwrap(), cid_history[iv as usize]);
+            assert_eq!(
+                loaded["stratigraphy"].to_csr(None).unwrap(),
+                strat_history[iv as usize]
+            );
+            assert_eq!(
+                loaded["stratigraphy"].attrs().get("registry").unwrap()["materials"][1],
+                "anorthosite"
+            );
+        }
+
+        // Verify > 8 tags survived on face 0 at interval 6
+        let last = reopened
+            .load_ragged_interval(6, Some(&["crater_id".to_string()]))
+            .unwrap();
+        let csr = last["crater_id"].to_csr(Some(&[0])).unwrap();
+        assert_eq!(csr.outer_offsets, vec![0, 11]);
+
+        // Verify truncate_from cleans up ragged shards too
+        let mut store2 = SurfaceStore::open_or_create(&dir, Some(3), None).unwrap();
+        let mut vars2 = BTreeMap::new();
+        vars2.insert("face_elevation".into(), make_f64(&["n_face"], &[n], vec![42.0; n]));
+        store2.save_interval(2, &vars2, &BTreeMap::new()).unwrap();
+        let mut ragged2 = BTreeMap::new();
+        ragged2.insert("crater_id".into(), RaggedFaceData::from_csr(&cid_history[2]).unwrap());
+        store2.save_ragged_interval(2, &ragged2).unwrap();
+
+        let reloaded2 = store2
+            .load_ragged_interval(2, Some(&["crater_id".to_string()]))
+            .unwrap();
+        assert_eq!(reloaded2["crater_id"].to_csr(None).unwrap(), cid_history[2]);
+        assert!(store2.load_ragged_interval(4, None).unwrap().is_empty());
 
         let _ = fs::remove_dir_all(&dir);
     }

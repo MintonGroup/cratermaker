@@ -439,7 +439,7 @@ class MorphologyCrater(Crater):
             return None
 
         surface = self.morphology.surface
-        if surface.uxds is not None and "crater_id" in surface.uxds.variables:
+        if surface.uxds is not None and "crater_id" in surface.ragged:
             counting = self.morphology.counting
             active_faces = None
             tags_complete = False
@@ -453,7 +453,8 @@ class MorphologyCrater(Crater):
                     tags_complete = True
 
             mlon, mlat = self.measured_location
-            rim_arr, floor_arr, _, _, _ = counting_bindings.tally_craters(
+            cid_offsets, cid_cols, *_ = surface.ragged["crater_id"].to_csr()
+            rim_arr, floor_arr, _, _, _ = counting_bindings.tally_craters_ragged(
                 ids=np.array([self.id], dtype=np.uint64),
                 lons=np.array([mlon], dtype=np.float64),
                 lats=np.array([mlat], dtype=np.float64),
@@ -464,7 +465,8 @@ class MorphologyCrater(Crater):
                 face_lon=np.ascontiguousarray(surface.face_lon, dtype=np.float64),
                 face_lat=np.ascontiguousarray(surface.face_lat, dtype=np.float64),
                 face_face_connectivity=surface._global_connectivity_args["face_face_connectivity"],
-                crater_id=np.ascontiguousarray(surface.uxds.variables["crater_id"].data, dtype=np.uint64),
+                crater_id_offsets=np.ascontiguousarray(cid_offsets, dtype=np.uint64),
+                crater_id_values=np.ascontiguousarray(cid_cols["values"], dtype=np.uint64),
                 surface_radius=float(surface.radius),
                 active_faces=active_faces,
                 tags_complete_in_active=tags_complete,

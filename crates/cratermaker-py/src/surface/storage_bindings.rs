@@ -1,3 +1,4 @@
+use crate::surface::ragged_bindings::PyRaggedFaceData;
 use cratermaker_components::surface::storage::{SurfaceStore, VarData, VarPayload};
 use numpy::ndarray::{ArrayD, IxDyn};
 use numpy::{PyArrayDyn, PyReadonlyArrayDyn};
@@ -324,5 +325,43 @@ impl PySurfaceStore {
         self.inner
             .truncate_from(interval)
             .map_err(|e| PyErr::new::<PyRuntimeError, _>(e))
+    }
+
+    pub fn save_ragged_interval(
+        &mut self,
+        interval: i64,
+        ragged_dict: &Bound<'_, PyDict>,
+    ) -> PyResult<()> {
+        let mut map = BTreeMap::new();
+        for (k, v) in ragged_dict.iter() {
+            let name: String = k.extract()?;
+            let py_r: PyRef<'_, PyRaggedFaceData> = v.extract()?;
+            map.insert(name, py_r.inner.clone());
+        }
+        self.inner
+            .save_ragged_interval(interval, &map)
+            .map_err(|e| PyErr::new::<PyRuntimeError, _>(e))
+    }
+
+    pub fn list_ragged_names(&self, interval: i64) -> Vec<String> {
+        self.inner.list_ragged_names(interval)
+    }
+
+    #[pyo3(signature = (interval, names=None))]
+    pub fn load_ragged_interval<'py>(
+        &self,
+        py: Python<'py>,
+        interval: i64,
+        names: Option<Vec<String>>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let loaded = self
+            .inner
+            .load_ragged_interval(interval, names.as_deref())
+            .map_err(|e| PyErr::new::<PyRuntimeError, _>(e))?;
+        let dict = PyDict::new(py);
+        for (k, v) in loaded {
+            dict.set_item(k, Py::new(py, PyRaggedFaceData { inner: v })?)?;
+        }
+        Ok(dict)
     }
 }

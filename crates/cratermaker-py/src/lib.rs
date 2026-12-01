@@ -22,7 +22,7 @@ mod cratermaker {
         #[pymodule_export]
         use crate::counting::counting_bindings::{
             clear_crater_ids, measure_floor_elevation, measure_rim_and_floor, measure_rim_height,
-            tally_craters,
+            tally_craters, tally_craters_ragged,
         };
         #[pymodule_export]
         use crate::counting::storage_bindings::PyCountingStore;
@@ -52,6 +52,8 @@ mod cratermaker {
 
     #[pymodule]
     mod surface_bindings {
+        #[pymodule_export]
+        use crate::surface::ragged_bindings::PyRaggedFaceData;
         #[pymodule_export]
         use crate::surface::storage_bindings::PySurfaceStore;
         #[pymodule_export]

@@ -272,6 +272,7 @@ class Surface(ComponentBase):
         object.__setattr__(self, "_shard_size", kwargs.pop("shard_size", 50))
         object.__setattr__(self, "_storage_precision", kwargs.pop("storage_precision", None))
         object.__setattr__(self, "_surface_store", None)
+        object.__setattr__(self, "_ragged", {})
 
         self._output_file_pattern = [
             f"{self._output_file_prefix}*.{self._output_file_extension}",
@@ -368,6 +369,9 @@ class Surface(ComponentBase):
             if resolved in uxds:
                 # Access the underlying Variable directly; uxds[name] constructs a new UxDataArray on every call, which is slow.
                 return uxds.variables[resolved].data
+        ragged = self.__dict__.get("_ragged")
+        if ragged is not None and name in ragged:
+            return ragged[name]
         raise AttributeError(f"{type(self).__name__!s} has no attribute {name!r}")
 
     def saved_output_files(self, **kwargs: Any) -> list[Path]:
@@ -392,6 +396,7 @@ class Surface(ComponentBase):
         """
         super().reset(**kwargs)
         object.__setattr__(self, "_surface_store", None)
+        self._ragged.clear()
         if self.zarr_store_path.exists():
             shutil.rmtree(self.zarr_store_path, ignore_errors=True)
 
@@ -652,6 +657,105 @@ class Surface(ComponentBase):
             |kwargs|
         """
         return self._full().remove_tag(name=name, tag=tag, **kwargs)
+
+    @property
+    def ragged(self) -> dict[str, Any]:
+        """Dictionary of Rust-backed per-face ragged datasets attached to this surface."""
+        return self._ragged
+
+    def get_ragged(self, name: str) -> Any:
+        """Return the attached :class:`RaggedFaceData` dataset named ``name``."""
+        if name not in self._ragged:
+            raise KeyError(f"Ragged dataset {name!r} does not exist on the surface")
+        return self._ragged[name]
+
+    def add_ragged_data(
+        self,
+        name: str,
+        kind: Literal["scalar", "record", "nested"] = "scalar",
+        *,
+        dtype: str = "uint64",
+        fields: dict[str, str] | None = None,
+        outer_fields: dict[str, str] | None = None,
+        inner_field_name: str | None = None,
+        inner_fields: dict[str, str] | None = None,
+        attrs: dict[str, Any] | None = None,
+        data: Any | None = None,
+    ) -> Any:
+        """
+        Create or attach a Rust-backed variable-length per-face ragged dataset.
+
+        Supports three schema shapes:
+        - ``"scalar"``: variable-length 1D list per face (e.g. ``crater_id`` tags).
+        - ``"record"``: variable-length stack of flat typed records per face (CTEM-style stratigraphy).
+        - ``"nested"``: 2-level nested ragged records per face (Lunarstrat-style layers -> sub-populations).
+
+        Parameters
+        ----------
+        name : str
+            Name of the ragged dataset.
+        kind : {"scalar", "record", "nested"}, optional
+            Schema kind when creating a new dataset. Ignored if ``data`` is provided.
+        dtype : str, optional
+            Element dtype for ``kind="scalar"`` (e.g. ``"uint64"``, ``"float64"``).
+        fields : dict[str, str], optional
+            Field-name to dtype mapping for ``kind="record"``.
+        outer_fields : dict[str, str], optional
+            Outer-layer field mapping for ``kind="nested"``.
+        inner_field_name : str, optional
+            Name of the nested inner record list field for ``kind="nested"``.
+        inner_fields : dict[str, str], optional
+            Inner record field mapping for ``kind="nested"``.
+        attrs : dict[str, Any], optional
+            Arbitrary JSON-serializable metadata (e.g. interned material/population registries).
+        data : RaggedFaceData, optional
+            Existing :class:`RaggedFaceData` instance to attach directly.
+
+        Returns
+        -------
+        RaggedFaceData
+            The attached ragged dataset.
+        """
+        if data is not None:
+            if not isinstance(data, surface_bindings.RaggedFaceData):
+                raise TypeError("data must be a RaggedFaceData instance")
+            if data.n_face != self.n_face:
+                raise ValueError(f"RaggedFaceData n_face ({data.n_face}) does not match surface n_face ({self.n_face})")
+            self._ragged[name] = data
+            return data
+
+        if kind == "scalar":
+            rdata = surface_bindings.RaggedFaceData.scalar(self.n_face, dtype, attrs=attrs)
+        elif kind == "record":
+            if not fields:
+                raise ValueError("fields dict is required for kind='record'")
+            rdata = surface_bindings.RaggedFaceData.record(self.n_face, fields, attrs=attrs)
+        elif kind == "nested":
+            if not outer_fields or not inner_field_name or not inner_fields:
+                raise ValueError("outer_fields, inner_field_name, and inner_fields are required for kind='nested'")
+            rdata = surface_bindings.RaggedFaceData.nested(
+                self.n_face,
+                outer_fields,
+                inner_field_name,
+                inner_fields,
+                attrs=attrs,
+            )
+        else:
+            raise ValueError(f"Unknown ragged kind {kind!r}; expected 'scalar', 'record', or 'nested'")
+
+        self._ragged[name] = rdata
+        return rdata
+
+    def read_saved_ragged(self, interval: int = -1, names: list[str] | None = None) -> dict[str, Any]:
+        """Load saved ragged per-face datasets for ``interval`` from the Zarr store."""
+        if not self._has_zarr_store():
+            return {}
+        store = self._get_surface_store(create=False)
+        saved = store.get_saved_interval_numbers()
+        if not saved:
+            return {}
+        iv = saved[interval] if interval < 0 else interval
+        return store.load_ragged_interval(int(iv), names=names)
 
     def apply_diffusion(self, kdiff: FloatLike | NDArray, track_regolith: bool = True) -> None:
         """
@@ -1383,6 +1487,26 @@ class Surface(ComponentBase):
 
         if reset:
             self.reset(**kwargs)
+        else:
+            self._ragged.clear()
+            if self._has_zarr_store():
+                loaded_ragged = self.read_saved_ragged(interval=interval)
+                self._ragged.update(loaded_ragged)
+            # Upgrade legacy dense 2D (n_face, n_layer) uint64 tag arrays (e.g. crater_id) into RaggedFaceData
+            for vname in list(uxds.data_vars):
+                da = uxds[vname]
+                if (
+                    vname not in self._ragged
+                    and da.ndim == 2
+                    and da.dims[0] == "n_face"
+                    and "layer" in da.dims
+                    and np.issubdtype(da.dtype, np.unsignedinteger)
+                ):
+                    self._ragged[vname] = surface_bindings.RaggedFaceData.from_dense_u64(
+                        np.ascontiguousarray(da.values, dtype=np.uint64),
+                        attrs=dict(da.attrs),
+                    )
+                    del uxds[vname]
 
         self.ask_overwrite = ask_overwrite  # Restore in case we had to set it to False for the reset during regridding
 
@@ -1602,6 +1726,8 @@ class Surface(ComponentBase):
             if static_vars:
                 store.save_static(static_vars)
             store.save_interval(int(interval), dynamic_vars, time_variables)
+            if self._ragged:
+                store.save_ragged_interval(int(interval), self._ragged)
             return
 
         # Explicit custom filename -> write standalone NetCDF4 file
@@ -2667,6 +2793,26 @@ class LocalSurface(CratermakerBase):
 
         return
 
+    def _face_index_array(self) -> NDArray[np.int64] | None:
+        """Return contiguous int64 global face indices for this local surface, or None if it spans the full surface."""
+        if isinstance(self.face_indices, slice):
+            if self.face_indices == slice(None):
+                return None
+            return np.arange(*self.face_indices.indices(self.surface.n_face), dtype=np.int64)
+        return np.ascontiguousarray(np.asarray(self.face_indices, dtype=np.int64).ravel())
+
+    def get_ragged(self, name: str) -> Any:
+        """Return the underlying full-surface :class:`RaggedFaceData` dataset named ``name``."""
+        return self.surface.get_ragged(name)
+
+    def get_ragged_csr(self, name: str) -> dict[str, Any]:
+        """Return a CSR view of ragged dataset ``name`` sliced to this local surface's faces."""
+        return self.surface.get_ragged(name).to_csr(self._face_index_array())
+
+    def get_ragged_awkward(self, name: str) -> Any:
+        """Return an Awkward Array view of ragged dataset ``name`` sliced to this local surface's faces."""
+        return self.surface.get_ragged(name).to_awkward(self._face_index_array())
+
     def add_tag(
         self,
         name: str,
@@ -2675,16 +2821,16 @@ class LocalSurface(CratermakerBase):
         **kwargs: Any,
     ) -> bool:
         """
-        Adds an integer tag to the surface.
+        Adds an integer tag to the surface, backed by a variable-length :class:`RaggedFaceData`.
 
-        Used primarily for tracking crater ids.
+        Used primarily for tracking crater ids without any fixed per-face layer cap.
 
         Parameters
         ----------
         name : str
             The name of the tag to be added.
         tag : int | None
-            The value of the tag. If None is provided, the tag layers will be reset to zeros.
+            The value of the tag. If None is provided, the tag dataset is reset to empty per-face lists.
         long_name : str | None
             The long name of the tag to be added. If None, no long name will be added.
         **kwargs : Any
@@ -2695,53 +2841,27 @@ class LocalSurface(CratermakerBase):
         bool
             True if the tag was written to at least one face, False otherwise.
         """
-        n_layer = kwargs.pop("n_layer", _N_TAG_LAYERS)
-        # Reset the tag layers if the tag is None or does not yet exist on the surface
-        if name not in self.surface.uxds.variables or tag is None:
-            dims = ("n_face", "layer")
-            data = np.zeros((self.surface.n_face, n_layer), dtype=np.uint64)
-            attrs = {"long_name": long_name} if long_name is not None else None
-
-            uxda = uxr.UxDataArray(
-                data=data,
-                dims=dims,
-                name=name,
+        kwargs.pop("n_layer", None)
+        # Reset the ragged tag dataset if tag is None or does not yet exist on the surface
+        if name not in self.surface._ragged or tag is None:
+            attrs = {"long_name": long_name} if long_name is not None else {}
+            self.surface._ragged[name] = surface_bindings.RaggedFaceData.scalar(
+                self.surface.n_face,
+                "uint64",
                 attrs=attrs,
-                uxgrid=self.surface.uxgrid,
             )
-
-            self.surface._uxds[name] = uxda
+            if name in self.surface._uxds:
+                del self.surface._uxds[name]
             if tag is None:
                 return False
 
-        full_data = self.surface.uxds.variables[name].data
-        local_data = full_data[self.face_indices, :]
-        if local_data.shape[0] == 0:
+        if self.n_face == 0:
             return False
 
-        n_cols = local_data.shape[1]
-        insert_layer = -1
-
-        # Find the first layer that contains all zeros across this region
-        for attempt in range(2):
-            for i in range(n_cols):
-                if not np.any(local_data[:, i]):
-                    insert_layer = i
-                    break
-            if insert_layer != -1:
-                break
-            if attempt == 0:
-                local_data = np.sort(local_data, axis=1)[:, ::-1]
-                full_data[self.face_indices, :] = local_data
-            else:
-                warnings.warn(f"All {name} layers are full. Overwriting the last layer.", stacklevel=2)
-                insert_layer = n_cols - 1
-
-        tag_val = np.uint64(tag)
-        if isinstance(self.face_indices, slice):
-            local_data[:, insert_layer] = tag_val
-        else:
-            full_data[self.face_indices, insert_layer] = tag_val
+        idx = self._face_index_array()
+        if idx is None:
+            idx = np.arange(self.surface.n_face, dtype=np.int64)
+        self.surface._ragged[name].push_u64(idx, int(tag))
         self._desloped_face_elevation = None
 
         return True
@@ -2757,35 +2877,27 @@ class LocalSurface(CratermakerBase):
         tag : int or array-like of int
             The tag or collection of tags to be removed.
         """
-        if name not in self.surface.uxds.variables:
+        if name not in self.surface._ragged:
             raise ValueError(f"Tag {name} does not exist on the surface")
 
-        full_data = self.surface.uxds.variables[name].data
         tags_arr = np.ascontiguousarray(np.atleast_1d(np.asarray(tag, dtype=np.uint64)).ravel())
         if tags_arr.size == 0:
             return
 
-        if isinstance(self.face_indices, slice) and self.face_indices == slice(None):
-            counting_bindings.clear_crater_ids(full_data, tags_arr, None)
-        else:
-            idx = (
-                np.arange(*self.face_indices.indices(self.surface.n_face), dtype=np.int64)
-                if isinstance(self.face_indices, slice)
-                else np.ascontiguousarray(np.asarray(self.face_indices, dtype=np.int64).ravel())
-            )
-            counting_bindings.clear_crater_ids(full_data, tags_arr, idx)
-
+        self.surface._ragged[name].remove_u64(tags_arr, self._face_index_array())
         return
 
     def sort_tags(self, name: str) -> None:
         """
-        Sort the tag layers in descending order based on the tag values. This is used to ensure that the most recently added tags are in the first available layer, which is important for the add_tag method to function properly.
+        Sort tag layers in descending order (no-op for ragged tag datasets, kept for backwards compatibility).
 
         Parameters
         ----------
         name : str
             The name of the tag to be sorted.
         """
+        if name in self.surface._ragged:
+            return
         if name not in self.surface.uxds.variables:
             raise ValueError(f"Tag {name} does not exist on the surface")
         full_data = self.surface.uxds.variables[name].data

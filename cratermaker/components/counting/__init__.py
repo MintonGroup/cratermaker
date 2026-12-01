@@ -469,28 +469,13 @@ class Counting(ComponentBase):
                 if tag_faces.size < _MIN_FACE_FOR_COUNTING:
                     return crater
 
-            if "crater_id" not in self.surface.uxds.variables:
-                self.surface.add_tag(name="crater_id", long_name=_TALLY_LONG_NAME, tag=None, n_layer=self.n_layer)
+            if "crater_id" not in self.surface.ragged:
+                self.surface.add_tag(name="crater_id", long_name=_TALLY_LONG_NAME, tag=None)
 
-            cid_data = self.surface.uxds.variables["crater_id"].data
-            local_cid = cid_data[tag_faces, :]
-            n_cols = local_cid.shape[1]
-            insert_layer = -1
-            for attempt in range(2):
-                for i in range(n_cols):
-                    if not np.any(local_cid[:, i]):
-                        insert_layer = i
-                        break
-                if insert_layer != -1:
-                    break
-                if attempt == 0:
-                    local_cid = np.sort(local_cid, axis=1)[:, ::-1]
-                    cid_data[tag_faces, :] = local_cid
-                else:
-                    insert_layer = n_cols - 1
-            cid_data[tag_faces, insert_layer] = np.uint64(crater.id)
-
+            cid_rdata = self.surface.ragged["crater_id"]
             tag_faces_contig = np.ascontiguousarray(tag_faces, dtype=np.int64)
+            cid_rdata.push_u64(tag_faces_contig, int(crater.id))
+
             self._tagged_faces[crater.id] = tag_faces_contig
             self.observed[crater.id] = crater
 
@@ -505,8 +490,8 @@ class Counting(ComponentBase):
                 if is_local_face is not None:
                     interior_faces = interior_faces[is_local_face[interior_faces]]
                 if interior_faces.size > 0:
-                    sub_cid = cid_data[interior_faces, :]
-                    unique_ids = np.unique(sub_cid[sub_cid > 0])
+                    interior_faces_contig = np.ascontiguousarray(interior_faces, dtype=np.int64)
+                    unique_ids = cid_rdata.unique_u64(interior_faces_contig)
                     if unique_ids.size > 0:
                         removes = [
                             int(uid)
@@ -516,18 +501,13 @@ class Counting(ComponentBase):
                             and obs.diameter < crater.diameter
                         ]
                         if removes:
-                            counting_bindings.clear_crater_ids(
-                                cid_data,
+                            cid_rdata.remove_u64(
                                 np.asarray(removes, dtype=np.uint64),
-                                np.ascontiguousarray(interior_faces, dtype=np.int64),
+                                interior_faces_contig,
                             )
                             for remove_id in removes:
                                 tf = self._tagged_faces.get(remove_id)
-                                still_present = (
-                                    bool(np.any(cid_data[tf, :] == remove_id))
-                                    if tf is not None
-                                    else bool(np.any(cid_data == remove_id))
-                                )
+                                still_present = cid_rdata.contains_u64(remove_id, tf)
                                 if not still_present:
                                     self.observed.pop(remove_id, None)
                                     self._tagged_faces.pop(remove_id, None)
@@ -544,10 +524,10 @@ class Counting(ComponentBase):
             The ID of the crater to be removed.
         """
         cid = int(crater_id)
-        if self.surface.uxds is not None and "crater_id" in self.surface.uxds.variables:
-            cid_data = self.surface.uxds.variables["crater_id"].data
+        if "crater_id" in self.surface.ragged:
+            cid_rdata = self.surface.ragged["crater_id"]
             tf = self._tagged_faces.pop(cid, None)
-            counting_bindings.clear_crater_ids(cid_data, np.array([cid], dtype=np.uint64), tf)
+            cid_rdata.remove_u64(np.array([cid], dtype=np.uint64), tf)
         else:
             self._tagged_faces.pop(cid, None)
         self.observed.pop(cid, None)
@@ -565,11 +545,11 @@ class Counting(ComponentBase):
         ids_arr = np.ascontiguousarray(np.atleast_1d(np.asarray(crater_ids, dtype=np.uint64)).ravel())
         if ids_arr.size == 0:
             return
-        if self.surface.uxds is not None and "crater_id" in self.surface.uxds.variables:
-            cid_data = self.surface.uxds.variables["crater_id"].data
+        if "crater_id" in self.surface.ragged:
+            cid_rdata = self.surface.ragged["crater_id"]
             if ids_arr.size <= 32 and all(int(uid) in self._tagged_faces for uid in ids_arr):
                 faces = np.unique(np.concatenate([self._tagged_faces[int(uid)] for uid in ids_arr]))
-                counting_bindings.clear_crater_ids(cid_data, ids_arr, np.ascontiguousarray(faces, dtype=np.int64))
+                cid_rdata.remove_u64(ids_arr, np.ascontiguousarray(faces, dtype=np.int64))
             else:
                 active_faces = None
                 if (
@@ -579,7 +559,7 @@ class Counting(ComponentBase):
                     and self.surface.local is not None
                 ):
                     active_faces = np.ascontiguousarray(self.surface.local.face_indices, dtype=np.int64)
-                counting_bindings.clear_crater_ids(cid_data, ids_arr, active_faces)
+                cid_rdata.remove_u64(ids_arr, active_faces)
         for uid in ids_arr:
             cid = int(uid)
             self.observed.pop(cid, None)
@@ -674,7 +654,7 @@ class Counting(ComponentBase):
         use_superdomain = bool(self.count_superdomain or kwargs.get("count_superdomain", False) or self._has_superdomain_tags)
         if region is None:
             is_full_tally = True
-            if surface.uxds is None or "crater_id" not in surface.uxds.variables:
+            if surface.uxds is None or "crater_id" not in surface.ragged:
                 return
             if not use_superdomain and not surface.is_global and hasattr(surface, "local") and surface.local is not None:
                 active_faces = np.ascontiguousarray(surface.local.face_indices, dtype=np.int64)
@@ -684,12 +664,12 @@ class Counting(ComponentBase):
                 tags_complete = False
         elif isinstance(region, Surface):
             is_full_tally = True
-            if surface.uxds is None or "crater_id" not in surface.uxds.variables:
+            if surface.uxds is None or "crater_id" not in surface.ragged:
                 return
             active_faces = None
             tags_complete = False
         elif isinstance(region, LocalSurface):
-            if surface.uxds is None or "crater_id" not in surface.uxds.variables:
+            if surface.uxds is None or "crater_id" not in surface.ragged:
                 return
             if region.is_global:
                 is_full_tally = True
@@ -734,7 +714,8 @@ class Counting(ComponentBase):
             radii = np.empty(0, dtype=np.float64)
             is_simple = np.empty(0, dtype=bool)
 
-        rim_heights, floor_elevations, evaluated, has_tags, orphan_ids = counting_bindings.tally_craters(
+        cid_offsets, cid_cols, *_ = surface.ragged["crater_id"].to_csr()
+        rim_heights, floor_elevations, evaluated, has_tags, orphan_ids = counting_bindings.tally_craters_ragged(
             ids=ids,
             lons=lons,
             lats=lats,
@@ -745,7 +726,8 @@ class Counting(ComponentBase):
             face_lon=np.ascontiguousarray(surface.face_lon, dtype=np.float64),
             face_lat=np.ascontiguousarray(surface.face_lat, dtype=np.float64),
             face_face_connectivity=surface._global_connectivity_args["face_face_connectivity"],
-            crater_id=np.ascontiguousarray(surface.uxds.variables["crater_id"].data, dtype=np.uint64),
+            crater_id_offsets=np.ascontiguousarray(cid_offsets, dtype=np.uint64),
+            crater_id_values=np.ascontiguousarray(cid_cols["values"], dtype=np.uint64),
             surface_radius=float(surface.radius),
             active_faces=active_faces,
             tags_complete_in_active=tags_complete,

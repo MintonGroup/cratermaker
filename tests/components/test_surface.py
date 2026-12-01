@@ -850,3 +850,160 @@ class TestZarrSurfaceStore(unittest.TestCase):
 
             # Also verify CLI entrypoint returns non-zero when target already exists without --overwrite
             self.assertEqual(migrate_cli([simdir, "--quiet"]), 1)
+
+
+class TestRaggedFaceData(unittest.TestCase):
+    def test_unlimited_crater_id_tags_and_zarr_roundtrip(self):
+        """Ragged crater_id supports >8 overlapping tags per face and persists bit-identically across Zarr shards."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surf = Surface.maker("icosphere", gridlevel=4, simdir=simdir, ask_overwrite=False, reset=True, shard_size=2)
+            region = surf.extract_region(location=(0.0, 0.0), region_radius=500e3)
+            center = int(surf.find_nearest_face((0.0, 0.0)))
+
+            # Add 15 overlapping tags (well past the old 8-layer cap) across 5 intervals
+            for iv in range(5):
+                for k in range(3):
+                    tag_id = iv * 100 + k + 1
+                    region.add_tag("crater_id", tag=tag_id)
+                if iv == 3:
+                    region.remove_tag("crater_id", tag=102)
+                surf.save(interval=iv)
+
+            cid = surf.get_ragged("crater_id")
+            center_tags = sorted(int(x) for x in cid.unique_u64(np.array([center], dtype=np.int64)))
+            self.assertEqual(len(center_tags), 14)
+            self.assertNotIn(102, center_tags)
+
+            # Reopen from disk and verify interval 2 (9 tags) and interval 4 (14 tags)
+            reopened = Surface.maker("icosphere", gridlevel=4, simdir=simdir, ask_overwrite=False, reset=False)
+            cid_final = reopened.get_ragged("crater_id")
+            self.assertEqual(
+                sorted(int(x) for x in cid_final.unique_u64(np.array([center], dtype=np.int64))),
+                center_tags,
+            )
+            iv2 = reopened.read_saved_ragged(interval=2)["crater_id"]
+            self.assertEqual(len(iv2.unique_u64(np.array([center], dtype=np.int64))), 9)
+
+            # Verify LocalSurface CSR slicing
+            outer_off, outer_cols, inner_off, _, _, _ = region.get_ragged_csr("crater_id")
+            self.assertIsNone(inner_off)
+            self.assertEqual(outer_off.size, region.n_face + 1)
+            self.assertTrue(np.all(np.diff(outer_off) == 14))
+            self.assertGreater(outer_cols["values"].size, 0)
+
+    def test_ctem_record_and_lunarstrat_nested_layers(self):
+        """General-purpose 1-level (CTEM) and 2-level nested (Lunarstrat) ragged datasets persist in surface.zarr."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surf = Surface.maker("icosphere", gridlevel=4, simdir=simdir, ask_overwrite=False, reset=True, shard_size=2)
+
+            # 1-level CTEM-style record stack
+            regolith = surf.add_ragged_data(
+                "regolith_layers",
+                kind="record",
+                fields={
+                    "thickness_m": "float64",
+                    "comp": "float64",
+                    "age_ga": "float64",
+                    "source_id": "uint64",
+                },
+                attrs={"model": "ctem"},
+            )
+            regolith.set_face_record(
+                0,
+                {
+                    "thickness_m": np.array([1.25, 0.5], dtype=np.float64),
+                    "comp": np.array([0.8, 0.2], dtype=np.float64),
+                    "age_ga": np.array([3.8, 3.2], dtype=np.float64),
+                    "source_id": np.array([10, 20], dtype=np.uint64),
+                },
+            )
+
+            # 2-level Lunarstrat-style nested stratigraphy + interned registry
+            strat = surf.add_ragged_data(
+                "stratigraphy",
+                kind="nested",
+                outer_fields={"thickness_m": "float64"},
+                inner_field_name="populations",
+                inner_fields={"pop_id": "uint32", "volume_m3": "float64"},
+                attrs={"registry": {"materials": ["anorthosite", "mare_basalt"], "version": 1}},
+            )
+            strat.set_face_nested(
+                3,
+                {"thickness_m": np.array([2.0, 0.4], dtype=np.float64)},
+                np.array([0, 2, 3], dtype=np.uint64),
+                {
+                    "pop_id": np.array([0, 1, 1], dtype=np.uint32),
+                    "volume_m3": np.array([12.5, 3.5, 1.0], dtype=np.float64),
+                },
+            )
+            surf.save(interval=0)
+
+            # Evolve on interval 1 and 2 (crossing shard boundary)
+            strat.set_face_nested(
+                4,
+                {"thickness_m": np.array([0.75], dtype=np.float64)},
+                np.array([0, 1], dtype=np.uint64),
+                {
+                    "pop_id": np.array([0], dtype=np.uint32),
+                    "volume_m3": np.array([4.0], dtype=np.float64),
+                },
+            )
+            surf.save(interval=1)
+            surf.save(interval=2)
+
+            reopened = Surface.maker("icosphere", gridlevel=4, simdir=simdir, ask_overwrite=False, reset=False)
+            r_reg = reopened.get_ragged("regolith_layers")
+            o_off, o_cols, _, _, _, r_attrs = r_reg.to_csr(np.array([0], dtype=np.int64))
+            np.testing.assert_array_equal(o_off, [0, 2])
+            np.testing.assert_array_equal(o_cols["thickness_m"], [1.25, 0.5])
+            self.assertEqual(r_attrs["model"], "ctem")
+
+            r_strat = reopened.get_ragged("stratigraphy")
+            s_off, s_outer, s_ioff, s_inner, _, s_attrs = r_strat.to_csr(np.array([3, 4], dtype=np.int64))
+            np.testing.assert_array_equal(s_off, [0, 2, 3])
+            np.testing.assert_array_equal(s_outer["thickness_m"], [2.0, 0.4, 0.75])
+            np.testing.assert_array_equal(s_ioff, [0, 2, 3, 4])
+            np.testing.assert_array_equal(s_inner["pop_id"], [0, 1, 1, 0])
+            self.assertEqual(s_attrs["registry"]["materials"], ["anorthosite", "mare_basalt"])
+
+            # Optional awkward roundtrip if awkward is installed
+            try:
+                import awkward as ak
+            except ImportError:
+                ak = None
+            if ak is not None:
+                arr = r_strat.to_awkward(np.array([3, 4], dtype=np.int64))
+                self.assertEqual(len(arr), 2)
+                self.assertEqual(ak.to_list(arr[0].thickness_m), [2.0, 0.4])
+                self.assertEqual(ak.to_list(arr[0].populations.pop_id), [[0, 1], [1]])
+
+    def test_legacy_dense_crater_id_auto_upgrade(self):
+        """Opening a legacy NetCDF surface with dense (n_face, 8) uint64 crater_id auto-upgrades it to RaggedFaceData."""
+        import shutil
+        import uxarray as uxr
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surf = Surface.maker("icosphere", gridlevel=4, simdir=simdir, ask_overwrite=False, reset=True)
+            shutil.rmtree(surf.zarr_store_path)
+            surf._surface_store = None
+
+            dense = np.zeros((surf.n_face, 8), dtype=np.uint64)
+            dense[0, 0] = 77
+            dense[0, 1] = 88
+            dense[5, 0] = 99
+            surf._uxds["crater_id"] = uxr.UxDataArray(
+                data=dense,
+                dims=("n_face", "layer"),
+                name="crater_id",
+                attrs={"long_name": "legacy tags"},
+                uxgrid=surf.uxgrid,
+            )
+            surf.save(interval=0, filename="surface000000.nc")
+
+            reopened = Surface.maker("icosphere", gridlevel=4, simdir=simdir, ask_overwrite=False, reset=False)
+            self.assertIn("crater_id", reopened.ragged)
+            self.assertNotIn("crater_id", reopened.uxds.data_vars)
+            cid = reopened.get_ragged("crater_id")
+            self.assertEqual(sorted(int(x) for x in cid.unique_u64(np.array([0], dtype=np.int64))), [77, 88])
+            self.assertEqual(sorted(int(x) for x in cid.unique_u64(np.array([5], dtype=np.int64))), [99])
+            self.assertEqual(cid.attrs.get("long_name"), "legacy tags")
