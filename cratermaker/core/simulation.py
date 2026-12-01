@@ -1242,6 +1242,8 @@ class Simulation(CratermakerBase):
             The name of the variable to plot. If the name of the variable is not already stored on the surface mesh, then the `variable` argument must also be passed. Default is None, which will plot the surface with a uniform light grey matte material.
         variable : (n_face) array, optional
             An array of face values that will be used to color the surface mesh. This is required if `variable_name` is not a face variable that is already saved in the uxds dataset. Default is None.
+        log_scale : bool, optional
+            If True, use a logarithmic (base-10) color scale for scalar values. Press ``g`` during an interactive session to toggle between linear and log scale. Default is False.
         theme : str, optional
             The PyVista plot theme to use. If None, the default PyVista theme will be used. Default is "cratermaker".
         transparent_background : bool, optional
@@ -1293,6 +1295,8 @@ class Simulation(CratermakerBase):
             The name of the variable to plot. If the name of the variable is not already stored on the surface mesh, then the `variable` argument must also be passed. Default is None, which will plot the surface with a uniform light grey matte material.
         variable : (n_face) array, optional
             An array of face values that will be used to color the surface mesh. This is required if `variable_name` is not a face variable that is already saved in the uxds dataset. Default is None.
+        log_scale : bool, optional
+            If True, use a logarithmic (base-10) color scale for scalar values. Press ``g`` during an interactive session to toggle between linear and log scale. Default is False.
         theme : str, optional
             The PyVista plot theme to use. If None, the default PyVista theme will be used. Default is "cratermaker".
         transparent_background : bool, optional

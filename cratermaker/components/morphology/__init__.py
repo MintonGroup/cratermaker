@@ -17,7 +17,6 @@ _SAME_REGION_RADIUS_RTOL = 16 * np.finfo(np.float64).eps
 _DEFAULT_REGOLITH_SOURCES: dict[str, bool] = {
     "ejecta": True,
     "breccia_lens": True,
-    "central_peak": False,
     "diffusion": True,
     "slope_collapse": True,
 }

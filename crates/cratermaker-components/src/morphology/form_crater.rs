@@ -21,7 +21,7 @@
 
 use crate::ArrayResult;
 use crate::morphology::basicmoon::{
-    BasicMoonCrater, basicmoon_profile, degradation_function, ray_intensity,
+    BasicMoonCrater, basicmoon_profile, degradation_function, ray_intensity, ray_patterns,
 };
 use crate::morphology::central_peak::{CentralPeak, central_peak, PeakModel};
 use crate::morphology::realmoon::{RealMoonField, realmoon_profile};
@@ -92,6 +92,16 @@ pub trait CraterProfile: Sync {
         ray_intensity(radial_distances, bearings, self.diameter(), seed)
     }
 
+    /// Both ejecta-thickness and distal-degradation ray patterns at each point (bearings in radians).
+    fn ray_patterns(
+        &self,
+        radial_distances: ArrayView1<'_, f64>,
+        bearings: ArrayView1<'_, f64>,
+        seed: u64,
+    ) -> Result<(Array1<f64>, Array1<f64>), String> {
+        ray_patterns(radial_distances, bearings, self.diameter(), seed)
+    }
+
     /// Degradation state contributed by the crater's ejecta, before it is multiplied by the ejecta intensity.
     fn degradation(&self) -> f64 {
         degradation_function(self.diameter(), DEGRADATION_FE)
@@ -113,12 +123,6 @@ pub trait CraterProfile: Sync {
         radial_distances: ArrayView1<'_, f64>,
         _bearings: ArrayView1<'_, f64>,
     ) -> Array1<f64> {
-        Array1::zeros(radial_distances.len())
-    }
-
-    /// Additional regolith/breccia thickness contributed by a profile-embedded central peak or peak ring (m). Models that build
-    /// their peak separately via [`Self::central_peak`] leave this zero.
-    fn profile_peak_breccia(&self, radial_distances: ArrayView1<'_, f64>) -> Array1<f64> {
         Array1::zeros(radial_distances.len())
     }
 
@@ -212,10 +216,6 @@ impl CraterProfile for BasicMoonModel<'_> {
         _bearings: ArrayView1<'_, f64>,
     ) -> Array1<f64> {
         radial_distances.mapv(|r| self.crater.breccia_lens_one(r, 1.0))
-    }
-
-    fn profile_peak_breccia(&self, radial_distances: ArrayView1<'_, f64>) -> Array1<f64> {
-        radial_distances.mapv(|r| self.crater.peak_breccia_one(r))
     }
 }
 
@@ -461,7 +461,6 @@ pub struct CraterSurfaceState {
 pub struct RegolithSources {
     pub ejecta: bool,
     pub breccia_lens: bool,
-    pub central_peak: bool,
     pub diffusion: bool,
     pub slope_collapse: bool,
 }
@@ -471,7 +470,6 @@ impl Default for RegolithSources {
         Self {
             ejecta: true,
             breccia_lens: true,
-            central_peak: true,
             diffusion: true,
             slope_collapse: true,
         }
@@ -643,20 +641,17 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
             state.regolith_thickness[f] = state.regolith_thickness[f].max(breccia[f]);
         }
     }
-    if reg.central_peak {
-        let peak_breccia = model.profile_peak_breccia(region.face_distance);
-        state.regolith_thickness += &peak_breccia;
-    }
 
     // 4-5. Ejecta blanket and the degradation it causes
     let zeros = Array1::<f64>::zeros(distance.len());
     let mut thickness =
         model.profile(distance.view(), bearing.view(), zeros.view(), false, true)?;
-    let intensity = match options.ray_seed {
+    let degradation_intensity = match options.ray_seed {
         Some(seed) => {
-            let intensity = model.ray_intensity(distance.view(), bearing.view(), seed)?;
-            thickness *= &intensity;
-            intensity
+            let (ej_intensity, diff_intensity) =
+                model.ray_patterns(distance.view(), bearing.view(), seed)?;
+            thickness *= &ej_intensity;
+            diff_intensity
         }
         None => Array1::<f64>::ones(distance.len()),
     };
@@ -685,7 +680,9 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
     diffuse(region, state, &burial, reg.diffusion)?;
 
     let k_degradation = model.degradation();
-    let degradation: Array1<f64> = intensity.slice(s![..nf]).mapv(|i| k_degradation * i);
+    let degradation: Array1<f64> = degradation_intensity
+        .slice(s![..nf])
+        .mapv(|i| k_degradation * i);
     diffuse(region, state, &degradation, reg.diffusion)?;
 
     elevation_change += &thickness;
@@ -695,15 +692,10 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
     state.face_elevation += &elevation_change.slice(s![..nf]);
     state.node_elevation += &elevation_change.slice(s![nf..]);
 
-    // 7. Central peak or peak ring. Treated as additional breccia/regolith material when enabled.
+    // 7. Central peak or peak ring.
     if let Some(peak) = model.central_peak() {
         let change = central_peak(region, &peak, &PeakModel::default())?;
         state.face_elevation += &change;
-        if reg.central_peak {
-            state
-                .regolith_thickness
-                .zip_mut_with(&change, |r, &dz| *r = (*r + dz).max(0.0));
-        }
         state.node_elevation = {
             let view = region.kernel_view(state.face_elevation.view(), state.node_elevation.view());
             interpolate_node_elevation_from_faces(&view)?

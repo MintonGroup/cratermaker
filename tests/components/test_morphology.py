@@ -348,8 +348,8 @@ class TestMorphology(unittest.TestCase):
             self.assertTrue(np.any(outer_wall))
             self.assertTrue(np.all(t[outer_wall] < 0.25 * expected_max))
 
-    def test_complex_crater_breccia_lens_and_peak_breccia(self):
-        """A complex crater forms a floor breccia lens (~0.684 * |floor_elevation|) with the central peak added as additional breccia."""
+    def test_complex_crater_breccia_lens(self):
+        """A complex crater forms a floor breccia lens (~0.684 * |floor_elevation|) without adding central-peak regolith."""
         for model_name in morphology_models:
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
                 sim = Simulation(
@@ -380,18 +380,9 @@ class TestMorphology(unittest.TestCase):
                 self.assertTrue(np.any(floor_ring))
                 np.testing.assert_allclose(np.median(t[floor_ring]), expected_floor, rtol=0.15)
 
-                # Central peak adds breccia/regolith thickness above the surrounding flat floor
-                peak_zone = r < 0.1 * crater.radius
-                self.assertTrue(np.any(peak_zone))
-                self.assertGreater(
-                    np.max(t[peak_zone]),
-                    np.median(t[floor_ring]),
-                    f"{model_name}: central peak should add breccia/regolith thickness above the floor",
-                )
-
     def test_regolith_sources_options(self):
-        """Morphology.regolith_sources toggles ejecta, breccia_lens, central_peak, diffusion, and slope_collapse cleanly."""
-        all_keys = ("ejecta", "breccia_lens", "central_peak", "diffusion", "slope_collapse")
+        """Morphology.regolith_sources toggles ejecta, breccia_lens, diffusion, and slope_collapse cleanly."""
+        all_keys = ("ejecta", "breccia_lens", "diffusion", "slope_collapse")
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             sim = Simulation(
                 simdir=simdir,
@@ -409,23 +400,23 @@ class TestMorphology(unittest.TestCase):
             )
             m = sim.morphology
             # Default: all True
-            self.assertEqual(m.regolith_sources, {k: True for k in all_keys})
+            self.assertEqual(m.regolith_sources, dict.fromkeys(all_keys, True))
 
             # Normalization of all accepted input forms
             m.regolith_sources = False
-            self.assertEqual(m.regolith_sources, {k: False for k in all_keys})
+            self.assertEqual(m.regolith_sources, dict.fromkeys(all_keys, False))
             m.regolith_sources = "all"
-            self.assertEqual(m.regolith_sources, {k: True for k in all_keys})
+            self.assertEqual(m.regolith_sources, dict.fromkeys(all_keys, True))
             m.regolith_sources = "none"
-            self.assertEqual(m.regolith_sources, {k: False for k in all_keys})
+            self.assertEqual(m.regolith_sources, dict.fromkeys(all_keys, False))
             m.regolith_sources = "ejecta"
             self.assertEqual(m.regolith_sources, {k: (k == "ejecta") for k in all_keys})
             m.regolith_sources = ["ejecta", "breccia_lens"]
             self.assertEqual(m.regolith_sources, {k: (k in ("ejecta", "breccia_lens")) for k in all_keys})
-            m.regolith_sources = {"central_peak": False, "diffusion": False}
+            m.regolith_sources = {"diffusion": False}
             self.assertEqual(
                 m.regolith_sources,
-                {k: (k not in ("central_peak", "diffusion")) for k in all_keys},
+                {k: (k not in ("diffusion")) for k in all_keys},
             )
             with self.assertRaises(ValueError):
                 m.regolith_sources = ["not_a_source"]
@@ -483,9 +474,7 @@ class TestMorphology(unittest.TestCase):
         import warnings
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
-            surface = Surface.maker(
-                simdir=simdir, target=self.target, reset=True, gridlevel=self.gridlevel, ask_overwrite=False
-            )
+            surface = Surface.maker(simdir=simdir, target=self.target, reset=True, gridlevel=self.gridlevel, ask_overwrite=False)
             morphology = Morphology.maker(morphology="basicmoon", surface=surface, rng_seed=42)
             crater = morphology.Crater.maker(diameter=100e3, location=(0.0, 0.0), monte_carlo=False)
             morphology.form_crater(crater)
@@ -929,7 +918,10 @@ class TestRealMoon(unittest.TestCase):
         from cratermaker.components.morphology.basicmoon import _PROFILE_PARAMETERS
 
         D = 60e3
-        names = [n for n in _PROFILE_PARAMETERS if n not in ("diameter", "radius", "transient_radius")] + ["hfield_seed", "ray_seed"]
+        names = [n for n in _PROFILE_PARAMETERS if n not in ("diameter", "radius", "transient_radius")] + [
+            "hfield_seed",
+            "ray_seed",
+        ]
         changes = []
         given = None
         for rng_seed in (21, 22):
@@ -1007,7 +999,9 @@ class TestRealMoon(unittest.TestCase):
             morphology = Morphology.maker(name, rng_seed=19)
             diameters = np.geomspace(100e3, 2400e3, 40)
             rng_state = morphology.rng.bit_generator.state
-            craters = [morphology.Crater.maker(final_diameter=float(d), morphology=morphology, monte_carlo=False) for d in diameters]
+            craters = [
+                morphology.Crater.maker(final_diameter=float(d), morphology=morphology, monte_carlo=False) for d in diameters
+            ]
             self.assertEqual(morphology.rng.bit_generator.state, rng_state, f"{name} monte_carlo=False touched morphology.rng")
             if name == "realmoon":
                 again = morphology.Crater.maker(final_diameter=float(diameters[-1]), morphology=morphology, monte_carlo=False)
@@ -1100,7 +1094,9 @@ class TestRealMoon(unittest.TestCase):
                 return orig_maker(morphology, **kwargs)
 
             with patch.object(Morphology, "maker", side_effect=counting_maker):
-                c = RealMoonCrater.maker(diameter=50e3, location=(0.0, 0.0), conserve_volume=True, simdir=simdir, ask_overwrite=False)
+                c = RealMoonCrater.maker(
+                    diameter=50e3, location=(0.0, 0.0), conserve_volume=True, simdir=simdir, ask_overwrite=False
+                )
             self.assertEqual(new_morph_calls, 1)
             self.assertIs(c.morphology.surface, surface)
 
