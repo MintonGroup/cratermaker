@@ -5,6 +5,7 @@ use numpy::ndarray::{Array1, Array2};
 use numpy::{PyArray1, PyArray2, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use std::collections::HashMap;
 
 /// Computes a crater profile elevation array from input radial distances and reference elevations.
 ///
@@ -254,7 +255,7 @@ pub fn degradation_function_array<'py>(
 /// * `regions` - The Python `LocalSurface` each crater is formed on.
 /// * `face_indices`, `node_indices` - Global indices of each region's faces and nodes.
 /// * `ray_seeds` - The ray pattern seed of each crater, or None for ejecta without rays.
-/// * `face_elevation`, `node_elevation`, `ejecta_thickness` - The global surface arrays, updated in place.
+/// * `face_elevation`, `node_elevation`, `regolith_thickness` - The global surface arrays, updated in place.
 /// * `conserve_volume` - Scale each crater's ejecta so that its volume matches the excavated volume.
 /// * `critical_slope` - Critical slope (rise over run) for slope collapse, or None to skip slope collapse.
 ///
@@ -263,7 +264,7 @@ pub fn degradation_function_array<'py>(
 /// * A list of `(excavated_volume, conservation_factor)` for each crater, where `conservation_factor` is None if the crater was
 ///   not formed because its excavated volume was not negative.
 #[pyfunction]
-#[pyo3(signature = (craters, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, ejecta_thickness, conserve_volume, critical_slope=None))]
+#[pyo3(signature = (craters, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, critical_slope=None, regolith_sources=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn form_craters<'py>(
     py: Python<'py>,
@@ -274,9 +275,10 @@ pub fn form_craters<'py>(
     ray_seeds: Vec<Option<u64>>,
     face_elevation: Bound<'py, PyArray1<f64>>,
     node_elevation: Bound<'py, PyArray1<f64>>,
-    ejecta_thickness: Bound<'py, PyArray1<f64>>,
+    regolith_thickness: Bound<'py, PyArray1<f64>>,
     conserve_volume: bool,
     critical_slope: Option<f64>,
+    regolith_sources: Option<HashMap<String, bool>>,
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
     let models: Vec<BasicMoonModel> = craters
         .iter()
@@ -291,9 +293,10 @@ pub fn form_craters<'py>(
         &ray_seeds,
         &face_elevation,
         &node_elevation,
-        &ejecta_thickness,
+        &regolith_thickness,
         conserve_volume,
         critical_slope,
+        regolith_sources,
     )
 }
 

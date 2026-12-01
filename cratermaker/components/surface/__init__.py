@@ -27,7 +27,7 @@ from tqdm import tqdm
 from uxarray import INT_FILL_VALUE, UxDataArray, UxDataset
 from vtk import vtkUnstructuredGrid
 
-from cratermaker.bindings import surface_bindings
+from cratermaker.bindings import counting_bindings, surface_bindings
 from cratermaker.components.target import Target
 from cratermaker.constants import _SMALLFAC, _VSMALL, FloatLike, PairOfFloats
 from cratermaker.core.base import ComponentBase, CratermakerBase, import_components
@@ -89,6 +89,42 @@ def _unit_vectors(lon: ArrayLike, lat: ArrayLike) -> NDArray[np.float64]:
 _COLORBAR_HEIGHT = 0.22
 # Nodes of a new grid closer together than this fraction of the face size are merged (see _merge_coincident_nodes)
 _COINCIDENT_NODE_TOLERANCE = 1e-6
+
+# Deprecated surface variable names mapped to their canonical replacements.
+_VARIABLE_ALIASES: dict[str, str] = {
+    "ejecta_thickness": "regolith_thickness",
+}
+
+
+def _resolve_variable_name(name: str, uxds: UxDataset | None = None, *, stacklevel: int = 3) -> str:
+    """
+    Resolve a deprecated surface variable alias to its canonical name.
+
+    Parameters
+    ----------
+    name : str
+        The requested variable name.
+    uxds : UxDataset, optional
+        If given and `name` is already present directly in `uxds`, `name` is returned unchanged.
+    stacklevel : int, optional
+        Stack level for the deprecation warning.
+
+    Returns
+    -------
+    str
+        The canonical variable name.
+    """
+    canonical = _VARIABLE_ALIASES.get(name)
+    if canonical is None:
+        return name
+    if uxds is not None and name in uxds and canonical not in uxds:
+        return name
+    warnings.warn(
+        f"Surface variable '{name}' has been renamed to '{canonical}'; using '{canonical}' instead.",
+        DeprecationWarning,
+        stacklevel=stacklevel,
+    )
+    return canonical
 
 
 def _merge_coincident_nodes(uxgrid: uxr.Grid, tolerance: float) -> uxr.Grid:
@@ -321,9 +357,11 @@ class Surface(ComponentBase):
         if not hasattr(self, "uxds"):
             raise AttributeError(f"{type(self).__name__!s} has no attribute {name!r}")
         uxds = object.__getattribute__(self, "uxds")
-        if name in uxds:
-            # Access the underlying Variable directly; uxds[name] constructs a new UxDataArray on every call, which is slow.
-            return uxds.variables[name].data
+        if uxds is not None:
+            resolved = _resolve_variable_name(name, uxds)
+            if resolved in uxds:
+                # Access the underlying Variable directly; uxds[name] constructs a new UxDataArray on every call, which is slow.
+                return uxds.variables[resolved].data
         raise AttributeError(f"{type(self).__name__!s} has no attribute {name!r}")
 
     def saved_output_files(self, **kwargs: Any) -> list[Path]:
@@ -605,7 +643,7 @@ class Surface(ComponentBase):
         """
         return self._full().remove_tag(name=name, tag=tag, **kwargs)
 
-    def apply_diffusion(self, kdiff: FloatLike | NDArray) -> None:
+    def apply_diffusion(self, kdiff: FloatLike | NDArray, track_regolith: bool = True) -> None:
         """
         Apply diffusion to the surface.
 
@@ -615,11 +653,13 @@ class Surface(ComponentBase):
             The degradation state of the surface, which is the product of diffusivity and time. It can be a scalar or an array of the same size as the number of faces in the grid.
             If it is a scalar, the same value is applied to all faces. If it is an array, it must have the same size as the number of faces in the grid.
             The value of kdiff must be greater than 0.0.
+        track_regolith : bool, optional
+            If True, add the diffusive elevation change to ``regolith_thickness``. Default is True.
 
         """
-        return self._full().apply_diffusion(kdiff)
+        return self._full().apply_diffusion(kdiff, track_regolith=track_regolith)
 
-    def slope_collapse(self, critical_slope_angle: FloatLike = 40.0) -> None:
+    def slope_collapse(self, critical_slope_angle: FloatLike = 40.0, track_regolith: bool = True) -> None:
         """
         Collapse all slopes larger than the critical slope angle.
 
@@ -627,8 +667,10 @@ class Surface(ComponentBase):
         ----------
         critical_slope_angle : float, optional
             The critical slope angle (angle of repose) in degrees. Default is 40.0.
+        track_regolith : bool, optional
+            If True, add the slope-collapse elevation change to ``regolith_thickness``. Default is True.
         """
-        return self._full().slope_collapse(critical_slope_angle)
+        return self._full().slope_collapse(critical_slope_angle, track_regolith=track_regolith)
 
     def compute_slope(self) -> NDArray[np.float64]:
         """
@@ -2370,21 +2412,23 @@ class LocalSurface(CratermakerBase):
             Name of the attribute to get.
         """
         uxds = self.surface.uxds
-        if name in uxds:
-            # Access the underlying Variable directly; uxds[name] constructs a new UxDataArray on every call, which is slow.
-            arr = uxds.variables[name].data
-            if arr.ndim >= 1:
-                if arr.shape[0] == self.surface.n_face:
-                    return arr[self.face_indices, ...]
-                elif arr.shape[0] == self.surface.n_node:
-                    return arr[self.node_indices, ...]
-                elif arr.shape[0] == self.surface.n_edge:
-                    return arr[self.edge_indices, ...]
-                else:
-                    raise AttributeError(
-                        f"Cannot match attribute {name!r} with shape {arr.shape} to face, node, or edge data of the surface"
-                    )
-            return arr
+        if uxds is not None:
+            resolved = _resolve_variable_name(name, uxds)
+            if resolved in uxds:
+                # Access the underlying Variable directly; uxds[name] constructs a new UxDataArray on every call, which is slow.
+                arr = uxds.variables[resolved].data
+                if arr.ndim >= 1:
+                    if arr.shape[0] == self.surface.n_face:
+                        return arr[self.face_indices, ...]
+                    elif arr.shape[0] == self.surface.n_node:
+                        return arr[self.node_indices, ...]
+                    elif arr.shape[0] == self.surface.n_edge:
+                        return arr[self.edge_indices, ...]
+                    else:
+                        raise AttributeError(
+                            f"Cannot match attribute {name!r} with shape {arr.shape} to face, node, or edge data of the surface"
+                        )
+                return arr
         raise AttributeError(f"{type(self).__name__!s} has no attribute {name!r}")
 
     def add_data(
@@ -2427,6 +2471,7 @@ class LocalSurface(CratermakerBase):
             |kwargs|
 
         """
+        name = _resolve_variable_name(name, self.surface.uxds)
         if isinstance(data, DatasetReader | str | os.PathLike | list):
             with self.data_composer() as composer:
                 composer.add_data(
@@ -2543,18 +2588,19 @@ class LocalSurface(CratermakerBase):
                 self.interpolate_node_elevation_from_faces()
         if update_node:
             self.add_data(name="node_elevation", data=new_node_elev, overwrite=overwrite)
+        self._desloped_face_elevation = None
 
         return
 
     def add_tag(
         self,
         name: str,
-        tag: str | None = None,
+        tag: int | None = None,
         long_name: str | None = None,
         **kwargs: Any,
-    ) -> None:
+    ) -> bool:
         """
-        Adds a string tag to the surface.
+        Adds an integer tag to the surface.
 
         Used primarily for tracking crater ids.
 
@@ -2562,21 +2608,24 @@ class LocalSurface(CratermakerBase):
         ----------
         name : str
             The name of the tag to be added.
-        tag : str | None
-            The value of the tag. If None is provided, the tag layers will be reset to empty strings
+        tag : int | None
+            The value of the tag. If None is provided, the tag layers will be reset to zeros.
         long_name : str | None
             The long name of the tag to be added. If None, no long name will be added.
         **kwargs : Any
             |kwargs|
+
+        Returns
+        -------
+        bool
+            True if the tag was written to at least one face, False otherwise.
         """
+        n_layer = kwargs.pop("n_layer", _N_TAG_LAYERS)
         # Reset the tag layers if the tag is None or does not yet exist on the surface
-        if name not in self.uxds or tag is None:
+        if name not in self.surface.uxds.variables or tag is None:
             dims = ("n_face", "layer")
-            data = np.zeros((self.surface.n_face, _N_TAG_LAYERS), dtype=np.uint64)
-            if long_name is not None:
-                attrs = {"long_name": long_name}
-            else:
-                attrs = None
+            data = np.zeros((self.surface.n_face, n_layer), dtype=np.uint64)
+            attrs = {"long_name": long_name} if long_name is not None else None
 
             uxda = uxr.UxDataArray(
                 data=data,
@@ -2588,49 +2637,68 @@ class LocalSurface(CratermakerBase):
 
             self.surface._uxds[name] = uxda
             if tag is None:
-                return
+                return False
 
+        full_data = self.surface.uxds.variables[name].data
+        local_data = full_data[self.face_indices, :]
+        if local_data.shape[0] == 0:
+            return False
+
+        n_cols = local_data.shape[1]
         insert_layer = -1
 
-        # Find the first layer that contains a contiguous set of empty spots
+        # Find the first layer that contains all zeros across this region
         for attempt in range(2):
-            for i in range(_N_TAG_LAYERS):
-                if np.all(self.uxds[name].data[:, i] == ""):
+            for i in range(n_cols):
+                if not np.any(local_data[:, i]):
                     insert_layer = i
                     break
-            if insert_layer == -1:  # If at first we don't succed, try sorting the tags and try again.
-                if attempt == 0:
-                    self.sort_tags(name)
-                    break
-                else:
-                    # TODO: Implement an option to expand the number of layers if all layers are full
-                    warnings.warn(f"All {name} layers are full. Overwriting the first layer.", stacklevel=2)
-                    insert_layer = 0
-        data = self.uxds[name].data
-        data[:, insert_layer] = tag
-        self.surface.uxds[name].data[self.face_indices, :] = data
-        self._desloped_face_elevation = None  # Invalidate the desloped elevation cache since tags are often used for tracking craters, and we want to be able to get the original elevation of the crater faces if we need to.
+            if insert_layer != -1:
+                break
+            if attempt == 0:
+                local_data = np.sort(local_data, axis=1)[:, ::-1]
+                full_data[self.face_indices, :] = local_data
+            else:
+                warnings.warn(f"All {name} layers are full. Overwriting the last layer.", stacklevel=2)
+                insert_layer = n_cols - 1
 
-        return
+        tag_val = np.uint64(tag)
+        if isinstance(self.face_indices, slice):
+            local_data[:, insert_layer] = tag_val
+        else:
+            full_data[self.face_indices, insert_layer] = tag_val
+        self._desloped_face_elevation = None
 
-    def remove_tag(self, name: str, tag: str) -> None:
+        return True
+
+    def remove_tag(self, name: str, tag: int | ArrayLike) -> None:
         """
-        Removes a string tag from the local surface.
+        Removes one or more integer tags from the local surface.
 
         Parameters
         ----------
         name : str
             The name of the tag variable to perform the remove operation on.
-        tag : str
-            The tag to be removed.
+        tag : int or array-like of int
+            The tag or collection of tags to be removed.
         """
-        if name not in self.uxds:
+        if name not in self.surface.uxds.variables:
             raise ValueError(f"Tag {name} does not exist on the surface")
 
-        data = self.uxds[name].data
-        if tag in data:
-            data[data == tag] = np.uint64(0)
-            self.surface.uxds[name].data[self.face_indices, :] = data
+        full_data = self.surface.uxds.variables[name].data
+        tags_arr = np.ascontiguousarray(np.atleast_1d(np.asarray(tag, dtype=np.uint64)).ravel())
+        if tags_arr.size == 0:
+            return
+
+        if isinstance(self.face_indices, slice) and self.face_indices == slice(None):
+            counting_bindings.clear_crater_ids(full_data, tags_arr, None)
+        else:
+            idx = (
+                np.arange(*self.face_indices.indices(self.surface.n_face), dtype=np.int64)
+                if isinstance(self.face_indices, slice)
+                else np.ascontiguousarray(np.asarray(self.face_indices, dtype=np.int64).ravel())
+            )
+            counting_bindings.clear_crater_ids(full_data, tags_arr, idx)
 
         return
 
@@ -2643,13 +2711,14 @@ class LocalSurface(CratermakerBase):
         name : str
             The name of the tag to be sorted.
         """
-        ds = self.surface.uxds[name].sel(n_face=self.face_indices)
-        sorted_indices = np.argsort(ds.data, axis=1)[:, ::-1]
-        ds = ds.isel(layer=xr.DataArray(sorted_indices, dims=["n_face", "layer"]))
-        self.surface.uxds[name].data[self.face_indices, :] = ds.data
+        if name not in self.surface.uxds.variables:
+            raise ValueError(f"Tag {name} does not exist on the surface")
+        full_data = self.surface.uxds.variables[name].data
+        sorted_data = np.sort(full_data[self.face_indices, :], axis=1)[:, ::-1]
+        full_data[self.face_indices, :] = sorted_data
         return
 
-    def apply_diffusion(self, kdiff: FloatLike | NDArray) -> None:
+    def apply_diffusion(self, kdiff: FloatLike | NDArray, track_regolith: bool = True) -> None:
         """
         Apply diffusion to the surface.
 
@@ -2659,6 +2728,8 @@ class LocalSurface(CratermakerBase):
             The degradation state of the surface, which is the product of diffusivity and time. It can be a scalar or an array of the same size as the number of faces in the grid.
             If it is a scalar, the same value is applied to all faces. If it is an array, it must have the same size as the number of faces in the grid.
             The value of kdiff must be greater than 0.0.
+        track_regolith : bool, optional
+            If True, add the diffusive elevation change to ``regolith_thickness``. Default is True.
 
         """
         if np.isscalar(kdiff):
@@ -2675,17 +2746,18 @@ class LocalSurface(CratermakerBase):
 
         delta_face_elevation = surface_bindings.apply_diffusion(face_kappa=kdiff, face_variable=self.face_elevation, region=self)
         self.update_elevation(delta_face_elevation)
-        self.add_data(
-            name="ejecta_thickness",
-            long_name="ejecta thickness",
-            units="m",
-            data=delta_face_elevation,
-            positive_only=True,
-            overwrite=False,
-        )
+        if track_regolith:
+            self.add_data(
+                name="regolith_thickness",
+                long_name="regolith thickness",
+                units="m",
+                data=delta_face_elevation,
+                positive_only=True,
+                overwrite=False,
+            )
         return
 
-    def slope_collapse(self, critical_slope_angle: FloatLike = 40.0) -> NDArray:
+    def slope_collapse(self, critical_slope_angle: FloatLike = 40.0, track_regolith: bool = True) -> NDArray:
         """
         Collapse all slopes larger than the critical slope angle.
 
@@ -2693,6 +2765,8 @@ class LocalSurface(CratermakerBase):
         ----------
         critical_slope_angle : float, optional
             The critical slope angle (angle of repose) in degrees. Default is 40.0.
+        track_regolith : bool, optional
+            If True, add the slope-collapse elevation change to ``regolith_thickness``. Default is True.
         """
         try:
             critical_slope = np.tan(np.deg2rad(critical_slope_angle))
@@ -2701,14 +2775,15 @@ class LocalSurface(CratermakerBase):
 
         delta_face_elevation = surface_bindings.slope_collapse(critical_slope=critical_slope, region=self)
         self.update_elevation(delta_face_elevation)
-        self.add_data(
-            name="ejecta_thickness",
-            long_name="ejecta thickness",
-            units="m",
-            data=delta_face_elevation,
-            positive_only=True,
-            overwrite=False,
-        )
+        if track_regolith:
+            self.add_data(
+                name="regolith_thickness",
+                long_name="regolith thickness",
+                units="m",
+                data=delta_face_elevation,
+                positive_only=True,
+                overwrite=False,
+            )
         return
 
     def compute_slope(self) -> None:
@@ -3492,6 +3567,7 @@ class LocalSurface(CratermakerBase):
             return
 
         if uxda is None:
+            variable_name = _resolve_variable_name(variable_name, self.uxds)
             uxda = self.uxds[variable_name].load()
 
         W, H = self.get_raster_dims()
@@ -3671,6 +3747,7 @@ class LocalSurface(CratermakerBase):
 
         # load data and select the face-based variables
         uxds = self.read_saved_output(interval=interval, reset=False)
+        variable_name = _resolve_variable_name(variable_name, uxds)
         interval_numbers = uxds.interval.data
         file_extension = "tif"
 
@@ -3838,6 +3915,8 @@ class LocalSurface(CratermakerBase):
             interval = uxds.interval.data.item()
             uxds = uxds.sel(interval=interval)
 
+        if variable_name is not None:
+            variable_name = _resolve_variable_name(variable_name, uxds)
         if variable_name is not None and variable_name not in uxds:
             raise ValueError(f"Variable '{variable_name}' not found in the surface data.")
         if variable_name is None and plot_style == "map":
@@ -4169,6 +4248,8 @@ class LocalSurface(CratermakerBase):
         face_variables = [v for v in mesh.point_data.keys() if v in uxds.data_vars]
         component_variables = [v for v in face_variables if uxds[v].ndim == 2]
 
+        if variable_name is not None and variable is None:
+            variable_name = _resolve_variable_name(variable_name, uxds)
         component = kwargs.pop("component", None)
         if variable_name is not None and variable_name in face_variables:
             title = _set_title(uxds, variable_name)
@@ -4916,6 +4997,11 @@ class LocalSurface(CratermakerBase):
                 # Ensure that the tags are the correct data type
                 if "layer" in ds[v].dims:
                     uxds[v] = uxds[v].astype(np.uint64)
+            for old_name, new_name in _VARIABLE_ALIASES.items():
+                if old_name in uxds.data_vars and new_name not in uxds.data_vars:
+                    uxds = uxds.rename({old_name: new_name})
+                    if uxds[new_name].attrs.get("long_name") == old_name.replace("_", " "):
+                        uxds[new_name].attrs["long_name"] = new_name.replace("_", " ")
         return uxds
 
     @property
@@ -5062,18 +5148,16 @@ class LocalSurface(CratermakerBase):
         """The projected y coordinates of the nodes relative to the LocalSurface center in meters."""
         return self._node_proj_y
 
-    def compute_desloped_face_elevation(self):
+    @property
+    def desloped_face_elevation(self) -> NDArray | None:
+        """The local face elevations with the regional reference plane removed, or None if not yet computed."""
+        return self._desloped_face_elevation
+
+    def compute_desloped_face_elevation(self, reference_radius: FloatLike | None = None):
         """Compute the face elevations with the mean slope of the region removed."""
-        if self.is_local and self._desloped_face_elevation is None:
-            reference_elevation = self.get_reference_surface(only_faces=True)
-            self.add_data(
-                name="desloped_face_elevation",
-                long_name="face elevation (desloped)",
-                units="m",
-                data=self.face_elevation.data - reference_elevation,
-                positive_only=False,
-                overwrite=True,
-            )
+        if self.is_local and (self._desloped_face_elevation is None or reference_radius is not None):
+            reference_elevation = self.get_reference_surface(reference_radius=reference_radius, only_faces=True)
+            self._desloped_face_elevation = np.asarray(self.face_elevation, dtype=np.float64) - reference_elevation
         return
 
     @property

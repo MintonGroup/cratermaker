@@ -13,13 +13,69 @@ from cratermaker.utils.general_utils import format_large_units
 # the ejecta region. The two radii come from separate root searches that agree to within a few units in the last place.
 _SAME_REGION_RADIUS_RTOL = 16 * np.finfo(np.float64).eps
 
+# Canonical regolith tracking sources and their default enabled states.
+_DEFAULT_REGOLITH_SOURCES: dict[str, bool] = {
+    "ejecta": True,
+    "breccia_lens": True,
+    "central_peak": True,
+    "diffusion": True,
+    "slope_collapse": True,
+}
+
+
+def _normalize_regolith_sources(
+    value: Mapping[str, bool] | Sequence[str] | set[str] | str | bool | None,
+) -> dict[str, bool]:
+    """
+    Normalize a user-provided regolith source specification into a canonical ``dict[str, bool]``.
+
+    Accepts ``None`` / ``True`` / ``"all"`` (all enabled), ``False`` / ``"none"`` / ``[]`` (all disabled),
+    a single source name, a sequence/set of source names to enable, or a mapping of ``{source: bool}``
+    overriding defaults.
+    """
+    valid = tuple(_DEFAULT_REGOLITH_SOURCES)
+    if value is None or value is True:
+        return dict(_DEFAULT_REGOLITH_SOURCES)
+    if value is False:
+        return {k: False for k in valid}
+    if isinstance(value, str):
+        key = value.strip().lower()
+        if key == "all":
+            return dict(_DEFAULT_REGOLITH_SOURCES)
+        if key == "none":
+            return {k: False for k in valid}
+        if key not in _DEFAULT_REGOLITH_SOURCES:
+            raise ValueError(f"Unknown regolith source {value!r}. Valid sources are: {', '.join(valid)}")
+        return {k: (k == key) for k in valid}
+    if isinstance(value, Mapping):
+        result = dict(_DEFAULT_REGOLITH_SOURCES)
+        for k, v in value.items():
+            if k not in _DEFAULT_REGOLITH_SOURCES:
+                raise ValueError(f"Unknown regolith source {k!r}. Valid sources are: {', '.join(valid)}")
+            if not isinstance(v, bool):
+                raise TypeError(f"regolith_sources[{k!r}] must be a boolean value")
+            result[k] = v
+        return result
+    if isinstance(value, (Sequence, set, frozenset)):
+        selected = set()
+        for item in value:
+            if not isinstance(item, str):
+                raise TypeError("regolith_sources items must be strings")
+            if item not in _DEFAULT_REGOLITH_SOURCES:
+                raise ValueError(f"Unknown regolith source {item!r}. Valid sources are: {', '.join(valid)}")
+            selected.add(item)
+        return {k: (k in selected) for k in valid}
+    raise TypeError(
+        "regolith_sources must be None, bool, str, a sequence/set of source names, or a dict[str, bool]"
+    )
+
 if TYPE_CHECKING:
     from cratermaker.components.morphology import Morphology
     from cratermaker.components.surface import LocalSurface
 
 
 from abc import abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING
 
 from numpy.typing import ArrayLike, NDArray
@@ -49,6 +105,7 @@ class MorphologyCraterVariable(CraterVariable):
         object.__setattr__(self, "_emplaceable", None)
         object.__setattr__(self, "_Crater", None)
         object.__setattr__(self, "_frac_ejrim", None)
+        object.__setattr__(self, "_tally_cached", False)
         frac_ejrim = kwargs.pop("frac_ejrim", None)
         if frac_ejrim is not None:
             self.frac_ejrim = frac_ejrim
@@ -372,21 +429,72 @@ class MorphologyCrater(Crater):
             self._var._emplaceable = self.crater_region is not None or self.ejecta_region is not None
         return self._var._emplaceable
 
+    def _measure_rim_and_floor(self) -> tuple[float, float] | None:
+        """Measure `(rim_height, floor_elevation)` relative to a 2R reference plane without extracting `ejecta_rmax`."""
+        if getattr(self._var, "_tally_cached", False):
+            return self._var._measured_rim_height, self._var._measured_floor_elevation
+        if not self._has_initialized_surface_data:
+            if self._var._measured_rim_height is not None and self._var._measured_floor_elevation is not None:
+                return self._var._measured_rim_height, self._var._measured_floor_elevation
+            return None
+
+        surface = self.morphology.surface
+        if surface.uxds is not None and "crater_id" in surface.uxds.variables:
+            counting = self.morphology.counting
+            active_faces = None
+            tags_complete = False
+            if counting is not None and hasattr(counting, "_tagged_faces"):
+                active_faces = counting._tagged_faces.get(self.id)
+                if active_faces is not None:
+                    tags_complete = True
+            if active_faces is None and not surface.is_global and hasattr(surface, "local") and surface.local is not None:
+                if counting is None or not (counting.count_superdomain or getattr(counting, "_has_superdomain_tags", False)):
+                    active_faces = np.ascontiguousarray(surface.local.face_indices, dtype=np.int64)
+                    tags_complete = True
+
+            mlon, mlat = self.measured_location
+            rim_arr, floor_arr, _, _, _ = counting_bindings.tally_craters(
+                ids=np.array([self.id], dtype=np.uint64),
+                lons=np.array([mlon], dtype=np.float64),
+                lats=np.array([mlat], dtype=np.float64),
+                measured_radii=np.array([self.measured_radius], dtype=np.float64),
+                is_simple=np.array([self.morphology_type == "simple"], dtype=bool),
+                face_elevation=np.ascontiguousarray(surface.uxds.variables["face_elevation"].data, dtype=np.float64),
+                face_area=np.ascontiguousarray(surface.face_area, dtype=np.float64),
+                face_lon=np.ascontiguousarray(surface.face_lon, dtype=np.float64),
+                face_lat=np.ascontiguousarray(surface.face_lat, dtype=np.float64),
+                face_face_connectivity=surface._global_connectivity_args["face_face_connectivity"],
+                crater_id=np.ascontiguousarray(surface.uxds.variables["crater_id"].data, dtype=np.uint64),
+                surface_radius=float(surface.radius),
+                active_faces=active_faces,
+                tags_complete_in_active=tags_complete,
+            )
+            rim_h = float(rim_arr[0])
+            floor_h = float(floor_arr[0])
+            self._var._measured_rim_height = rim_h
+            self._var._measured_floor_elevation = floor_h
+            return rim_h, floor_h
+
+        region = surface.extract_region(location=self.measured_location, region_radius=2.0 * self.measured_radius)
+        if region is None:
+            return None
+        region.compute_desloped_face_elevation(reference_radius=2.0 * self.measured_radius)
+        rim_h, floor_h = counting_bindings.measure_rim_and_floor(region, self)
+        self._var._measured_rim_height = rim_h
+        self._var._measured_floor_elevation = floor_h
+        return rim_h, floor_h
+
     @property
     def measured_rim_height(self) -> float | None:
         """The measured rim height of the crater, which is determined based on the morphology model's crater shape and the surface elevation data in the crater region."""
-        if self.crater_region is not None:
-            self.crater_region.compute_desloped_face_elevation()
-            self._var._measured_rim_height = counting_bindings.measure_rim_height(self.crater_region, self)
-        return self._var._measured_rim_height
+        res = self._measure_rim_and_floor()
+        return None if res is None else res[0]
 
     @property
     def measured_floor_elevation(self) -> float | None:
         """The measured floor depth of the crater, which is determined based on the morphology model's crater shape and the surface elevation data in the crater region."""
-        if self.crater_region is not None:
-            self.crater_region.compute_desloped_face_elevation()
-            self._var._measured_floor_elevation = counting_bindings.measure_floor_elevation(self.crater_region, self)
-        return self._var._measured_floor_elevation
+        res = self._measure_rim_and_floor()
+        return None if res is None else res[1]
 
     @property
     def measured_depth_to_diameter(self) -> float | None:
@@ -395,13 +503,11 @@ class MorphologyCrater(Crater):
 
         This is computed from `measured_rim_height`-`measured_floor_elevation`
         """
-        if self.crater_region is not None:
-            self.crater_region._desloped_face_elevation = None
-            floor_elevation = self.measured_floor_elevation
-            rim_height = self.measured_rim_height
-            return (rim_height - floor_elevation) / self.measured_diameter
-        else:
+        res = self._measure_rim_and_floor()
+        if res is None:
             return None
+        rim_height, floor_elevation = res
+        return (rim_height - floor_elevation) / self.measured_diameter
 
 
 class Morphology(ComponentBase):
@@ -419,6 +525,7 @@ class Morphology(ComponentBase):
         conserve_volume: bool = True,
         do_subpixel_degradation: bool = True,
         do_slope_collapse: bool = True,
+        regolith_sources: Mapping[str, bool] | Sequence[str] | set[str] | str | bool | None = None,
         save_observed: bool | None = None,
         save_emplaced: bool | None = None,
         **kwargs: Any,
@@ -490,6 +597,7 @@ class Morphology(ComponentBase):
         self.conserve_volume = conserve_volume
         self.do_subpixel_degradation = do_subpixel_degradation
         self.do_slope_collapse = do_slope_collapse
+        self.regolith_sources = regolith_sources
         if do_subpixel_degradation:
             # Be sure to use the associated Target object from the Surface object when initializing a new Production object
             prod_kwargs = kwargs if isinstance(production, Production) else {**kwargs, "target": self.surface.target}
@@ -506,6 +614,8 @@ class Morphology(ComponentBase):
             str_repr += f"Counting : <{self.counting.component_name}>\n"
         str_repr += f"Do slope collapse: {self.do_slope_collapse}\n"
         str_repr += f"Do subpixel degradation: {self.do_subpixel_degradation}\n"
+        enabled_sources = [k for k, v in self.regolith_sources.items() if v]
+        str_repr += f"Regolith sources: {', '.join(enabled_sources) if enabled_sources else 'none'}\n"
         if self.do_subpixel_degradation:
             str_repr += f"Production: <{self.production.component_name}>\n"
         return str_repr
@@ -520,6 +630,7 @@ class Morphology(ComponentBase):
         scaling: Scaling | str | None = None,
         do_subpixel_degradation: bool = True,
         do_slope_collapse: bool = True,
+        regolith_sources: Mapping[str, bool] | Sequence[str] | set[str] | str | bool | None = None,
         **kwargs: Any,
     ) -> Morphology:
         """
@@ -567,6 +678,7 @@ class Morphology(ComponentBase):
             scaling=scaling,
             do_subpixel_degradation=do_subpixel_degradation,
             do_slope_collapse=do_slope_collapse,
+            regolith_sources=regolith_sources,
             **kwargs,
         )
         return morphology
@@ -782,7 +894,7 @@ class Morphology(ComponentBase):
                 self._queue_manager.pop_batch(batch)
                 nacumulated += len(batch)
                 if self.save_observed and nacumulated >= tally_cadence:
-                    self.counting.tally(quiet=False, **kwargs)
+                    self.counting.tally(**kwargs)
                     nacumulated = 0
 
             return
@@ -916,6 +1028,17 @@ class Morphology(ComponentBase):
         if not isinstance(value, bool):
             raise TypeError("do_slope_collapse must be a boolean value")
         self._do_slope_collapse = value
+
+    @parameter
+    def regolith_sources(self) -> dict[str, bool]:
+        """Which processes contribute to the surface's ``regolith_thickness`` layer."""
+        return dict(self._regolith_sources)
+
+    @regolith_sources.setter
+    def regolith_sources(
+        self, value: Mapping[str, bool] | Sequence[str] | set[str] | str | bool | None
+    ) -> None:
+        self._regolith_sources = _normalize_regolith_sources(value)
 
     @parameter
     def save_observed(self) -> bool:

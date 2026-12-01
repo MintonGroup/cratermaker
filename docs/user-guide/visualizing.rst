@@ -62,12 +62,12 @@ The |sim.show3d| method is a fast way to get a fully three dimensional visualiza
     >>> plotter.show()
 
 
-There are a number of different options for data to display by passing the "variable_name" argument to paint the surface mesh with colors using the particular data variable you want. To see what is currently available on your surface, you can inspect the |surface.face_variables| property for their names. For our simulation, we could plot the ejecta thickness, like:
+There are a number of different options for data to display by passing the "variable_name" argument to paint the surface mesh with colors using the particular data variable you want. To see what is currently available on your surface, you can inspect the |surface.face_variables| property for their names. For our simulation, we could plot the regolith thickness, like:
 
 
 .. code-block:: python
 
-    sim.show3d(variable_name="ejecta_thickness")
+    sim.show3d(variable_name="regolith_thickness")
 
 
 .. pyvista-plot::
@@ -78,7 +78,7 @@ There are a number of different options for data to display by passing the "vari
     >>> from cratermaker import Simulation
     >>> import pyvista as pv
     >>> sim = Simulation(reset=False)
-    >>> plotter = sim.pyvista_plotter(variable_name="ejecta_thickness")
+    >>> plotter = sim.pyvista_plotter(variable_name="regolith_thickness")
     >>> plotter.show()
 
 
@@ -213,7 +213,7 @@ Here I've included a script for generating a movie of the surface evolution of t
 Two-Dimensional Plots
 ----------------------
 
-Two dimensional plots of the surface can be made with the |sim.plot| method, which uses `Matplotlib <https://matplotlib.org/>`__ and `GeoPandas <https://geopandas.org/en/stable/>`__. This is useful for making quick plots of the surface, and also for plotting crater counts. For instance, to make a simple plot of the surface mesh colored by ejecta thickness for a local crater:
+Two dimensional plots of the surface can be made with the |sim.plot| method, which uses `Matplotlib <https://matplotlib.org/>`__ and `GeoPandas <https://geopandas.org/en/stable/>`__. This is useful for making quick plots of the surface, and also for plotting crater counts. For instance, to make a simple plot of the surface mesh colored by regolith thickness for a local crater:
 
 .. ipython:: python
     :okwarning:
@@ -229,8 +229,8 @@ Two dimensional plots of the surface can be made with the |sim.plot| method, whi
         local_radius=20.0e3,
     )
     sim.emplace(diameter=10e3, location=(0, 0))
-    sim.plot(plot_style="hillshade", variable_name="ejecta_thickness", show=False, save=True)
-    shutil.move(str(sim.surface.plot_dir / "local_surface_hillshade_ejecta_thickness000000.png"), "_images/local_surface_hillshade_ejecta_thickness000000.png")
+    sim.plot(plot_style="hillshade", variable_name="regolith_thickness", show=False, save=True)
+    shutil.move(str(sim.surface.plot_dir / "local_surface_hillshade_regolith_thickness000000.png"), "_images/local_surface_hillshade_regolith_thickness000000.png")
 
 
 
@@ -245,10 +245,10 @@ Two dimensional plots of the surface can be made with the |sim.plot| method, whi
        local_radius=20.0e3,
    )
    sim.emplace(diameter=10e3, location=(0, 0))
-   sim.plot(plot_style="hillshade", variable_name="ejecta_thickness", show=True, save=False)
+   sim.plot(plot_style="hillshade", variable_name="regolith_thickness", show=True, save=False)
 
 
-.. image:: ../_images/local_surface_hillshade_ejecta_thickness000000.png
+.. image:: ../_images/local_surface_hillshade_regolith_thickness000000.png
     :alt: Simulation
     :align: center
     :width: 800px
