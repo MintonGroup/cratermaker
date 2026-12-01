@@ -1556,6 +1556,10 @@ class Surface(ComponentBase):
 
         return
 
+    def _expected_grid_counts(self) -> tuple[int, int] | None:
+        """Return expected ``(n_face, n_node)`` if known analytically for this surface type, else None."""
+        return None
+
     @property
     def _is_same_grid(self):
         """Check if the existing grid matches the one defined by the current parameters (metadata-only read)."""
@@ -1564,7 +1568,42 @@ class Surface(ComponentBase):
                 old_id = ds.attrs.get("_id")
                 if old_id is None and "grid_topology" in ds:
                     old_id = ds["grid_topology"].attrs.get("_id")
-                return old_id == self._id
+                if old_id != self._id:
+                    return False
+
+                n_face = int(ds.sizes.get("n_face", 0))
+                n_node = int(ds.sizes.get("n_node", 0))
+                if n_face <= 0 or n_node <= 0 or "face_node_connectivity" not in ds:
+                    return False
+                fconn = ds["face_node_connectivity"]
+                if fconn.ndim != 2 or fconn.shape[0] != n_face or fconn.shape[1] < 3:
+                    return False
+
+                expected = self._expected_grid_counts()
+                if expected is not None and (n_face, n_node) != expected:
+                    return False
+
+                # Also verify saved Zarr store dimensions match grid.nc if a store already exists
+                if self._has_zarr_store():
+                    import json
+
+                    with (self.zarr_store_path / "cratermaker_index.json").open() as mf:
+                        manifest = json.load(mf)
+                    for var_map in (manifest.get("static_vars", {}), *(s.get("schema", {}) for s in manifest.get("shards", []))):
+                        for meta in var_map.values():
+                            dims = meta.get("dims", [])
+                            shape = meta.get("shape", [])
+                            for dname, dlen in zip(dims, shape, strict=False):
+                                if dname == "n_face" and int(dlen) != n_face:
+                                    return False
+                                if dname == "n_node" and int(dlen) != n_node:
+                                    return False
+                    for rshard in manifest.get("ragged_shards", []):
+                        for rmeta in rshard.get("datasets", {}).values():
+                            if int(rmeta.get("n_face", n_face)) != n_face:
+                                return False
+
+                return True
         except Exception:
             # Failed to open an old file for whatever reason, so we'll need to regrid
             print("Generating a new grid.")
@@ -1596,6 +1635,9 @@ class Surface(ComponentBase):
 
         if regrid:
             print("Creating a new grid")
+            if self.zarr_store_path.exists():
+                shutil.rmtree(self.zarr_store_path, ignore_errors=True)
+            object.__setattr__(self, "_surface_store", None)
             self._generate_grid(**kwargs)
 
         return regrid
@@ -4888,10 +4930,7 @@ class LocalSurface(CratermakerBase):
         """The number of faces in the view."""
         if self._n_face is None:
             if isinstance(self.face_indices, slice):
-                if np.isscalar(self.surface.face_elevation.size):
-                    self._n_face = int(self.surface.face_elevation.size)
-                else:
-                    self._n_face = int(self.surface.face_elevation[self.face_indices].size)
+                self._n_face = len(range(*self.face_indices.indices(self.surface.n_face)))
             elif isinstance(self.face_indices, np.ndarray):
                 self._n_face = int(self.face_indices.size)
 
@@ -4902,10 +4941,7 @@ class LocalSurface(CratermakerBase):
         """The number of nodes in the view."""
         if self._n_node is None:
             if isinstance(self.node_indices, slice):
-                if np.isscalar(self.surface.node_elevation.size):
-                    self._n_node = int(self.surface.node_elevation.size)
-                else:
-                    self._n_node = int(self.surface.node_elevation[self.node_indices].size)
+                self._n_node = len(range(*self.node_indices.indices(self.surface.n_node)))
             elif isinstance(self.node_indices, np.ndarray):
                 self._n_node = int(self.node_indices.size)
 

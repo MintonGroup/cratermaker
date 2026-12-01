@@ -1013,3 +1013,91 @@ class TestRaggedFaceData(unittest.TestCase):
             self.assertEqual(sorted(int(x) for x in cid.unique_u64(np.array([0], dtype=np.int64))), [77, 88])
             self.assertEqual(sorted(int(x) for x in cid.unique_u64(np.array([5], dtype=np.int64))), [99])
             self.assertEqual(cid.attrs.get("long_name"), "legacy tags")
+
+
+class TestIsSameGridRobustness(unittest.TestCase):
+    def test_hireslocal_superdomain_hash_and_grid_validation(self):
+        """Verify _is_same_grid catches superdomain curve changes, Zarr/grid mismatches, and stale local indices."""
+        import json
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            kwargs = {
+                "pix": 173.8e3,
+                "local_radius": 347.5e3,
+                "local_location": (0.0, 0.0),
+                "superdomain_scale_factor": 2.0,
+                "ask_overwrite": False,
+            }
+            surf = Surface.maker("hireslocal", simdir=simdir, reset=True, **kwargs)
+            surf.save(interval=0)
+            n_face_orig = surf.n_face
+            n_node_orig = surf.n_node
+            orig_id = surf._id
+            orig_mtime = surf.grid_file.stat().st_mtime_ns
+
+            # 1. Reopening with identical parameters reuses grid.nc without regridding
+            reopened = Surface.maker("hireslocal", simdir=simdir, reset=False, **kwargs)
+            self.assertTrue(reopened._is_same_grid)
+            self.assertEqual(reopened.grid_file.stat().st_mtime_ns, orig_mtime)
+            self.assertEqual(reopened.n_face, n_face_orig)
+            self.assertEqual(reopened.n_node, n_node_orig)
+
+            # 2. Subtle change to superdomain slope/exponent changes _id and marks grid stale
+            object.__setattr__(reopened, "_superdomain_function_exponent", 1.35)
+            self.assertNotEqual(reopened._id, orig_id)
+            self.assertFalse(reopened._is_same_grid)
+
+            # 3. Stale/out-of-bounds local_grid_indices.npz is cleanly detected and regenerated instead of crashing
+            np.savez_compressed(
+                reopened.local_grid_indices_file,
+                face_indices=np.array([0, n_face_orig + 999], dtype=np.int64),
+                node_indices=np.array([0, n_node_orig + 999], dtype=np.int64),
+                edge_indices=np.array([0, 1], dtype=np.int64),
+                grid_id=np.array(orig_id),
+                n_face=np.int64(n_face_orig + 5),
+                n_node=np.int64(n_node_orig + 5),
+                allow_pickle=False,
+            )
+            repaired = Surface.maker("hireslocal", simdir=simdir, reset=False, **kwargs)
+            self.assertLess(int(repaired.local.face_indices.max()), repaired.n_face)
+            self.assertLess(int(repaired.local.node_indices.max()), repaired.n_node)
+
+            # 4. Simulated Zarr/grid n_face mismatch (even with matching _id) triggers clean regrid instead of crashing
+            manifest_path = repaired.zarr_store_path / "cratermaker_index.json"
+            manifest = json.loads(manifest_path.read_text())
+            for shard in manifest.get("shards", []):
+                for meta in shard.get("schema", {}).values():
+                    if "n_face" in meta.get("dims", []):
+                        idx = meta["dims"].index("n_face")
+                        meta["shape"][idx] = n_face_orig + 17
+            manifest_path.write_text(json.dumps(manifest))
+
+            self.assertFalse(repaired._is_same_grid)
+            rebuilt = Surface.maker("hireslocal", simdir=simdir, reset=False, **kwargs)
+            self.assertEqual(rebuilt.n_face, n_face_orig)
+            self.assertTrue(rebuilt._is_same_grid)
+
+    def test_icosphere_expected_counts_catches_wrong_grid_size(self):
+        """Verify _is_same_grid rejects an icosphere grid.nc whose n_face/n_node don't match gridlevel even if _id matches."""
+        import xarray as xr
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surf = Surface.maker("icosphere", gridlevel=3, simdir=simdir, ask_overwrite=False, reset=True)
+            self.assertTrue(surf._is_same_grid)
+
+            # Overwrite grid.nc with a gridlevel=2 mesh stamped with gridlevel=3's _id
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp2:
+                surf2 = Surface.maker("icosphere", gridlevel=2, simdir=tmp2, ask_overwrite=False, reset=True)
+                with xr.open_dataset(surf2.grid_file, engine="h5netcdf") as ds:
+                    ds = ds.load()
+                ds.attrs["_id"] = surf._id
+                if "grid_topology" in ds:
+                    ds["grid_topology"].attrs["_id"] = surf._id
+                ds.to_netcdf(surf.grid_file)
+
+            # Metadata-only check catches the count mismatch and triggers clean regrid
+            self.assertFalse(surf._is_same_grid)
+            rebuilt = Surface.maker("icosphere", gridlevel=3, simdir=simdir, ask_overwrite=False, reset=False)
+            self.assertEqual(rebuilt.n_face, 10 * 4**3 + 2)
+            self.assertEqual(rebuilt.n_node, 20 * 4**3)
+            self.assertTrue(rebuilt._is_same_grid)

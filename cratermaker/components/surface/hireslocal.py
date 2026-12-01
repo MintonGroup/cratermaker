@@ -658,22 +658,45 @@ class HiResLocalSurface(Surface):
         is_same_grid = self._is_same_grid
         ask_overwrite = self.ask_overwrite  # Store the current value so we can temporarily turn it off for the reset
         super()._load_from_files(reset=reset, **kwargs)
+        loaded_local = False
         if is_same_grid and self.local_grid_indices_file is not None and Path(self.local_grid_indices_file).exists():
-            with np.load(self.local_grid_indices_file) as grid_data:
-                face_indices = grid_data["face_indices"]
-                node_indices = grid_data["node_indices"]
-                edge_indices = grid_data["edge_indices"]
-                self._local = LocalHiResLocalSurface(
-                    surface=self,
-                    face_indices=face_indices,
-                    node_indices=node_indices,
-                    edge_indices=edge_indices,
-                    location=self.local_location,
-                    region_radius=self.local_radius,
-                    **vars(self.common_args),
-                )
-                self._set_local_identifiers()
-        else:
+            try:
+                with np.load(self.local_grid_indices_file) as grid_data:
+                    face_indices = grid_data["face_indices"]
+                    node_indices = grid_data["node_indices"]
+                    edge_indices = grid_data["edge_indices"]
+                    meta_ok = True
+                    if "grid_id" in grid_data and str(grid_data["grid_id"].item()) != self._id:
+                        meta_ok = False
+                    if "n_face" in grid_data and int(grid_data["n_face"].item()) != self.n_face:
+                        meta_ok = False
+                    if "n_node" in grid_data and int(grid_data["n_node"].item()) != self.n_node:
+                        meta_ok = False
+                    bounds_ok = (
+                        face_indices.size > 0
+                        and node_indices.size > 0
+                        and edge_indices.size > 0
+                        and int(face_indices.min()) >= 0
+                        and int(face_indices.max()) < self.n_face
+                        and int(node_indices.min()) >= 0
+                        and int(node_indices.max()) < self.n_node
+                        and int(edge_indices.min()) >= 0
+                    )
+                    if meta_ok and bounds_ok:
+                        self._local = LocalHiResLocalSurface(
+                            surface=self,
+                            face_indices=face_indices,
+                            node_indices=node_indices,
+                            edge_indices=edge_indices,
+                            location=self.local_location,
+                            region_radius=self.local_radius,
+                            **vars(self.common_args),
+                        )
+                        self._set_local_identifiers()
+                        loaded_local = True
+            except Exception:
+                loaded_local = False
+        if not loaded_local:
             _ = self.local  # triggers extraction of local surface and saving of local grid indices file
             self.ask_overwrite = False
         if reset:
@@ -729,6 +752,9 @@ class HiResLocalSurface(Surface):
                 face_indices=self.local.face_indices,
                 node_indices=self.local.node_indices,
                 edge_indices=self.local.edge_indices,
+                grid_id=np.array(self._id),
+                n_face=np.int64(self.n_face),
+                n_node=np.int64(self.n_node),
                 allow_pickle=False,
             )
             self._set_local_identifiers()
@@ -844,7 +870,16 @@ class HiResLocalSurface(Surface):
         """
         The variables used to generate the hash.
         """
-        return super()._hashvars + [self.pix, self.local_radius, self.local_location, self.superdomain_scale_factor]
+        slope = f"{self.superdomain_function_slope:.12g}" if self.superdomain_scale_factor is not None else None
+        exponent = f"{self.superdomain_function_exponent:.12g}" if self.superdomain_scale_factor is not None else None
+        return super()._hashvars + [
+            self.pix,
+            self.local_radius,
+            self.local_location,
+            self.superdomain_scale_factor,
+            slope,
+            exponent,
+        ]
 
 
 class LocalHiResLocalSurface(LocalSurface):

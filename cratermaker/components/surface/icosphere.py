@@ -75,6 +75,11 @@ class IcosphereSurface(Surface):
         """
         return super()._hashvars + [self.gridlevel]
 
+    def _expected_grid_counts(self) -> tuple[int, int]:
+        n_face = 10 * (4**self.gridlevel) + 2
+        n_node = 20 * (4**self.gridlevel)
+        return (n_face, n_node)
+
     def _generate_grid(self, **kwargs: Any) -> None:
         """Generate the exact analytical spherical Voronoi dual mesh of the icosphere in Rust."""
         import numpy as np
