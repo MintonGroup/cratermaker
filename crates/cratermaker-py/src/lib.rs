@@ -20,7 +20,10 @@ mod cratermaker {
     #[pymodule]
     mod counting_bindings {
         #[pymodule_export]
-        use crate::counting::counting_bindings::{measure_floor_elevation, measure_rim_height};
+        use crate::counting::counting_bindings::{
+            clear_crater_ids, measure_floor_elevation, measure_rim_and_floor, measure_rim_height,
+            tally_craters,
+        };
     }
 
     #[pymodule]

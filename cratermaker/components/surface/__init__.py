@@ -27,7 +27,7 @@ from tqdm import tqdm
 from uxarray import INT_FILL_VALUE, UxDataArray, UxDataset
 from vtk import vtkUnstructuredGrid
 
-from cratermaker.bindings import surface_bindings
+from cratermaker.bindings import counting_bindings, surface_bindings
 from cratermaker.components.target import Target
 from cratermaker.constants import _SMALLFAC, _VSMALL, FloatLike, PairOfFloats
 from cratermaker.core.base import ComponentBase, CratermakerBase, import_components
@@ -2588,18 +2588,19 @@ class LocalSurface(CratermakerBase):
                 self.interpolate_node_elevation_from_faces()
         if update_node:
             self.add_data(name="node_elevation", data=new_node_elev, overwrite=overwrite)
+        self._desloped_face_elevation = None
 
         return
 
     def add_tag(
         self,
         name: str,
-        tag: str | None = None,
+        tag: int | None = None,
         long_name: str | None = None,
         **kwargs: Any,
-    ) -> None:
+    ) -> bool:
         """
-        Adds a string tag to the surface.
+        Adds an integer tag to the surface.
 
         Used primarily for tracking crater ids.
 
@@ -2607,21 +2608,24 @@ class LocalSurface(CratermakerBase):
         ----------
         name : str
             The name of the tag to be added.
-        tag : str | None
-            The value of the tag. If None is provided, the tag layers will be reset to empty strings
+        tag : int | None
+            The value of the tag. If None is provided, the tag layers will be reset to zeros.
         long_name : str | None
             The long name of the tag to be added. If None, no long name will be added.
         **kwargs : Any
             |kwargs|
+
+        Returns
+        -------
+        bool
+            True if the tag was written to at least one face, False otherwise.
         """
+        n_layer = kwargs.pop("n_layer", _N_TAG_LAYERS)
         # Reset the tag layers if the tag is None or does not yet exist on the surface
-        if name not in self.uxds or tag is None:
+        if name not in self.surface.uxds.variables or tag is None:
             dims = ("n_face", "layer")
-            data = np.zeros((self.surface.n_face, _N_TAG_LAYERS), dtype=np.uint64)
-            if long_name is not None:
-                attrs = {"long_name": long_name}
-            else:
-                attrs = None
+            data = np.zeros((self.surface.n_face, n_layer), dtype=np.uint64)
+            attrs = {"long_name": long_name} if long_name is not None else None
 
             uxda = uxr.UxDataArray(
                 data=data,
@@ -2633,49 +2637,68 @@ class LocalSurface(CratermakerBase):
 
             self.surface._uxds[name] = uxda
             if tag is None:
-                return
+                return False
 
+        full_data = self.surface.uxds.variables[name].data
+        local_data = full_data[self.face_indices, :]
+        if local_data.shape[0] == 0:
+            return False
+
+        n_cols = local_data.shape[1]
         insert_layer = -1
 
-        # Find the first layer that contains a contiguous set of empty spots
+        # Find the first layer that contains all zeros across this region
         for attempt in range(2):
-            for i in range(_N_TAG_LAYERS):
-                if np.all(self.uxds[name].data[:, i] == ""):
+            for i in range(n_cols):
+                if not np.any(local_data[:, i]):
                     insert_layer = i
                     break
-            if insert_layer == -1:  # If at first we don't succed, try sorting the tags and try again.
-                if attempt == 0:
-                    self.sort_tags(name)
-                    break
-                else:
-                    # TODO: Implement an option to expand the number of layers if all layers are full
-                    warnings.warn(f"All {name} layers are full. Overwriting the first layer.", stacklevel=2)
-                    insert_layer = 0
-        data = self.uxds[name].data
-        data[:, insert_layer] = tag
-        self.surface.uxds[name].data[self.face_indices, :] = data
-        self._desloped_face_elevation = None  # Invalidate the desloped elevation cache since tags are often used for tracking craters, and we want to be able to get the original elevation of the crater faces if we need to.
+            if insert_layer != -1:
+                break
+            if attempt == 0:
+                local_data = np.sort(local_data, axis=1)[:, ::-1]
+                full_data[self.face_indices, :] = local_data
+            else:
+                warnings.warn(f"All {name} layers are full. Overwriting the last layer.", stacklevel=2)
+                insert_layer = n_cols - 1
 
-        return
+        tag_val = np.uint64(tag)
+        if isinstance(self.face_indices, slice):
+            local_data[:, insert_layer] = tag_val
+        else:
+            full_data[self.face_indices, insert_layer] = tag_val
+        self._desloped_face_elevation = None
 
-    def remove_tag(self, name: str, tag: str) -> None:
+        return True
+
+    def remove_tag(self, name: str, tag: int | ArrayLike) -> None:
         """
-        Removes a string tag from the local surface.
+        Removes one or more integer tags from the local surface.
 
         Parameters
         ----------
         name : str
             The name of the tag variable to perform the remove operation on.
-        tag : str
-            The tag to be removed.
+        tag : int or array-like of int
+            The tag or collection of tags to be removed.
         """
-        if name not in self.uxds:
+        if name not in self.surface.uxds.variables:
             raise ValueError(f"Tag {name} does not exist on the surface")
 
-        data = self.uxds[name].data
-        if tag in data:
-            data[data == tag] = np.uint64(0)
-            self.surface.uxds[name].data[self.face_indices, :] = data
+        full_data = self.surface.uxds.variables[name].data
+        tags_arr = np.ascontiguousarray(np.atleast_1d(np.asarray(tag, dtype=np.uint64)).ravel())
+        if tags_arr.size == 0:
+            return
+
+        if isinstance(self.face_indices, slice) and self.face_indices == slice(None):
+            counting_bindings.clear_crater_ids(full_data, tags_arr, None)
+        else:
+            idx = (
+                np.arange(*self.face_indices.indices(self.surface.n_face), dtype=np.int64)
+                if isinstance(self.face_indices, slice)
+                else np.ascontiguousarray(np.asarray(self.face_indices, dtype=np.int64).ravel())
+            )
+            counting_bindings.clear_crater_ids(full_data, tags_arr, idx)
 
         return
 
@@ -2688,10 +2711,11 @@ class LocalSurface(CratermakerBase):
         name : str
             The name of the tag to be sorted.
         """
-        ds = self.surface.uxds[name].sel(n_face=self.face_indices)
-        sorted_indices = np.argsort(ds.data, axis=1)[:, ::-1]
-        ds = ds.isel(layer=xr.DataArray(sorted_indices, dims=["n_face", "layer"]))
-        self.surface.uxds[name].data[self.face_indices, :] = ds.data
+        if name not in self.surface.uxds.variables:
+            raise ValueError(f"Tag {name} does not exist on the surface")
+        full_data = self.surface.uxds.variables[name].data
+        sorted_data = np.sort(full_data[self.face_indices, :], axis=1)[:, ::-1]
+        full_data[self.face_indices, :] = sorted_data
         return
 
     def apply_diffusion(self, kdiff: FloatLike | NDArray, track_regolith: bool = True) -> None:
@@ -5124,18 +5148,16 @@ class LocalSurface(CratermakerBase):
         """The projected y coordinates of the nodes relative to the LocalSurface center in meters."""
         return self._node_proj_y
 
-    def compute_desloped_face_elevation(self):
+    @property
+    def desloped_face_elevation(self) -> NDArray | None:
+        """The local face elevations with the regional reference plane removed, or None if not yet computed."""
+        return self._desloped_face_elevation
+
+    def compute_desloped_face_elevation(self, reference_radius: FloatLike | None = None):
         """Compute the face elevations with the mean slope of the region removed."""
-        if self.is_local and self._desloped_face_elevation is None:
-            reference_elevation = self.get_reference_surface(only_faces=True)
-            self.add_data(
-                name="desloped_face_elevation",
-                long_name="face elevation (desloped)",
-                units="m",
-                data=self.face_elevation.data - reference_elevation,
-                positive_only=False,
-                overwrite=True,
-            )
+        if self.is_local and (self._desloped_face_elevation is None or reference_radius is not None):
+            reference_elevation = self.get_reference_surface(reference_radius=reference_radius, only_faces=True)
+            self._desloped_face_elevation = np.asarray(self.face_elevation, dtype=np.float64) - reference_elevation
         return
 
     @property

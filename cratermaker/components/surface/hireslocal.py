@@ -929,7 +929,7 @@ class LocalHiResLocalSurface(LocalSurface):
             if self.local_overlap:
                 return self.local_overlap.add_tag(name=name, tag=tag, long_name=long_name, tag_superdomain=False, **kwargs)
             else:
-                return None
+                return False
         else:
             return super().add_tag(name=name, tag=tag, long_name=long_name, **kwargs)
 

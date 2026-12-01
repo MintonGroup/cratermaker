@@ -51,6 +51,11 @@ What's New
 - Sped up ``Counting.to_xarray`` (by ~225 times) and ``Crater.from_xarray`` (by ~36 times) by replacing per-crater ``xarray.Dataset`` slicing/concatenation and deep ``dataclasses.asdict`` copies with single-pass columnar extraction, and preserved ``morphology_type`` when loading craters from saved files. `David Minton`_
 - Installing from a fresh Git clone or source archive no longer requires running ``buildscripts/set_version.py`` first, and local documentation builds no longer modify tracked ``Cargo.toml`` files (preventing branch merge conflicts; CI release builds pass ``--cargo``). `David Minton`_
 - Fixed bugs in the cross-linking behavior of embedded subcomponent objects of Simulation. :issue:`163` :pull:`164`. `David Minton`_
+- Overhauled ``Counting`` and ``DepthCount`` for performance and accuracy. :issue:`162` `David Minton`_
+
+   - ``Counting.tally`` now measures all observed craters in parallel in Rust (``counting_bindings.tally_craters``) by expanding locally across ``face_face_connectivity`` to fit each crater's $2R$ robust reference plane without extracting ``ejecta_rmax`` ``LocalSurface`` views or rebuilding local connectivity matrices, and clears removed tags in a single parallel pass (``counting_bindings.clear_crater_ids``), speeding up ``tally`` by more than $1000\times$.
+   - Fixed a ``uint64 == ""`` comparison and ``UxDataset`` rebuild bottleneck in ``LocalSurface.add_tag``, ``remove_tag`` and ``sort_tags``, and cached ``desloped_face_elevation`` locally on ``LocalSurface`` rather than writing to the global dataset.
+   - Updated crater rim and floor elevation measurements to use the median across 12 azimuthal sectors of each sector's 90th-percentile crest height and morphology-aware floor quantiles (avoiding central peaks, peak rings and floor hummocks), recalibrated ``DepthCount.measure_degradation_state`` and ``DepthCount.visibility_function`` across simple, transitional, complex, peak-ring and multiring craters ($40\text{ m}$ to $1000\text{ km}$), and updated the mare degradation breakpoint visibility constant in ``BasicMoonMorphology`` to match.
 - Updated Simulation icon and Visualization animation in documentation with more recent realmoon global QMC run results.
 
 :release:`v2026.11.0-alpha`
