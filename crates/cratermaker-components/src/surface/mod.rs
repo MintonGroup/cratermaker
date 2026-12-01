@@ -1,3 +1,5 @@
+pub mod kdtree;
+pub mod meshgen;
 pub mod ragged;
 pub mod storage;
 

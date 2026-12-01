@@ -6,15 +6,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
-import pandas as pd
-import pyvista
 import xarray as xr
-from geopandas import GeoSeries
-from matplotlib.axes import Axes
 from numpy.typing import ArrayLike, NDArray
-from shapely.validation import make_valid
 from tqdm import tqdm
-from vtk import vtkPolyData
 
 from cratermaker import __version__ as cratermaker_version
 from cratermaker.bindings import basicmoon_bindings, counting_bindings
@@ -28,6 +22,11 @@ DRIVER_TO_EXTENSION_MAP = {"SCC": "scc", "VTK": "vtp", "VTP": "vtp", "CSV": "csv
 
 
 if TYPE_CHECKING:
+    import pyvista
+    from geopandas import GeoSeries
+    from matplotlib.axes import Axes
+    from vtk import vtkPolyData
+
     from cratermaker.components.surface import LocalSurface, Surface
 
 
@@ -72,6 +71,8 @@ def _ring_polydata(rings_lonlat: list[NDArray], surface: Surface | LocalSurface)
         The rings as polylines.
     """
     from vtk import vtkCellArray, vtkPoints, vtkPolyLine
+
+    from vtk import vtkPolyData
 
     poly_data = vtkPolyData()
     if not rings_lonlat:
@@ -951,6 +952,16 @@ class Counting(ComponentBase):
                 else:
                     interval_numbers = [interval]
             for interval in interval_numbers:
+                if driver.upper() == "SCC":
+                    # Fast columnar path: pass the xarray Dataset directly without materializing Crater objects
+                    scc_craters = crater_ds.sel(interval=interval) if (crater_ds is not None and "interval" in crater_ds.dims) else (crater_ds if crater_ds is not None else [])
+                    self.to_scc_file(
+                        craters=scc_craters,
+                        interval=interval,
+                        crater_type=crater_type,
+                        **kwargs,
+                    )
+                    continue
                 craters = self.Crater.from_xarray(crater_ds, interval=interval) if crater_ds is not None else []
                 if driver.upper() in ["VTK", "VTP"] and crater_ds is not None:
                     self.to_vtk_file(
@@ -961,15 +972,6 @@ class Counting(ComponentBase):
                     )
                 elif driver.upper() == "CSV" and crater_ds is not None:
                     self.to_csv_file(
-                        craters=craters,
-                        interval=interval,
-                        crater_type=crater_type,
-                        **kwargs,
-                    )
-                elif driver.upper() == "SCC":
-                    if crater_ds is None:
-                        crater_ds = []  # Allow for empty SCC files because they can still have the region polygon
-                    self.to_scc_file(
                         craters=craters,
                         interval=interval,
                         crater_type=crater_type,
@@ -1265,6 +1267,8 @@ class Counting(ComponentBase):
                 crater_size_scale_factor=crater_size_scale_factor,
                 **kwargs,
             )
+            import pyvista
+
             pdata = pyvista.PolyData(mesh)
             if crater_style in ["points", "impacts", "spheres"]:
                 pdata["size_scale"] = size_scale
@@ -1378,6 +1382,8 @@ class Counting(ComponentBase):
             bearings = np.linspace(0.0, 360.0, n)
             geod = Geod(a=surface.radius, b=surface.radius)
             ring_lon, ring_lat, _ = geod.fwd(np.full(n, lon0), np.full(n, lat0), bearings, np.full(n, local_radius))
+            import pyvista
+
             outline = pyvista.PolyData(_ring_polydata([np.column_stack([ring_lon, ring_lat])], surface))
             actor = plotter.add_mesh(outline, name="local_region", color=local_region_color, line_width=2)
             actor.SetVisibility(False)
@@ -1411,6 +1417,8 @@ class Counting(ComponentBase):
                     surface=surface, split_antimeridian=split_antimeridian, use_measured_properties=use_measured_properties
                 )
             )
+        import pandas as pd
+
         return pd.concat(crater_gs)
 
     def _validate_export_args(
@@ -1660,6 +1668,8 @@ class Counting(ComponentBase):
                 elif crater_style == "impacts":
                     z += np.sqrt(crater_size_scale_factor) * crater.floor_radius / 2
                 geoms.append(Point(crater.location[0], crater.location[1], z))
+            from geopandas import GeoSeries
+
             gs = GeoSeries(geoms, crs=surface.crs)
 
             # Convert to Cartesian coordinates using transform
@@ -1668,6 +1678,8 @@ class Counting(ComponentBase):
             for geom in gs:
                 x, y, z = lonlat_to_xyz(R)(geom.x, geom.y, geom.z)
                 points.InsertNextPoint(float(x), float(y), float(z))
+            from vtk import vtkPolyData
+
             poly_data = vtkPolyData()
             poly_data.SetPoints(points)
             return poly_data
@@ -1875,22 +1887,54 @@ class Counting(ComponentBase):
         """
         import datetime
 
-        craters = self._validate_export_args(crater_type=crater_type, interval=interval, craters=craters)
+        # Fast columnar path for xarray Dataset (avoids constructing thousands of Python Crater objects)
+        is_ds = isinstance(craters, xr.Dataset)
+        if is_ds:
+            if "interval" in craters.dims and interval is not None:
+                craters = craters.sel(interval=interval)
+            if "id" in craters.dims and craters.sizes["id"] > 0:
+                if "measured_radius" in craters and "radius" in craters:
+                    mr = np.asarray(craters["measured_radius"].values, dtype=np.float64)
+                    r0 = np.asarray(craters["radius"].values, dtype=np.float64)
+                    m_rad = np.where(np.isnan(mr), r0, mr)
+                elif "measured_radius" in craters:
+                    m_rad = np.asarray(craters["measured_radius"].values, dtype=np.float64)
+                elif "measured_diameter" in craters:
+                    m_rad = 0.5 * np.asarray(craters["measured_diameter"].values, dtype=np.float64)
+                else:
+                    m_rad = 0.5 * np.asarray(craters["diameter"].values, dtype=np.float64)
 
-        def overlap_fraction(crater, region_poly=None):
-            if region_poly is None:
-                return 1.0
-            distance = self.surface.compute_distances(reference_location=self.surface.local_location, locations=[crater.location])
-            if distance + crater.measured_radius > self.surface.local_radius:
-                crater_poly = crater.to_geoseries(
-                    surface=self.surface, split_antimeridian=False, use_measured_properties=True
-                ).to_crs(self.surface.crs)
-                if not crater_poly.is_valid[0]:
-                    crater_poly = crater_poly.make_valid()
-                overlap_area = crater_poly.intersection(region_poly).to_crs(self.surface.local.crs).area.item()
-                return overlap_area / crater_poly.to_crs(self.surface.local.crs).area.item()
+                loc_lon = np.asarray(craters["longitude"].values, dtype=np.float64)
+                loc_lat = np.asarray(craters["latitude"].values, dtype=np.float64)
+                if "measured_longitude" in craters:
+                    mlon = np.asarray(craters["measured_longitude"].values, dtype=np.float64)
+                    mlat = np.asarray(craters["measured_latitude"].values, dtype=np.float64)
+                    m_lon = np.where(np.isnan(mlon), loc_lon, mlon)
+                    m_lat = np.where(np.isnan(mlat), loc_lat, mlat)
+                else:
+                    m_lon = loc_lon
+                    m_lat = loc_lat
+
+                valid_mask = np.isfinite(m_rad) & np.isfinite(m_lon) & np.isfinite(m_lat)
+                m_rad = m_rad[valid_mask]
+                m_lon = m_lon[valid_mask]
+                m_lat = m_lat[valid_mask]
+                loc_lon = loc_lon[valid_mask]
+                loc_lat = loc_lat[valid_mask]
             else:
-                return 1.0
+                m_rad = np.empty(0, dtype=np.float64)
+                m_lon = np.empty(0, dtype=np.float64)
+                m_lat = np.empty(0, dtype=np.float64)
+                loc_lon = np.empty(0, dtype=np.float64)
+                loc_lat = np.empty(0, dtype=np.float64)
+        else:
+            craters = self._validate_export_args(crater_type=crater_type, interval=interval, craters=craters)
+            n_c = len(craters)
+            m_rad = np.fromiter((c.measured_radius for c in craters), dtype=np.float64, count=n_c)
+            m_lon = np.fromiter((c.measured_location[0] for c in craters), dtype=np.float64, count=n_c)
+            m_lat = np.fromiter((c.measured_location[1] for c in craters), dtype=np.float64, count=n_c)
+            loc_lon = np.fromiter((c.location[0] for c in craters), dtype=np.float64, count=n_c)
+            loc_lat = np.fromiter((c.location[1] for c in craters), dtype=np.float64, count=n_c)
 
         region_poly = None
 
@@ -1916,17 +1960,16 @@ class Counting(ComponentBase):
 
             if hasattr(self.surface, "local_radius") and hasattr(self.surface, "local_location"):
                 f.write(f"coordinate_system_name = {self.surface.local.crs.name}\n")
-                if region_poly is None:  # We only need to do this the first time through
-                    region_circle = self.Crater.maker(
-                        radius=self.surface.local_radius, location=self.surface.local_location, conserve_volume=False
-                    )  # We can get away with using just the base class for Crater here
-                    region_poly = (
-                        region_circle.to_geoseries(surface=self.surface, split_antimeridian=False, use_measured_properties=False)
-                        .to_crs(self.surface.crs)
-                        .item()
-                    )
-                    boundary_points = list(region_poly.exterior.coords)
-                    area = self.surface.local.area
+                region_circle = self.Crater.maker(
+                    radius=self.surface.local_radius, location=self.surface.local_location, conserve_volume=False
+                )
+                region_poly = (
+                    region_circle.to_geoseries(surface=self.surface, split_antimeridian=False, use_measured_properties=False)
+                    .to_crs(self.surface.crs)
+                    .item()
+                )
+                boundary_points = list(region_poly.exterior.coords)
+                area = self.surface.local.area
             else:
                 f.write(f"coordinate_system_name = {self.surface.crs.name}\n")
                 boundary_points = [(-180.0, -90.0), (180.0, -90.0), (180.0, 90.0), (-180.0, 90.0), (-180.0, -90.0)]
@@ -1943,10 +1986,41 @@ class Counting(ComponentBase):
             f.write("#\n")
             f.write("# crater_diameters\n")
             f.write("crater = {diam, fraction, lon, lat, topo_scale_factor\n")
-            for crater in craters:
-                f.write(
-                    f"{crater.measured_diameter * 1e-3}\t{overlap_fraction(crater, region_poly)}\t{crater.measured_location[0]}\t{crater.measured_location[1]}\t 1\n"
-                )
+            n_out = len(m_rad)
+            if n_out > 0:
+                fracs = np.ones(n_out, dtype=np.float64)
+                if region_poly is not None:
+                    dists = np.asarray(
+                        self.surface.compute_distances(
+                            reference_location=self.surface.local_location,
+                            locations=np.column_stack((loc_lon, loc_lat)),
+                        ),
+                        dtype=np.float64,
+                    )
+                    straddle = np.flatnonzero(dists + m_rad > self.surface.local_radius)
+                    for idx in straddle:
+                        c_obj = (
+                            self.Crater.maker(
+                                radius=float(m_rad[idx]),
+                                location=(float(m_lon[idx]), float(m_lat[idx])),
+                                conserve_volume=False,
+                            )
+                            if is_ds
+                            else craters[idx]
+                        )
+                        crater_poly = c_obj.to_geoseries(
+                            surface=self.surface, split_antimeridian=False, use_measured_properties=not is_ds
+                        ).to_crs(self.surface.crs)
+                        if not crater_poly.is_valid[0]:
+                            crater_poly = crater_poly.make_valid()
+                        overlap_area = crater_poly.intersection(region_poly).to_crs(self.surface.local.crs).area.item()
+                        fracs[idx] = overlap_area / crater_poly.to_crs(self.surface.local.crs).area.item()
+                m_diam_km = (2.0 * m_rad) * 1e-3
+                lines = [
+                    f"{m_diam_km[i]}\t{fracs[i]}\t{m_lon[i]}\t{m_lat[i]}\t 1\n"
+                    for i in range(n_out)
+                ]
+                f.writelines(lines)
             f.write("}\n")
 
         return

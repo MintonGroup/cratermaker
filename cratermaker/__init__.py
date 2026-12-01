@@ -12,30 +12,45 @@ from cratermaker._version_utils import get_version
 
 __version__ = get_version()
 
-from cratermaker.components.counting import Counting
-from cratermaker.components.crater import Crater
-from cratermaker.components.morphology import Morphology
-from cratermaker.components.production import Production
-from cratermaker.components.projectile import Projectile
-from cratermaker.components.scaling import Scaling
-from cratermaker.components.surface import LocalSurface, Surface
-from cratermaker.components.target import Target
-from cratermaker.core.simulation import Simulation
-from cratermaker.utils.general_utils import cleanup
-from cratermaker.utils.visualization_utils import CratermakerTheme
-
 _COMPONENT_NAMES = ["crater", "counting", "morphology", "production", "projectile", "scaling", "surface", "target"]
 
-__all__ = ["Simulation", "__version__", "migrate_counting_storage", "migrate_surface_storage"] + [
-    n.capitalize() for n in _COMPONENT_NAMES
-]
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "Counting": ("cratermaker.components.counting", "Counting"),
+    "Crater": ("cratermaker.components.crater", "Crater"),
+    "Morphology": ("cratermaker.components.morphology", "Morphology"),
+    "Production": ("cratermaker.components.production", "Production"),
+    "Projectile": ("cratermaker.components.projectile", "Projectile"),
+    "Scaling": ("cratermaker.components.scaling", "Scaling"),
+    "Surface": ("cratermaker.components.surface", "Surface"),
+    "LocalSurface": ("cratermaker.components.surface", "LocalSurface"),
+    "Target": ("cratermaker.components.target", "Target"),
+    "Simulation": ("cratermaker.core.simulation", "Simulation"),
+    "cleanup": ("cratermaker.utils.general_utils", "cleanup"),
+    "CratermakerTheme": ("cratermaker.utils.visualization_utils", "CratermakerTheme"),
+    "migrate_counting_storage": ("cratermaker.utils.migrate_storage", "migrate_counting_storage"),
+    "migrate_surface_storage": ("cratermaker.utils.migrate_storage", "migrate_surface_storage"),
+}
+
+__all__ = [
+    "Simulation",
+    "LocalSurface",
+    "cleanup",
+    "CratermakerTheme",
+    "__version__",
+    "migrate_counting_storage",
+    "migrate_surface_storage",
+] + [n.capitalize() for n in _COMPONENT_NAMES]
 
 
 def __getattr__(name: str):
-    if name in ("migrate_counting_storage", "migrate_surface_storage"):
-        from cratermaker.utils import migrate_storage
+    target = _LAZY_EXPORTS.get(name)
+    if target is not None:
+        import importlib
 
-        return getattr(migrate_storage, name)
+        mod = importlib.import_module(target[0])
+        val = getattr(mod, target[1])
+        globals()[name] = val
+        return val
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 

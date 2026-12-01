@@ -3,29 +3,29 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import sys
 import tempfile
 import threading
 import warnings
 from abc import abstractmethod
 from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
-import pyvista as pv
-import rasterio
 import uxarray as uxr
 import xarray as xr
-from matplotlib.axes import Axes
 from numpy.typing import ArrayLike, NDArray
-from pyproj import CRS, Transformer
-from rasterio import DatasetReader, windows
-from rasterio.transform import rowcol
-from rasterio.windows import Window
-from scipy.optimize import OptimizeWarning
 from tqdm import tqdm
 from uxarray import INT_FILL_VALUE, UxDataArray, UxDataset
-from vtk import vtkUnstructuredGrid
+
+if TYPE_CHECKING:
+    import pyvista as pv
+    from matplotlib.axes import Axes
+    from pyproj import CRS, Transformer
+    from rasterio import DatasetReader
+    from rasterio.windows import Window
+    from vtk import vtkUnstructuredGrid
 
 from cratermaker.bindings import counting_bindings, surface_bindings
 from cratermaker.components.target import Target
@@ -38,6 +38,14 @@ _N_TAG_LAYERS = 8
 LOLA_LUNAR_RADIUS = 1737400.0
 
 _unique_scratch = threading.local()
+
+
+def _is_raster_source(obj: Any) -> bool:
+    """Return True if `obj` is a raster source (path, URL, list, or rasterio DatasetReader) without importing rasterio."""
+    if isinstance(obj, str | os.PathLike | list):
+        return True
+    rio = sys.modules.get("rasterio")
+    return rio is not None and isinstance(obj, rio.DatasetReader)
 
 
 def _unique_indices(indices: NDArray, n_total: int) -> NDArray:
@@ -132,47 +140,29 @@ def _resolve_variable_name(name: str, uxds: UxDataset | None = None, *, stacklev
 
 def _merge_coincident_nodes(uxgrid: uxr.Grid, tolerance: float) -> uxr.Grid:
     """
-    The grid with its coincident nodes merged.
-
-    The Voronoi tessellation of a set of points has a node at the circumcenter of each of their Delaunay triangles. Where four
-    or more points lie on a circle, as the points of a square lattice do (the faces of a hireslocal surface's local region),
-    their Delaunay triangles share a circumcenter, and the tessellation has two or more nodes there, joined by edges of zero
-    length. The nodes of such a group take different values when averaged from the faces around them, so the mesh drawn from
-    them is creased, and the faces' centers (computed from their nodes, with the repeated corners counted twice) are pulled off
-    the points they were generated from (by about 15% of the face size in a square lattice). Each group of nodes closer than
-    `tolerance` (radians) is replaced by one node, and the repeated corners of the faces are dropped.
+    The grid with its coincident nodes merged (Rust O(N) spatial-hash + union-find).
     """
-    from scipy.sparse import coo_matrix
-    from scipy.sparse.csgraph import connected_components
-    from scipy.spatial import cKDTree
     from uxarray.constants import INT_FILL_VALUE
 
-    lon, lat = np.radians(uxgrid.node_lon.values), np.radians(uxgrid.node_lat.values)
-    xyz = np.c_[np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)]
-    pairs = cKDTree(xyz).query_pairs(r=tolerance, output_type="ndarray")
-    if len(pairs) == 0:
+    node_lon = np.ascontiguousarray(uxgrid.node_lon.values, dtype=np.float64)
+    node_lat = np.ascontiguousarray(uxgrid.node_lat.values, dtype=np.float64)
+    conn = np.ascontiguousarray(uxgrid.face_node_connectivity.values, dtype=np.int64)
+    res = surface_bindings.merge_coincident_nodes(
+        node_lon,
+        node_lat,
+        conn,
+        float(tolerance),
+        int(INT_FILL_VALUE),
+    )
+    if res is None:
         return uxgrid
-    n_node = len(xyz)
-    graph = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n_node, n_node))
-    _, group = connected_components(graph, directed=False)
-    # Each group keeps its first node, in the original order
-    keep = np.sort(np.unique(group, return_index=True)[1])
-    representative = np.empty(group.max() + 1, dtype=np.int64)
-    representative[group[keep]] = np.arange(len(keep))
-    new_index = representative[group]
-
-    conn = np.asarray(uxgrid.face_node_connectivity.values)
-    valid = conn >= 0
-    mapped = np.where(valid, new_index[np.where(valid, conn, 0)], -1)
-    # Drop each corner that repeats the one before it (cyclically, the first one comparing with the last)
-    n_valid = valid.sum(axis=1)
-    previous = np.roll(mapped, 1, axis=1)
-    previous[:, 0] = mapped[np.arange(len(mapped)), n_valid - 1]
-    kept = valid & (mapped != previous)
-    order = np.argsort(~kept, axis=1, kind="stable")
-    compact = np.take_along_axis(np.where(kept, mapped, INT_FILL_VALUE), order, axis=1)
-    compact = compact[:, : kept.sum(axis=1).max()].astype(conn.dtype)
-    merged = uxr.Grid.from_topology(uxgrid.node_lon.values[keep], uxgrid.node_lat.values[keep], compact, fill_value=INT_FILL_VALUE)
+    kept_lon, kept_lat, compact = res
+    merged = uxr.Grid.from_topology(
+        kept_lon,
+        kept_lat,
+        compact.astype(uxgrid.face_node_connectivity.dtype, copy=False),
+        fill_value=INT_FILL_VALUE,
+    )
     merged.attrs.update(uxgrid.attrs)
     return merged
 
@@ -502,18 +492,17 @@ class Surface(ComponentBase):
             A LocalSurface object containing a view of the regional grid.
 
         """
-        region_angle = np.rad2deg(region_radius / self.radius)
+        region_angle_rad = float(region_radius / self.radius)
         if len(location) == 1:
             location = location.item()
         location = validate_and_normalize_location(location)
-        coords = np.asarray(location)
 
-        if region_angle < 180.0:
-            face_indices = self.face_tree.query_radius(coords, region_angle)
+        if region_angle_rad < np.pi:
+            face_indices = self._get_face_kdtree().query_radius(float(location[0]), float(location[1]), region_angle_rad)
             if len(face_indices) == 0:
                 if at_least_one_face:
                     nearest_face = self.find_nearest_face(location)
-                    face_indices = np.array([nearest_face])
+                    face_indices = np.array([nearest_face], dtype=np.int64)
                 else:
                     return None
 
@@ -857,11 +846,31 @@ class Surface(ComponentBase):
         """
         return self._full().calculate_face_and_node_bearings(location)
 
+    def _get_node_kdtree(self):
+        if self._node_kdtree is None:
+            tree = surface_bindings.SphericalKDTree(
+                np.ascontiguousarray(self.node_x, dtype=np.float64),
+                np.ascontiguousarray(self.node_y, dtype=np.float64),
+                np.ascontiguousarray(self.node_z, dtype=np.float64),
+                float(self.radius),
+            )
+            object.__setattr__(self, "_node_kdtree", tree)
+        return self._node_kdtree
+
+    def _get_face_kdtree(self):
+        if self._face_kdtree is None:
+            tree = surface_bindings.SphericalKDTree(
+                np.ascontiguousarray(self.face_x, dtype=np.float64),
+                np.ascontiguousarray(self.face_y, dtype=np.float64),
+                np.ascontiguousarray(self.face_z, dtype=np.float64),
+                float(self.radius),
+            )
+            object.__setattr__(self, "_face_kdtree", tree)
+        return self._face_kdtree
+
     def find_nearest_node(self, location):
         """
         Find the index of the nearest node to a given point.
-
-        This method calculates the Haversine distance from the given point to each node in the grid, and returns the index of the node with the minimum distance.
 
         Parameters
         ----------
@@ -872,27 +881,17 @@ class Surface(ComponentBase):
         -------
         int
             The index of the nearest node in the grid to the given point.
-
-        Notes
-        -----
-        The method uses the ball tree query method that is included in the UxArray.Grid class.
         """
         location = validate_and_normalize_location(location)
         if len(location) == 1:
             location = location.item()
-        coords = np.asarray(location)
-
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", Warning)
-            node_ind = self.node_tree.query(coords=coords, k=1, return_distance=False)
-
-        return node_ind.item()
+        return int(self._get_node_kdtree().query_nearest(float(location[0]), float(location[1])))
 
     def find_nearest_face(self, location):
         """
         Find the index of the nearest face to a given point.
 
-        This method calculates the Haversine distance from the given point to each face in the grid, and returns the index of the face with the minimum distance.
+        This method uses a fast Rust 3D unit-sphere k-d tree on the face centers.
 
         Parameters
         ----------
@@ -903,67 +902,39 @@ class Surface(ComponentBase):
         -------
         int
             The index of the nearest face in the grid to the given point.
-
-        Notes
-        -----
-        The method uses the ball tree query method that is included in the UxArray.Grid class.  It is only approximate, as it looks for whichever face center is closest to the location. This means that it can return a neighboring face, rather than the face that contains the point.
         """
         location = validate_and_normalize_location(location)
         if len(location) == 1:
             location = location.item()
-        coords = np.asarray(location)
-
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", OptimizeWarning)
-            face_ind = self.face_tree.query(coords=coords, k=1, return_distance=False)
-
-        return face_ind.item()
+        return int(self._get_face_kdtree().query_nearest(float(location[0]), float(location[1])))
 
     def find_nearest_nodes(self, lon: ArrayLike, lat: ArrayLike) -> NDArray[np.int64]:
         """
         Find the indices of the nearest nodes to many points at once.
-
-        The nearest node on the sphere is the one whose unit vector is nearest in Cartesian space, so the search uses a k-d tree
-        on the nodes' unit vectors, built on first use. It is much faster than :py:meth:`find_nearest_node` for many points.
-
-        Parameters
-        ----------
-        lon, lat : array-like
-            The longitudes and latitudes of the points in degrees.
-
-        Returns
-        -------
-        NDArray[np.int64]
-            The index of the nearest node to each point.
         """
-        if self._node_kdtree is None:
-            from scipy.spatial import cKDTree
-
-            self._node_kdtree = cKDTree(np.column_stack([self.node_x, self.node_y, self.node_z]) / self.radius)
-        return self._node_kdtree.query(_unit_vectors(lon, lat))[1]
+        lon_arr = np.ascontiguousarray(np.asarray(lon, dtype=np.float64))
+        lat_arr = np.ascontiguousarray(np.asarray(lat, dtype=np.float64))
+        orig_shape = np.broadcast_shapes(lon_arr.shape, lat_arr.shape)
+        if lon_arr.shape != orig_shape:
+            lon_arr = np.ascontiguousarray(np.broadcast_to(lon_arr, orig_shape))
+        if lat_arr.shape != orig_shape:
+            lat_arr = np.ascontiguousarray(np.broadcast_to(lat_arr, orig_shape))
+        out = self._get_node_kdtree().query_nearest_many(lon_arr.ravel(), lat_arr.ravel())
+        return out.reshape(orig_shape) if orig_shape else out.item()
 
     def find_nearest_faces(self, lon: ArrayLike, lat: ArrayLike) -> NDArray[np.int64]:
         """
         Find the indices of the faces whose centers are nearest to many points at once.
-
-        As with :py:meth:`find_nearest_face`, this can return a neighbor of the face that contains a point. The search uses a
-        k-d tree on the unit vectors of the face centers, built on first use.
-
-        Parameters
-        ----------
-        lon, lat : array-like
-            The longitudes and latitudes of the points in degrees.
-
-        Returns
-        -------
-        NDArray[np.int64]
-            The index of the nearest face to each point.
         """
-        if self._face_kdtree is None:
-            from scipy.spatial import cKDTree
-
-            self._face_kdtree = cKDTree(np.column_stack([self.face_x, self.face_y, self.face_z]) / self.radius)
-        return self._face_kdtree.query(_unit_vectors(lon, lat))[1]
+        lon_arr = np.ascontiguousarray(np.asarray(lon, dtype=np.float64))
+        lat_arr = np.ascontiguousarray(np.asarray(lat, dtype=np.float64))
+        orig_shape = np.broadcast_shapes(lon_arr.shape, lat_arr.shape)
+        if lon_arr.shape != orig_shape:
+            lon_arr = np.ascontiguousarray(np.broadcast_to(lon_arr, orig_shape))
+        if lat_arr.shape != orig_shape:
+            lat_arr = np.ascontiguousarray(np.broadcast_to(lat_arr, orig_shape))
+        out = self._get_face_kdtree().query_nearest_many(lon_arr.ravel(), lat_arr.ravel())
+        return out.reshape(orig_shape) if orig_shape else out.item()
 
     def interpolate_node_elevation_from_faces(self) -> None:
         """
@@ -1587,12 +1558,12 @@ class Surface(ComponentBase):
 
     @property
     def _is_same_grid(self):
-        """Check if the existing grid matches the one defined by the current parameters and returns True if they match after regridding."""
+        """Check if the existing grid matches the one defined by the current parameters (metadata-only read)."""
         try:
             with xr.open_dataset(self.grid_file, engine="h5netcdf") as ds:
-                ds.load()
-                uxgrid = uxr.Grid.from_dataset(ds)
-                old_id = uxgrid.attrs.get("_id")
+                old_id = ds.attrs.get("_id")
+                if old_id is None and "grid_topology" in ds:
+                    old_id = ds["grid_topology"].attrs.get("_id")
                 return old_id == self._id
         except Exception:
             # Failed to open an old file for whatever reason, so we'll need to regrid
@@ -2453,6 +2424,8 @@ class Surface(ComponentBase):
                 f'REMARK["Created by Cratermaker"]'
             )
 
+        from pyproj import CRS
+
         return CRS.from_wkt(wkt)
 
     @property
@@ -2673,7 +2646,7 @@ class LocalSurface(CratermakerBase):
 
         """
         name = _resolve_variable_name(name, self.surface.uxds)
-        if isinstance(data, DatasetReader | str | os.PathLike | list):
+        if _is_raster_source(data):
             with self.data_composer() as composer:
                 composer.add_data(
                     data=data, name=name, long_name=long_name, units=units, isfacedata=isfacedata, overwrite=overwrite, **kwargs
@@ -2753,7 +2726,7 @@ class LocalSurface(CratermakerBase):
             ) from e
 
         try:
-            if isinstance(new_elevation, DatasetReader | str | os.PathLike | list):
+            if _is_raster_source(new_elevation):
                 with self.data_composer() as composer:
                     composer.update_elevation(new_elevation, **kwargs)
                 return
@@ -3560,6 +3533,8 @@ class LocalSurface(CratermakerBase):
         face_xyz = np.c_[self.face_x, self.face_y, self.face_z]
         up = face_xyz / np.linalg.norm(face_xyz, axis=1)[:, None]
         points = face_xyz + (np.asarray(uxds["face_elevation"].data)[:, None] * up if "face_elevation" in uxds else 0.0)
+        import pyvista as pv
+
         mesh = pv.PolyData(points, polygons)
         for v in uxds.data_vars:
             if uxds[v].dtype != np.dtype("bool") and uxds[v].ndim > 0 and uxds[v].shape[0] == self.n_face:
@@ -3620,6 +3595,8 @@ class LocalSurface(CratermakerBase):
         node_y = warped_xyz[:, 1]
         node_z = warped_xyz[:, 2]
 
+        from vtk import vtkUnstructuredGrid
+
         vtk_data = vtkUnstructuredGrid()
         nodes = vtkPoints()
         for i in range(self.n_node):
@@ -3629,6 +3606,8 @@ class LocalSurface(CratermakerBase):
         for i, n in enumerate(self.n_nodes_per_face):
             point_ids = self.face_node_connectivity[i][0:n]
             vtk_data.InsertNextCell(VTK_POLYGON, n, point_ids)
+
+        from vtk import vtkUnstructuredGrid
 
         grid = vtkUnstructuredGrid()
         grid.DeepCopy(vtk_data)
@@ -3819,6 +3798,8 @@ class LocalSurface(CratermakerBase):
         if self.is_global:
             x, y = node_lon, node_lat
         else:
+            from pyproj import Transformer
+
             x, y = Transformer.from_crs(self.surface.crs, crs, always_xy=True).transform(node_lon, node_lat)
         conn = np.asarray(uxgrid.face_node_connectivity.values)
         n_nodes = (conn >= 0).sum(axis=1)
@@ -4376,6 +4357,8 @@ class LocalSurface(CratermakerBase):
             return
 
         def _help_message(help_message: str | None = None):
+            import pyvista as pv
+
             help_message += "\nv: Isometric view"
             help_message += "\nUp/Down: Zoom in/out"
             help_message += "\n+/-: Increase/decrease point size"
@@ -4409,6 +4392,8 @@ class LocalSurface(CratermakerBase):
                 plotter.camera.focal_point = local_center
                 plotter.camera.clipping_range = (0.35 * plotter.camera.distance, 2.0 * plotter.camera.distance)
             return
+
+        import pyvista as pv
 
         if theme is not None:
             pv.set_plot_theme(theme)
@@ -5413,6 +5398,8 @@ class LocalSurface(CratermakerBase):
     def from_surface(self) -> Transformer:
         """A pyproj Transformer object to convert from the surface CRS to the local CRS."""
         if self._from_surface is None:
+            from pyproj import Transformer
+
             self._from_surface = Transformer.from_crs(
                 self.surface.crs,
                 self.crs,
@@ -5424,6 +5411,8 @@ class LocalSurface(CratermakerBase):
     def to_surface(self) -> Transformer:
         """A pyproj Transformer object to convert from the local CRS to the surface CRS."""
         if self._to_surface is None:
+            from pyproj import Transformer
+
             self._to_surface = Transformer.from_crs(
                 self.crs,
                 self.surface.crs,
@@ -5626,6 +5615,9 @@ class DataComposer(AbstractContextManager):
         else:
             self._data = data.copy()
 
+        import rasterio
+        from rasterio import DatasetReader
+
         for i, src in enumerate(self._data):
             if not isinstance(src, DatasetReader):
                 self._data[i] = rasterio.open(src)
@@ -5648,6 +5640,10 @@ class DataComposer(AbstractContextManager):
         import os
 
         import scipy.ndimage
+        from pyproj import Transformer
+        from rasterio import windows
+        from rasterio.transform import rowcol
+        from rasterio.windows import Window
 
         os.environ["PROJ_IGNORE_CELESTIAL_BODY"] = "YES"
 

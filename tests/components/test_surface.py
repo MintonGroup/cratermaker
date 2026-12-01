@@ -833,12 +833,21 @@ class TestZarrSurfaceStore(unittest.TestCase):
                 surf.save(interval=iv, filename=f"surface{iv:06d}.nc", time_variables={"time": 3800.0 - 10.0 * iv})
                 expected.append(vals.copy())
 
-            res = migrate_surface_storage(simdir, shard_size=2, verify="all", remove_legacy=True, show_progress=False)
+            res = migrate_surface_storage(simdir, shard_size=2, verify="all", remove_legacy=False, show_progress=False)
             self.assertEqual(res["n_intervals"], 4)
             self.assertTrue(res["verified"])
-            self.assertEqual(res["removed_legacy_files"], 4)
+            self.assertEqual(res["removed_legacy_files"], 0)
             self.assertTrue(surf.grid_file.exists())
             self.assertTrue(surf.zarr_store_path.exists())
+
+            # Verify CLI entrypoint returns non-zero when target already exists without --overwrite
+            self.assertEqual(migrate_cli([simdir, "--quiet"]), 1)
+
+            # Re-run with overwrite + remove_legacy and confirm legacy files are deleted
+            res2 = migrate_surface_storage(
+                simdir, shard_size=2, verify="all", remove_legacy=True, overwrite=True, show_progress=False
+            )
+            self.assertEqual(res2["removed_legacy_files"], 4)
             self.assertEqual(list(surf.output_dir.glob("surface[0-9]*.nc")), [])
 
             # Reopen surface and confirm bit-identical reads from migrated store
@@ -847,9 +856,6 @@ class TestZarrSurfaceStore(unittest.TestCase):
             for iv, ref in enumerate(expected):
                 ds = reopened.read_saved_output(interval=iv).isel(interval=0)
                 np.testing.assert_array_equal(ds["face_elevation"].values.view(np.uint64), ref.view(np.uint64))
-
-            # Also verify CLI entrypoint returns non-zero when target already exists without --overwrite
-            self.assertEqual(migrate_cli([simdir, "--quiet"]), 1)
 
 
 class TestRaggedFaceData(unittest.TestCase):

@@ -132,7 +132,7 @@ fn ragged_col_to_py<'py>(py: Python<'py>, col: RaggedCol) -> Bound<'py, PyAny> {
 }
 
 /// General-purpose Rust-backed ragged per-face data structure attached to a Cratermaker `Surface`.
-#[pyclass(name = "RaggedFaceData")]
+#[pyclass(name = "RaggedFaceData", from_py_object)]
 #[derive(Clone)]
 pub struct PyRaggedFaceData {
     pub(crate) inner: RaggedFaceData,

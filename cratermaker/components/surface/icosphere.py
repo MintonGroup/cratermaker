@@ -75,6 +75,29 @@ class IcosphereSurface(Surface):
         """
         return super()._hashvars + [self.gridlevel]
 
+    def _generate_grid(self, **kwargs: Any) -> None:
+        """Generate the exact analytical spherical Voronoi dual mesh of the icosphere in Rust."""
+        import numpy as np
+        import uxarray as uxr
+        from uxarray.constants import INT_FILL_VALUE
+
+        from cratermaker.bindings import surface_bindings
+
+        orig_settings = np.seterr(divide="ignore", over="ignore", invalid="ignore")
+        print(f"Generating a mesh with icosphere level {self.gridlevel}.")
+        node_lon, node_lat, face_node_conn = surface_bindings.build_icosphere_voronoi(
+            self.gridlevel,
+            int(INT_FILL_VALUE),
+        )
+        uxgrid = uxr.Grid.from_topology(node_lon, node_lat, face_node_conn, fill_value=INT_FILL_VALUE)
+        uxgrid.attrs["_id"] = self._id
+        self._write_grid_file(uxgrid=uxgrid)
+
+        if not self._is_same_grid:
+            raise ValueError("Grid file does not match the expected parameters.")
+        self._compute_face_size(uxgrid)
+        np.seterr(**orig_settings)
+
     def _generate_face_distribution(self, **kwargs: Any) -> NDArray:
         """
         Creates the points that define the mesh centers.
