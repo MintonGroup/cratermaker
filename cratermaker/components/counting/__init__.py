@@ -1328,8 +1328,8 @@ class Counting(ComponentBase):
             if crater_type not in ["observed", "emplaced", "both"]:
                 raise ValueError("crater_type must be 'observed', 'emplaced', 'both', or a list of Crater objects")
             if interval == -1:
-                observed = list(self.observed.values())
-                emplaced = self.emplaced
+                observed = list(self.observed.values()) or None
+                emplaced = self.emplaced or None
             else:
                 observed, emplaced = self.read_saved_output(interval=interval)
                 if observed is not None and len(observed) > 0:
@@ -1366,7 +1366,7 @@ class Counting(ComponentBase):
         for name, craters, use_measured_properties, col, key in zip(
             namelist, craterlistlist, measured, crater_color, toggle, strict=True
         ):
-            if craters is None:
+            if not craters:
                 continue
             actor_list = []
             for crater_style in styles:

@@ -1344,6 +1344,7 @@ class Simulation(CratermakerBase):
         compact_flag = kwargs.pop("compact", True)
         text_arg_keys = ["position", "font_size", "color", "font", "shadow", "viewport", "orientation", "font_file", "render"]
         new_plotter = plotter is None
+        plot_interval = interval
         if interval is None:
             saved_ivs_check = self.surface.get_saved_interval_numbers()
             saved_list_check = saved_ivs_check[0] if saved_ivs_check and saved_ivs_check[0] else []
@@ -1406,7 +1407,7 @@ class Simulation(CratermakerBase):
 
         if include_counting:
             plotter = self.counting.pyvista_plotter(
-                interval=interval,
+                interval=plot_interval,
                 plotter=plotter,
                 enable_interactive=enable_interactive,
                 theme=theme,
@@ -1415,7 +1416,7 @@ class Simulation(CratermakerBase):
             )
         else:
             plotter = self.surface.pyvista_plotter(
-                interval=interval,
+                interval=plot_interval,
                 plotter=plotter,
                 enable_interactive=enable_interactive,
                 theme=theme,
