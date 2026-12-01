@@ -75,6 +75,7 @@ if TYPE_CHECKING:
 
 
 from abc import abstractmethod
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING
 
@@ -859,8 +860,7 @@ class Morphology(ComponentBase):
             if self.surface is None:
                 raise RuntimeError("Surface must be provided to initialize queue manager.")
             self._init_queue_manager()
-        if crater.emplaceable:
-            self._queue_manager.push(crater)
+        self._queue_manager.push(crater)
 
     def _process_queue(self, **kwargs) -> None:
         """
@@ -878,12 +878,14 @@ class Morphology(ComponentBase):
             tally_cadence = 2000
             nacumulated = 0
             while not self._queue_manager.is_empty:
+                prev_len = len(self._queue_manager._queue)
                 batch = self._queue_manager.peek_next_batch()
+                if not batch:
+                    if pbar is not None:
+                        pbar.update(prev_len - len(self._queue_manager._queue))
+                    continue
 
                 self.form_craters(batch, **kwargs)
-                if pbar is not None:
-                    pbar.update(len(batch))
-
                 if self.do_subpixel_degradation and len(batch) > 1:
                     # If the craters have time values attached to them, we can perform subpixel degradation between time values
                     timevals = [crater.time for crater in batch if crater.time is not None]
@@ -894,6 +896,8 @@ class Morphology(ComponentBase):
                             self.compute_subpixel_degradation(time_start=maxtime, time_end=mintime, **kwargs)
 
                 self._queue_manager.pop_batch(batch)
+                if pbar is not None:
+                    pbar.update(prev_len - len(self._queue_manager._queue))
                 nacumulated += len(batch)
                 if self.save_observed and nacumulated >= tally_cadence:
                     self.counting.tally(**kwargs)
@@ -1125,12 +1129,13 @@ class Morphology(ComponentBase):
         """
 
         def __init__(self, overlap_fn: Callable[[Crater], tuple[ArrayLike, ArrayLike]]):
-            self._queue: list[Crater] = []
+            self._queue: deque[Crater] = deque()
             self._overlap_fn = overlap_fn
             # Reusable reservation masks over the global node and face indices. They are grown as needed and are always left
             # all-False between calls to peek_next_batch.
             self._reserved_nodes = np.zeros(0, dtype=bool)
             self._reserved_faces = np.zeros(0, dtype=bool)
+            self._pending_pop_count = 0
 
         @staticmethod
         def _as_index_array(indices: ArrayLike) -> NDArray[np.intp]:
@@ -1173,16 +1178,29 @@ class Morphology(ComponentBase):
             """
             Return a list of the next batch of craters that do not overlap with each other or the current active region.
 
+            Lazily evaluates `crater.emplaceable` and `overlap_fn` only for craters at the front of the FIFO queue so that
+            `LocalSurface` views are retained only for the active batch rather than the entire queued interval.
+
             Returns
             -------
             list of Crater
                 The next batch of craters that can be processed simultaneously without overlap.
             """
-            batch = []
+            # Drop any leading non-emplaceable craters immediately
+            while self._queue and not self._queue[0].emplaceable:
+                dropped = self._queue.popleft()
+                dropped.remove_complex_data()
+
+            batch: list[Crater] = []
             touched_nodes = []
             touched_faces = []
+            consumed = 0
             try:
                 for crater in self._queue:
+                    if not crater.emplaceable:
+                        crater.remove_complex_data()
+                        consumed += 1
+                        continue
                     node_indices, face_indices = self._overlap_fn(crater)
                     node_indices = self._as_index_array(node_indices)
                     face_indices = self._as_index_array(face_indices)
@@ -1191,6 +1209,7 @@ class Morphology(ComponentBase):
                     if self._reserved_nodes[node_indices].any() or self._reserved_faces[face_indices].any():
                         break
                     batch.append(crater)
+                    consumed += 1
                     self._reserved_nodes[node_indices] = True
                     self._reserved_faces[face_indices] = True
                     touched_nodes.append(node_indices)
@@ -1201,24 +1220,17 @@ class Morphology(ComponentBase):
                     self._reserved_nodes[idx] = False
                 for idx in touched_faces:
                     self._reserved_faces[idx] = False
+            self._pending_pop_count = consumed
             return batch
 
         def pop_batch(self, batch: list[Crater]) -> None:
             """
-            Remove a processed batch of craters from the queue.
-
-            Parameters
-            ----------
-            batch : list of Crater
-                The batch of craters to be removed from the queue.
-
-            Raises
-            ------
-            ValueError
-                If any crater in the batch is not found in the queue.
+            Remove a processed batch of craters from the queue and release their cached `LocalSurface` views.
             """
-            for crater in batch:
-                self._queue.remove(crater)
+            n_pop = self._pending_pop_count if self._pending_pop_count > 0 else len(batch)
+            self._pending_pop_count = 0
+            for _ in range(min(n_pop, len(self._queue))):
+                crater = self._queue.popleft()
                 crater.remove_complex_data()
             return
 
