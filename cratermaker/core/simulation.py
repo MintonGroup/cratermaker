@@ -1001,9 +1001,14 @@ class Simulation(CratermakerBase):
         if ask_overwrite is not None:
             self.ask_overwrite = ask_overwrite
 
+        saved = self.surface.get_saved_interval_numbers()
+        saved_intervals = saved[0] if saved and saved[0] else []
+        if not saved_intervals:
+            self.save(skip_actions=True, ask_overwrite=ask_overwrite, **kwargs)
+            saved = self.surface.get_saved_interval_numbers()
+            saved_intervals = saved[0] if saved and saved[0] else []
         if interval is not None and interval < 0:
-            interval = self.interval + 1 + interval
-        self.save(skip_actions=True, ask_overwrite=ask_overwrite, **kwargs)
+            interval = saved_intervals[interval] if saved_intervals else self.interval + 1 + interval
         if driver.lower() == "opencratertool":
             surface_driver = "GeoTIFF"
             counting_driver = "SCC"

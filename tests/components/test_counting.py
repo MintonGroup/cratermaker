@@ -400,6 +400,49 @@ class TestCountingParquetStore(unittest.TestCase):
             np.testing.assert_array_equal(obs_after.coords["id"].values, obs_ds.coords["id"].values)
             np.testing.assert_array_equal(emp_after.coords["id"].values, emp_ds.coords["id"].values)
 
+    def test_to_vector_file_gpkg_and_shapefile(self):
+        """Counting.to_vector_file exports valid GPKG layers and ESRI Shapefiles (including hireslocal _AREA polygon)."""
+        import geopandas as gpd
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surface = Surface.maker(
+                "hireslocal",
+                simdir=simdir,
+                target=target,
+                pix=100.0,
+                local_location=(0, 0),
+                local_radius=3000.0,
+                superdomain_scale_factor=1000,
+                ask_overwrite=False,
+                reset=True,
+            )
+            counting = Counting.maker("depthcount", surface=surface)
+            morphology = Morphology.maker("basicmoon", counting=counting, rng_seed=23)
+            morphology.emplace(diameter=1000.0, location=(0.0, 0.0), monte_carlo=False)
+            morphology.emplace(diameter=900.0, relative_location={"distance": 1500.0, "bearing": 90.0}, monte_carlo=False)
+            counting.save(interval=0)
+
+            # Export multi-layer GPKG (observed + emplaced)
+            counting.export(driver="GPKG", crater_type="both", interval=0, ask_overwrite=False)
+            gpkg_path = counting.export_dir / f"{counting.output_file_prefix}000000.gpkg"
+            self.assertTrue(gpkg_path.exists())
+            gdf_obs = gpd.read_file(gpkg_path, layer="observed")
+            gdf_emp = gpd.read_file(gpkg_path, layer="emplaced")
+            self.assertEqual(len(gdf_obs), 2)
+            self.assertEqual(len(gdf_emp), 2)
+            self.assertTrue(all(g.geom_type == "Polygon" for g in gdf_obs.geometry))
+            self.assertEqual(gdf_obs.crs, surface.crs)
+
+            # Export ESRI Shapefile + hireslocal _AREA polygon
+            counting.export(driver="ESRI Shapefile", crater_type="observed", interval=0, ask_overwrite=False)
+            shp_path = counting.export_dir / f"observed_{counting.output_file_prefix}000000.shp"
+            area_path = surface.local.export_dir / "local_surface_AREA.shp"
+            self.assertTrue(shp_path.exists())
+            self.assertTrue(area_path.exists())
+            gdf_shp = gpd.read_file(shp_path)
+            self.assertEqual(len(gdf_shp), 2)
+            self.assertTrue(all(len(c) <= 10 for c in gdf_shp.columns if c != "geometry"))
+
 
 if __name__ == "__main__":
     unittest.main()

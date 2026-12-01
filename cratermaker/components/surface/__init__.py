@@ -3462,7 +3462,7 @@ class LocalSurface(CratermakerBase):
             else:
                 gdfargs = {"engine": "geopandas", "periodic_elements": "ignore"}
 
-            # Convert to GeoDataFrame and set the CRS correctly for the type of surface
+            # Convert to GeoDataFrame once, then attach face variables without rebuilding geometries per variable
             gdf = uxds.uxgrid.to_geodataframe(**gdfargs).set_crs(self.surface.crs).to_crs(self.crs)
             variables = [v for v in uxds.data_vars if any(dim == "n_face" for dim in uxds[v].dims)]
             if not variables:
@@ -3472,14 +3472,33 @@ class LocalSurface(CratermakerBase):
             if driver == "ESRI Shapefile":
                 variables = [var for var in variables if not var.startswith("id")]
 
-            for var in variables:
-                if len(uxds[var].dims) == 1:
-                    gds = uxds[var].to_geodataframe(**gdfargs)
-                    gdf[var] = gds[var]
-                elif "layer" in uxds[var].dims:
-                    for layer in range(uxds.layer.size):
-                        gds = uxds[var].isel(layer=layer).to_geodataframe(**gdfargs)
-                        gdf[f"{var}{layer:02d}"] = gds[var]
+            # If periodic elements were excluded, map the kept face indices once via uxgrid._non_periodic_face_indices
+            # or a single variable's DataFrame alignment, avoiding repeated polygon construction.
+            n_gdf = len(gdf)
+            if n_gdf == uxds.uxgrid.n_face:
+                for var in variables:
+                    if len(uxds[var].dims) == 1:
+                        gdf[var] = np.asarray(uxds[var].values)
+                    elif "layer" in uxds[var].dims:
+                        vals = np.asarray(uxds[var].values)
+                        for layer in range(uxds.layer.size):
+                            gdf[f"{var}{layer:02d}"] = vals[:, layer]
+            else:
+                # Periodic faces were excluded: extract the kept face mask once using a dummy index array
+                idx_da = uxr.UxDataArray(
+                    data=np.arange(uxds.uxgrid.n_face, dtype=np.int64),
+                    dims=("n_face",),
+                    name="_face_idx",
+                    uxgrid=uxds.uxgrid,
+                )
+                kept_faces = idx_da.to_geodataframe(**gdfargs)["_face_idx"].to_numpy(dtype=np.int64)
+                for var in variables:
+                    if len(uxds[var].dims) == 1:
+                        gdf[var] = np.asarray(uxds[var].values)[kept_faces]
+                    elif "layer" in uxds[var].dims:
+                        vals = np.asarray(uxds[var].values)
+                        for layer in range(uxds.layer.size):
+                            gdf[f"{var}{layer:02d}"] = vals[kept_faces, layer]
 
             # Rename columns if exporting to Shapefile to comply with field name length limits
             if driver == "ESRI Shapefile":
@@ -3519,7 +3538,7 @@ class LocalSurface(CratermakerBase):
         if driver.upper() in VECTOR_DRIVER_TO_EXTENSION_MAP:
             file_extension = VECTOR_DRIVER_TO_EXTENSION_MAP[driver.upper()]
         else:
-            raise ValueError("Cannot infer file extension from driver {driver}.")
+            raise ValueError(f"Cannot infer file extension from driver {driver}.")
 
         uxds = self.read_saved_output(interval=interval, reset=False)
         interval_numbers = uxds.interval.data
@@ -3601,13 +3620,9 @@ class LocalSurface(CratermakerBase):
         vtkUnstructuredGrid
             The VTK PolyData object representing the regional mesh.
         """
-        from vtk import (
-            VTK_POLYGON,
-            vtkPoints,
-        )
-        from vtkmodules.util.numpy_support import numpy_to_vtk
+        from vtk import vtkCellArray, vtkPoints, vtkPolyData
+        from vtkmodules.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
         from vtkmodules.vtkFiltersCore import vtkPolyDataNormals
-        from vtkmodules.vtkFiltersGeometry import vtkGeometryFilter
 
         if uxds is None:
             if interval is None:
@@ -3623,59 +3638,52 @@ class LocalSurface(CratermakerBase):
 
         node_xyz = np.c_[self.node_x, self.node_y, self.node_z]
         node_normals = node_xyz / self.surface.radius
-        vtk_point_normals = numpy_to_vtk(node_normals.astype(np.float32), deep=True)
+        vtk_point_normals = numpy_to_vtk(np.ascontiguousarray(node_normals, dtype=np.float32), deep=True)
         vtk_point_normals.SetNumberOfComponents(3)
         vtk_point_normals.SetName("Normals")
 
         # Warp the mesh according to node elevation if it exists
         if "node_elevation" in uxds:
-            warped_xyz = node_xyz + uxds.node_elevation.data[:, None] * node_normals
+            warped_xyz = np.ascontiguousarray(node_xyz + uxds.node_elevation.data[:, None] * node_normals, dtype=np.float64)
         else:
-            warped_xyz = node_xyz
+            warped_xyz = np.ascontiguousarray(node_xyz, dtype=np.float64)
 
-        node_x = warped_xyz[:, 0]
-        node_y = warped_xyz[:, 1]
-        node_z = warped_xyz[:, 2]
-
-        from vtk import vtkUnstructuredGrid
-
-        vtk_data = vtkUnstructuredGrid()
+        # Vectorized vtkPoints + vtkPolyData (zero Python loops, no DeepCopy, no vtkGeometryFilter)
         nodes = vtkPoints()
-        for i in range(self.n_node):
-            nodes.InsertNextPoint(node_x[i], node_y[i], node_z[i])
-        vtk_data.SetPoints(nodes)
-        vtk_data.Allocate(self.n_face)
-        for i, n in enumerate(self.n_nodes_per_face):
-            point_ids = self.face_node_connectivity[i][0:n]
-            vtk_data.InsertNextCell(VTK_POLYGON, n, point_ids)
+        nodes.SetData(numpy_to_vtk(warped_xyz, deep=True))
 
-        from vtk import vtkUnstructuredGrid
+        conn = np.asarray(self.face_node_connectivity, dtype=np.int64)
+        n_per_face = np.asarray(self.n_nodes_per_face, dtype=np.int64)
+        offsets = np.empty(len(n_per_face) + 1, dtype=np.int64)
+        offsets[0] = 0
+        np.cumsum(n_per_face, out=offsets[1:])
+        valid_mask = np.arange(conn.shape[1])[None, :] < n_per_face[:, None]
+        flat_conn = np.ascontiguousarray(conn[valid_mask], dtype=np.int64)
 
-        grid = vtkUnstructuredGrid()
-        grid.DeepCopy(vtk_data)
+        cells = vtkCellArray()
+        cells.SetData(numpy_to_vtkIdTypeArray(offsets, deep=True), numpy_to_vtkIdTypeArray(flat_conn, deep=True))
+
+        poly_data = vtkPolyData()
+        poly_data.SetPoints(nodes)
+        poly_data.SetPolys(cells)
 
         for v in uxds.variables:
             if uxds[v].dtype == np.dtype("bool"):
                 continue
             if "n_node" in uxds[v].dims and not isinstance(self.node_indices, slice) and len(uxds[v].data) > len(self.node_indices):
-                array = uxds[v].data[self.node_indices]
+                array = np.ascontiguousarray(uxds[v].data[self.node_indices])
             else:
-                array = uxds[v].data
+                array = np.ascontiguousarray(uxds[v].data)
             array = numpy_to_vtk(array, deep=True)
             array.SetName(v)
             if "n_face" in uxds[v].dims:
-                grid.GetCellData().AddArray(array)
+                poly_data.GetCellData().AddArray(array)
             elif "n_node" in uxds[v].dims:
-                grid.GetPointData().AddArray(array)
+                poly_data.GetPointData().AddArray(array)
                 if v == "node_elevation":
-                    grid.GetPointData().SetActiveScalars(v)
+                    poly_data.GetPointData().SetActiveScalars(v)
             elif uxds[v].dims == ("time",) or uxds[v].size == 1:
-                grid.GetFieldData().AddArray(array)
-
-        geom_filter = vtkGeometryFilter()
-        geom_filter.SetInputData(grid)
-        geom_filter.Update()
-        poly_data = geom_filter.GetOutput()
+                poly_data.GetFieldData().AddArray(array)
 
         poly_data.GetPointData().SetNormals(vtk_point_normals)
         normals_filter = vtkPolyDataNormals()
@@ -3713,7 +3721,7 @@ class LocalSurface(CratermakerBase):
             if output_filename.exists():
                 output_filename.unlink()
 
-            writer.SetFileName(output_filename)
+            writer.SetFileName(str(output_filename))
             writer.SetInputData(mesh)
             print(f"Exporting to {output_filename}")
             writer.Write()
@@ -3955,6 +3963,8 @@ class LocalSurface(CratermakerBase):
                 "transform": transform,
                 "nodata": np.nan,
             }
+            if not self._overwrite_check(output_filename):
+                return
             print(f"Exporting to {output_filename}")
             with rio.open(output_filename, "w", **profile) as dst:
                 dst.write(raster, 1)
@@ -4624,7 +4634,7 @@ class LocalSurface(CratermakerBase):
         if driver.upper() in VECTOR_DRIVER_TO_EXTENSION_MAP:
             file_extension = VECTOR_DRIVER_TO_EXTENSION_MAP[driver.upper()]
         else:
-            raise ValueError("Cannot infer file extension from driver {driver}.")
+            raise ValueError(f"Cannot infer file extension from driver {driver}.")
 
         # If this is a local surface, we will use the Crater functionality to generate a polygon representation of it
         if self.is_local:
@@ -4634,7 +4644,7 @@ class LocalSurface(CratermakerBase):
             )
             df = pd.DataFrame(
                 {"area": [self.area], "area_name": ["local_region"]},
-                index=[0, 1],
+                index=[0],
             )
             gdf = gpd.GeoDataFrame(data=df, geometry=geoms, crs=self.crs)
             filename = self.export_dir / f"local_surface_AREA.{file_extension}"

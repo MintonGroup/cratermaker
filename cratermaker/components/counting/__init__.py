@@ -954,11 +954,34 @@ class Counting(ComponentBase):
             for interval in interval_numbers:
                 if driver.upper() == "SCC":
                     # Fast columnar path: pass the xarray Dataset directly without materializing Crater objects
-                    scc_craters = crater_ds.sel(interval=interval) if (crater_ds is not None and "interval" in crater_ds.dims) else (crater_ds if crater_ds is not None else [])
+                    scc_craters = (
+                        crater_ds.sel(interval=interval)
+                        if (crater_ds is not None and "interval" in crater_ds.dims)
+                        else (crater_ds if crater_ds is not None else [])
+                    )
                     self.to_scc_file(
                         craters=scc_craters,
                         interval=interval,
                         crater_type=crater_type,
+                        **kwargs,
+                    )
+                    continue
+                if driver.upper() == "CSV" and crater_ds is not None:
+                    csv_craters = crater_ds.sel(interval=interval) if "interval" in crater_ds.dims else crater_ds
+                    self.to_csv_file(
+                        craters=csv_craters,
+                        interval=interval,
+                        crater_type=crater_type,
+                        **kwargs,
+                    )
+                    continue
+                if driver.upper() in VECTOR_DRIVER_TO_EXTENSION_MAP and crater_ds is not None:
+                    vec_craters = crater_ds.sel(interval=interval) if "interval" in crater_ds.dims else crater_ds
+                    self.to_vector_file(
+                        craters=vec_craters,
+                        interval=interval,
+                        crater_type=crater_type,
+                        driver=driver,
                         **kwargs,
                     )
                     continue
@@ -968,21 +991,6 @@ class Counting(ComponentBase):
                         craters=craters,
                         interval=interval,
                         crater_type=crater_type,
-                        **kwargs,
-                    )
-                elif driver.upper() == "CSV" and crater_ds is not None:
-                    self.to_csv_file(
-                        craters=craters,
-                        interval=interval,
-                        crater_type=crater_type,
-                        **kwargs,
-                    )
-                elif driver.upper() in VECTOR_DRIVER_TO_EXTENSION_MAP and crater_ds is not None:
-                    self.to_vector_file(
-                        craters=craters,
-                        interval=interval,
-                        crater_type=crater_type,
-                        driver=driver,
                         **kwargs,
                     )
 
@@ -1425,23 +1433,22 @@ class Counting(ComponentBase):
         self,
         crater_type: Literal["observed", "emplaced"] = "observed",
         interval: int | None = None,
-        craters: list[Crater] | None = None,
+        craters: list[Crater] | dict[int, Any] | xr.Dataset | None = None,
     ) -> list[Crater]:
         if crater_type not in ["observed", "emplaced"]:
             raise ValueError("crater_type must be 'observed' or 'emplaced'")
         if craters is None:
             craters = getattr(self, crater_type)
-        if type(craters) is dict:
-            if type(list(craters.values())[0]) is xr.Dataset:  # like multi-interval dicts keyed by interval
-                crater_ds = craters.get(
-                    interval, []
-                )  # Get the dataset for the specified interval, or an empty dataset if not found
-            else:
-                return list(crater_ds.values())  # like observed dicts keyed by crater id
-
         if isinstance(craters, dict):
-            craters = list(craters.values())
-        elif isinstance(craters, xr.Dataset):
+            if not craters:
+                return []
+            first_val = next(iter(craters.values()))
+            if isinstance(first_val, xr.Dataset):
+                craters = craters.get(interval, [])
+            else:
+                return list(craters.values())
+
+        if isinstance(craters, xr.Dataset):
             craters = self.Crater.from_xarray(craters, interval=interval)
         elif isinstance(craters, list):
             if not all(isinstance(c, Crater) for c in craters):
@@ -1458,128 +1465,198 @@ class Counting(ComponentBase):
         interval: int | None = None,
         driver: str = "GPKG",
         use_measured_properties: bool = True,
+        output_file: str | Path | None = None,
+        n_vertices: int = 36,
         **kwargs,
     ) -> None:
         """
-        Export the crater data to a vector file in the default export directory.
-
-        This method is not implemented yet and currently does nothing. It is still called by :py:meth:`export` for vector drivers,
-        so requesting a vector format (e.g. "GPKG") from :py:meth:`export` writes no crater file.
+        Export the crater data as rim polygons with attributes to a vector file (GPKG, ESRI Shapefile, etc.).
 
         Parameters
         ----------
         crater_type : Literal["observed", "emplaced"], optional
-            The name of the crater dataset to export, either "observed" or "emplaced".
+            The name of the crater dataset to export, either "observed" or "emplaced". Default is "observed".
         craters : xr.Dataset | list[Crater] | dict[int, Crater] | None, optional
-            The crater data to export. Can be provided as an xarray Dataset, a list of Crater objects, or a dictionary mapping interval numbers to Crater objects. If None, the crater data will be the attribute of the class corresponding to the name parameter (self.observed or self.emplaced). Default is None.
+            The crater data to export. Can be provided as an xarray Dataset, a list of Crater objects, or a dictionary
+            mapping crater IDs (or interval numbers) to Crater objects / Datasets. If None, uses ``self.observed`` or
+            ``self.emplaced``. Default is None.
         interval : int | None, optional
             |interval_export|
         driver : str, optional
-            The file format to save. Supported formats are 'GPKG', 'ESRI Shapefile', etc. Default is 'GPKG'.
+            The OGR/GeoPandas vector driver to use (e.g. ``'GPKG'``, ``'ESRI Shapefile'``, ``'GeoJSON'``). Default is ``'GPKG'``.
         use_measured_properties : bool, optional
-            If True, use the current measured crater properties (semimajor_axis, semiminor_axis, location, orientation) instead of the initial ones, by default True.
+            If True, use measured crater radius and location when available; otherwise use initial emplacement values.
+            Default is True.
+        output_file : str | Path | None, optional
+            Explicit output file path. If None, writes to ``self.export_dir``.
+        n_vertices : int, optional
+            Number of vertices per crater rim polygon. Default is 36.
         **kwargs : Any
-            |kwargs|
+            Additional keyword arguments passed to ``GeoDataFrame.to_file``.
         """
+        import geopandas as gpd
+        import pandas as pd
+        from shapely.geometry import Polygon
+
+        from cratermaker.components.crater import _convert_tuple_vars
+        from cratermaker.constants import VECTOR_DRIVER_TO_EXTENSION_MAP
+
+        def shp_key_fix(columns: list[str]) -> dict[str, str]:
+            """Map column names to unique <=10-character uppercase ESRI Shapefile field names."""
+            alt_names = {
+                "projectile_": "proj",
+                "morphology_": "morph",
+                "diameter": "diam",
+                "longitude": "lon",
+                "latitude": "lat",
+                "density": "dens",
+                "velocity": "vel",
+                "direction": "dir",
+                "location": "loc",
+                "angle": "ang",
+                "transient_": "tr",
+                "semimajor_axis": "a",
+                "semiminor_axis": "b",
+                "orientation": "orient",
+                "measured_": "meas",
+                "degradation_state": "kdeg",
+            }
+            used: set[str] = set()
+            mapping: dict[str, str] = {}
+            for col in columns:
+                key = col
+                for long, short in alt_names.items():
+                    if long in key:
+                        key = key.replace(long, short)
+                base = key[:10].upper()
+                cand = base
+                suffix = 1
+                while cand in used:
+                    s = str(suffix)
+                    cand = f"{base[: 10 - len(s)]}{s}"
+                    suffix += 1
+                used.add(cand)
+                mapping[col] = cand
+            return mapping
+
+        if driver.upper() == "SHP":
+            driver = "ESRI Shapefile"
+        if driver.upper() not in VECTOR_DRIVER_TO_EXTENSION_MAP:
+            raise ValueError(f"Cannot infer file extension from driver {driver}.")
+        file_extension = VECTOR_DRIVER_TO_EXTENSION_MAP[driver.upper()]
+        format_has_layers = file_extension != "shp"
+
+        if interval is None:
+            interval = 0
+
+        surface = self.surface
+        self.export_dir.mkdir(parents=True, exist_ok=True)
+
+        # Build attributes DataFrame and (lon, lat, radius) arrays without unnecessary Crater materialization
+        if isinstance(craters, xr.Dataset):
+            ds = craters.sel(interval=interval) if "interval" in craters.dims else craters
+            if "id" in ds.dims and ds.sizes["id"] > 0:
+                attrs_df = ds.to_dataframe().reset_index()
+                drop_cols = [c for c in ("interval", "isring", "parent") if c in attrs_df.columns]
+                if drop_cols:
+                    attrs_df = attrs_df.drop(columns=drop_cols)
+                loc_lon = np.asarray(ds["longitude"].values, dtype=np.float64)
+                loc_lat = np.asarray(ds["latitude"].values, dtype=np.float64)
+                rad0 = (
+                    np.asarray(ds["radius"].values, dtype=np.float64)
+                    if "radius" in ds
+                    else 0.5 * np.asarray(ds["diameter"].values, dtype=np.float64)
+                )
+                if use_measured_properties and "measured_longitude" in ds:
+                    mlon = np.asarray(ds["measured_longitude"].values, dtype=np.float64)
+                    mlat = np.asarray(ds["measured_latitude"].values, dtype=np.float64)
+                    lons = np.where(np.isnan(mlon), loc_lon, mlon)
+                    lats = np.where(np.isnan(mlat), loc_lat, mlat)
+                else:
+                    lons, lats = loc_lon, loc_lat
+                if use_measured_properties and "measured_radius" in ds:
+                    mr = np.asarray(ds["measured_radius"].values, dtype=np.float64)
+                    rads = np.where(np.isnan(mr), rad0, mr)
+                elif use_measured_properties and "measured_diameter" in ds:
+                    md = 0.5 * np.asarray(ds["measured_diameter"].values, dtype=np.float64)
+                    rads = np.where(np.isnan(md), rad0, md)
+                else:
+                    rads = rad0
+            else:
+                attrs_df = pd.DataFrame()
+                lons = lats = rads = np.empty(0, dtype=np.float64)
+        else:
+            crater_list = self._validate_export_args(crater_type=crater_type, interval=interval, craters=craters)
+            if len(crater_list) > 0:
+                rows = [_convert_tuple_vars(input_dict=c.as_dict(skip_complex_data=True), inverse=False) for c in crater_list]
+                attrs_df = pd.DataFrame(rows)
+                if use_measured_properties:
+                    lons = np.fromiter((c.measured_location[0] for c in crater_list), dtype=np.float64, count=len(crater_list))
+                    lats = np.fromiter((c.measured_location[1] for c in crater_list), dtype=np.float64, count=len(crater_list))
+                    rads = np.fromiter((c.measured_radius for c in crater_list), dtype=np.float64, count=len(crater_list))
+                else:
+                    lons = np.fromiter((c.location[0] for c in crater_list), dtype=np.float64, count=len(crater_list))
+                    lats = np.fromiter((c.location[1] for c in crater_list), dtype=np.float64, count=len(crater_list))
+                    rads = np.fromiter((c.radius for c in crater_list), dtype=np.float64, count=len(crater_list))
+            else:
+                attrs_df = pd.DataFrame()
+                lons = lats = rads = np.empty(0, dtype=np.float64)
+
+        # Build rim polygons via fast vectorized spherical trigonometry on the target sphere
+        n_craters = len(rads)
+        geoms: list[Polygon] = []
+        if n_craters > 0:
+            bearings = np.linspace(0.0, 2.0 * np.pi, n_vertices, endpoint=False)
+            cos_b = np.cos(bearings)[None, :]
+            sin_b = np.sin(bearings)[None, :]
+            lat0 = np.deg2rad(lats)[:, None]
+            lon0 = np.deg2rad(lons)[:, None]
+            ang = (rads / float(surface.radius))[:, None]
+            sin_lat0 = np.sin(lat0)
+            cos_lat0 = np.cos(lat0)
+            sin_ang = np.sin(ang)
+            cos_ang = np.cos(ang)
+
+            lat_ring = np.arcsin(np.clip(sin_lat0 * cos_ang + cos_lat0 * sin_ang * cos_b, -1.0, 1.0))
+            lon_ring = lon0 + np.arctan2(sin_b * sin_ang * cos_lat0, cos_ang - sin_lat0 * np.sin(lat_ring))
+            lon_ring_deg = (np.rad2deg(lon_ring) + 180.0) % 360.0 - 180.0
+            lat_ring_deg = np.rad2deg(lat_ring)
+
+            coords = np.stack((lon_ring_deg, lat_ring_deg), axis=-1)
+            geoms = [Polygon(coords[i]) for i in range(n_craters)]
+
+        # OGR has no unsigned 64-bit integer field type; reinterpret uint64 columns as int64 losslessly
+        for col in attrs_df.columns:
+            if attrs_df[col].dtype == np.uint64:
+                attrs_df[col] = attrs_df[col].to_numpy().view(np.int64)
+
+        if driver.upper() == "ESRI SHAPEFILE" and len(attrs_df.columns) > 0:
+            attrs_df = attrs_df.rename(columns=shp_key_fix(list(attrs_df.columns)))
+
+        gdf = gpd.GeoDataFrame(data=attrs_df, geometry=geoms, crs=surface.crs)
+        if output_file is not None:
+            out_path = Path(output_file)
+        elif format_has_layers:
+            out_path = self.export_dir / f"{self.output_file_prefix}{interval:06d}.{file_extension}"
+        else:
+            out_path = self.export_dir / f"{crater_type}_{self.output_file_prefix}{interval:06d}.{file_extension}"
+
+        if not format_has_layers and not self._overwrite_check(out_path):
+            return
+
+        print(f"Saving {crater_type} layer to vector file: '{out_path}'...")
+        if driver.upper() == "ESRI SHAPEFILE" and hasattr(self.surface, "local") and self.surface.local is not None:
+            self.surface.local.export_region_polygon(driver=driver)
+
+        try:
+            if format_has_layers:
+                gdf.to_file(out_path, layer=crater_type, driver=driver, **kwargs)
+            else:
+                gdf.to_file(out_path, driver=driver, **kwargs)
+        except Exception as e:
+            raise RuntimeError(f"Error saving {out_path}: {e}") from e
+
         return
-        # TODO Fix this
-        # from cratermaker.constants import VECTOR_DRIVER_TO_EXTENSION_MAP
-
-        # craters = self._validate_export_args(name=name, interval=interval, crater_ds=crater_ds)
-
-        # def shp_key_fix(key: str) -> str:
-        #     """
-        #     ESRI Shapefile format limits field names to 10 characters, so this function substitues longer names with shorter alternatives, truncates the results, and sets them to upper case.
-        #     """
-        #     alt_names = {
-        #         "projectile_": "proj",
-        #         "morphology_": "morph",
-        #         "diameter": "diam",
-        #         "longitude": "lon",
-        #         "latitude": "lat",
-        #         "density": "dens",
-        #         "velocity": "vel",
-        #         "direction": "dir",
-        #         "location": "loc",
-        #         "angle": "ang",
-        #         "transient_": "tr",
-        #         "semimajor_axis": "a",
-        #         "semiminor_axis": "b",
-        #         "orientation": "orient",
-        #         "measured_": "meas",
-        #         "degradation_state": "kdeg",
-        #     }
-        #     for long, short in alt_names.items():
-        #         if long in key:
-        #             key = key.replace(long, short)
-        #     return key[:10].upper()
-
-        # # Common alias for Shapefile
-        # if driver.upper() == "SHP":
-        #     driver = "ESRI Shapefile"
-        # if driver.upper() in VECTOR_DRIVER_TO_EXTENSION_MAP:
-        #     file_extension = VECTOR_DRIVER_TO_EXTENSION_MAP[driver.upper()]
-        # else:
-        #     raise ValueError("Cannot infer file extension from driver {driver}.")
-
-        # if file_extension == "shp":
-        #     format_has_layers = False
-        # else:
-        #     format_has_layers = True
-
-        # surface = self.surface
-        # split_antimeridian = False
-
-        # geoms = []
-        # attrs = []
-        # for crater in tqdm(
-        #     craters,
-        #     total=len(craters),
-        #     desc=f"Converting {crater_type} craters to geometries for export",
-        #     unit="craters",
-        #     position=0,
-        #     leave=False,
-        # ):
-        #     poly = crater.to_geoseries(
-        #         surface=surface, split_antimeridian=split_antimeridian, use_measured_properties=use_measured_properties
-        #     ).item()
-        #     df = crater_ds.sel(id=[crater.id]).to_dataframe()
-        #     if isinstance(poly, GeometryCollection):
-        #         for p in poly.geoms:
-        #             geoms.append(p)
-        #             attrs.append(df)
-        #     else:
-        #         geoms.append(poly)
-        #         attrs.append(df)
-
-        # if len(geoms) > 0:
-        #     attrs_df = pd.concat(attrs, ignore_index=True)
-        # else:
-        #     attrs_df = pd.DataFrame()
-        # if driver.upper() == "ESRI SHAPEFILE":
-        #     attrs_df.rename(mapper=shp_key_fix, axis=1, inplace=True)
-
-        # gdf = gpd.GeoDataFrame(data=attrs_df, geometry=geoms, crs=surface.crs)
-        # if format_has_layers:
-        #     output_file = self.export_dir / f"{self.output_file_prefix}{interval:06d}.{file_extension}"
-        #     print(f"Saving {crater_type} layer to vector file: '{output_file}'...")
-        # else:
-        #     output_file = self.export_dir / f"{crater_type}_{self.output_file_prefix}{interval:06d}.{file_extension}"
-        #     if not self._overwrite_check(output_file):
-        #         return
-        # if driver.upper() == "ESRI SHAPEFILE" and hasattr(self.surface, "local"):
-        #     # Create the _AREA file
-        #     self.surface.local.export_region_polygon(driver=driver)
-
-        # try:
-        #     if format_has_layers:
-        #         gdf.to_file(output_file, layer=name)
-        #     else:
-        #         gdf.to_file(output_file)
-        # except Exception as e:
-        #     raise RuntimeError(f"Error saving {output_file}: {e}") from e
-
-        # return
 
     def to_vtk_mesh(
         self,
@@ -1771,11 +1848,17 @@ class Counting(ComponentBase):
         if not self._overwrite_check(output_file):
             return
         print(f"Saving crater data to VTK file: '{output_file}'...")
-        poly_data = self.to_vtk_mesh(craters=craters)
+        poly_data = self.to_vtk_mesh(
+            craters=craters,
+            use_measured_properties=use_measured_properties,
+            crater_style=crater_style,
+            crater_size_scale_factor=crater_size_scale_factor,
+            **kwargs,
+        )
 
         # Write the poly_data to a VTK file
         writer = vtkXMLPolyDataWriter()
-        writer.SetFileName(output_file)
+        writer.SetFileName(str(output_file))
         writer.SetInputData(poly_data)
 
         # Optional: set the data mode to binary to save disk space
@@ -1811,8 +1894,6 @@ class Counting(ComponentBase):
 
         from cratermaker.components.crater import _convert_tuple_vars
 
-        craters = self._validate_export_args(crater_type=crater_type, interval=interval, craters=craters)
-
         if output_file is None:
             filename_base = self.output_filename(interval).replace(self.output_file_extension, "csv")
             output_file = self.export_dir / f"{crater_type}_{filename_base}"
@@ -1821,6 +1902,21 @@ class Counting(ComponentBase):
         if not self._overwrite_check(output_file):
             return
         print(f"Saving crater data to CSV file: '{output_file}'...")
+
+        # Fast columnar path for xarray Dataset (avoids materializing Python Crater objects)
+        if isinstance(craters, xr.Dataset):
+            ds = craters.sel(interval=interval) if ("interval" in craters.dims and interval is not None) else craters
+            if "id" in ds.dims and ds.sizes["id"] > 0:
+                df = ds.to_dataframe().reset_index()
+                drop_cols = [c for c in ("interval", "isring", "parent") if c in df.columns]
+                if drop_cols:
+                    df = df.drop(columns=drop_cols)
+                df.to_csv(output_file, index=False)
+            else:
+                output_file.write_text("")
+            return
+
+        craters = self._validate_export_args(crater_type=crater_type, interval=interval, craters=craters)
         with output_file.open(mode="w", newline="") as csvfile:
             writer = csv.writer(csvfile)
             header_written = False
