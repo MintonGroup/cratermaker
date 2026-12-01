@@ -929,7 +929,7 @@ class TestRealMoon(unittest.TestCase):
         from cratermaker.components.morphology.basicmoon import _PROFILE_PARAMETERS
 
         D = 60e3
-        names = [n for n in _PROFILE_PARAMETERS if n not in ("diameter", "radius")] + ["hfield_seed", "ray_seed"]
+        names = [n for n in _PROFILE_PARAMETERS if n not in ("diameter", "radius", "transient_radius")] + ["hfield_seed", "ray_seed"]
         changes = []
         given = None
         for rng_seed in (21, 22):
