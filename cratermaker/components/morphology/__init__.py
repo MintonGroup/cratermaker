@@ -13,13 +13,69 @@ from cratermaker.utils.general_utils import format_large_units
 # the ejecta region. The two radii come from separate root searches that agree to within a few units in the last place.
 _SAME_REGION_RADIUS_RTOL = 16 * np.finfo(np.float64).eps
 
+# Canonical regolith tracking sources and their default enabled states.
+_DEFAULT_REGOLITH_SOURCES: dict[str, bool] = {
+    "ejecta": True,
+    "breccia_lens": True,
+    "central_peak": True,
+    "diffusion": True,
+    "slope_collapse": True,
+}
+
+
+def _normalize_regolith_sources(
+    value: Mapping[str, bool] | Sequence[str] | set[str] | str | bool | None,
+) -> dict[str, bool]:
+    """
+    Normalize a user-provided regolith source specification into a canonical ``dict[str, bool]``.
+
+    Accepts ``None`` / ``True`` / ``"all"`` (all enabled), ``False`` / ``"none"`` / ``[]`` (all disabled),
+    a single source name, a sequence/set of source names to enable, or a mapping of ``{source: bool}``
+    overriding defaults.
+    """
+    valid = tuple(_DEFAULT_REGOLITH_SOURCES)
+    if value is None or value is True:
+        return dict(_DEFAULT_REGOLITH_SOURCES)
+    if value is False:
+        return {k: False for k in valid}
+    if isinstance(value, str):
+        key = value.strip().lower()
+        if key == "all":
+            return dict(_DEFAULT_REGOLITH_SOURCES)
+        if key == "none":
+            return {k: False for k in valid}
+        if key not in _DEFAULT_REGOLITH_SOURCES:
+            raise ValueError(f"Unknown regolith source {value!r}. Valid sources are: {', '.join(valid)}")
+        return {k: (k == key) for k in valid}
+    if isinstance(value, Mapping):
+        result = dict(_DEFAULT_REGOLITH_SOURCES)
+        for k, v in value.items():
+            if k not in _DEFAULT_REGOLITH_SOURCES:
+                raise ValueError(f"Unknown regolith source {k!r}. Valid sources are: {', '.join(valid)}")
+            if not isinstance(v, bool):
+                raise TypeError(f"regolith_sources[{k!r}] must be a boolean value")
+            result[k] = v
+        return result
+    if isinstance(value, (Sequence, set, frozenset)):
+        selected = set()
+        for item in value:
+            if not isinstance(item, str):
+                raise TypeError("regolith_sources items must be strings")
+            if item not in _DEFAULT_REGOLITH_SOURCES:
+                raise ValueError(f"Unknown regolith source {item!r}. Valid sources are: {', '.join(valid)}")
+            selected.add(item)
+        return {k: (k in selected) for k in valid}
+    raise TypeError(
+        "regolith_sources must be None, bool, str, a sequence/set of source names, or a dict[str, bool]"
+    )
+
 if TYPE_CHECKING:
     from cratermaker.components.morphology import Morphology
     from cratermaker.components.surface import LocalSurface
 
 
 from abc import abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING
 
 from numpy.typing import ArrayLike, NDArray
@@ -469,6 +525,7 @@ class Morphology(ComponentBase):
         conserve_volume: bool = True,
         do_subpixel_degradation: bool = True,
         do_slope_collapse: bool = True,
+        regolith_sources: Mapping[str, bool] | Sequence[str] | set[str] | str | bool | None = None,
         save_observed: bool | None = None,
         save_emplaced: bool | None = None,
         **kwargs: Any,
@@ -540,6 +597,7 @@ class Morphology(ComponentBase):
         self.conserve_volume = conserve_volume
         self.do_subpixel_degradation = do_subpixel_degradation
         self.do_slope_collapse = do_slope_collapse
+        self.regolith_sources = regolith_sources
         if do_subpixel_degradation:
             # Be sure to use the associated Target object from the Surface object when initializing a new Production object
             prod_kwargs = kwargs if isinstance(production, Production) else {**kwargs, "target": self.surface.target}
@@ -556,6 +614,8 @@ class Morphology(ComponentBase):
             str_repr += f"Counting : <{self.counting.component_name}>\n"
         str_repr += f"Do slope collapse: {self.do_slope_collapse}\n"
         str_repr += f"Do subpixel degradation: {self.do_subpixel_degradation}\n"
+        enabled_sources = [k for k, v in self.regolith_sources.items() if v]
+        str_repr += f"Regolith sources: {', '.join(enabled_sources) if enabled_sources else 'none'}\n"
         if self.do_subpixel_degradation:
             str_repr += f"Production: <{self.production.component_name}>\n"
         return str_repr
@@ -570,6 +630,7 @@ class Morphology(ComponentBase):
         scaling: Scaling | str | None = None,
         do_subpixel_degradation: bool = True,
         do_slope_collapse: bool = True,
+        regolith_sources: Mapping[str, bool] | Sequence[str] | set[str] | str | bool | None = None,
         **kwargs: Any,
     ) -> Morphology:
         """
@@ -617,6 +678,7 @@ class Morphology(ComponentBase):
             scaling=scaling,
             do_subpixel_degradation=do_subpixel_degradation,
             do_slope_collapse=do_slope_collapse,
+            regolith_sources=regolith_sources,
             **kwargs,
         )
         return morphology
@@ -966,6 +1028,17 @@ class Morphology(ComponentBase):
         if not isinstance(value, bool):
             raise TypeError("do_slope_collapse must be a boolean value")
         self._do_slope_collapse = value
+
+    @parameter
+    def regolith_sources(self) -> dict[str, bool]:
+        """Which processes contribute to the surface's ``regolith_thickness`` layer."""
+        return dict(self._regolith_sources)
+
+    @regolith_sources.setter
+    def regolith_sources(
+        self, value: Mapping[str, bool] | Sequence[str] | set[str] | str | bool | None
+    ) -> None:
+        self._regolith_sources = _normalize_regolith_sources(value)
 
     @parameter
     def save_observed(self) -> bool:

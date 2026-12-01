@@ -246,10 +246,265 @@ class TestMorphology(unittest.TestCase):
                             morphology.form_crater(crater)
                     variables = surface.uxds.variables
                     results.append(
-                        [variables[name].data.copy() for name in ("face_elevation", "node_elevation", "ejecta_thickness")]
+                        [variables[name].data.copy() for name in ("face_elevation", "node_elevation", "regolith_thickness")]
                     )
             for sequential, batched in zip(*results, strict=True):
                 np.testing.assert_array_equal(batched, sequential, err_msg=f"{model_name}: batched result differs")
+
+    def test_crater_excavates_regolith_only_to_crater_depth(self):
+        """A shallow crater on a thick pre-existing regolith layer must only excavate down to the crater's depth."""
+        for model_name in morphology_models:
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+                sim = Simulation(
+                    simdir=simdir,
+                    surface="hireslocal",
+                    morphology=model_name,
+                    reset=True,
+                    local_location=(0.0, 0.0),
+                    local_radius=5e3,
+                    pix=100.0,
+                    rng_seed=1234,
+                    do_slope_collapse=False,
+                    ask_overwrite=False,
+                    save_observed=False,
+                    save_emplaced=False,
+                )
+                initial_regolith = 1000.0
+                sim.surface.add_data(
+                    name="regolith_thickness",
+                    long_name="regolith thickness",
+                    units="m",
+                    data=initial_regolith,
+                    isfacedata=True,
+                    overwrite=True,
+                )
+                # 2 km simple crater has floor depth ~320 m, well shallower than 1000 m initial regolith
+                crater = sim.morphology.Crater.maker(diameter=2e3, location=(0.0, 0.0), monte_carlo=False)
+                sim.morphology.form_crater(crater)
+
+                region = sim.surface.extract_region(location=(0.0, 0.0), region_radius=2e3)
+                interior = region.face_distance < 0.5 * crater.radius
+                self.assertTrue(np.any(interior))
+                interior_regolith = region.regolith_thickness[interior]
+                interior_elev = region.face_elevation[interior]
+                # Pre-existing regolith must be reduced by excavation depth, NOT zeroed out
+                self.assertTrue(
+                    np.all(interior_regolith > 0.0),
+                    f"{model_name}: regolith was completely zeroed inside a crater shallower than the regolith layer",
+                )
+                self.assertTrue(
+                    np.all(interior_regolith < initial_regolith),
+                    f"{model_name}: regolith was not excavated inside the crater",
+                )
+                # On the deep floor (where ejecta is negligible), remaining regolith should be close to initial_regolith + elev
+                np.testing.assert_allclose(interior_regolith, initial_regolith + interior_elev, atol=25.0)
+
+    def test_simple_crater_breccia_lens_and_bare_wall(self):
+        """A simple crater on thin regolith creates a parabolic breccia lens inside R_t and excavates the outer wall to bedrock."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                simdir=simdir,
+                surface="hireslocal",
+                morphology="basicmoon",
+                reset=True,
+                local_location=(0.0, 0.0),
+                local_radius=5e3,
+                pix=100.0,
+                rng_seed=1234,
+                do_slope_collapse=False,
+                ask_overwrite=False,
+                save_observed=False,
+                save_emplaced=False,
+            )
+            sim.surface.add_data(
+                name="regolith_thickness",
+                long_name="regolith thickness",
+                units="m",
+                data=10.0,
+                isfacedata=True,
+                overwrite=True,
+            )
+            crater = sim.morphology.Crater.maker(diameter=2e3, location=(0.0, 0.0), monte_carlo=False)
+            sim.morphology.form_crater(crater)
+            self.assertTrue(np.all(sim.surface.regolith_thickness >= 0.0))
+
+            region = sim.surface.extract_region(location=(0.0, 0.0), region_radius=crater.radius)
+            r = region.face_distance
+            t = region.regolith_thickness
+            expected_max = max(0.0, crater.transient_diameter / 3.0 - abs(crater.floor_elevation))
+
+            # Center of the simple crater has the Hirabayashi/Richardson parabolic breccia lens
+            center = r < 0.15 * crater.radius
+            self.assertTrue(np.any(center))
+            np.testing.assert_allclose(
+                t[center],
+                expected_max * (1.0 - (r[center] / crater.transient_radius) ** 2),
+                atol=10.0,
+            )
+
+            # Outer wall just beyond R_t (where the crater wall is already near/above the pre-impact surface) has no breccia lens,
+            # so regolith stays at or near the pre-existing 10 m layer (plus any minor inner-rim ejecta) rather than getting a lens.
+            outer_wall = (r > crater.transient_radius + 20.0) & (r < 0.92 * crater.radius)
+            self.assertTrue(np.any(outer_wall))
+            self.assertTrue(np.all(t[outer_wall] < 0.25 * expected_max))
+
+    def test_complex_crater_breccia_lens_and_peak_breccia(self):
+        """A complex crater forms a floor breccia lens (~0.684 * |floor_elevation|) with the central peak added as additional breccia."""
+        for model_name in morphology_models:
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+                sim = Simulation(
+                    simdir=simdir,
+                    surface="hireslocal",
+                    morphology=model_name,
+                    reset=True,
+                    local_location=(0.0, 0.0),
+                    local_radius=60e3,
+                    pix=1000.0,
+                    rng_seed=42,
+                    do_slope_collapse=False,
+                    ask_overwrite=False,
+                    save_observed=False,
+                    save_emplaced=False,
+                )
+                crater = sim.morphology.Crater.maker(diameter=50e3, location=(0.0, 0.0), monte_carlo=False)
+                sim.morphology.form_crater(crater)
+                self.assertTrue(np.all(sim.surface.regolith_thickness >= 0.0))
+
+                region = sim.surface.extract_region(location=(0.0, 0.0), region_radius=crater.radius)
+                r = region.face_distance
+                t = region.regolith_thickness
+                expected_floor = (0.32 / 0.19 - 1.0) * abs(crater.floor_elevation)
+
+                # Off-peak flat floor has ~expected_floor breccia lens thickness
+                floor_ring = (r > 0.25 * crater.radius) & (r < 0.45 * crater.radius)
+                self.assertTrue(np.any(floor_ring))
+                np.testing.assert_allclose(np.median(t[floor_ring]), expected_floor, rtol=0.15)
+
+                # Central peak adds breccia/regolith thickness above the surrounding flat floor
+                peak_zone = r < 0.1 * crater.radius
+                self.assertTrue(np.any(peak_zone))
+                self.assertGreater(
+                    np.max(t[peak_zone]),
+                    np.median(t[floor_ring]),
+                    f"{model_name}: central peak should add breccia/regolith thickness above the floor",
+                )
+
+    def test_regolith_sources_options(self):
+        """Morphology.regolith_sources toggles ejecta, breccia_lens, central_peak, diffusion, and slope_collapse cleanly."""
+        all_keys = ("ejecta", "breccia_lens", "central_peak", "diffusion", "slope_collapse")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                simdir=simdir,
+                surface="hireslocal",
+                morphology="basicmoon",
+                reset=True,
+                local_location=(0.0, 0.0),
+                local_radius=60e3,
+                pix=2000.0,
+                rng_seed=42,
+                do_slope_collapse=False,
+                ask_overwrite=False,
+                save_observed=False,
+                save_emplaced=False,
+            )
+            m = sim.morphology
+            # Default: all True
+            self.assertEqual(m.regolith_sources, {k: True for k in all_keys})
+
+            # Normalization of all accepted input forms
+            m.regolith_sources = False
+            self.assertEqual(m.regolith_sources, {k: False for k in all_keys})
+            m.regolith_sources = "all"
+            self.assertEqual(m.regolith_sources, {k: True for k in all_keys})
+            m.regolith_sources = "none"
+            self.assertEqual(m.regolith_sources, {k: False for k in all_keys})
+            m.regolith_sources = "ejecta"
+            self.assertEqual(m.regolith_sources, {k: (k == "ejecta") for k in all_keys})
+            m.regolith_sources = ["ejecta", "breccia_lens"]
+            self.assertEqual(m.regolith_sources, {k: (k in ("ejecta", "breccia_lens")) for k in all_keys})
+            m.regolith_sources = {"central_peak": False, "diffusion": False}
+            self.assertEqual(
+                m.regolith_sources,
+                {k: (k not in ("central_peak", "diffusion")) for k in all_keys},
+            )
+            with self.assertRaises(ValueError):
+                m.regolith_sources = ["not_a_source"]
+            with self.assertRaises(TypeError):
+                m.regolith_sources = {"ejecta": "yes"}
+
+        # Behavioral verification on both basicmoon and realmoon
+        for model_name in morphology_models:
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+                # 1) All sources off -> topography changes, regolith stays 0
+                sim = Simulation(
+                    simdir=simdir,
+                    surface="hireslocal",
+                    morphology=model_name,
+                    regolith_sources=False,
+                    reset=True,
+                    local_location=(0.0, 0.0),
+                    local_radius=60e3,
+                    pix=2000.0,
+                    rng_seed=42,
+                    do_slope_collapse=True,
+                    ask_overwrite=False,
+                    save_observed=False,
+                    save_emplaced=False,
+                )
+                crater = sim.morphology.Crater.maker(diameter=50e3, location=(0.0, 0.0), monte_carlo=False)
+                sim.morphology.form_crater(crater)
+                self.assertGreater(np.max(np.abs(sim.surface.face_elevation)), 100.0)
+                np.testing.assert_array_equal(sim.surface.regolith_thickness, 0.0)
+
+                # 2) Ejecta only -> exterior > 0, interior floor == 0
+                sim.surface.uxds.variables["face_elevation"].data[:] = 0.0
+                sim.surface.uxds.variables["node_elevation"].data[:] = 0.0
+                sim.surface.uxds.variables["regolith_thickness"].data[:] = 0.0
+                sim.morphology.regolith_sources = ["ejecta"]
+                sim.morphology.form_crater(crater)
+                region = sim.surface.extract_region(location=(0.0, 0.0), region_radius=50e3)
+                r = region.face_distance
+                t = region.regolith_thickness
+                self.assertTrue(np.all(t[r < 0.5 * crater.radius] == 0.0))
+                self.assertGreater(np.max(t[r > 1.2 * crater.radius]), 0.0)
+
+                # 3) Breccia lens only -> floor > 0, exterior == 0
+                sim.surface.uxds.variables["face_elevation"].data[:] = 0.0
+                sim.surface.uxds.variables["node_elevation"].data[:] = 0.0
+                sim.surface.uxds.variables["regolith_thickness"].data[:] = 0.0
+                sim.morphology.regolith_sources = ["breccia_lens"]
+                sim.morphology.form_crater(crater)
+                t = region.regolith_thickness
+                self.assertGreater(np.median(t[r < 0.4 * crater.radius]), 0.0)
+                self.assertTrue(np.all(t[r > 1.2 * crater.radius] == 0.0))
+
+    def test_ejecta_thickness_alias_backwards_compatibility(self):
+        """Accessing or plotting 'ejecta_thickness' resolves to 'regolith_thickness' with a DeprecationWarning."""
+        import warnings
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surface = Surface.maker(
+                simdir=simdir, target=self.target, reset=True, gridlevel=self.gridlevel, ask_overwrite=False
+            )
+            morphology = Morphology.maker(morphology="basicmoon", surface=surface, rng_seed=42)
+            crater = morphology.Crater.maker(diameter=100e3, location=(0.0, 0.0), monte_carlo=False)
+            morphology.form_crater(crater)
+
+            self.assertIn("regolith_thickness", surface.uxds.data_vars)
+            self.assertNotIn("ejecta_thickness", surface.uxds.data_vars)
+
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always", DeprecationWarning)
+                alias_vals = surface.ejecta_thickness
+            self.assertTrue(any(issubclass(w.category, DeprecationWarning) for w in caught))
+            np.testing.assert_array_equal(alias_vals, surface.regolith_thickness)
+
+            region = surface.extract_region(location=(0.0, 0.0), region_radius=100e3)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always", DeprecationWarning)
+                local_alias_vals = region.ejecta_thickness
+            self.assertTrue(any(issubclass(w.category, DeprecationWarning) for w in caught))
+            np.testing.assert_array_equal(local_alias_vals, region.regolith_thickness)
 
     def test_form_craters_rejects_overlapping_regions(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
@@ -674,7 +929,7 @@ class TestRealMoon(unittest.TestCase):
         from cratermaker.components.morphology.basicmoon import _PROFILE_PARAMETERS
 
         D = 60e3
-        names = [n for n in _PROFILE_PARAMETERS if n not in ("diameter", "radius")] + ["hfield_seed", "ray_seed"]
+        names = [n for n in _PROFILE_PARAMETERS if n not in ("diameter", "radius", "transient_radius")] + ["hfield_seed", "ray_seed"]
         changes = []
         given = None
         for rng_seed in (21, 22):
