@@ -10,7 +10,6 @@ from typing import Any
 import numpy as np
 from numpy.random import Generator
 from numpy.typing import ArrayLike, NDArray
-from scipy.integrate import quad
 
 from cratermaker.bindings import basicmoon_bindings
 from cratermaker.components.crater import Crater, CraterFixed
@@ -894,12 +893,6 @@ class BasicMoonCrater(MorphologyCrater):
 
         kwargs = {**args, **kwargs}
 
-        crater = cls(
-            crater=crater,
-            morphology=morphology,
-            **kwargs,
-        )
-
         # Adjust the ejecta so that its volume matches the volume excavated by the crater. Only the ejecta parameters
         # (frac_ejrim and ejprofile) are changed; the rim height and the rest of the crater are never changed. The structural
         # uplift of the rim, (1 - frac_ejrim) * rim_height, is part of the crater, so its volume depends on frac_ejrim, and
@@ -909,7 +902,39 @@ class BasicMoonCrater(MorphologyCrater):
         # below or above 0.3 while keeping ejprofile away from the non-integrable -2 boundary.
         # Across peak-ring basins (250-500 km, _REBOUND_ONSET), mantle rebound progressively decouples the post-relaxation cavity
         # from the ejecta blanket, blending smoothly into _MULTIRING_EJECTA at 500 km (where multiring basins are fully exempt).
-        rebound = 1.0 if crater.has_scarp else _log_step(crater.diameter, _REBOUND_ONSET)
+        has_scarp = bool(scarp_radius) and scarp_radius > 0.0
+        rebound = 1.0 if has_scarp else _log_step(crater.diameter, _REBOUND_ONSET)
+        if conserve_volume and rebound < 1.0 and type(morphology).estimate_volume is BasicMoonMorphology.estimate_volume:
+            ej_trunc = 20.0 if morphology.ejecta_truncation is None else float(morphology.ejecta_truncation)
+            solved_frac, solved_ejp = basicmoon_bindings.solve_ejecta_volume_balance(
+                float(crater.radius),
+                float(args["floor_elevation"]),
+                float(args["floor_radius"]),
+                float(args["wall_curvature"]),
+                float(args["floor_blend"]),
+                float(args["rim_width"]),
+                float(args["rim_height"]),
+                float(args["frac_ejrim"]),
+                float(args["ejprofile"]),
+                float(args["peak_height"]) if type(morphology).peak_in_profile else 0.0,
+                float(args["peak_width"]),
+                float(args["peak_ring_radius"]),
+                float(args["scarp_radius"]),
+                float(args["scarp_height"]),
+                float(args["scarp_width"]),
+                ej_trunc,
+                float(rebound),
+            )
+            kwargs["frac_ejrim"] = solved_frac
+            kwargs["ejprofile"] = solved_ejp
+            return cls(crater=crater, morphology=morphology, **kwargs)
+
+        crater = cls(
+            crater=crater,
+            morphology=morphology,
+            **kwargs,
+        )
+
         if conserve_volume and rebound < 1.0:
             params = SimpleNamespace(**{name: getattr(crater, name) for name in _PROFILE_PARAMETERS})
             if not type(morphology).peak_in_profile:
@@ -1767,6 +1792,8 @@ class BasicMoonMorphology(Morphology):
             func = _ejecta_func
         else:
             func = _combo_func
+        from scipy.integrate import quad
+
         v = quad(func, 0.0, rmax, **{"limit": 100, "epsrel": 1e-3, **kwargs}, full_output=1)[0]
         return 2 * np.pi * v
 

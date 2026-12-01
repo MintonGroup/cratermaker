@@ -3,29 +3,29 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import sys
 import tempfile
 import threading
 import warnings
 from abc import abstractmethod
 from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
-import pyvista as pv
-import rasterio
 import uxarray as uxr
 import xarray as xr
-from matplotlib.axes import Axes
 from numpy.typing import ArrayLike, NDArray
-from pyproj import CRS, Transformer
-from rasterio import DatasetReader, windows
-from rasterio.transform import rowcol
-from rasterio.windows import Window
-from scipy.optimize import OptimizeWarning
 from tqdm import tqdm
 from uxarray import INT_FILL_VALUE, UxDataArray, UxDataset
-from vtk import vtkUnstructuredGrid
+
+if TYPE_CHECKING:
+    import pyvista as pv
+    from matplotlib.axes import Axes
+    from pyproj import CRS, Transformer
+    from rasterio import DatasetReader
+    from rasterio.windows import Window
+    from vtk import vtkUnstructuredGrid
 
 from cratermaker.bindings import counting_bindings, surface_bindings
 from cratermaker.components.target import Target
@@ -38,6 +38,14 @@ _N_TAG_LAYERS = 8
 LOLA_LUNAR_RADIUS = 1737400.0
 
 _unique_scratch = threading.local()
+
+
+def _is_raster_source(obj: Any) -> bool:
+    """Return True if `obj` is a raster source (path, URL, list, or rasterio DatasetReader) without importing rasterio."""
+    if isinstance(obj, str | os.PathLike | list):
+        return True
+    rio = sys.modules.get("rasterio")
+    return rio is not None and isinstance(obj, rio.DatasetReader)
 
 
 def _unique_indices(indices: NDArray, n_total: int) -> NDArray:
@@ -95,6 +103,9 @@ _VARIABLE_ALIASES: dict[str, str] = {
     "ejecta_thickness": "regolith_thickness",
 }
 
+# Surface variables that are constant across all intervals and stored once in `/static/`.
+_STATIC_VAR_NAMES: frozenset[str] = frozenset({"is_local_face", "is_local_node"})
+
 
 def _resolve_variable_name(name: str, uxds: UxDataset | None = None, *, stacklevel: int = 3) -> str:
     """
@@ -129,47 +140,29 @@ def _resolve_variable_name(name: str, uxds: UxDataset | None = None, *, stacklev
 
 def _merge_coincident_nodes(uxgrid: uxr.Grid, tolerance: float) -> uxr.Grid:
     """
-    The grid with its coincident nodes merged.
-
-    The Voronoi tessellation of a set of points has a node at the circumcenter of each of their Delaunay triangles. Where four
-    or more points lie on a circle, as the points of a square lattice do (the faces of a hireslocal surface's local region),
-    their Delaunay triangles share a circumcenter, and the tessellation has two or more nodes there, joined by edges of zero
-    length. The nodes of such a group take different values when averaged from the faces around them, so the mesh drawn from
-    them is creased, and the faces' centers (computed from their nodes, with the repeated corners counted twice) are pulled off
-    the points they were generated from (by about 15% of the face size in a square lattice). Each group of nodes closer than
-    `tolerance` (radians) is replaced by one node, and the repeated corners of the faces are dropped.
+    The grid with its coincident nodes merged (Rust O(N) spatial-hash + union-find).
     """
-    from scipy.sparse import coo_matrix
-    from scipy.sparse.csgraph import connected_components
-    from scipy.spatial import cKDTree
     from uxarray.constants import INT_FILL_VALUE
 
-    lon, lat = np.radians(uxgrid.node_lon.values), np.radians(uxgrid.node_lat.values)
-    xyz = np.c_[np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)]
-    pairs = cKDTree(xyz).query_pairs(r=tolerance, output_type="ndarray")
-    if len(pairs) == 0:
+    node_lon = np.ascontiguousarray(uxgrid.node_lon.values, dtype=np.float64)
+    node_lat = np.ascontiguousarray(uxgrid.node_lat.values, dtype=np.float64)
+    conn = np.ascontiguousarray(uxgrid.face_node_connectivity.values, dtype=np.int64)
+    res = surface_bindings.merge_coincident_nodes(
+        node_lon,
+        node_lat,
+        conn,
+        float(tolerance),
+        int(INT_FILL_VALUE),
+    )
+    if res is None:
         return uxgrid
-    n_node = len(xyz)
-    graph = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n_node, n_node))
-    _, group = connected_components(graph, directed=False)
-    # Each group keeps its first node, in the original order
-    keep = np.sort(np.unique(group, return_index=True)[1])
-    representative = np.empty(group.max() + 1, dtype=np.int64)
-    representative[group[keep]] = np.arange(len(keep))
-    new_index = representative[group]
-
-    conn = np.asarray(uxgrid.face_node_connectivity.values)
-    valid = conn >= 0
-    mapped = np.where(valid, new_index[np.where(valid, conn, 0)], -1)
-    # Drop each corner that repeats the one before it (cyclically, the first one comparing with the last)
-    n_valid = valid.sum(axis=1)
-    previous = np.roll(mapped, 1, axis=1)
-    previous[:, 0] = mapped[np.arange(len(mapped)), n_valid - 1]
-    kept = valid & (mapped != previous)
-    order = np.argsort(~kept, axis=1, kind="stable")
-    compact = np.take_along_axis(np.where(kept, mapped, INT_FILL_VALUE), order, axis=1)
-    compact = compact[:, : kept.sum(axis=1).max()].astype(conn.dtype)
-    merged = uxr.Grid.from_topology(uxgrid.node_lon.values[keep], uxgrid.node_lat.values[keep], compact, fill_value=INT_FILL_VALUE)
+    kept_lon, kept_lat, compact = res
+    merged = uxr.Grid.from_topology(
+        kept_lon,
+        kept_lat,
+        compact.astype(uxgrid.face_node_connectivity.dtype, copy=False),
+        fill_value=INT_FILL_VALUE,
+    )
     merged.attrs.update(uxgrid.attrs)
     return merged
 
@@ -266,6 +259,10 @@ class Surface(ComponentBase):
         object.__setattr__(self, "_grid_file_prefix", "grid")
         object.__setattr__(self, "_output_file_extension", "nc")
         object.__setattr__(self, "_is_new", None)
+        object.__setattr__(self, "_shard_size", kwargs.pop("shard_size", 50))
+        object.__setattr__(self, "_storage_precision", kwargs.pop("storage_precision", None))
+        object.__setattr__(self, "_surface_store", None)
+        object.__setattr__(self, "_ragged", {})
 
         self._output_file_pattern = [
             f"{self._output_file_prefix}*.{self._output_file_extension}",
@@ -362,6 +359,9 @@ class Surface(ComponentBase):
             if resolved in uxds:
                 # Access the underlying Variable directly; uxds[name] constructs a new UxDataArray on every call, which is slow.
                 return uxds.variables[resolved].data
+        ragged = self.__dict__.get("_ragged")
+        if ragged is not None and name in ragged:
+            return ragged[name]
         raise AttributeError(f"{type(self).__name__!s} has no attribute {name!r}")
 
     def saved_output_files(self, **kwargs: Any) -> list[Path]:
@@ -385,6 +385,10 @@ class Surface(ComponentBase):
             |kwargs|
         """
         super().reset(**kwargs)
+        object.__setattr__(self, "_surface_store", None)
+        self._ragged.clear()
+        if self.zarr_store_path.exists():
+            shutil.rmtree(self.zarr_store_path, ignore_errors=True)
 
         # Remove all old data from the dataset
         varlist = list(self.uxds.data_vars)
@@ -398,8 +402,9 @@ class Surface(ComponentBase):
                 long_name=entry["long_name"],
                 units=entry["units"],
                 isfacedata=entry["isfacedata"],
-                save_to_file=True,
+                save_to_file=False,
             )
+        self._save_data(self.uxds, interval=0)
         self.is_new = True
 
         return
@@ -487,18 +492,17 @@ class Surface(ComponentBase):
             A LocalSurface object containing a view of the regional grid.
 
         """
-        region_angle = np.rad2deg(region_radius / self.radius)
+        region_angle_rad = float(region_radius / self.radius)
         if len(location) == 1:
             location = location.item()
         location = validate_and_normalize_location(location)
-        coords = np.asarray(location)
 
-        if region_angle < 180.0:
-            face_indices = self.face_tree.query_radius(coords, region_angle)
+        if region_angle_rad < np.pi:
+            face_indices = self._get_face_kdtree().query_radius(float(location[0]), float(location[1]), region_angle_rad)
             if len(face_indices) == 0:
                 if at_least_one_face:
                     nearest_face = self.find_nearest_face(location)
-                    face_indices = np.array([nearest_face])
+                    face_indices = np.array([nearest_face], dtype=np.int64)
                 else:
                     return None
 
@@ -643,6 +647,105 @@ class Surface(ComponentBase):
         """
         return self._full().remove_tag(name=name, tag=tag, **kwargs)
 
+    @property
+    def ragged(self) -> dict[str, Any]:
+        """Dictionary of Rust-backed per-face ragged datasets attached to this surface."""
+        return self._ragged
+
+    def get_ragged(self, name: str) -> Any:
+        """Return the attached :class:`RaggedFaceData` dataset named ``name``."""
+        if name not in self._ragged:
+            raise KeyError(f"Ragged dataset {name!r} does not exist on the surface")
+        return self._ragged[name]
+
+    def add_ragged_data(
+        self,
+        name: str,
+        kind: Literal["scalar", "record", "nested"] = "scalar",
+        *,
+        dtype: str = "uint64",
+        fields: dict[str, str] | None = None,
+        outer_fields: dict[str, str] | None = None,
+        inner_field_name: str | None = None,
+        inner_fields: dict[str, str] | None = None,
+        attrs: dict[str, Any] | None = None,
+        data: Any | None = None,
+    ) -> Any:
+        """
+        Create or attach a Rust-backed variable-length per-face ragged dataset.
+
+        Supports three schema shapes:
+        - ``"scalar"``: variable-length 1D list per face (e.g. ``crater_id`` tags).
+        - ``"record"``: variable-length stack of flat typed records per face (CTEM-style stratigraphy).
+        - ``"nested"``: 2-level nested ragged records per face (Lunarstrat-style layers -> sub-populations).
+
+        Parameters
+        ----------
+        name : str
+            Name of the ragged dataset.
+        kind : {"scalar", "record", "nested"}, optional
+            Schema kind when creating a new dataset. Ignored if ``data`` is provided.
+        dtype : str, optional
+            Element dtype for ``kind="scalar"`` (e.g. ``"uint64"``, ``"float64"``).
+        fields : dict[str, str], optional
+            Field-name to dtype mapping for ``kind="record"``.
+        outer_fields : dict[str, str], optional
+            Outer-layer field mapping for ``kind="nested"``.
+        inner_field_name : str, optional
+            Name of the nested inner record list field for ``kind="nested"``.
+        inner_fields : dict[str, str], optional
+            Inner record field mapping for ``kind="nested"``.
+        attrs : dict[str, Any], optional
+            Arbitrary JSON-serializable metadata (e.g. interned material/population registries).
+        data : RaggedFaceData, optional
+            Existing :class:`RaggedFaceData` instance to attach directly.
+
+        Returns
+        -------
+        RaggedFaceData
+            The attached ragged dataset.
+        """
+        if data is not None:
+            if not isinstance(data, surface_bindings.RaggedFaceData):
+                raise TypeError("data must be a RaggedFaceData instance")
+            if data.n_face != self.n_face:
+                raise ValueError(f"RaggedFaceData n_face ({data.n_face}) does not match surface n_face ({self.n_face})")
+            self._ragged[name] = data
+            return data
+
+        if kind == "scalar":
+            rdata = surface_bindings.RaggedFaceData.scalar(self.n_face, dtype, attrs=attrs)
+        elif kind == "record":
+            if not fields:
+                raise ValueError("fields dict is required for kind='record'")
+            rdata = surface_bindings.RaggedFaceData.record(self.n_face, fields, attrs=attrs)
+        elif kind == "nested":
+            if not outer_fields or not inner_field_name or not inner_fields:
+                raise ValueError("outer_fields, inner_field_name, and inner_fields are required for kind='nested'")
+            rdata = surface_bindings.RaggedFaceData.nested(
+                self.n_face,
+                outer_fields,
+                inner_field_name,
+                inner_fields,
+                attrs=attrs,
+            )
+        else:
+            raise ValueError(f"Unknown ragged kind {kind!r}; expected 'scalar', 'record', or 'nested'")
+
+        self._ragged[name] = rdata
+        return rdata
+
+    def read_saved_ragged(self, interval: int = -1, names: list[str] | None = None) -> dict[str, Any]:
+        """Load saved ragged per-face datasets for ``interval`` from the Zarr store."""
+        if not self._has_zarr_store():
+            return {}
+        store = self._get_surface_store(create=False)
+        saved = store.get_saved_interval_numbers()
+        if not saved:
+            return {}
+        iv = saved[interval] if interval < 0 else interval
+        return store.load_ragged_interval(int(iv), names=names)
+
     def apply_diffusion(self, kdiff: FloatLike | NDArray, track_regolith: bool = True) -> None:
         """
         Apply diffusion to the surface.
@@ -743,11 +846,31 @@ class Surface(ComponentBase):
         """
         return self._full().calculate_face_and_node_bearings(location)
 
+    def _get_node_kdtree(self):
+        if self._node_kdtree is None:
+            tree = surface_bindings.SphericalKDTree(
+                np.ascontiguousarray(self.node_x, dtype=np.float64),
+                np.ascontiguousarray(self.node_y, dtype=np.float64),
+                np.ascontiguousarray(self.node_z, dtype=np.float64),
+                float(self.radius),
+            )
+            object.__setattr__(self, "_node_kdtree", tree)
+        return self._node_kdtree
+
+    def _get_face_kdtree(self):
+        if self._face_kdtree is None:
+            tree = surface_bindings.SphericalKDTree(
+                np.ascontiguousarray(self.face_x, dtype=np.float64),
+                np.ascontiguousarray(self.face_y, dtype=np.float64),
+                np.ascontiguousarray(self.face_z, dtype=np.float64),
+                float(self.radius),
+            )
+            object.__setattr__(self, "_face_kdtree", tree)
+        return self._face_kdtree
+
     def find_nearest_node(self, location):
         """
         Find the index of the nearest node to a given point.
-
-        This method calculates the Haversine distance from the given point to each node in the grid, and returns the index of the node with the minimum distance.
 
         Parameters
         ----------
@@ -758,27 +881,17 @@ class Surface(ComponentBase):
         -------
         int
             The index of the nearest node in the grid to the given point.
-
-        Notes
-        -----
-        The method uses the ball tree query method that is included in the UxArray.Grid class.
         """
         location = validate_and_normalize_location(location)
         if len(location) == 1:
             location = location.item()
-        coords = np.asarray(location)
-
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", Warning)
-            node_ind = self.node_tree.query(coords=coords, k=1, return_distance=False)
-
-        return node_ind.item()
+        return int(self._get_node_kdtree().query_nearest(float(location[0]), float(location[1])))
 
     def find_nearest_face(self, location):
         """
         Find the index of the nearest face to a given point.
 
-        This method calculates the Haversine distance from the given point to each face in the grid, and returns the index of the face with the minimum distance.
+        This method uses a fast Rust 3D unit-sphere k-d tree on the face centers.
 
         Parameters
         ----------
@@ -789,67 +902,39 @@ class Surface(ComponentBase):
         -------
         int
             The index of the nearest face in the grid to the given point.
-
-        Notes
-        -----
-        The method uses the ball tree query method that is included in the UxArray.Grid class.  It is only approximate, as it looks for whichever face center is closest to the location. This means that it can return a neighboring face, rather than the face that contains the point.
         """
         location = validate_and_normalize_location(location)
         if len(location) == 1:
             location = location.item()
-        coords = np.asarray(location)
-
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", OptimizeWarning)
-            face_ind = self.face_tree.query(coords=coords, k=1, return_distance=False)
-
-        return face_ind.item()
+        return int(self._get_face_kdtree().query_nearest(float(location[0]), float(location[1])))
 
     def find_nearest_nodes(self, lon: ArrayLike, lat: ArrayLike) -> NDArray[np.int64]:
         """
         Find the indices of the nearest nodes to many points at once.
-
-        The nearest node on the sphere is the one whose unit vector is nearest in Cartesian space, so the search uses a k-d tree
-        on the nodes' unit vectors, built on first use. It is much faster than :py:meth:`find_nearest_node` for many points.
-
-        Parameters
-        ----------
-        lon, lat : array-like
-            The longitudes and latitudes of the points in degrees.
-
-        Returns
-        -------
-        NDArray[np.int64]
-            The index of the nearest node to each point.
         """
-        if self._node_kdtree is None:
-            from scipy.spatial import cKDTree
-
-            self._node_kdtree = cKDTree(np.column_stack([self.node_x, self.node_y, self.node_z]) / self.radius)
-        return self._node_kdtree.query(_unit_vectors(lon, lat))[1]
+        lon_arr = np.ascontiguousarray(np.asarray(lon, dtype=np.float64))
+        lat_arr = np.ascontiguousarray(np.asarray(lat, dtype=np.float64))
+        orig_shape = np.broadcast_shapes(lon_arr.shape, lat_arr.shape)
+        if lon_arr.shape != orig_shape:
+            lon_arr = np.ascontiguousarray(np.broadcast_to(lon_arr, orig_shape))
+        if lat_arr.shape != orig_shape:
+            lat_arr = np.ascontiguousarray(np.broadcast_to(lat_arr, orig_shape))
+        out = self._get_node_kdtree().query_nearest_many(lon_arr.ravel(), lat_arr.ravel())
+        return out.reshape(orig_shape) if orig_shape else out.item()
 
     def find_nearest_faces(self, lon: ArrayLike, lat: ArrayLike) -> NDArray[np.int64]:
         """
         Find the indices of the faces whose centers are nearest to many points at once.
-
-        As with :py:meth:`find_nearest_face`, this can return a neighbor of the face that contains a point. The search uses a
-        k-d tree on the unit vectors of the face centers, built on first use.
-
-        Parameters
-        ----------
-        lon, lat : array-like
-            The longitudes and latitudes of the points in degrees.
-
-        Returns
-        -------
-        NDArray[np.int64]
-            The index of the nearest face to each point.
         """
-        if self._face_kdtree is None:
-            from scipy.spatial import cKDTree
-
-            self._face_kdtree = cKDTree(np.column_stack([self.face_x, self.face_y, self.face_z]) / self.radius)
-        return self._face_kdtree.query(_unit_vectors(lon, lat))[1]
+        lon_arr = np.ascontiguousarray(np.asarray(lon, dtype=np.float64))
+        lat_arr = np.ascontiguousarray(np.asarray(lat, dtype=np.float64))
+        orig_shape = np.broadcast_shapes(lon_arr.shape, lat_arr.shape)
+        if lon_arr.shape != orig_shape:
+            lon_arr = np.ascontiguousarray(np.broadcast_to(lon_arr, orig_shape))
+        if lat_arr.shape != orig_shape:
+            lat_arr = np.ascontiguousarray(np.broadcast_to(lat_arr, orig_shape))
+        out = self._get_face_kdtree().query_nearest_many(lon_arr.ravel(), lat_arr.ravel())
+        return out.reshape(orig_shape) if orig_shape else out.item()
 
     def interpolate_node_elevation_from_faces(self) -> None:
         """
@@ -1373,6 +1458,26 @@ class Surface(ComponentBase):
 
         if reset:
             self.reset(**kwargs)
+        else:
+            self._ragged.clear()
+            if self._has_zarr_store():
+                loaded_ragged = self.read_saved_ragged(interval=interval)
+                self._ragged.update(loaded_ragged)
+            # Upgrade legacy dense 2D (n_face, n_layer) uint64 tag arrays (e.g. crater_id) into RaggedFaceData
+            for vname in list(uxds.data_vars):
+                da = uxds[vname]
+                if (
+                    vname not in self._ragged
+                    and da.ndim == 2
+                    and da.dims[0] == "n_face"
+                    and "layer" in da.dims
+                    and np.issubdtype(da.dtype, np.unsignedinteger)
+                ):
+                    self._ragged[vname] = surface_bindings.RaggedFaceData.from_dense_u64(
+                        np.ascontiguousarray(da.values, dtype=np.uint64),
+                        attrs=dict(da.attrs),
+                    )
+                    del uxds[vname]
 
         self.ask_overwrite = ask_overwrite  # Restore in case we had to set it to False for the reset during regridding
 
@@ -1451,15 +1556,54 @@ class Surface(ComponentBase):
 
         return
 
+    def _expected_grid_counts(self) -> tuple[int, int] | None:
+        """Return expected ``(n_face, n_node)`` if known analytically for this surface type, else None."""
+        return None
+
     @property
     def _is_same_grid(self):
-        """Check if the existing grid matches the one defined by the current parameters and returns True if they match after regridding."""
+        """Check if the existing grid matches the one defined by the current parameters (metadata-only read)."""
         try:
             with xr.open_dataset(self.grid_file, engine="h5netcdf") as ds:
-                ds.load()
-                uxgrid = uxr.Grid.from_dataset(ds)
-                old_id = uxgrid.attrs.get("_id")
-                return old_id == self._id
+                old_id = ds.attrs.get("_id")
+                if old_id is None and "grid_topology" in ds:
+                    old_id = ds["grid_topology"].attrs.get("_id")
+                if old_id != self._id:
+                    return False
+
+                n_face = int(ds.sizes.get("n_face", 0))
+                n_node = int(ds.sizes.get("n_node", 0))
+                if n_face <= 0 or n_node <= 0 or "face_node_connectivity" not in ds:
+                    return False
+                fconn = ds["face_node_connectivity"]
+                if fconn.ndim != 2 or fconn.shape[0] != n_face or fconn.shape[1] < 3:
+                    return False
+
+                expected = self._expected_grid_counts()
+                if expected is not None and (n_face, n_node) != expected:
+                    return False
+
+                # Also verify saved Zarr store dimensions match grid.nc if a store already exists
+                if self._has_zarr_store():
+                    import json
+
+                    with (self.zarr_store_path / "cratermaker_index.json").open() as mf:
+                        manifest = json.load(mf)
+                    for var_map in (manifest.get("static_vars", {}), *(s.get("schema", {}) for s in manifest.get("shards", []))):
+                        for meta in var_map.values():
+                            dims = meta.get("dims", [])
+                            shape = meta.get("shape", [])
+                            for dname, dlen in zip(dims, shape, strict=False):
+                                if dname == "n_face" and int(dlen) != n_face:
+                                    return False
+                                if dname == "n_node" and int(dlen) != n_node:
+                                    return False
+                    for rshard in manifest.get("ragged_shards", []):
+                        for rmeta in rshard.get("datasets", {}).values():
+                            if int(rmeta.get("n_face", n_face)) != n_face:
+                                return False
+
+                return True
         except Exception:
             # Failed to open an old file for whatever reason, so we'll need to regrid
             print("Generating a new grid.")
@@ -1491,6 +1635,9 @@ class Surface(ComponentBase):
 
         if regrid:
             print("Creating a new grid")
+            if self.zarr_store_path.exists():
+                shutil.rmtree(self.zarr_store_path, ignore_errors=True)
+            object.__setattr__(self, "_surface_store", None)
             self._generate_grid(**kwargs)
 
         return regrid
@@ -1507,41 +1654,103 @@ class Surface(ComponentBase):
             self, face_indices=slice(None), node_indices=slice(None), edge_indices=slice(None), **vars(self.common_args)
         )
 
+    def _has_zarr_store(self) -> bool:
+        """Return True if a Zarr v3 sharded surface store exists in the output directory."""
+        return (self.zarr_store_path / "cratermaker_index.json").exists()
+
+    def _get_surface_store(self, create: bool = True):
+        """Return the Rust Zarr v3 SurfaceStore for this surface, creating it if requested."""
+        store = self._surface_store
+        if store is not None and self._has_zarr_store():
+            return store
+        if not create and not self._has_zarr_store():
+            return None
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        store = surface_bindings.SurfaceStore(
+            str(self.zarr_store_path),
+            shard_size=self._shard_size,
+            storage_precision=self._storage_precision,
+        )
+        object.__setattr__(self, "_surface_store", store)
+        return store
+
+    def get_saved_interval_numbers(self) -> tuple[list[int] | None, ...] | None:
+        """Return saved interval numbers from the Zarr store if present, else legacy NetCDF files."""
+        if self._has_zarr_store():
+            store = self._get_surface_store(create=False)
+            return (store.get_saved_interval_numbers(), [])
+        return super().get_saved_interval_numbers()
+
+    def get_time_variables(self, interval: int | None = None, **kwargs: Any) -> xr.DataArray | None:
+        """Return saved time variables (metadata-only O(1) read when using the Zarr store)."""
+        if self._has_zarr_store():
+            store = self._get_surface_store(create=False)
+            tv_map = store.get_time_variables(interval=interval)
+            if not tv_map:
+                return xr.DataArray()
+            intervals = sorted(tv_map.keys())
+            all_keys = sorted({k for d in tv_map.values() for k in d})
+            coord_dict = {
+                k: ("interval", np.asarray([tv_map[iv].get(k, np.nan) for iv in intervals], dtype=np.float64))
+                for k in all_keys
+            }
+            return xr.DataArray(
+                data=np.asarray(intervals, dtype=np.int64),
+                dims=["interval"],
+                name="interval",
+                coords=coord_dict,
+            )
+        return super().get_time_variables(interval=interval, **kwargs)
+
     def _save_data(
         self, ds: xr.Dataset | xr.DataArray, interval: int = 0, filename: Path | None = None, reset: bool = False, **kwargs: Any
     ) -> None:
         """
         Save the data to the specified directory.
 
-        Parameters
-        ----------
-        ds : xr.Dataset or xr.DataArray
-            The data to be saved.
-        interval : int, Default is 0.
-            Interval number to append to the data file name. Default is 0.
-        filename : Path | None = None
-            The name of the data file. If None, the name will be generated from the variable name and interval number.
-        **kwargs : Any
-            |kwargs|
-
-        Notes
-        -----
-        This function first saves to a temporary file and then moves that file to the final destination. This is done to avoid file
-        locking issues with NetCDF files.
+        When `filename` is None (default), writes to the Rust Zarr v3 keyframe-sharded store (`surface.zarr`).
+        When an explicit `filename` is provided, writes a standalone NetCDF4 file to that path.
         """
         if isinstance(ds, xr.DataArray):
             ds = ds.to_dataset()
 
+        if filename is None:
+            ds_squeezed = ds.isel(interval=0) if "interval" in ds.dims else ds
+            time_variables: dict[str, float] = {}
+            static_vars: dict[str, tuple[list[str], NDArray, dict[str, Any]]] = {}
+            dynamic_vars: dict[str, tuple[list[str], NDArray, dict[str, Any]]] = {}
+
+            for name in ds.data_vars:
+                da = ds[name]
+                if da.dims == ("interval",):
+                    val = np.asarray(da.values).ravel()[0]
+                    time_variables[name] = float(val)
+                    continue
+                da_val = ds_squeezed[name]
+                arr = np.ascontiguousarray(da_val.values)
+                dims = list(da_val.dims)
+                attrs = dict(da_val.attrs)
+                if name in _STATIC_VAR_NAMES:
+                    static_vars[name] = (dims, arr, attrs)
+                else:
+                    dynamic_vars[name] = (dims, arr, attrs)
+
+            store = self._get_surface_store(create=True)
+            if static_vars:
+                store.save_static(static_vars)
+            store.save_interval(int(interval), dynamic_vars, time_variables)
+            if self._ragged:
+                store.save_ragged_interval(int(interval), self._ragged)
+            return
+
+        # Explicit custom filename -> write standalone NetCDF4 file
         if "interval" not in ds.dims:
             ds = ds.expand_dims(["interval"])
         if "interval" not in ds.coords:
             ds = ds.assign_coords({"interval": [interval]})
 
         ds.load()
-        if filename is None:
-            filename = self.output_filename(interval)
-        else:
-            filename = Path(filename)
+        filename = Path(filename)
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True, **kwargs) as temp_dir:
             data_file = self.output_dir / filename
             if data_file.exists():
@@ -1556,7 +1765,7 @@ class Surface(ComponentBase):
 
             temp_file = Path(temp_dir) / filename
 
-            comp = {"zlib": True, "complevel": 9}
+            comp = {"zlib": True, "complevel": 1, "shuffle": True}
             encoding = dict.fromkeys(ds_file.data_vars, comp)
             ds_file.to_netcdf(temp_file, encoding=encoding, **kwargs)
             ds_file.close()
@@ -1744,6 +1953,11 @@ class Surface(ComponentBase):
     def grid_file(self):
         """Path to the grid file."""
         return self.output_dir / f"{self._grid_file_prefix}.{self._output_file_extension}"
+
+    @property
+    def zarr_store_path(self) -> Path:
+        """Path to the sharded Zarr v3 surface history store."""
+        return self.output_dir / f"{self._output_file_prefix}.zarr"
 
     @property
     def target(self):
@@ -2252,6 +2466,8 @@ class Surface(ComponentBase):
                 f'REMARK["Created by Cratermaker"]'
             )
 
+        from pyproj import CRS
+
         return CRS.from_wkt(wkt)
 
     @property
@@ -2472,7 +2688,7 @@ class LocalSurface(CratermakerBase):
 
         """
         name = _resolve_variable_name(name, self.surface.uxds)
-        if isinstance(data, DatasetReader | str | os.PathLike | list):
+        if _is_raster_source(data):
             with self.data_composer() as composer:
                 composer.add_data(
                     data=data, name=name, long_name=long_name, units=units, isfacedata=isfacedata, overwrite=overwrite, **kwargs
@@ -2552,7 +2768,7 @@ class LocalSurface(CratermakerBase):
             ) from e
 
         try:
-            if isinstance(new_elevation, DatasetReader | str | os.PathLike | list):
+            if _is_raster_source(new_elevation):
                 with self.data_composer() as composer:
                     composer.update_elevation(new_elevation, **kwargs)
                 return
@@ -2592,6 +2808,26 @@ class LocalSurface(CratermakerBase):
 
         return
 
+    def _face_index_array(self) -> NDArray[np.int64] | None:
+        """Return contiguous int64 global face indices for this local surface, or None if it spans the full surface."""
+        if isinstance(self.face_indices, slice):
+            if self.face_indices == slice(None):
+                return None
+            return np.arange(*self.face_indices.indices(self.surface.n_face), dtype=np.int64)
+        return np.ascontiguousarray(np.asarray(self.face_indices, dtype=np.int64).ravel())
+
+    def get_ragged(self, name: str) -> Any:
+        """Return the underlying full-surface :class:`RaggedFaceData` dataset named ``name``."""
+        return self.surface.get_ragged(name)
+
+    def get_ragged_csr(self, name: str) -> dict[str, Any]:
+        """Return a CSR view of ragged dataset ``name`` sliced to this local surface's faces."""
+        return self.surface.get_ragged(name).to_csr(self._face_index_array())
+
+    def get_ragged_awkward(self, name: str) -> Any:
+        """Return an Awkward Array view of ragged dataset ``name`` sliced to this local surface's faces."""
+        return self.surface.get_ragged(name).to_awkward(self._face_index_array())
+
     def add_tag(
         self,
         name: str,
@@ -2600,16 +2836,16 @@ class LocalSurface(CratermakerBase):
         **kwargs: Any,
     ) -> bool:
         """
-        Adds an integer tag to the surface.
+        Adds an integer tag to the surface, backed by a variable-length :class:`RaggedFaceData`.
 
-        Used primarily for tracking crater ids.
+        Used primarily for tracking crater ids without any fixed per-face layer cap.
 
         Parameters
         ----------
         name : str
             The name of the tag to be added.
         tag : int | None
-            The value of the tag. If None is provided, the tag layers will be reset to zeros.
+            The value of the tag. If None is provided, the tag dataset is reset to empty per-face lists.
         long_name : str | None
             The long name of the tag to be added. If None, no long name will be added.
         **kwargs : Any
@@ -2620,53 +2856,27 @@ class LocalSurface(CratermakerBase):
         bool
             True if the tag was written to at least one face, False otherwise.
         """
-        n_layer = kwargs.pop("n_layer", _N_TAG_LAYERS)
-        # Reset the tag layers if the tag is None or does not yet exist on the surface
-        if name not in self.surface.uxds.variables or tag is None:
-            dims = ("n_face", "layer")
-            data = np.zeros((self.surface.n_face, n_layer), dtype=np.uint64)
-            attrs = {"long_name": long_name} if long_name is not None else None
-
-            uxda = uxr.UxDataArray(
-                data=data,
-                dims=dims,
-                name=name,
+        kwargs.pop("n_layer", None)
+        # Reset the ragged tag dataset if tag is None or does not yet exist on the surface
+        if name not in self.surface._ragged or tag is None:
+            attrs = {"long_name": long_name} if long_name is not None else {}
+            self.surface._ragged[name] = surface_bindings.RaggedFaceData.scalar(
+                self.surface.n_face,
+                "uint64",
                 attrs=attrs,
-                uxgrid=self.surface.uxgrid,
             )
-
-            self.surface._uxds[name] = uxda
+            if name in self.surface._uxds:
+                del self.surface._uxds[name]
             if tag is None:
                 return False
 
-        full_data = self.surface.uxds.variables[name].data
-        local_data = full_data[self.face_indices, :]
-        if local_data.shape[0] == 0:
+        if self.n_face == 0:
             return False
 
-        n_cols = local_data.shape[1]
-        insert_layer = -1
-
-        # Find the first layer that contains all zeros across this region
-        for attempt in range(2):
-            for i in range(n_cols):
-                if not np.any(local_data[:, i]):
-                    insert_layer = i
-                    break
-            if insert_layer != -1:
-                break
-            if attempt == 0:
-                local_data = np.sort(local_data, axis=1)[:, ::-1]
-                full_data[self.face_indices, :] = local_data
-            else:
-                warnings.warn(f"All {name} layers are full. Overwriting the last layer.", stacklevel=2)
-                insert_layer = n_cols - 1
-
-        tag_val = np.uint64(tag)
-        if isinstance(self.face_indices, slice):
-            local_data[:, insert_layer] = tag_val
-        else:
-            full_data[self.face_indices, insert_layer] = tag_val
+        idx = self._face_index_array()
+        if idx is None:
+            idx = np.arange(self.surface.n_face, dtype=np.int64)
+        self.surface._ragged[name].push_u64(idx, int(tag))
         self._desloped_face_elevation = None
 
         return True
@@ -2682,35 +2892,27 @@ class LocalSurface(CratermakerBase):
         tag : int or array-like of int
             The tag or collection of tags to be removed.
         """
-        if name not in self.surface.uxds.variables:
+        if name not in self.surface._ragged:
             raise ValueError(f"Tag {name} does not exist on the surface")
 
-        full_data = self.surface.uxds.variables[name].data
         tags_arr = np.ascontiguousarray(np.atleast_1d(np.asarray(tag, dtype=np.uint64)).ravel())
         if tags_arr.size == 0:
             return
 
-        if isinstance(self.face_indices, slice) and self.face_indices == slice(None):
-            counting_bindings.clear_crater_ids(full_data, tags_arr, None)
-        else:
-            idx = (
-                np.arange(*self.face_indices.indices(self.surface.n_face), dtype=np.int64)
-                if isinstance(self.face_indices, slice)
-                else np.ascontiguousarray(np.asarray(self.face_indices, dtype=np.int64).ravel())
-            )
-            counting_bindings.clear_crater_ids(full_data, tags_arr, idx)
-
+        self.surface._ragged[name].remove_u64(tags_arr, self._face_index_array())
         return
 
     def sort_tags(self, name: str) -> None:
         """
-        Sort the tag layers in descending order based on the tag values. This is used to ensure that the most recently added tags are in the first available layer, which is important for the add_tag method to function properly.
+        Sort tag layers in descending order (no-op for ragged tag datasets, kept for backwards compatibility).
 
         Parameters
         ----------
         name : str
             The name of the tag to be sorted.
         """
+        if name in self.surface._ragged:
+            return
         if name not in self.surface.uxds.variables:
             raise ValueError(f"Tag {name} does not exist on the surface")
         full_data = self.surface.uxds.variables[name].data
@@ -3202,8 +3404,13 @@ class LocalSurface(CratermakerBase):
         if ask_overwrite is not None:
             self.ask_overwrite = ask_overwrite
 
+        saved = self.surface.get_saved_interval_numbers()
+        saved_intervals = saved[0] if saved and saved[0] else []
         if interval is not None:
-            self.surface.save(interval=interval, **kwargs, skip_actions=True)
+            if interval < 0 and saved_intervals:
+                interval = saved_intervals[interval]
+            if interval >= 0 and interval not in saved_intervals:
+                self.surface.save(interval=interval, **kwargs, skip_actions=True)
         if driver.upper() in ["VTK", "VTP"]:
             self.to_vtk_file(
                 interval=interval,
@@ -3255,7 +3462,7 @@ class LocalSurface(CratermakerBase):
             else:
                 gdfargs = {"engine": "geopandas", "periodic_elements": "ignore"}
 
-            # Convert to GeoDataFrame and set the CRS correctly for the type of surface
+            # Convert to GeoDataFrame once, then attach face variables without rebuilding geometries per variable
             gdf = uxds.uxgrid.to_geodataframe(**gdfargs).set_crs(self.surface.crs).to_crs(self.crs)
             variables = [v for v in uxds.data_vars if any(dim == "n_face" for dim in uxds[v].dims)]
             if not variables:
@@ -3265,14 +3472,33 @@ class LocalSurface(CratermakerBase):
             if driver == "ESRI Shapefile":
                 variables = [var for var in variables if not var.startswith("id")]
 
-            for var in variables:
-                if len(uxds[var].dims) == 1:
-                    gds = uxds[var].to_geodataframe(**gdfargs)
-                    gdf[var] = gds[var]
-                elif "layer" in uxds[var].dims:
-                    for layer in range(uxds.layer.size):
-                        gds = uxds[var].isel(layer=layer).to_geodataframe(**gdfargs)
-                        gdf[f"{var}{layer:02d}"] = gds[var]
+            # If periodic elements were excluded, map the kept face indices once via uxgrid._non_periodic_face_indices
+            # or a single variable's DataFrame alignment, avoiding repeated polygon construction.
+            n_gdf = len(gdf)
+            if n_gdf == uxds.uxgrid.n_face:
+                for var in variables:
+                    if len(uxds[var].dims) == 1:
+                        gdf[var] = np.asarray(uxds[var].values)
+                    elif "layer" in uxds[var].dims:
+                        vals = np.asarray(uxds[var].values)
+                        for layer in range(uxds.layer.size):
+                            gdf[f"{var}{layer:02d}"] = vals[:, layer]
+            else:
+                # Periodic faces were excluded: extract the kept face mask once using a dummy index array
+                idx_da = uxr.UxDataArray(
+                    data=np.arange(uxds.uxgrid.n_face, dtype=np.int64),
+                    dims=("n_face",),
+                    name="_face_idx",
+                    uxgrid=uxds.uxgrid,
+                )
+                kept_faces = idx_da.to_geodataframe(**gdfargs)["_face_idx"].to_numpy(dtype=np.int64)
+                for var in variables:
+                    if len(uxds[var].dims) == 1:
+                        gdf[var] = np.asarray(uxds[var].values)[kept_faces]
+                    elif "layer" in uxds[var].dims:
+                        vals = np.asarray(uxds[var].values)
+                        for layer in range(uxds.layer.size):
+                            gdf[f"{var}{layer:02d}"] = vals[kept_faces, layer]
 
             # Rename columns if exporting to Shapefile to comply with field name length limits
             if driver == "ESRI Shapefile":
@@ -3312,7 +3538,7 @@ class LocalSurface(CratermakerBase):
         if driver.upper() in VECTOR_DRIVER_TO_EXTENSION_MAP:
             file_extension = VECTOR_DRIVER_TO_EXTENSION_MAP[driver.upper()]
         else:
-            raise ValueError("Cannot infer file extension from driver {driver}.")
+            raise ValueError(f"Cannot infer file extension from driver {driver}.")
 
         uxds = self.read_saved_output(interval=interval, reset=False)
         interval_numbers = uxds.interval.data
@@ -3368,6 +3594,8 @@ class LocalSurface(CratermakerBase):
         face_xyz = np.c_[self.face_x, self.face_y, self.face_z]
         up = face_xyz / np.linalg.norm(face_xyz, axis=1)[:, None]
         points = face_xyz + (np.asarray(uxds["face_elevation"].data)[:, None] * up if "face_elevation" in uxds else 0.0)
+        import pyvista as pv
+
         mesh = pv.PolyData(points, polygons)
         for v in uxds.data_vars:
             if uxds[v].dtype != np.dtype("bool") and uxds[v].ndim > 0 and uxds[v].shape[0] == self.n_face:
@@ -3392,13 +3620,9 @@ class LocalSurface(CratermakerBase):
         vtkUnstructuredGrid
             The VTK PolyData object representing the regional mesh.
         """
-        from vtk import (
-            VTK_POLYGON,
-            vtkPoints,
-        )
-        from vtkmodules.util.numpy_support import numpy_to_vtk
+        from vtk import vtkCellArray, vtkPoints, vtkPolyData
+        from vtkmodules.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
         from vtkmodules.vtkFiltersCore import vtkPolyDataNormals
-        from vtkmodules.vtkFiltersGeometry import vtkGeometryFilter
 
         if uxds is None:
             if interval is None:
@@ -3414,55 +3638,52 @@ class LocalSurface(CratermakerBase):
 
         node_xyz = np.c_[self.node_x, self.node_y, self.node_z]
         node_normals = node_xyz / self.surface.radius
-        vtk_point_normals = numpy_to_vtk(node_normals.astype(np.float32), deep=True)
+        vtk_point_normals = numpy_to_vtk(np.ascontiguousarray(node_normals, dtype=np.float32), deep=True)
         vtk_point_normals.SetNumberOfComponents(3)
         vtk_point_normals.SetName("Normals")
 
         # Warp the mesh according to node elevation if it exists
         if "node_elevation" in uxds:
-            warped_xyz = node_xyz + uxds.node_elevation.data[:, None] * node_normals
+            warped_xyz = np.ascontiguousarray(node_xyz + uxds.node_elevation.data[:, None] * node_normals, dtype=np.float64)
         else:
-            warped_xyz = node_xyz
+            warped_xyz = np.ascontiguousarray(node_xyz, dtype=np.float64)
 
-        node_x = warped_xyz[:, 0]
-        node_y = warped_xyz[:, 1]
-        node_z = warped_xyz[:, 2]
-
-        vtk_data = vtkUnstructuredGrid()
+        # Vectorized vtkPoints + vtkPolyData (zero Python loops, no DeepCopy, no vtkGeometryFilter)
         nodes = vtkPoints()
-        for i in range(self.n_node):
-            nodes.InsertNextPoint(node_x[i], node_y[i], node_z[i])
-        vtk_data.SetPoints(nodes)
-        vtk_data.Allocate(self.n_face)
-        for i, n in enumerate(self.n_nodes_per_face):
-            point_ids = self.face_node_connectivity[i][0:n]
-            vtk_data.InsertNextCell(VTK_POLYGON, n, point_ids)
+        nodes.SetData(numpy_to_vtk(warped_xyz, deep=True))
 
-        grid = vtkUnstructuredGrid()
-        grid.DeepCopy(vtk_data)
+        conn = np.asarray(self.face_node_connectivity, dtype=np.int64)
+        n_per_face = np.asarray(self.n_nodes_per_face, dtype=np.int64)
+        offsets = np.empty(len(n_per_face) + 1, dtype=np.int64)
+        offsets[0] = 0
+        np.cumsum(n_per_face, out=offsets[1:])
+        valid_mask = np.arange(conn.shape[1])[None, :] < n_per_face[:, None]
+        flat_conn = np.ascontiguousarray(conn[valid_mask], dtype=np.int64)
+
+        cells = vtkCellArray()
+        cells.SetData(numpy_to_vtkIdTypeArray(offsets, deep=True), numpy_to_vtkIdTypeArray(flat_conn, deep=True))
+
+        poly_data = vtkPolyData()
+        poly_data.SetPoints(nodes)
+        poly_data.SetPolys(cells)
 
         for v in uxds.variables:
             if uxds[v].dtype == np.dtype("bool"):
                 continue
             if "n_node" in uxds[v].dims and not isinstance(self.node_indices, slice) and len(uxds[v].data) > len(self.node_indices):
-                array = uxds[v].data[self.node_indices]
+                array = np.ascontiguousarray(uxds[v].data[self.node_indices])
             else:
-                array = uxds[v].data
+                array = np.ascontiguousarray(uxds[v].data)
             array = numpy_to_vtk(array, deep=True)
             array.SetName(v)
             if "n_face" in uxds[v].dims:
-                grid.GetCellData().AddArray(array)
+                poly_data.GetCellData().AddArray(array)
             elif "n_node" in uxds[v].dims:
-                grid.GetPointData().AddArray(array)
+                poly_data.GetPointData().AddArray(array)
                 if v == "node_elevation":
-                    grid.GetPointData().SetActiveScalars(v)
+                    poly_data.GetPointData().SetActiveScalars(v)
             elif uxds[v].dims == ("time",) or uxds[v].size == 1:
-                grid.GetFieldData().AddArray(array)
-
-        geom_filter = vtkGeometryFilter()
-        geom_filter.SetInputData(grid)
-        geom_filter.Update()
-        poly_data = geom_filter.GetOutput()
+                poly_data.GetFieldData().AddArray(array)
 
         poly_data.GetPointData().SetNormals(vtk_point_normals)
         normals_filter = vtkPolyDataNormals()
@@ -3500,7 +3721,7 @@ class LocalSurface(CratermakerBase):
             if output_filename.exists():
                 output_filename.unlink()
 
-            writer.SetFileName(output_filename)
+            writer.SetFileName(str(output_filename))
             writer.SetInputData(mesh)
             print(f"Exporting to {output_filename}")
             writer.Write()
@@ -3627,6 +3848,8 @@ class LocalSurface(CratermakerBase):
         if self.is_global:
             x, y = node_lon, node_lat
         else:
+            from pyproj import Transformer
+
             x, y = Transformer.from_crs(self.surface.crs, crs, always_xy=True).transform(node_lon, node_lat)
         conn = np.asarray(uxgrid.face_node_connectivity.values)
         n_nodes = (conn >= 0).sum(axis=1)
@@ -3740,6 +3963,8 @@ class LocalSurface(CratermakerBase):
                 "transform": transform,
                 "nodata": np.nan,
             }
+            if not self._overwrite_check(output_filename):
+                return
             print(f"Exporting to {output_filename}")
             with rio.open(output_filename, "w", **profile) as dst:
                 dst.write(raster, 1)
@@ -4184,6 +4409,8 @@ class LocalSurface(CratermakerBase):
             return
 
         def _help_message(help_message: str | None = None):
+            import pyvista as pv
+
             help_message += "\nv: Isometric view"
             help_message += "\nUp/Down: Zoom in/out"
             help_message += "\n+/-: Increase/decrease point size"
@@ -4218,6 +4445,8 @@ class LocalSurface(CratermakerBase):
                 plotter.camera.clipping_range = (0.35 * plotter.camera.distance, 2.0 * plotter.camera.distance)
             return
 
+        import pyvista as pv
+
         if theme is not None:
             pv.set_plot_theme(theme)
         if transparent_background is not None:
@@ -4236,7 +4465,22 @@ class LocalSurface(CratermakerBase):
         if interval is None:
             uxds = self.uxds
         else:
-            uxds = self.read_saved_output(interval=interval).isel(interval=0)
+            lazy_vars = None
+            if self.surface._has_zarr_store():
+                # to_vtk_dual_mesh only uses face variables; skip node_elevation (up to 50% of I/O)
+                if not enable_interactive:
+                    lazy_vars = ["face_elevation"]
+                    if variable_name is not None and variable is None:
+                        resolved_vn = _resolve_variable_name(variable_name, self.uxds)
+                        if resolved_vn not in lazy_vars:
+                            lazy_vars.append(resolved_vn)
+                elif self.uxds is not None:
+                    lazy_vars = [
+                        v
+                        for v in self.uxds.data_vars
+                        if "n_face" in self.uxds[v].dims and v not in _STATIC_VAR_NAMES and self.uxds[v].dtype != np.dtype("bool")
+                    ] or None
+            uxds = self.read_saved_output(interval=interval, variables=lazy_vars).isel(interval=0)
             interval = None
         # The surface is shown as the dual of the mesh, each face at its own elevation (see `to_vtk_dual_mesh`), with the face
         # variables at its points
@@ -4311,6 +4555,63 @@ class LocalSurface(CratermakerBase):
                 setattr(prop, k, v)
         return plotter
 
+    def _update_pyvista_mesh_interval(
+        self,
+        plotter: pv.Plotter,
+        prev_interval: int,
+        new_interval: int,
+        step_state: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """
+        Update an existing PyVista surface actor in place when stepping between intervals in `show3d()`.
+
+        Uses Rust `SurfaceStore.step_interval()` for O(1) incremental XOR stepping when backed by `surface.zarr`,
+        avoiding mesh/polygon reconstruction and skipping unused node variables.
+        """
+        mesh_actor = plotter.actors.get(self.target.name)
+        if mesh_actor is None:
+            return None
+        mesh = mesh_actor.mapper.dataset
+        face_vars = [v for v in mesh.point_data.keys() if v != "Normals"]
+        if "face_elevation" not in face_vars:
+            face_vars.append("face_elevation")
+
+        new_arrays: dict[str, NDArray] = {}
+        if self.surface._has_zarr_store():
+            store = self.surface._get_surface_store(create=False)
+            if step_state is None:
+                step_state = store.load_interval(int(prev_interval), var_names=face_vars, include_static=False)
+            step_state = store.step_interval(int(prev_interval), int(new_interval), step_state, var_names=face_vars)
+            for v, (_dims, arr, _attrs) in step_state.items():
+                new_arrays[v] = arr[self.face_indices] if self.is_local else arr
+        else:
+            uxds = self.read_saved_output(interval=new_interval).isel(interval=0)
+            for v in face_vars:
+                if v in uxds:
+                    new_arrays[v] = np.asarray(uxds[v].data)
+
+        if "face_elevation" in new_arrays:
+            geom_key = ("dual_geom", *self._grid_key(self.uxgrid))
+            geom = self._surface_cache_get(geom_key)
+            if geom is None:
+                face_xyz = np.c_[self.face_x, self.face_y, self.face_z]
+                up = face_xyz / np.linalg.norm(face_xyz, axis=1)[:, None]
+                geom = (face_xyz, up)
+                self._surface_cache_set(geom_key, geom)
+            face_xyz, up = geom
+            mesh.points = face_xyz + new_arrays["face_elevation"][:, None] * up
+            if "Normals" in mesh.point_data:
+                mesh.compute_normals(cell_normals=False, point_normals=True, inplace=True)
+
+        for v, arr in new_arrays.items():
+            if v in mesh.point_data:
+                mesh.point_data[v] = arr
+
+        if mesh_actor.mapper.GetScalarVisibility() and mesh_actor.mapper.array_name in mesh.point_data:
+            mesh_actor.mapper.scalar_range = mesh.get_data_range(arr_var=mesh_actor.mapper.array_name)
+        mesh.Modified()
+        return step_state
+
     def export_region_polygon(self, driver: str = "GPKG", **kwargs: Any) -> None:
         """
         Export the local surface region as a polygon to a vector file.
@@ -4333,7 +4634,7 @@ class LocalSurface(CratermakerBase):
         if driver.upper() in VECTOR_DRIVER_TO_EXTENSION_MAP:
             file_extension = VECTOR_DRIVER_TO_EXTENSION_MAP[driver.upper()]
         else:
-            raise ValueError("Cannot infer file extension from driver {driver}.")
+            raise ValueError(f"Cannot infer file extension from driver {driver}.")
 
         # If this is a local surface, we will use the Crater functionality to generate a polygon representation of it
         if self.is_local:
@@ -4343,7 +4644,7 @@ class LocalSurface(CratermakerBase):
             )
             df = pd.DataFrame(
                 {"area": [self.area], "area_name": ["local_region"]},
-                index=[0, 1],
+                index=[0],
             )
             gdf = gpd.GeoDataFrame(data=df, geometry=geoms, crs=self.crs)
             filename = self.export_dir / f"local_surface_AREA.{file_extension}"
@@ -4573,8 +4874,22 @@ class LocalSurface(CratermakerBase):
         # remove grid file from the list, as it is not removed during reset
         if self.grid_file in output_files:
             output_files.remove(self.grid_file)
+        if self.surface.zarr_store_path.exists() and self.surface.zarr_store_path not in output_files:
+            output_files.append(self.surface.zarr_store_path)
 
         return output_files
+
+    def get_saved_interval_numbers(self) -> tuple[list[int] | None, ...] | None:
+        """Return saved interval numbers from the Zarr store if present, else legacy NetCDF files."""
+        if self.surface._has_zarr_store():
+            return self.surface.get_saved_interval_numbers()
+        return super().get_saved_interval_numbers()
+
+    def get_time_variables(self, interval: int | None = None, **kwargs: Any) -> xr.DataArray | None:
+        """Return saved time variables from the Zarr store if present, else legacy NetCDF files."""
+        if self.surface._has_zarr_store():
+            return self.surface.get_time_variables(interval=interval, **kwargs)
+        return super().get_time_variables(interval=interval, **kwargs)
 
     def get_location_extents(self) -> tuple[float, float, float, float]:
         """
@@ -4625,10 +4940,7 @@ class LocalSurface(CratermakerBase):
         """The number of faces in the view."""
         if self._n_face is None:
             if isinstance(self.face_indices, slice):
-                if np.isscalar(self.surface.face_elevation.size):
-                    self._n_face = int(self.surface.face_elevation.size)
-                else:
-                    self._n_face = int(self.surface.face_elevation[self.face_indices].size)
+                self._n_face = len(range(*self.face_indices.indices(self.surface.n_face)))
             elif isinstance(self.face_indices, np.ndarray):
                 self._n_face = int(self.face_indices.size)
 
@@ -4639,10 +4951,7 @@ class LocalSurface(CratermakerBase):
         """The number of nodes in the view."""
         if self._n_node is None:
             if isinstance(self.node_indices, slice):
-                if np.isscalar(self.surface.node_elevation.size):
-                    self._n_node = int(self.surface.node_elevation.size)
-                else:
-                    self._n_node = int(self.surface.node_elevation[self.node_indices].size)
+                self._n_node = len(range(*self.node_indices.indices(self.surface.n_node)))
             elif isinstance(self.node_indices, np.ndarray):
                 self._n_node = int(self.node_indices.size)
 
@@ -4947,7 +5256,13 @@ class LocalSurface(CratermakerBase):
             )
         return self._crs
 
-    def read_saved_output(self, interval: int | None = None, reset: bool = False, **kwargs: Any) -> uxr.UxDataset:
+    def read_saved_output(
+        self,
+        interval: int | None = None,
+        reset: bool = False,
+        variables: list[str] | None = None,
+        **kwargs: Any,
+    ) -> uxr.UxDataset:
         """
         Read the saved local surface data from disk for a given interval number and return it as a UxDataset.
 
@@ -4957,6 +5272,8 @@ class LocalSurface(CratermakerBase):
             Interval number of data file to read. Default is None (all intervals are read).
         reset : bool, optional
             Flag to indicate whether to reset the surface. If True it reads in the grid but creates an empty dataset and saves it to interval 0. Default is False.
+        variables : list[str] | None, optional
+            Optional list of variable names to lazy-load (supported by the Zarr v3 store). Default is None (all variables).
         **kwargs : Any
             |kwargs|
 
@@ -4966,42 +5283,78 @@ class LocalSurface(CratermakerBase):
             An initialized UxDataset object containing the grid and data.
         """
         if self.is_local:
-            uxds_global = self.surface.read_saved_output(interval=interval, **kwargs)
+            uxds_global = self.surface.read_saved_output(interval=interval, reset=reset, variables=variables, **kwargs)
             if not reset:
-                return uxr.UxDataset(uxds_global.sel(n_face=self.face_indices), uxgrid=self.uxgrid)
+                if "n_face" in uxds_global.dims:
+                    return uxr.UxDataset(uxds_global.sel(n_face=self.face_indices), uxgrid=self.uxgrid)
+                return uxr.UxDataset(uxds_global, uxgrid=self.uxgrid)
             else:
                 return uxr.UxDataset(uxgrid=self.uxgrid)
 
-        if reset:
-            interval = 0
-            filename = self.output_dir / self.output_filename(interval)
-            filename.unlink(missing_ok=True)
-        files = super().read_saved_output(interval=interval, **kwargs)
-        if isinstance(files, tuple):
-            ds, grid = files
-        else:
-            grid = files
-            ds = None
-        if grid is None:
-            raise ValueError("No grid file found.")
-        uxgrid = uxr.Grid.from_dataset(grid)
+        # Reuse the in-memory grid when available to avoid re-reading grid.nc (60-210 MB) on every interval load
+        uxgrid = self.surface.uxgrid
+        if uxgrid is None:
+            if not self.grid_file.exists():
+                raise ValueError("No grid file found.")
+            with xr.open_dataset(self.grid_file, engine="h5netcdf") as grid_ds:
+                grid_ds.load()
+                uxgrid = uxr.Grid.from_dataset(grid_ds)
 
-        if ds is None:
-            reset = True
         if reset:
-            uxds = uxr.UxDataset(uxgrid=uxgrid)
+            filename = self.output_dir / self.output_filename(0)
+            filename.unlink(missing_ok=True)
+            object.__setattr__(self.surface, "_surface_store", None)
+            if self.surface.zarr_store_path.exists():
+                shutil.rmtree(self.surface.zarr_store_path, ignore_errors=True)
+            return uxr.UxDataset(uxgrid=uxgrid)
+
+        if self.surface._has_zarr_store():
+            store = self.surface._get_surface_store(create=False)
+            saved_intervals = store.get_saved_interval_numbers()
+            if not saved_intervals:
+                return uxr.UxDataset(uxgrid=uxgrid)
+
+            if interval is None:
+                target_intervals = saved_intervals
+            elif interval < 0:
+                target_intervals = [saved_intervals[interval]]
+            elif interval in saved_intervals:
+                target_intervals = [interval]
+            else:
+                return uxr.UxDataset(uxgrid=uxgrid)
+
+            tv_all = store.get_time_variables(interval=None)
+            ds_list = []
+            for iv in target_intervals:
+                loaded = store.load_interval(int(iv), var_names=variables, include_static=(variables is None))
+                data_vars: dict[str, Any] = {}
+                for vname, (dims, arr, attrs) in loaded.items():
+                    data_vars[vname] = (["interval", *dims], arr[np.newaxis, ...], attrs)
+                for tk, tv in tv_all.get(int(iv), {}).items():
+                    data_vars[tk] = (["interval"], np.array([tv], dtype=np.float64))
+                ds_list.append(xr.Dataset(data_vars=data_vars, coords={"interval": [int(iv)]}))
+
+            ds = ds_list[0] if len(ds_list) == 1 else xr.concat(ds_list, dim="interval", join="outer")
         else:
-            uxds = uxr.UxDataset.from_xarray(ds, uxgrid=uxgrid)
-            for v in uxds.data_vars:
-                uxds[v].attrs = ds[v].attrs.copy()
-                # Ensure that the tags are the correct data type
-                if "layer" in ds[v].dims:
-                    uxds[v] = uxds[v].astype(np.uint64)
-            for old_name, new_name in _VARIABLE_ALIASES.items():
-                if old_name in uxds.data_vars and new_name not in uxds.data_vars:
-                    uxds = uxds.rename({old_name: new_name})
-                    if uxds[new_name].attrs.get("long_name") == old_name.replace("_", " "):
-                        uxds[new_name].attrs["long_name"] = new_name.replace("_", " ")
+            files = super().read_saved_output(interval=interval, **kwargs)
+            if isinstance(files, tuple):
+                ds, _grid = files
+            else:
+                ds = None
+            if ds is None:
+                return uxr.UxDataset(uxgrid=uxgrid)
+
+        uxds = uxr.UxDataset.from_xarray(ds, uxgrid=uxgrid)
+        for v in uxds.data_vars:
+            uxds[v].attrs = ds[v].attrs.copy()
+            # Ensure that the tags are the correct data type
+            if "layer" in ds[v].dims:
+                uxds[v] = uxds[v].astype(np.uint64)
+        for old_name, new_name in _VARIABLE_ALIASES.items():
+            if old_name in uxds.data_vars and new_name not in uxds.data_vars:
+                uxds = uxds.rename({old_name: new_name})
+                if uxds[new_name].attrs.get("long_name") == old_name.replace("_", " "):
+                    uxds[new_name].attrs["long_name"] = new_name.replace("_", " ")
         return uxds
 
     @property
@@ -5068,6 +5421,11 @@ class LocalSurface(CratermakerBase):
         return self.output_dir / f"{self._grid_file_prefix}.{self._output_file_extension}"
 
     @property
+    def zarr_store_path(self) -> Path:
+        """Path to the sharded Zarr v3 surface history store."""
+        return self.output_dir / f"{self._output_file_prefix}.zarr"
+
+    @property
     def pix(self) -> float:
         """The effective pixel size of the base surface in meters."""
         return self.surface.pix
@@ -5086,6 +5444,8 @@ class LocalSurface(CratermakerBase):
     def from_surface(self) -> Transformer:
         """A pyproj Transformer object to convert from the surface CRS to the local CRS."""
         if self._from_surface is None:
+            from pyproj import Transformer
+
             self._from_surface = Transformer.from_crs(
                 self.surface.crs,
                 self.crs,
@@ -5097,6 +5457,8 @@ class LocalSurface(CratermakerBase):
     def to_surface(self) -> Transformer:
         """A pyproj Transformer object to convert from the local CRS to the surface CRS."""
         if self._to_surface is None:
+            from pyproj import Transformer
+
             self._to_surface = Transformer.from_crs(
                 self.crs,
                 self.surface.crs,
@@ -5299,6 +5661,9 @@ class DataComposer(AbstractContextManager):
         else:
             self._data = data.copy()
 
+        import rasterio
+        from rasterio import DatasetReader
+
         for i, src in enumerate(self._data):
             if not isinstance(src, DatasetReader):
                 self._data[i] = rasterio.open(src)
@@ -5321,6 +5686,10 @@ class DataComposer(AbstractContextManager):
         import os
 
         import scipy.ndimage
+        from pyproj import Transformer
+        from rasterio import windows
+        from rasterio.transform import rowcol
+        from rasterio.windows import Window
 
         os.environ["PROJ_IGNORE_CELESTIAL_BODY"] = "YES"
 

@@ -6,69 +6,24 @@
 Getting Started with Cratermaker
 ################################
 
-Cratermaker is designed to be both user-friendly and highly configurable, ensuring that users can start simulations quickly with reasonable defaults or tailor their simulations to specific needs. It is built to be highly modular, and so many of the core components of Cratermaker can be run independently, outside of its core landscape evolution simulation.
+Cratermaker is designed to be both user-friendly and highly configurable, ensuring that users can start simulations quickly with reasonable defaults or tailor their simulations to specific needs. It is built to be highly modular, so many of the core components of Cratermaker can be run independently, outside of its core landscape evolution simulation.
 
-Cratermaker is a Python package that is designed to work with Python 3.10 or later on MacOS, Linux, and Windows. It contains some Rust components for performance. You may need to install Rust before installing Cratermaker. Installation instructions for your operating system can be found in `the Rust documentation <https://www.rust-lang.org/tools/install>`__. 
-
-Install dependencies
-====================
-
-Some components of Cratermaker use OpenBLAS for linear algebra operations. On some systems, you may need to install OpenBLAS separately before installing Cratermaker. Installation instructions for your operating system can be found in `the OpenBLAS documentation <http://www.openmathlib.org/OpenBLAS/docs/install/>`__.  You may also need to install OpenSSL development libraries for your system.
-
-Cratermaker uses a number of packages which must be installed on the system before it can be built. If any are missing, they could cause a failure to build. Try one of the following, depending on what OS you are using:
-
-Debian Linux (e.g. Ubuntu)
---------------------------
-
-.. code-block:: console
-
-    sudo apt-get update 
-    sudo apt-get install pkg-config libssl-dev libopenblas-dev
-
-Redhat Linux (e.g. Fedora) with yum
------------------------------------
-
-.. code-block:: console
-
-    yum install epel-release
-    yum install pkgconfig openssl-devel openblas-devel
-
-
-Redhat Linux (e.g. Fedora) with dnf
------------------------------------
-
-.. code-block:: console
-    
-   dnf install pkgconf-pkg-config openssl-devel flexiblas-devel 
-
-
-MacOS with Homebrew
---------------------
-
-.. code-block:: console
-
-    brew install openssl@3 openblas
-
-
-Windows with vcpkg
-------------------
-
-.. code-block:: console
-
-    vcpkg install openblas intel-mkl --triplet x64-windows
+Cratermaker is a Python package that requires **Python 3.12 or later** on macOS, Linux, and Windows. Its performance-critical numerical, mesh, and storage engines are written in Rust (built with `Maturin <https://www.maturin.rs/>`__). Pre-built wheels on PyPI include the compiled Rust extension, so you only need a Rust toolchain if you are installing from source or on a platform without a pre-built wheel.
 
 Normal Installation
 ===================
 
-You can install Cratermaker using pip into the Python environment of your choice, provided it is at least Python 3.10 or above.
+You can install Cratermaker using ``pip`` into a Python 3.12+ environment:
 
-.. code-block:: console 
+.. code-block:: console
 
-      pip install cratermaker
+    pip install cratermaker
+
+Installing Cratermaker also provides the ``cratermaker`` command-line tool (see :ref:`ug-cli`).
 
 .. note::
 
-    Cratermaker is undergoing active development, as it is still in alpha stage. You may need to update your installation frequently to get the latest features and bug fixes. You can do this using the following command:
+    Cratermaker is undergoing active development. You may want to update your installation periodically to get the latest features and bug fixes:
 
     .. code-block:: console
 
@@ -79,38 +34,75 @@ You can install Cratermaker using pip into the Python environment of your choice
 Installing Cratermaker from Source
 ==================================
 
-If you plan to contribute to Cratermaker, or want to try out the latest features that have not yet been released, you can install Cratermaker from source. You can find the latest source code from our `GitHub repository <https://github.com/MintonGroup/cratermaker>`__.  
+If you plan to contribute to Cratermaker, or want to try out the latest unreleased features, you can install Cratermaker from source from our `GitHub repository <https://github.com/MintonGroup/cratermaker>`__.
 
-Some components of Cratermaker are built using Rust, and so you will need to have Rust installed on your system to build Cratermaker from source. Installation instructions for your operating system can be found in `the Rust documentation <https://www.rust-lang.org/tools/install>`__.
+System prerequisites
+--------------------
 
-For development, it's best to build and install the package in "editable" mode. To build and install an editable version from a fresh clone or source archive, run the following command in the root directory of the Cratermaker source code:
+Building Cratermaker from source requires a recent **Rust toolchain** (Rust 1.85+ for Rust 2024 edition). Installation instructions can be found in `the Rust documentation <https://www.rust-lang.org/tools/install>`__.
+
+On Linux and macOS, ``pkg-config`` and OpenSSL development headers may also be required when compiling Rust crates from source:
+
+Debian / Ubuntu Linux
+^^^^^^^^^^^^^^^^^^^^^
+
+.. code-block:: console
+
+    sudo apt-get update
+    sudo apt-get install pkg-config libssl-dev
+
+Fedora / Red Hat Linux
+^^^^^^^^^^^^^^^^^^^^^^
+
+.. code-block:: console
+
+    sudo dnf install pkgconf-pkg-config openssl-devel
+
+macOS (Homebrew)
+^^^^^^^^^^^^^^^^
+
+.. code-block:: console
+
+    brew install pkg-config openssl@3
+
+Editable install
+----------------
+
+For development, install the package in editable mode from the root directory of the repository:
 
 .. code-block:: console
 
     pip install -e .
 
-If you plan to edit or add documentation gallery examples, you can also install the repository's Git ``pre-commit`` hook so pre-rendered gallery caches are checked automatically before commits:
+To include optional test or documentation dependencies:
 
 .. code-block:: console
 
-    python buildscripts/install_hooks.py      
+    pip install -e ".[tests]"
+    pip install -e ".[docs]"
+
+If you plan to edit or add documentation gallery examples, install the repository's Git ``pre-commit`` hook so pre-rendered gallery caches are checked automatically before commits:
+
+.. code-block:: console
+
+    python buildscripts/install_hooks.py
 
 Building documentation pages
 ----------------------------
 
-The documentation pages are built using Sphinx. If you wish to build local versions of the documentation for testing, you will need to install additional dependencies that are not installed by default. We maintain two requirements files for this purpose, one for pip, and the other for conda, which is used by the Read the Docs build system. You can install the documentation dependencies using the following command:
+The documentation pages are built using Sphinx. You can install the documentation dependencies with ``pip``:
 
 .. code-block:: console
 
     pip install -r environments/requirements-docdev.txt
 
-or, you can generate a conda environment using the conda requirements file:
+or create a conda development environment using:
 
 .. code-block:: console
 
-    conda env create -f environments/cratermaker-docs.yml
+    conda env create -f environments/cratermaker-dev.yml
 
-Once you have installed the documentation dependencies, be sure that you also have installed Cratermaker as an editable install into the same environment. Then you can build the documentation using the following command:
+Once the documentation dependencies and an editable install of Cratermaker are in the same environment, build the HTML docs with:
 
 .. code-block:: console
 
@@ -118,62 +110,79 @@ Once you have installed the documentation dependencies, be sure that you also ha
     make clean
     make rtdhtml
 
-
-The documentation pages will be built in the ``docs/_build/html`` directory, which you can then open in your web browser to view.
+The built documentation will be in ``docs/_build/html``.
 
 Automatically rebuild Rust components
 -------------------------------------
 
-The build backend for the Rust components is Maturin. Maturin provides an import hook that can allow the Rust libraries to be automatically recompiled if they are changed, which is useful when Cratermaker is installed in editable configuration. To use this, first install the package:
+The build backend for the Rust components is Maturin. Maturin provides an import hook that automatically recompiles the Rust extension when Rust source files change in an editable install:
 
 .. code-block:: console
 
     pip install maturin_import_hook
-
-In the same virtual environment that you installed Cratermaker in, activate the import hook:
-
-.. code-block:: console
-
     python -m maturin_import_hook site install
 
 For more information, see the `Import Hook <https://www.maturin.rs/import_hook.html>`__ section of the Maturin documentation.
 
-Common problems 
+.. _ug-migrating-legacy-runs:
+
+Migrating Legacy Simulations
+============================
+
+Cratermaker stores surface time series in a Rust-backed **Zarr v3** keyframe-sharded store (``surface/surface.zarr``) and crater counting records in **Apache Parquet** (``counting/craters.parquet``). Older Cratermaker runs saved per-interval NetCDF files (``surface/surface*.nc``, ``counting/observed_craters*.nc``, and ``counting/emplaced_craters*.nc``).
+
+Legacy NetCDF simulations remain readable automatically, so existing scripts will continue to work. However, migrating old runs to Zarr v3 and Parquet provides substantially smaller disk footprints, much faster interval stepping in :meth:`~Simulation.show3d`, and fast metadata inspection via ``cratermaker info``.
+
+You can migrate one or more simulation directories using the ``cratermaker migrate`` command (see :ref:`ug-cli-migrate` for all options):
+
+.. code-block:: console
+
+    # Migrate both surface and counting data (default: bit-exact lossless, sample verification)
+    cratermaker migrate /path/to/simdir
+
+    # Migrate with full interval-by-interval verification and remove legacy *.nc files afterward
+    cratermaker migrate /path/to/simdir --verify all --remove-legacy
+
+.. note::
+
+    ``surface/grid.nc`` is **never** deleted by ``--remove-legacy``—only the per-interval ``surface*.nc`` and counting ``*_craters*.nc`` files are removed, and only after verification succeeds.
+
+You can also invoke the migration utilities directly from Python:
+
+.. code-block:: python
+
+    from cratermaker import migrate_surface_storage, migrate_counting_storage
+
+    migrate_surface_storage("/path/to/simdir", verify="all", remove_legacy=True)
+    migrate_counting_storage("/path/to/simdir", verify="all", remove_legacy=True)
+
+Common problems
 ===============
 
-Here are a few things you can try if you have trouble installing the Cratermaker project from source.
-
-
-Make sure Rust is up-to-date
+Make sure Rust is up to date
 ----------------------------
 
-Be sure your rust install is up-to-date 
+Cratermaker uses Rust 2024 edition. If building from source fails with an edition or compiler version error, update your Rust toolchain:
 
 .. code-block:: console
 
-    rustup update --nightly
+    rustup update
 
-
-If you see errors related to linalg functions, you may have an old and incompatible linalg crate installed. The most expedient way I've found to deal with this is to remove the Cargo.lock file. You can do this in a clean way with the cargo-unlock crate:
+If Cargo reports a lockfile or dependency resolution conflict after pulling new commits, updating the lockfile usually resolves it:
 
 .. code-block:: console
 
-    cargo install cargo-unlock
-    cargo unlock
+    cargo update
 
 Installing polars on legacy hardware
 ------------------------------------
 
-If you ever see an error like this::
+``uxarray`` depends on ``polars``. If you ever see an error like this::
 
     illegal hardware instruction (core dumped)
 
-Or a message about polars and incompatible hardware, you may have to install the runtime-compatibility version of polars.
+or a message about ``polars`` and incompatible hardware (e.g., older CPUs without AVX2), install the runtime-compatibility build of ``polars``:
 
 .. code-block:: console
 
     pip install "polars[rtcompat]"
-
-
-    
-
