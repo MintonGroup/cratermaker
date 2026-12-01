@@ -1,3 +1,8 @@
+pub mod kdtree;
+pub mod meshgen;
+pub mod ragged;
+pub mod storage;
+
 use crate::{ArrayResult, ArrayResult2D};
 use itertools::izip;
 use noise::{NoiseFn, RotatePoint, ScalePoint, SuperSimplex};

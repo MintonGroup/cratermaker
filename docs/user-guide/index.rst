@@ -46,6 +46,14 @@ Components of Cratermaker
         Visualizing data and exporting it to different formats for use with other tools.
 
 
+    .. grid-item-card::  Command-Line Interface
+        :columns: 12 6 6 6
+        :link: cli
+        :link-type: doc
+
+        Use the ``cratermaker`` CLI to inspect simulations, launch interactive 3D/2D viewers, and migrate legacy NetCDF runs.
+
+
     .. grid-item-card::  API reference
         :columns: 12 6 6 6
         :img-top: ../_images/api_icon_dark.svg
@@ -207,5 +215,6 @@ Components of Cratermaker
    crater
    defaults
    visualizing
+   cli
 
 

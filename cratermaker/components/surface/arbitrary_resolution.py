@@ -110,55 +110,16 @@ class ArbitraryResolutionSurface(Surface):
 
         """
 
-        def _sph2cart(theta, phi, r):
-            """
-            Converts spherical coordinates to Cartesian coordinates.
+        from cratermaker.bindings import surface_bindings
 
-            Parameters
-            ----------
-            theta : float
-                Inclination angle in radians.
-            phi : float
-                Azimuthal angle in radians.
-            r : float
-                Radius.
-            """
-            x = r * np.sin(theta) * np.cos(phi)
-            y = r * np.sin(theta) * np.sin(phi)
-            z = r * np.cos(theta)
-            return x, y, z
-
-        phi_range = np.deg2rad(lon_range) + np.pi
-        theta_range = np.deg2rad(lat_range) + np.pi / 2
-        points = []
-
-        n = int(4 * np.pi / distance**2)
-        if n < 1:
+        points = surface_bindings.distribute_points_deserno(
+            float(distance),
+            float(radius),
+            (float(lon_range[0]), float(lon_range[1])),
+            (float(lat_range[0]), float(lat_range[1])),
+        )
+        if points.shape[1] == 0:
             return
-
-        a = 4 * np.pi / n
-        d = np.sqrt(a)
-        mtheta = int(np.round(np.pi / d))
-        dtheta = np.pi / mtheta
-        dphi = a / dtheta
-
-        thetavals = np.pi * (np.arange(mtheta) + 0.5) / mtheta
-        thetavals = thetavals[(thetavals >= theta_range[0]) & (thetavals < theta_range[1])]
-
-        for theta in thetavals:
-            mphi = max(1, int(np.round(2 * np.pi * np.sin(theta) / dphi)))
-            phivals = 2 * np.pi * np.arange(mphi) / mphi
-            phivals = phivals[(phivals >= phi_range[0]) & (phivals < phi_range[1])]
-            for phi in phivals:
-                points.append(_sph2cart(theta, phi, radius))
-        if len(points) == 0:
-            return
-
-        points = np.array(points, dtype=np.float64)
-        decimals = int(np.ceil(np.log10((2 * np.pi * radius) / distance)))
-        points = np.unique(points.T.round(decimals=decimals), axis=0).T
-        points = points.T
-
         return points
 
     def _generate_face_distribution(self, **kwargs: Any) -> NDArray:
