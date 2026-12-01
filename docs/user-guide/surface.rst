@@ -65,7 +65,7 @@ The above image shows a single face with 6 nodes and 6 edges, surrounded by 6 ne
 - :py:attr:`~cratermaker.components.surface.Surface.node_x`, :py:attr:`~cratermaker.components.surface.Surface.node_y`, :py:attr:`~cratermaker.components.surface.Surface.node_z`: Arrays that contain the x, y, and z coordinates of each node in Cartesian coordinates.
 - :py:attr:`~cratermaker.components.surface.Surface.face_lon`, :py:attr:`~cratermaker.components.surface.Surface.face_lat`: Arrays that contain the longitude and latitude of the center of each face in degrees.
 - :py:attr:`~cratermaker.components.surface.Surface.node_lon`, :py:attr:`~cratermaker.components.surface.Surface.node_lat`: Arrays that contain the longitude and latitude of each node in degrees.
-- Variables of :py:attr:`~cratermaker.components.surface.Surface.uxds`: Any variable that is stored inside the UxDataset associated with the surface can be accessed as an attribute of Surface. For instance, the face and node elevations arrays can be retrieved by calling ``Surface.elevation_face`` and ``Surface.elevation_node``, respectively, where these variables are stored in the UxDataset as "elevation_face" and "elevation_node". This is done through the ``__getattr__`` method of Surface, which checks if the requested attribute is a variable in the UxDataset and returns its data if it is. 
+- Variables of :py:attr:`~cratermaker.components.surface.Surface.uxds`: Any variable that is stored inside the UxDataset associated with the surface can be accessed as an attribute of Surface. For instance, the face and node elevations arrays can be retrieved by calling ``Surface.face_elevation`` and ``Surface.node_elevation``, respectively, where these variables are stored in the UxDataset as "face_elevation" and "node_elevation". This is done through the ``__getattr__`` method of Surface, which checks if the requested attribute is a variable in the UxDataset and returns its data if it is. 
 
 .. note::
     The mesh itself remains static inside Cratermaker, and so the elevations are only applied to the mesh when it is visualized.
@@ -150,14 +150,7 @@ Though it is limited to a few resolutions, the icosphere surface will have the m
     print(surface)
 
 
-.. ipython:: python
-    :okwarning:
-    :suppress:
-
-    cleanup()
-
-
-This is equivalent to:
+This is equivalent to (and reuses the cached grid already on disk):
 
 
 .. ipython:: python
@@ -184,12 +177,12 @@ Arbitrary Resolution
     :class: dark-light
 
 
-While the :py:class:`"icosphere" <cratermaker.components.surface.icosphere.IcosphereSurface>` surface generates the most regular grids, it is limited to only a few fixed face sizes. If you wish to have more control over the sizes of your faces, you can use the :py:class:`"arbitrary_resolution" <cratermaker.components.surface.arbitrary_resolution.ArbitraryResolutionSurface>` surface type instead of "icosphere." The :py:class:`"arbitrary_resolution" <cratermaker.components.surface.arbitrary_resolution.ArbitraryResolutionSurface>` surface takes an argument called `pix`, which sets the approximate size of the faces of the grid. The value of `pix` is given in units of meter, and it is defined such that the area of each face will on average be :math:`pix^2`.  For instance, suppose we want to create a surface representation of planet Mercury with a resolution of 20 km per face (shown in the figure above):
+While the :py:class:`"icosphere" <cratermaker.components.surface.icosphere.IcosphereSurface>` surface generates the most regular grids, it is limited to only a few fixed face sizes. If you wish to have more control over the sizes of your faces, you can use the :py:class:`"arbitrary_resolution" <cratermaker.components.surface.arbitrary_resolution.ArbitraryResolutionSurface>` surface type instead of "icosphere." The :py:class:`"arbitrary_resolution" <cratermaker.components.surface.arbitrary_resolution.ArbitraryResolutionSurface>` surface takes an argument called `pix`, which sets the approximate size of the faces of the grid. The value of `pix` is given in units of meter, and it is defined such that the area of each face will on average be :math:`pix^2`.  For instance, suppose we want to create a surface representation of planet Mercury with a resolution of 50 km per face:
 
 .. ipython:: python
     :okwarning:
 
-    surface=Surface.maker(surface="arbitrary_resolution", target='Mercury', pix=20e3)
+    surface=Surface.maker(surface="arbitrary_resolution", target='Mercury', pix=50e3)
     print(surface)
 
 .. ipython:: python
@@ -224,12 +217,12 @@ In many application of Cratermaker, it is useful to model a small local region a
 .. note::
     When used as part of a :ref:`Simulation <ug-simulation>`, the `superdomain_scale_factor` can be omitted. It is computed using the Simulation's production and morphology models in order to compute the sizes of faces in the superdomain as a function of distance from the local region boundary. 
 
-For instance, suppose we want to generate a high resolution local grid on the Moon with a resolution of 10 m per pixel, with a high resolution region radius of 5 km, centered at the equator and prime meridian (0° longitude, 0° latitude), and a superdomain scale factor of 10,000:
+For instance, suppose we want to generate a high resolution local grid on the Moon with a resolution of 100 m per pixel, with a high resolution region radius of 5 km, centered at the equator and prime meridian (0° longitude, 0° latitude), and a superdomain scale factor of 10,000:
 
 .. ipython:: python
     :okwarning:
 
-    surface=Surface.maker("hireslocal", pix=10.0, local_radius=5e3, local_location=(0, 0), superdomain_scale_factor=10000)
+    surface=Surface.maker("hireslocal", pix=100.0, local_radius=5e3, local_location=(0, 0), superdomain_scale_factor=10000)
     print(surface)
 
 .. ipython:: python
@@ -239,7 +232,7 @@ For instance, suppose we want to generate a high resolution local grid on the Mo
     cleanup()
 
 
-The image above shows a rendering of this high resolution local grid, showing a view of the whole local region and an inset showing the high resolution portion inside. The local region will have approximately square and equal-sized faces, but the faces will be more irregular in shape as you move away from the center of the local region. The superdomain will have larger faces that are scaled by the `superdomain_scale_factor`, which allows for distal ejecta to be modeled from large far away craters. The superdomain is not a separate surface, but rather a part of the same surface that is used to model the effects of distant craters on the local region.
+The image above shows a rendering of a high resolution local grid, showing a view of the whole local region and an inset showing the high resolution portion inside. The local region will have approximately square and equal-sized faces, but the faces will be more irregular in shape as you move away from the center of the local region. The superdomain will have larger faces that are scaled by the `superdomain_scale_factor`, which allows for distal ejecta to be modeled from large far away craters. The superdomain is not a separate surface, but rather a part of the same surface that is used to model the effects of distant craters on the local region.
 
 The :py:class:`"hireslocal" <cratermaker.components.surface.hireslocal.HiResLocalSurface>` surface type works somewhat differently than the others. For instance, the diffusive degradation is only applied on the local region. You can think of the local region as the "primary" surface being modeled, and the superdomain as simply a source for distal ejecta from large far away craters. 
 
@@ -366,14 +359,7 @@ Once you have either a |Surface| or :py:class:`~cratermaker.components.surface.L
 - :py:meth:`~cratermaker.components.surface.Surface.get_random_location_on_face`: Given a face index, this method will return a random location on that face. This is used to generate craters on a surface, as some surfaces have highly variable faces and therefore production functions must be evaluated on a face-by-face basis.
 
 .. note::
-    The LocalSurface object comes with distances and bearings from the center of the local region pre-computed. See below:
-
-.. ipython:: python
-    :okwarning:
-
-    region=surface.extract_region(location=(205,45),region_radius=10e3)
-    print(f"Region face distances:\n{region.face_distance}")
-    print(f"Region face bearings:\n{region.face_bearing}")
+    The LocalSurface object comes with distances and bearings from the center of the local region pre-computed (see :ref:`ug-surface-example-distances-bearings` below).
 
 .. _ug-surface-examples:
 
@@ -385,18 +371,11 @@ Examples
 Extracting a local subset of the grid
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Suppose we wish to extract a 10 km radius local region of the surface of the Moon centered at 45° N latitude, 205° E longitude:
-
-.. ipython:: python
-    :okwarning:
-    :suppress:
-
-    cleanup()
+Suppose we wish to extract a 10 km radius local region of the surface of the Moon centered at 45° N latitude, 205° E longitude (reusing the default Moon ``surface`` created above):
 
 .. ipython:: python
     :okwarning:
 
-    surface=Surface.maker()
     region=surface.extract_region(location=(205,45), region_radius=10e3)
     print(f'Local region: {region}')
 

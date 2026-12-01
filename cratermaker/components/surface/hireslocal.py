@@ -697,11 +697,15 @@ class HiResLocalSurface(Surface):
             except Exception:
                 loaded_local = False
         if not loaded_local:
-            _ = self.local  # triggers extraction of local surface and saving of local grid indices file
             self.ask_overwrite = False
-        if reset:
-            self.reset(reset=reset, **kwargs)
+            _ = self.local  # triggers extraction of local surface and saving of local grid indices file
+        try:
+            if reset:
+                self.reset(reset=reset, **kwargs)
+        finally:
             self.ask_overwrite = ask_overwrite  # Restore the original value of ask_overwrite after the reset
+            if self._local is not None:
+                self._local.ask_overwrite = ask_overwrite
         return
 
     def compute_location_from_distance_bearing(
