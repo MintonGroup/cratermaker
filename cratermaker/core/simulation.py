@@ -1001,9 +1001,14 @@ class Simulation(CratermakerBase):
         if ask_overwrite is not None:
             self.ask_overwrite = ask_overwrite
 
+        saved = self.surface.get_saved_interval_numbers()
+        saved_intervals = saved[0] if saved and saved[0] else []
+        if not saved_intervals:
+            self.save(skip_actions=True, ask_overwrite=ask_overwrite, **kwargs)
+            saved = self.surface.get_saved_interval_numbers()
+            saved_intervals = saved[0] if saved and saved[0] else []
         if interval is not None and interval < 0:
-            interval = self.interval + 1 + interval
-        self.save(skip_actions=True, ask_overwrite=ask_overwrite, **kwargs)
+            interval = saved_intervals[interval] if saved_intervals else self.interval + 1 + interval
         if driver.lower() == "opencratertool":
             surface_driver = "GeoTIFF"
             counting_driver = "SCC"
@@ -1318,44 +1323,87 @@ class Simulation(CratermakerBase):
         from cratermaker.utils.visualization_utils import toggle_pyvista_actor, update_pyvista_help_message
 
         class IntervalState:
-            def __init__(self, interval, max_interval):
-                self._interval = interval
-                self.max_interval = max_interval
+            def __init__(self, interval: int, saved_intervals: list[int]):
+                self._intervals = saved_intervals if saved_intervals else [interval]
+                self._pos = self._intervals.index(interval) if interval in self._intervals else len(self._intervals) - 1
+                self.step_state = None
 
-            def update(self, forward):
-                if forward:
-                    new_interval = self.interval + 1
-                    if new_interval > self.max_interval:
-                        return
-                else:
-                    new_interval = self.interval - 1
-                    if new_interval < 0:
-                        return
-                self._interval = new_interval
-                return new_interval
+            @property
+            def interval(self) -> int:
+                return self._intervals[self._pos]
 
-        def update_interval(plotter, istate, forward):
-            interval = istate.update(forward)
-            plotter.clear_actors()
-            plotter = self.pyvista_plotter(
-                interval=interval,
-                plotter=plotter,
-                enable_interactive=enable_interactive,
-                theme=theme,
-                transparent_background=transparent_background,
-                **kwargs,
-            )
-            plotter.update()
-            return
+            def update(self, forward: bool) -> tuple[int, int] | None:
+                old_interval = self.interval
+                new_pos = self._pos + 1 if forward else self._pos - 1
+                if new_pos < 0 or new_pos >= len(self._intervals):
+                    return None
+                self._pos = new_pos
+                return old_interval, self.interval
 
+        label_spec = label
+        compact_flag = kwargs.pop("compact", True)
         text_arg_keys = ["position", "font_size", "color", "font", "shadow", "viewport", "orientation", "font_file", "render"]
         new_plotter = plotter is None
         if interval is None:
-            self.save(**kwargs, skip_actions=True)
+            saved_ivs_check = self.surface.get_saved_interval_numbers()
+            saved_list_check = saved_ivs_check[0] if saved_ivs_check and saved_ivs_check[0] else []
+            if self.interval not in saved_list_check:
+                self.save(**kwargs, skip_actions=True)
             interval = self.interval
 
         if include_counting is None:
             include_counting = self.counting is not None
+        has_counting_data = False
+        if include_counting and self.counting is not None:
+            c_ivs = self.counting.get_saved_interval_numbers()
+            has_counting_data = bool(self.counting.observed) or bool(self.counting.emplaced) or bool(c_ivs and any(c_ivs))
+
+        def update_interval(plotter, istate, forward):
+            step = istate.update(forward)
+            if step is None:
+                return
+            old_interval, new_interval = step
+
+            # Fast in-place surface mesh update (reuses VTK PolyData & incremental Rust XOR stepping)
+            view = (
+                self.surface.local
+                if (issubclass(self.surface.__class__, HiResLocalSurface) and not kwargs.get("superdomain", False))
+                else self.surface._full()
+            )
+            if not has_counting_data and self.target.name in plotter.actors:
+                istate.step_state = view._update_pyvista_mesh_interval(
+                    plotter=plotter,
+                    prev_interval=old_interval,
+                    new_interval=new_interval,
+                    step_state=istate.step_state,
+                )
+                if label_spec is not None:
+                    new_label = (
+                        self.labelmaker(interval=new_interval, compact=compact_flag, **kwargs)
+                        if label_spec == "default"
+                        else label_spec
+                    )
+                    text_args = {k: kwargs[k] for k in text_arg_keys if k in kwargs}
+                    plotter.remove_actor("simulation-label")
+                    plotter.add_text(text=new_label, name="simulation-label", **text_args)
+                plotter.render()
+                return
+
+            plotter.clear_actors()
+            plotter = self.pyvista_plotter(
+                interval=new_interval,
+                plotter=plotter,
+                enable_interactive=enable_interactive,
+                theme=theme,
+                transparent_background=transparent_background,
+                include_counting=include_counting,
+                label=label_spec,
+                compact=compact_flag,
+                **kwargs,
+            )
+            plotter.render()
+            return
+
         if include_counting:
             plotter = self.counting.pyvista_plotter(
                 interval=interval,
@@ -1375,21 +1423,24 @@ class Simulation(CratermakerBase):
                 **kwargs,
             )
 
-        if label is not None:
-            if label == "default":
-                compact = kwargs.pop("compact", True)
-                label = self.labelmaker(interval=interval, compact=compact, **kwargs)
+        if label_spec is not None:
+            if label_spec == "default":
+                label_text = self.labelmaker(interval=interval, compact=compact_flag, **kwargs)
+            else:
+                label_text = label_spec
             text_args = {k: kwargs[k] for k in text_arg_keys if k in kwargs}
-            label_actor = plotter.add_text(text=label, name="simulation-label", **text_args)
+            label_actor = plotter.add_text(text=label_text, name="simulation-label", **text_args)
             plotter.remove_actor("simulation-label")
             plotter.add_actor(label_actor)
         if new_plotter:
-            istate = IntervalState(interval, max_interval=self.interval)
+            saved_ivs = self.surface.get_saved_interval_numbers()
+            iv_list = saved_ivs[0] if saved_ivs and saved_ivs[0] else list(range(self.interval + 1))
+            istate = IntervalState(interval, saved_intervals=iv_list)
         if enable_interactive and new_plotter:
-            if label is not None:
+            if label_spec is not None:
                 plotter = update_pyvista_help_message(plotter, new_message="l: Show/hide label")
                 plotter.add_key_event(
-                    "l", lambda plotter=plotter, label_actor=label_actor: toggle_pyvista_actor(plotter, label_actor)
+                    "l", lambda plotter=plotter: toggle_pyvista_actor(plotter, plotter.actors["simulation-label"])
                 )
             plotter = update_pyvista_help_message(plotter, new_message="Right: Next interval")
             plotter = update_pyvista_help_message(plotter, new_message="Left: Previous interval")

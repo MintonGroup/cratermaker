@@ -98,6 +98,7 @@ class TestCounting(unittest.TestCase):
     def test_to_xarray_and_from_xarray_roundtrip(self):
         """Counting.to_xarray and Crater.from_xarray preserve dtypes, missing/optional fields, intervals, and legacy ring skips."""
         import numpy as np
+        import numpy as np
         import xarray as xr
 
         morphology = Morphology.maker("realmoon", rng_seed=17)
@@ -197,19 +198,18 @@ class TestCounting(unittest.TestCase):
             ]
             self.assertEqual(counting.n_observed, 4)
 
-            cid = surface.uxds["crater_id"].data
+            cid = surface.get_ragged("crater_id")
             center_face = surface.find_nearest_face((0, 0))
-            row = cid[center_face]
-            present = {int(x) for x in row if x > 0}
+            present = {int(x) for x in cid.unique_u64(np.array([center_face], dtype=np.int64))}
             self.assertEqual(present, {c.id for c in emplaced})
 
             # Remove two craters at once via remove_many
             counting.remove_many([emplaced[0].id, emplaced[2].id])
             self.assertEqual(set(counting.observed), {emplaced[1].id, emplaced[3].id})
-            self.assertFalse(np.any(cid == emplaced[0].id))
-            self.assertFalse(np.any(cid == emplaced[2].id))
-            self.assertTrue(np.any(cid == emplaced[1].id))
-            self.assertTrue(np.any(cid == emplaced[3].id))
+            self.assertFalse(cid.contains_u64(emplaced[0].id))
+            self.assertFalse(cid.contains_u64(emplaced[2].id))
+            self.assertTrue(cid.contains_u64(emplaced[1].id))
+            self.assertTrue(cid.contains_u64(emplaced[3].id))
 
     def test_depthcount_degradation_and_visibility_accuracy(self):
         """DepthCount recovers applied diffusion K on simple and peaked complex craters and removes craters once K >= Kv."""
@@ -316,9 +316,8 @@ class TestCounting(unittest.TestCase):
             self.assertIn(c_inner.id, counting.observed)
             self.assertIn(c_edge.id, counting.observed)
 
-            # Simulate c_inner's tags being completely overwritten on the 8-layer stack before tally runs
-            cid = surface.uxds.variables["crater_id"].data
-            cid[cid == c_inner.id] = 0
+            # Simulate c_inner's tags being completely removed before tally runs
+            surface.remove_tag("crater_id", c_inner.id)
             counting.tally(quiet=True)
             self.assertNotIn(c_inner.id, counting.observed)
             self.assertIn(c_edge.id, counting.observed)
@@ -333,6 +332,116 @@ class TestCounting(unittest.TestCase):
             self.assertEqual(ax_cnt.get_xlim(), xlim_expected)
             self.assertEqual(ax_cnt.get_ylim(), ylim_expected)
             plt.close(ax_cnt.figure)
+
+
+class TestCountingParquetStore(unittest.TestCase):
+    def test_parquet_save_load_and_migrate(self):
+        """Counting saves to sharded Parquet, reloads exact Crater objects, and migrates legacy NetCDF counting files."""
+        import shutil
+        import tempfile
+        from pathlib import Path
+
+        import numpy as np
+        import xarray as xr
+
+        from cratermaker import Simulation, migrate_counting_storage
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                simdir=simdir,
+                gridlevel=4,
+                morphology="basicmoon",
+                rng_seed=123,
+                ask_overwrite=False,
+                save_actions=None,
+                save_observed=True,
+                save_emplaced=True,
+                reset=True,
+            )
+            sim.run(age=3800.0, ninterval=3)
+
+            self.assertTrue(sim.counting.parquet_store_path.exists())
+            obs_ivs, emp_ivs = sim.counting.get_saved_interval_numbers()
+            self.assertIsNotNone(obs_ivs)
+            self.assertIsNotNone(emp_ivs)
+
+            obs_ds, emp_ds = sim.counting.read_saved_output(interval=-1)
+            self.assertGreater(obs_ds.sizes["id"], 0)
+            self.assertGreater(emp_ds.sizes["id"], 0)
+
+            # Export legacy NetCDF counting files from the saved datasets, remove parquet store, and test migration
+            cdir = sim.counting.output_dir
+            obs_all, emp_all = sim.counting.read_saved_output(interval=None)
+            shutil.rmtree(sim.counting.parquet_store_path)
+            sim.counting._counting_store = None
+
+            if isinstance(obs_all, dict):
+                for iv, ds in obs_all.items():
+                    ds.to_netcdf(cdir / f"observed_craters{iv:06d}.nc")
+            elif obs_all is not None and len(obs_all) > 0:
+                iv = int(obs_all.interval.values[0])
+                obs_all.to_netcdf(cdir / f"observed_craters{iv:06d}.nc")
+            if isinstance(emp_all, dict):
+                for iv, ds in emp_all.items():
+                    ds.to_netcdf(cdir / f"emplaced_craters{iv:06d}.nc")
+            elif emp_all is not None and len(emp_all) > 0:
+                iv = int(emp_all.interval.values[0])
+                emp_all.to_netcdf(cdir / f"emplaced_craters{iv:06d}.nc")
+
+            self.assertFalse(sim.counting._has_parquet_store())
+            res = migrate_counting_storage(simdir, shard_size=2, verify="all", remove_legacy=True, show_progress=False)
+            self.assertTrue(res["verified"])
+            self.assertTrue(sim.counting._has_parquet_store())
+            self.assertEqual(list(cdir.glob("observed_craters*.nc")), [])
+            self.assertEqual(list(cdir.glob("emplaced_craters*.nc")), [])
+
+            # Reopen and verify exact match
+            obs_after, emp_after = sim.counting.read_saved_output(interval=-1)
+            np.testing.assert_array_equal(obs_after.coords["id"].values, obs_ds.coords["id"].values)
+            np.testing.assert_array_equal(emp_after.coords["id"].values, emp_ds.coords["id"].values)
+
+    def test_to_vector_file_gpkg_and_shapefile(self):
+        """Counting.to_vector_file exports valid GPKG layers and ESRI Shapefiles (including hireslocal _AREA polygon)."""
+        import geopandas as gpd
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surface = Surface.maker(
+                "hireslocal",
+                simdir=simdir,
+                target=target,
+                pix=100.0,
+                local_location=(0, 0),
+                local_radius=3000.0,
+                superdomain_scale_factor=1000,
+                ask_overwrite=False,
+                reset=True,
+            )
+            counting = Counting.maker("depthcount", surface=surface)
+            morphology = Morphology.maker("basicmoon", counting=counting, rng_seed=23)
+            morphology.emplace(diameter=1000.0, location=(0.0, 0.0), monte_carlo=False)
+            morphology.emplace(diameter=900.0, relative_location={"distance": 1500.0, "bearing": 90.0}, monte_carlo=False)
+            counting.save(interval=0)
+
+            # Export multi-layer GPKG (observed + emplaced)
+            counting.export(driver="GPKG", crater_type="both", interval=0, ask_overwrite=False)
+            gpkg_path = counting.export_dir / f"{counting.output_file_prefix}000000.gpkg"
+            self.assertTrue(gpkg_path.exists())
+            gdf_obs = gpd.read_file(gpkg_path, layer="observed")
+            gdf_emp = gpd.read_file(gpkg_path, layer="emplaced")
+            self.assertEqual(len(gdf_obs), 2)
+            self.assertEqual(len(gdf_emp), 2)
+            self.assertTrue(all(g.geom_type == "Polygon" for g in gdf_obs.geometry))
+            self.assertEqual(gdf_obs.crs, surface.crs)
+
+            # Export ESRI Shapefile + hireslocal _AREA polygon
+            counting.export(driver="ESRI Shapefile", crater_type="observed", interval=0, ask_overwrite=False)
+            shp_path = counting.export_dir / f"observed_{counting.output_file_prefix}000000.shp"
+            area_path = surface.local.export_dir / "local_surface_AREA.shp"
+            self.assertTrue(shp_path.exists())
+            self.assertTrue(area_path.exists())
+            gdf_shp = gpd.read_file(shp_path)
+            self.assertEqual(len(gdf_shp), 2)
+            self.assertTrue(all(len(c) <= 10 for c in gdf_shp.columns if c != "geometry"))
 
 
 if __name__ == "__main__":

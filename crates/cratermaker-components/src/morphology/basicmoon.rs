@@ -1098,6 +1098,334 @@ fn degradation_smooth_broken(r: f64, a: f64) -> f64 {
         * (0.5 * (1.0 + xr.powf(1.0 / DEG_DELTA))).powf((DEG_PSI_2 - DEG_PSI_1) / DEG_DELTA)
 }
 
+/// 8-point Gauss-Legendre nodes and weights on [-1, 1] (matching `np.polynomial.legendre.leggauss(8)`).
+const GL8_NODES: [f64; 8] = [
+    -0.9602898564975363,
+    -0.7966664774136267,
+    -0.5255324099163290,
+    -0.1834346424956498,
+    0.1834346424956498,
+    0.5255324099163290,
+    0.7966664774136267,
+    0.9602898564975363,
+];
+const GL8_WEIGHTS: [f64; 8] = [
+    0.10122853629037626,
+    0.22238103445337447,
+    0.3137066458778873,
+    0.3626837833783620,
+    0.3626837833783620,
+    0.3137066458778873,
+    0.22238103445337447,
+    0.10122853629037626,
+];
+
+const EJPROFILE_MAX: f64 = -2.05;
+const EJPROFILE_LIMIT: f64 = -6.0;
+const FRAC_EJRIM_LOGIT_SIGMA: f64 = 0.35;
+const EJPROFILE_LOG_SIGMA: f64 = 0.50;
+const VOLUME_SOLVE_TOLERANCE: f64 = 1e-6;
+const VOLUME_SOLVE_ITERATIONS: usize = 10;
+const MULTIRING_FRAC_EJRIM: f64 = 0.4047612450358902;
+const MULTIRING_EJPROFILE: f64 = -2.8211551267661767;
+
+/// Solve for the volume-conserving `(frac_ejrim, ejprofile)` pair for a `BasicMoonCrater`.
+///
+/// Exploits the exact algebraic linearity of `volume_integrand(r, include_crater=true, include_ejecta=false)` in
+/// `frac_ejrim`:
+///   `V(f, pej) = V_base + (1 - f) * V_uplift + f * V_ej_diff(pej)`
+/// where `V_base` and `V_uplift` are integrated once per crater, and `V_ej_diff(pej)` is only nonzero on the rim blend
+/// zone `[radius - rim_width, radius + rim_width]`.
+pub fn solve_ejecta_volume_balance(
+    crater: &BasicMoonCrater,
+    ejecta_truncation: f64,
+    rebound: f64,
+) -> (f64, f64) {
+    let mut frac_out = crater.frac_ejrim;
+    let mut ejp_out = crater.ejprofile;
+    if crater.rim_height <= 0.0 || !crater.radius.is_finite() || crater.radius <= 0.0 {
+        return (frac_out, ejp_out);
+    }
+
+    let radius = crater.radius;
+    let floor_radius = crater.floor_radius;
+    let rim_width = crater.rim_width;
+    let floor_blend_width =
+        (if floor_radius < 0.5 * radius { floor_radius } else { radius - floor_radius })
+            * crater.floor_blend;
+    let rim_outer = radius + rim_width;
+    let rmax = ejecta_truncation * radius;
+    let top = rmax.min(radius + (12.0 * rim_width).max(2.0 * radius));
+    if !top.is_finite() || top <= 0.0 {
+        return (frac_out, ejp_out);
+    }
+
+    // Build sorted unique subinterval edges matching BasicMoonMorphology._volume_quadrature_edges
+    let mut pts = Vec::with_capacity(20);
+    pts.push(0.0);
+    pts.push(floor_radius - floor_blend_width);
+    pts.push(floor_radius);
+    pts.push(floor_radius + floor_blend_width);
+    pts.push(radius - rim_width);
+    pts.push(radius);
+    if crater.peak_width > 0.0 {
+        pts.push(crater.peak_ring_radius - 3.0 * crater.peak_width);
+        pts.push(crater.peak_ring_radius);
+        pts.push(crater.peak_ring_radius + 3.0 * crater.peak_width);
+    }
+    if rim_outer < top {
+        for i in 0..4 {
+            pts.push(rim_outer + (top - rim_outer) * (i as f64 / 3.0));
+        }
+    }
+    pts.push(top);
+
+    if pts.iter().any(|x| !x.is_finite()) {
+        return (frac_out, ejp_out);
+    }
+    for x in &mut pts {
+        *x = x.clamp(0.0, top);
+    }
+    pts.sort_by(|a, b| a.total_cmp(b));
+    pts.dedup();
+    if pts.len() < 2 {
+        return (frac_out, ejp_out);
+    }
+
+    // Split each subinterval in two, matching `np.sort(np.concatenate((edges, 0.5*(edges[1:]+edges[:-1]))))`
+    let mut edges = Vec::with_capacity(pts.len() * 2 - 1);
+    for i in 0..pts.len() - 1 {
+        edges.push(pts[i]);
+        edges.push(0.5 * (pts[i] + pts[i + 1]));
+    }
+    edges.push(*pts.last().unwrap());
+
+    // Precompute V_base, V_uplift, and the rim-zone quadrature points for V_ej_diff(pej)
+    let beta = (1.0 + crater.wall_curvature * 9.0).clamp(1.0, 10.0);
+    let rfw = (if floor_radius < 0.5 * radius {
+        floor_radius
+    } else {
+        radius - floor_radius
+    } * crater.floor_blend)
+        .max(1e-8 * radius);
+    let (fillet_start, fillet_end) = (floor_radius - rfw, floor_radius + rfw);
+    let (w_end, slope_end, curv_end) = wallfunc_derivatives(
+        fillet_end,
+        radius,
+        floor_radius,
+        crater.rim_height,
+        crater.floor_elevation,
+        beta,
+    );
+    let (_, wall_slope_at_rim, _) = wallfunc_derivatives(
+        radius,
+        radius,
+        floor_radius,
+        crater.rim_height,
+        crater.floor_elevation,
+        beta,
+    );
+    let cap_width = RIM_CAP_WIDTH * rim_width * wall_slope_at_rim.abs();
+    let cap_level = crater.rim_height + 0.15625 * cap_width;
+    let inv_2rw = 1.0 / (2.0 * rim_width);
+    let rim_inner = radius - rim_width;
+
+    let mut v_base_acc = 0.0f64;
+    let mut v_uplift_acc = 0.0f64;
+    // Only points strictly inside (rim_inner, rim_outer) contribute to V_ej_diff(pej)
+    let mut ej_zone: Vec<(f64, f64, f64)> = Vec::with_capacity(32); // (r, wr, phi_rim)
+
+    for seg in edges.windows(2) {
+        let a = seg[0];
+        let b = seg[1];
+        let half = 0.5 * (b - a);
+        let mid = 0.5 * (a + b);
+        for k in 0..8 {
+            let r = mid + half * GL8_NODES[k];
+            let wr = half * GL8_WEIGHTS[k] * r;
+            let phi_rim = smootherstep((r - rim_inner) * inv_2rw);
+            let scarp = scarp_function(r, crater);
+
+            if phi_rim < 1.0 {
+                let base = if r <= fillet_start {
+                    crater.floor_elevation
+                } else if r < fillet_end {
+                    quintic_hermite(
+                        (r - fillet_start) / (fillet_end - fillet_start),
+                        fillet_end - fillet_start,
+                        (crater.floor_elevation, 0.0, 0.0),
+                        (w_end, slope_end, curv_end),
+                    )
+                } else {
+                    wallfunc(
+                        r,
+                        radius,
+                        floor_radius,
+                        crater.rim_height,
+                        crater.floor_elevation,
+                        beta,
+                    )
+                };
+                let interior = base
+                    + floorfunc(
+                        r,
+                        crater.peak_width,
+                        crater.peak_height,
+                        crater.peak_ring_radius,
+                        0.0,
+                    );
+                let hwall = interior - smooth_positive_part(interior - cap_level, cap_width);
+                v_base_acc += wr * ((1.0 - phi_rim) * hwall + scarp);
+            } else if scarp != 0.0 {
+                v_base_acc += wr * scarp;
+            }
+
+            if phi_rim > 0.0 {
+                v_uplift_acc += wr * phi_rim * upliftfunc(r, radius, crater.rim_height, rim_width);
+                if phi_rim < 1.0 {
+                    ej_zone.push((r, wr, phi_rim));
+                }
+            }
+        }
+    }
+
+    let v_base = TAU * v_base_acc;
+    let v_uplift = TAU * v_uplift_acc;
+
+    let v_ej_diff = |pej: f64| -> f64 {
+        let mut acc = 0.0f64;
+        for &(r, wr, phi_rim) in &ej_zone {
+            let ej_rim = ejecta_rim_function(r, radius, 1.0, crater.rim_height, pej, rim_width);
+            let ej_prof = if r > radius { ej_rim } else { 0.0 };
+            acc += wr * (phi_rim * ej_rim - ej_prof);
+        }
+        TAU * acc
+    };
+
+    let rim_area = TAU * crater.rim_height * radius * radius;
+    let frac0 = crater.frac_ejrim;
+    let frac_ref = frac0.clamp(1e-3, 1.0 - 1e-3);
+    let logit0 = (frac_ref / (1.0 - frac_ref)).ln();
+    let ej_ref = crater.ejprofile.clamp(EJPROFILE_LIMIT, EJPROFILE_MAX);
+    let ln_p0 = (-ej_ref - 2.0).ln();
+
+    let candidate = |f: f64, excavated: f64| -> (f64, f64, bool) {
+        if excavated >= 0.0 {
+            return (f64::NAN, f64::INFINITY, false);
+        }
+        let ejp = if f > 0.0 {
+            (-2.0 - f * rim_area / (-excavated)).clamp(EJPROFILE_LIMIT, EJPROFILE_MAX)
+        } else {
+            EJPROFILE_LIMIT
+        };
+        let deposit = f * rim_area / (-ejp - 2.0);
+        (ejp, (deposit + excavated).abs() / (-excavated), true)
+    };
+
+    let balanced = |imb: f64| if imb < 1e-9 { 0.0 } else { imb };
+
+    let penalty = |f: f64, ejp: f64| -> f64 {
+        if !(f > 0.0 && f < 1.0) {
+            return f64::INFINITY;
+        }
+        let df = ((f / (1.0 - f)).ln() - logit0) / FRAC_EJRIM_LOGIT_SIGMA;
+        let dp = ((-ejp - 2.0).ln() - ln_p0) / EJPROFILE_LOG_SIGMA;
+        df * df + dp * dp
+    };
+
+    let evaluate_grid = |grid: &[f64], cur_ejp: f64| -> Option<(f64, f64, f64, usize)> {
+        let ved = v_ej_diff(cur_ejp);
+        let mut best: Option<(f64, f64, f64, f64, f64, usize)> = None;
+        for (idx, &f) in grid.iter().enumerate() {
+            let v = v_base + (1.0 - f) * v_uplift + f * ved;
+            let (ejp, imb_raw, ok) = candidate(f, v);
+            if ok {
+                let key = (balanced(imb_raw), penalty(f, ejp), (f - frac0).abs());
+                let replace = match best {
+                    None => true,
+                    Some((b0, b1, b2, _, _, _)) => {
+                        key.0 < b0
+                            || (key.0 == b0 && (key.1 < b1 || (key.1 == b1 && key.2 < b2)))
+                    }
+                };
+                if replace {
+                    best = Some((key.0, key.1, key.2, f, ejp, idx));
+                }
+            }
+        }
+        best.map(|(imb, _, _, f, ejp, idx)| (f, ejp, imb, idx))
+    };
+
+    // Coarse scan across (0, 1]
+    let mut coarse = Vec::with_capacity(52);
+    coarse.push(frac_ref);
+    for i in 0..50 {
+        coarse.push(0.01 + (0.99 - 0.01) * (i as f64 / 49.0));
+    }
+    coarse.push(1.0);
+    coarse.sort_by(|a, b| a.total_cmp(b));
+    coarse.dedup();
+
+    if let Some((mut f_best, mut ejp_best, _, idx_best)) = evaluate_grid(&coarse, ejp_out) {
+        let lo_f = coarse[idx_best.saturating_sub(1)];
+        let hi_f = coarse[(idx_best + 1).min(coarse.len() - 1)];
+        let mut fine = Vec::with_capacity(26);
+        for _ in 0..2 {
+            fine.clear();
+            fine.push(f_best);
+            for i in 0..25 {
+                fine.push(lo_f + (hi_f - lo_f) * (i as f64 / 24.0));
+            }
+            fine.sort_by(|a, b| a.total_cmp(b));
+            fine.dedup();
+            let Some((f_ref, ejp_ref, _, _)) = evaluate_grid(&fine, ejp_best) else {
+                break;
+            };
+            let prev_ejp = ejp_best;
+            f_best = f_ref;
+            ejp_best = ejp_ref;
+            if (ejp_best - prev_ejp).abs() <= 1e-3 {
+                break;
+            }
+        }
+
+        // Fixed-point convergence of ejprofile at f_best
+        let mut ejp = ejp_best;
+        let mut imb = f64::INFINITY;
+        for _ in 0..VOLUME_SOLVE_ITERATIONS {
+            let v = v_base + (1.0 - f_best) * v_uplift + f_best * v_ej_diff(ejp);
+            let (updated, imb_raw, excavates) = candidate(f_best, v);
+            if !excavates {
+                imb = f64::INFINITY;
+                break;
+            }
+            let step = (updated - ejp).abs();
+            ejp = updated;
+            imb = balanced(imb_raw);
+            if step <= VOLUME_SOLVE_TOLERANCE {
+                break;
+            }
+        }
+        if imb.is_finite() {
+            frac_out = f_best;
+            ejp_out = ejp;
+        }
+    }
+
+    if rebound > 0.0 {
+        let f_bal = frac_out.clamp(1e-4, 1.0 - 1e-4);
+        let logit_blend = (1.0 - rebound) * (f_bal / (1.0 - f_bal)).ln()
+            + rebound * (MULTIRING_FRAC_EJRIM / (1.0 - MULTIRING_FRAC_EJRIM)).ln();
+        frac_out = 1.0 / (1.0 + (-logit_blend).exp());
+        let ejp_bal = ejp_out.clamp(EJPROFILE_LIMIT, EJPROFILE_MAX);
+        let ln_p_blend = (1.0 - rebound) * (-ejp_bal - 2.0).ln()
+            + rebound * (-MULTIRING_EJPROFILE - 2.0).ln();
+        ejp_out = -2.0 - ln_p_blend.exp();
+    }
+
+    (frac_out, ejp_out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

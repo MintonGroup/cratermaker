@@ -730,3 +730,374 @@ class TestNoise(unittest.TestCase):
             self.assertGreater(elevation.std(), 1e3)
             self.assertLess(np.abs(elevation).max(), 3 * 10e3)
             self.assertAlmostEqual(np.sum(elevation * sim.surface.face_area) / np.sum(sim.surface.face_area), 0.0, delta=1e-6 * 10e3)
+
+
+class TestZarrSurfaceStore(unittest.TestCase):
+    def test_zarr_multi_interval_bit_exact_and_lazy_load(self):
+        """Multi-interval Zarr v3 store preserves bit-identical float64 data and supports lazy variable reads."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surf = Surface.maker("icosphere", gridlevel=4, simdir=simdir, ask_overwrite=False, reset=True, shard_size=3)
+            expected = []
+            for iv in range(6):
+                vals = np.linspace(-100.0 + iv, 100.0 + iv, surf.n_face, dtype=np.float64)
+                surf.update_elevation(vals, overwrite=True)
+                surf.save(interval=iv, time_variables={"time": 3800.0 - 10.0 * iv, "elapsed_time": 10.0 * iv})
+                expected.append(vals.copy())
+
+            self.assertTrue(surf.zarr_store_path.exists())
+            self.assertEqual(surf.get_saved_interval_numbers()[0], list(range(6)))
+
+            # Metadata-only time variables
+            tda = surf.get_time_variables(interval=3)
+            self.assertEqual(float(tda["time"].values[0]), 3770.0)
+
+            # Bit-exact random access across shard boundaries
+            for iv, ref in enumerate(expected):
+                ds = surf.read_saved_output(interval=iv).isel(interval=0)
+                np.testing.assert_array_equal(ds["face_elevation"].values.view(np.uint64), ref.view(np.uint64))
+
+            # Lazy single-variable load (skips unrequested mesh arrays like node_elevation)
+            ds_lazy = surf.read_saved_output(interval=4, variables=["face_elevation"]).isel(interval=0)
+            self.assertIn("face_elevation", ds_lazy.data_vars)
+            self.assertNotIn("node_elevation", ds_lazy.data_vars)
+            np.testing.assert_array_equal(ds_lazy["face_elevation"].values.view(np.uint64), expected[4].view(np.uint64))
+
+    def test_zarr_storage_precision_keeps_keyframes_and_latest_exact(self):
+        """With storage_precision set, intermediate frames stay within tolerance while keyframes and latest are bit-exact."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surf = Surface.maker(
+                "icosphere",
+                gridlevel=4,
+                simdir=simdir,
+                ask_overwrite=False,
+                reset=True,
+                shard_size=10,
+                storage_precision=1e-3,
+            )
+            elev = np.full(surf.n_face, 50.0, dtype=np.float64)
+            history = []
+            for iv in range(5):
+                elev = elev + 1e-5  # sub-threshold global diffusion
+                if iv == 2:
+                    elev[0] -= 25.0  # large crater
+                surf.update_elevation(elev, overwrite=True)
+                surf.save(interval=iv)
+                history.append(elev.copy())
+
+            # Keyframe (0) and latest (4) must be strictly bit-identical
+            ds0 = surf.read_saved_output(interval=0).isel(interval=0)
+            ds4 = surf.read_saved_output(interval=4).isel(interval=0)
+            np.testing.assert_array_equal(ds0["face_elevation"].values.view(np.uint64), history[0].view(np.uint64))
+            np.testing.assert_array_equal(ds4["face_elevation"].values.view(np.uint64), history[4].view(np.uint64))
+
+            # Intermediate interval (2) stays within tolerance and exact where crater formed
+            ds2 = surf.read_saved_output(interval=2).isel(interval=0)
+            self.assertEqual(ds2["face_elevation"].values[0], history[2][0])
+            self.assertLess(np.max(np.abs(ds2["face_elevation"].values - history[2])), 1e-3)
+
+    def test_legacy_netcdf_backwards_compatibility(self):
+        """Surface seamlessly reads legacy surface*.nc directories when surface.zarr is absent."""
+        import shutil
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surf = Surface.maker("icosphere", gridlevel=4, simdir=simdir, ask_overwrite=False, reset=True)
+            vals = np.arange(surf.n_face, dtype=np.float64)
+            surf.update_elevation(vals, overwrite=True)
+
+            # Remove zarr store and write a legacy NetCDF interval file via explicit filename
+            shutil.rmtree(surf.zarr_store_path)
+            surf._surface_store = None
+            surf.save(interval=0, filename="surface000000.nc", time_variables={"time": 3500.0})
+
+            self.assertFalse(surf._has_zarr_store())
+            self.assertEqual(surf.get_saved_interval_numbers()[0], [0])
+            ds = surf.read_saved_output(interval=0).isel(interval=0)
+            np.testing.assert_array_equal(ds["face_elevation"].values, vals)
+
+    def test_migrate_surface_storage_tool(self):
+        """migrate_surface_storage converts legacy surface*.nc files to surface.zarr bit-identically and preserves grid.nc."""
+        import shutil
+
+        from cratermaker.utils.migrate_storage import main as migrate_cli
+        from cratermaker.utils.migrate_storage import migrate_surface_storage
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surf = Surface.maker("icosphere", gridlevel=4, simdir=simdir, ask_overwrite=False, reset=True)
+            shutil.rmtree(surf.zarr_store_path)
+            surf._surface_store = None
+
+            expected = []
+            for iv in range(4):
+                vals = np.linspace(-50.0 + iv, 50.0 + iv, surf.n_face, dtype=np.float64)
+                surf.update_elevation(vals, overwrite=True)
+                surf.save(interval=iv, filename=f"surface{iv:06d}.nc", time_variables={"time": 3800.0 - 10.0 * iv})
+                expected.append(vals.copy())
+
+            res = migrate_surface_storage(simdir, shard_size=2, verify="all", remove_legacy=False, show_progress=False)
+            self.assertEqual(res["n_intervals"], 4)
+            self.assertTrue(res["verified"])
+            self.assertEqual(res["removed_legacy_files"], 0)
+            self.assertTrue(surf.grid_file.exists())
+            self.assertTrue(surf.zarr_store_path.exists())
+
+            # Verify CLI entrypoint returns non-zero when target already exists without --overwrite
+            self.assertEqual(migrate_cli([simdir, "--quiet"]), 1)
+
+            # Re-run with overwrite + remove_legacy and confirm legacy files are deleted
+            res2 = migrate_surface_storage(
+                simdir, shard_size=2, verify="all", remove_legacy=True, overwrite=True, show_progress=False
+            )
+            self.assertEqual(res2["removed_legacy_files"], 4)
+            self.assertEqual(list(surf.output_dir.glob("surface[0-9]*.nc")), [])
+
+            # Reopen surface and confirm bit-identical reads from migrated store
+            reopened = Surface.maker("icosphere", gridlevel=4, simdir=simdir, ask_overwrite=False, reset=False)
+            self.assertEqual(reopened.get_saved_interval_numbers()[0], [0, 1, 2, 3])
+            for iv, ref in enumerate(expected):
+                ds = reopened.read_saved_output(interval=iv).isel(interval=0)
+                np.testing.assert_array_equal(ds["face_elevation"].values.view(np.uint64), ref.view(np.uint64))
+
+
+class TestRaggedFaceData(unittest.TestCase):
+    def test_unlimited_crater_id_tags_and_zarr_roundtrip(self):
+        """Ragged crater_id supports >8 overlapping tags per face and persists bit-identically across Zarr shards."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surf = Surface.maker("icosphere", gridlevel=4, simdir=simdir, ask_overwrite=False, reset=True, shard_size=2)
+            region = surf.extract_region(location=(0.0, 0.0), region_radius=500e3)
+            center = int(surf.find_nearest_face((0.0, 0.0)))
+
+            # Add 15 overlapping tags (well past the old 8-layer cap) across 5 intervals
+            for iv in range(5):
+                for k in range(3):
+                    tag_id = iv * 100 + k + 1
+                    region.add_tag("crater_id", tag=tag_id)
+                if iv == 3:
+                    region.remove_tag("crater_id", tag=102)
+                surf.save(interval=iv)
+
+            cid = surf.get_ragged("crater_id")
+            center_tags = sorted(int(x) for x in cid.unique_u64(np.array([center], dtype=np.int64)))
+            self.assertEqual(len(center_tags), 14)
+            self.assertNotIn(102, center_tags)
+
+            # Reopen from disk and verify interval 2 (9 tags) and interval 4 (14 tags)
+            reopened = Surface.maker("icosphere", gridlevel=4, simdir=simdir, ask_overwrite=False, reset=False)
+            cid_final = reopened.get_ragged("crater_id")
+            self.assertEqual(
+                sorted(int(x) for x in cid_final.unique_u64(np.array([center], dtype=np.int64))),
+                center_tags,
+            )
+            iv2 = reopened.read_saved_ragged(interval=2)["crater_id"]
+            self.assertEqual(len(iv2.unique_u64(np.array([center], dtype=np.int64))), 9)
+
+            # Verify LocalSurface CSR slicing
+            outer_off, outer_cols, inner_off, _, _, _ = region.get_ragged_csr("crater_id")
+            self.assertIsNone(inner_off)
+            self.assertEqual(outer_off.size, region.n_face + 1)
+            self.assertTrue(np.all(np.diff(outer_off) == 14))
+            self.assertGreater(outer_cols["values"].size, 0)
+
+    def test_ctem_record_and_lunarstrat_nested_layers(self):
+        """General-purpose 1-level (CTEM) and 2-level nested (Lunarstrat) ragged datasets persist in surface.zarr."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surf = Surface.maker("icosphere", gridlevel=4, simdir=simdir, ask_overwrite=False, reset=True, shard_size=2)
+
+            # 1-level CTEM-style record stack
+            regolith = surf.add_ragged_data(
+                "regolith_layers",
+                kind="record",
+                fields={
+                    "thickness_m": "float64",
+                    "comp": "float64",
+                    "age_ga": "float64",
+                    "source_id": "uint64",
+                },
+                attrs={"model": "ctem"},
+            )
+            regolith.set_face_record(
+                0,
+                {
+                    "thickness_m": np.array([1.25, 0.5], dtype=np.float64),
+                    "comp": np.array([0.8, 0.2], dtype=np.float64),
+                    "age_ga": np.array([3.8, 3.2], dtype=np.float64),
+                    "source_id": np.array([10, 20], dtype=np.uint64),
+                },
+            )
+
+            # 2-level Lunarstrat-style nested stratigraphy + interned registry
+            strat = surf.add_ragged_data(
+                "stratigraphy",
+                kind="nested",
+                outer_fields={"thickness_m": "float64"},
+                inner_field_name="populations",
+                inner_fields={"pop_id": "uint32", "volume_m3": "float64"},
+                attrs={"registry": {"materials": ["anorthosite", "mare_basalt"], "version": 1}},
+            )
+            strat.set_face_nested(
+                3,
+                {"thickness_m": np.array([2.0, 0.4], dtype=np.float64)},
+                np.array([0, 2, 3], dtype=np.uint64),
+                {
+                    "pop_id": np.array([0, 1, 1], dtype=np.uint32),
+                    "volume_m3": np.array([12.5, 3.5, 1.0], dtype=np.float64),
+                },
+            )
+            surf.save(interval=0)
+
+            # Evolve on interval 1 and 2 (crossing shard boundary)
+            strat.set_face_nested(
+                4,
+                {"thickness_m": np.array([0.75], dtype=np.float64)},
+                np.array([0, 1], dtype=np.uint64),
+                {
+                    "pop_id": np.array([0], dtype=np.uint32),
+                    "volume_m3": np.array([4.0], dtype=np.float64),
+                },
+            )
+            surf.save(interval=1)
+            surf.save(interval=2)
+
+            reopened = Surface.maker("icosphere", gridlevel=4, simdir=simdir, ask_overwrite=False, reset=False)
+            r_reg = reopened.get_ragged("regolith_layers")
+            o_off, o_cols, _, _, _, r_attrs = r_reg.to_csr(np.array([0], dtype=np.int64))
+            np.testing.assert_array_equal(o_off, [0, 2])
+            np.testing.assert_array_equal(o_cols["thickness_m"], [1.25, 0.5])
+            self.assertEqual(r_attrs["model"], "ctem")
+
+            r_strat = reopened.get_ragged("stratigraphy")
+            s_off, s_outer, s_ioff, s_inner, _, s_attrs = r_strat.to_csr(np.array([3, 4], dtype=np.int64))
+            np.testing.assert_array_equal(s_off, [0, 2, 3])
+            np.testing.assert_array_equal(s_outer["thickness_m"], [2.0, 0.4, 0.75])
+            np.testing.assert_array_equal(s_ioff, [0, 2, 3, 4])
+            np.testing.assert_array_equal(s_inner["pop_id"], [0, 1, 1, 0])
+            self.assertEqual(s_attrs["registry"]["materials"], ["anorthosite", "mare_basalt"])
+
+            # Optional awkward roundtrip if awkward is installed
+            try:
+                import awkward as ak
+            except ImportError:
+                ak = None
+            if ak is not None:
+                arr = r_strat.to_awkward(np.array([3, 4], dtype=np.int64))
+                self.assertEqual(len(arr), 2)
+                self.assertEqual(ak.to_list(arr[0].thickness_m), [2.0, 0.4])
+                self.assertEqual(ak.to_list(arr[0].populations.pop_id), [[0, 1], [1]])
+
+    def test_legacy_dense_crater_id_auto_upgrade(self):
+        """Opening a legacy NetCDF surface with dense (n_face, 8) uint64 crater_id auto-upgrades it to RaggedFaceData."""
+        import shutil
+        import uxarray as uxr
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surf = Surface.maker("icosphere", gridlevel=4, simdir=simdir, ask_overwrite=False, reset=True)
+            shutil.rmtree(surf.zarr_store_path)
+            surf._surface_store = None
+
+            dense = np.zeros((surf.n_face, 8), dtype=np.uint64)
+            dense[0, 0] = 77
+            dense[0, 1] = 88
+            dense[5, 0] = 99
+            surf._uxds["crater_id"] = uxr.UxDataArray(
+                data=dense,
+                dims=("n_face", "layer"),
+                name="crater_id",
+                attrs={"long_name": "legacy tags"},
+                uxgrid=surf.uxgrid,
+            )
+            surf.save(interval=0, filename="surface000000.nc")
+
+            reopened = Surface.maker("icosphere", gridlevel=4, simdir=simdir, ask_overwrite=False, reset=False)
+            self.assertIn("crater_id", reopened.ragged)
+            self.assertNotIn("crater_id", reopened.uxds.data_vars)
+            cid = reopened.get_ragged("crater_id")
+            self.assertEqual(sorted(int(x) for x in cid.unique_u64(np.array([0], dtype=np.int64))), [77, 88])
+            self.assertEqual(sorted(int(x) for x in cid.unique_u64(np.array([5], dtype=np.int64))), [99])
+            self.assertEqual(cid.attrs.get("long_name"), "legacy tags")
+
+
+class TestIsSameGridRobustness(unittest.TestCase):
+    def test_hireslocal_superdomain_hash_and_grid_validation(self):
+        """Verify _is_same_grid catches superdomain curve changes, Zarr/grid mismatches, and stale local indices."""
+        import json
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            kwargs = {
+                "pix": 173.8e3,
+                "local_radius": 347.5e3,
+                "local_location": (0.0, 0.0),
+                "superdomain_scale_factor": 2.0,
+                "ask_overwrite": False,
+            }
+            surf = Surface.maker("hireslocal", simdir=simdir, reset=True, **kwargs)
+            surf.save(interval=0)
+            n_face_orig = surf.n_face
+            n_node_orig = surf.n_node
+            orig_id = surf._id
+            orig_mtime = surf.grid_file.stat().st_mtime_ns
+
+            # 1. Reopening with identical parameters reuses grid.nc without regridding
+            reopened = Surface.maker("hireslocal", simdir=simdir, reset=False, **kwargs)
+            self.assertTrue(reopened._is_same_grid)
+            self.assertEqual(reopened.grid_file.stat().st_mtime_ns, orig_mtime)
+            self.assertEqual(reopened.n_face, n_face_orig)
+            self.assertEqual(reopened.n_node, n_node_orig)
+
+            # 2. Subtle change to superdomain slope/exponent changes _id and marks grid stale
+            object.__setattr__(reopened, "_superdomain_function_exponent", 1.35)
+            self.assertNotEqual(reopened._id, orig_id)
+            self.assertFalse(reopened._is_same_grid)
+
+            # 3. Stale/out-of-bounds local_grid_indices.npz is cleanly detected and regenerated instead of crashing
+            np.savez_compressed(
+                reopened.local_grid_indices_file,
+                face_indices=np.array([0, n_face_orig + 999], dtype=np.int64),
+                node_indices=np.array([0, n_node_orig + 999], dtype=np.int64),
+                edge_indices=np.array([0, 1], dtype=np.int64),
+                grid_id=np.array(orig_id),
+                n_face=np.int64(n_face_orig + 5),
+                n_node=np.int64(n_node_orig + 5),
+                allow_pickle=False,
+            )
+            repaired = Surface.maker("hireslocal", simdir=simdir, reset=False, **kwargs)
+            self.assertLess(int(repaired.local.face_indices.max()), repaired.n_face)
+            self.assertLess(int(repaired.local.node_indices.max()), repaired.n_node)
+
+            # 4. Simulated Zarr/grid n_face mismatch (even with matching _id) triggers clean regrid instead of crashing
+            manifest_path = repaired.zarr_store_path / "cratermaker_index.json"
+            manifest = json.loads(manifest_path.read_text())
+            for shard in manifest.get("shards", []):
+                for meta in shard.get("schema", {}).values():
+                    if "n_face" in meta.get("dims", []):
+                        idx = meta["dims"].index("n_face")
+                        meta["shape"][idx] = n_face_orig + 17
+            manifest_path.write_text(json.dumps(manifest))
+
+            self.assertFalse(repaired._is_same_grid)
+            rebuilt = Surface.maker("hireslocal", simdir=simdir, reset=False, **kwargs)
+            self.assertEqual(rebuilt.n_face, n_face_orig)
+            self.assertTrue(rebuilt._is_same_grid)
+
+    def test_icosphere_expected_counts_catches_wrong_grid_size(self):
+        """Verify _is_same_grid rejects an icosphere grid.nc whose n_face/n_node don't match gridlevel even if _id matches."""
+        import xarray as xr
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surf = Surface.maker("icosphere", gridlevel=3, simdir=simdir, ask_overwrite=False, reset=True)
+            self.assertTrue(surf._is_same_grid)
+
+            # Overwrite grid.nc with a gridlevel=2 mesh stamped with gridlevel=3's _id
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp2:
+                surf2 = Surface.maker("icosphere", gridlevel=2, simdir=tmp2, ask_overwrite=False, reset=True)
+                with xr.open_dataset(surf2.grid_file, engine="h5netcdf") as ds:
+                    ds = ds.load()
+                ds.attrs["_id"] = surf._id
+                if "grid_topology" in ds:
+                    ds["grid_topology"].attrs["_id"] = surf._id
+                ds.to_netcdf(surf.grid_file)
+
+            # Metadata-only check catches the count mismatch and triggers clean regrid
+            self.assertFalse(surf._is_same_grid)
+            rebuilt = Surface.maker("icosphere", gridlevel=3, simdir=simdir, ask_overwrite=False, reset=False)
+            self.assertEqual(rebuilt.n_face, 10 * 4**3 + 2)
+            self.assertEqual(rebuilt.n_node, 20 * 4**3)
+            self.assertTrue(rebuilt._is_same_grid)

@@ -339,3 +339,59 @@ pub fn rmax(
     )
     .map_err(PyValueError::new_err)
 }
+
+/// Solves for the volume-conserving `(frac_ejrim, ejprofile)` pair in one Rust call.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn solve_ejecta_volume_balance(
+    radius: f64,
+    floor_elevation: f64,
+    floor_radius: f64,
+    wall_curvature: f64,
+    floor_blend: f64,
+    rim_width: f64,
+    rim_height: f64,
+    frac_ejrim: f64,
+    ejprofile: f64,
+    peak_height: f64,
+    peak_width: f64,
+    peak_ring_radius: f64,
+    scarp_radius: f64,
+    scarp_height: f64,
+    scarp_width: f64,
+    ejecta_truncation: f64,
+    rebound: f64,
+) -> (f64, f64) {
+    let crater = BasicMoonCrater {
+        diameter: 2.0 * radius,
+        radius,
+        transient_radius: None,
+        floor_elevation,
+        floor_radius,
+        wall_curvature,
+        floor_blend,
+        rim_width,
+        rim_height,
+        frac_ejrim,
+        ejprofile,
+        peak_height,
+        peak_width,
+        peak_ring_radius,
+        peak_center_distance: 0.0,
+        peak_center_bearing: 0.0,
+        peak_elongation: 1.0,
+        peak_elongation_bearing: 0.0,
+        peak_seed: 0,
+        floor_tilt: 0.0,
+        floor_tilt_bearing: 0.0,
+        level_floor: false,
+        scarp_radius,
+        scarp_height,
+        scarp_width,
+    };
+    cratermaker_components::morphology::basicmoon::solve_ejecta_volume_balance(
+        &crater,
+        ejecta_truncation,
+        rebound,
+    )
+}

@@ -22,8 +22,10 @@ mod cratermaker {
         #[pymodule_export]
         use crate::counting::counting_bindings::{
             clear_crater_ids, measure_floor_elevation, measure_rim_and_floor, measure_rim_height,
-            tally_craters,
+            tally_craters, tally_craters_ragged,
         };
+        #[pymodule_export]
+        use crate::counting::storage_bindings::PyCountingStore;
     }
 
     #[pymodule]
@@ -32,7 +34,7 @@ mod cratermaker {
         use crate::morphology::basicmoon_bindings::{
             basicmoon_profile, crater_profile_function, degradation_function,
             degradation_function_array, ejecta_profile_function, form_craters, ray_intensity, rmax,
-            volume_integrand, volume_integrand_fracs,
+            volume_integrand, volume_integrand_fracs, solve_ejecta_volume_balance,
         };
     }
 
@@ -50,6 +52,15 @@ mod cratermaker {
 
     #[pymodule]
     mod surface_bindings {
+        #[pymodule_export]
+        use crate::surface::meshgen_bindings::{
+            PySphericalKDTree, build_icosphere_voronoi, distribute_points_deserno,
+            merge_coincident_nodes,
+        };
+        #[pymodule_export]
+        use crate::surface::ragged_bindings::PyRaggedFaceData;
+        #[pymodule_export]
+        use crate::surface::storage_bindings::PySurfaceStore;
         #[pymodule_export]
         use crate::surface::surface_bindings::{
             apply_diffusion, build_local_connectivity, build_region_indices, compute_bearings,

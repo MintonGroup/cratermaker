@@ -9,17 +9,17 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import xarray as xr
-from geopandas import GeoSeries
 from numpy.random import Generator
-from shapely import transform
 from tqdm import tqdm
-from vtk import vtkPolyData
 
 from cratermaker.constants import _VBIG, PairOfFloats
 from cratermaker.core.base import ComponentBase, CratermakerBase, import_components
 from cratermaker.utils.general_utils import format_large_units, validate_and_normalize_location
 
 if TYPE_CHECKING:
+    from geopandas import GeoSeries
+    from vtk import vtkPolyData
+
     from cratermaker.components.projectile import Projectile
     from cratermaker.components.scaling import Scaling
     from cratermaker.components.surface import Surface
@@ -1276,12 +1276,16 @@ class Crater(ComponentBase):
             new_geoms = []
             for p in poly.geoms:
                 if np.abs(p.centroid.x) > 180.0:
+                    from shapely import transform
+
                     p = transform(p, lon_flip, interleaved=False)
                 new_geoms.append(p)
             poly = GeometryCollection(new_geoms)
 
         else:
             poly = Polygon(zip(poly_lon, poly_lat, z, strict=True))
+
+        from geopandas import GeoSeries
 
         return GeoSeries([poly], crs=surface.crs)
 
