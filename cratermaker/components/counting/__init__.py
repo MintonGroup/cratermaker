@@ -136,6 +136,8 @@ class Counting(ComponentBase):
 
         object.__setattr__(self, "_emplaced", [])
         object.__setattr__(self, "_observed", {})
+        object.__setattr__(self, "_tagged_faces", {})
+        object.__setattr__(self, "_has_superdomain_tags", False)
         object.__setattr__(self, "_output_dir_name", "counting")
         object.__setattr__(self, "_output_file_prefix", "craters")
         object.__setattr__(self, "_output_file_extension", "nc")
@@ -229,6 +231,8 @@ class Counting(ComponentBase):
         self.surface.add_tag(name="crater_id", long_name=_TALLY_LONG_NAME, tag=None, n_layer=self.n_layer)
         self._emplaced = []
         self._observed = {}
+        self._tagged_faces = {}
+        self._has_superdomain_tags = False
 
         super().reset(**kwargs)
         return
@@ -242,6 +246,8 @@ class Counting(ComponentBase):
         interval : int
             The interval number to load data from
         """
+        self._tagged_faces = {}
+        self._has_superdomain_tags = True
         observed, emplaced = self.read_saved_output(interval=interval)
         if observed:
             interval = observed.interval.values[-1]
@@ -285,50 +291,103 @@ class Counting(ComponentBase):
             )
 
         # Only tag if the crater is big enough
-        if crater.crater_region is None:
+        base_region = crater.crater_region
+        if base_region is None:
             return
         if add_to_emplaced:
             self.emplaced.append(crater)
 
         # The rest only tags the crater for observation, so skip extracting its tagging region when it will not be used
-        if not add_to_observed:
+        if not add_to_observed or base_region.n_face < _MIN_FACE_FOR_COUNTING:
             return crater
 
-        # Tag a region just outside crater rim with the id
-        crater_region = crater.crater_region.extract_subregion(subregion_radius=_RIM_BUFFER_FACTOR * crater.radius)
+        base_faces = (
+            np.arange(self.surface.n_face, dtype=np.int64)[base_region.face_indices]
+            if isinstance(base_region.face_indices, slice)
+            else np.asarray(base_region.face_indices, dtype=np.int64)
+        )
+        tag_radius = _RIM_BUFFER_FACTOR * crater.radius
+        if tag_radius < base_region.region_radius:
+            seed_faces = base_faces[base_region.face_distance <= tag_radius]
+            if seed_faces.size == 0:
+                return crater
+            tag_faces = self.surface._region_indices(seed_faces)[0]
+        else:
+            tag_faces = base_faces
 
-        if crater_region and crater_region.n_face >= _MIN_FACE_FOR_COUNTING and add_to_observed:
+        if tag_faces.size >= _MIN_FACE_FOR_COUNTING:
             count_superdomain = kwargs.pop("count_superdomain", self.count_superdomain)
-            crater_region.add_tag(
-                name="crater_id",
-                long_name=_TALLY_LONG_NAME,
-                tag=crater.id,
-                tag_superdomain=count_superdomain,
-                **kwargs,
-            )
+            if count_superdomain:
+                self._has_superdomain_tags = True
+            is_local_face = None
+            if not count_superdomain and not self.surface.is_global and "is_local_face" in self.surface.uxds.variables:
+                is_local_face = self.surface.uxds.variables["is_local_face"].data
+                tag_faces = tag_faces[is_local_face[tag_faces]]
+                if tag_faces.size < _MIN_FACE_FOR_COUNTING:
+                    return crater
 
-            # Check to make sure the crater was recorded to the surface. HiResLocal surfaces may not record craters in the superdomain
-            if crater.id in self.surface.uxds.crater_id:
-                self.observed[crater.id] = crater
-            else:
-                return
+            if "crater_id" not in self.surface.uxds.variables:
+                self.surface.add_tag(name="crater_id", long_name=_TALLY_LONG_NAME, tag=None, n_layer=self.n_layer)
 
-            rim_interior_region = crater_region.extract_subregion(subregion_radius=crater.radius)
+            cid_data = self.surface.uxds.variables["crater_id"].data
+            local_cid = cid_data[tag_faces, :]
+            n_cols = local_cid.shape[1]
+            insert_layer = -1
+            for attempt in range(2):
+                for i in range(n_cols):
+                    if not np.any(local_cid[:, i]):
+                        insert_layer = i
+                        break
+                if insert_layer != -1:
+                    break
+                if attempt == 0:
+                    local_cid = np.sort(local_cid, axis=1)[:, ::-1]
+                    cid_data[tag_faces, :] = local_cid
+                else:
+                    insert_layer = n_cols - 1
+            cid_data[tag_faces, insert_layer] = np.uint64(crater.id)
 
-            # Cookie cutting: remove any smaller craters that are overlapped by this new crater
-            unique_ids = np.unique(rim_interior_region.crater_id)
-            unique_ids = unique_ids[unique_ids > 0]  # Remove the 0 id which corresponds to no crater
-            if len(unique_ids) > 0:
-                # Compute cookie cutting removes list
-                observed = self.observed.copy()
-                removes = [id for id, v in observed.items() if v.id in unique_ids and v.diameter < crater.diameter]
-                # For every id that appears in the removes list, set it to 0 in the data array
-                for remove_id in removes:
-                    rim_interior_region.remove_tag(name="crater_id", tag=remove_id)
-                    if not np.any(
-                        self.surface.uxds.crater_id.data == remove_id
-                    ):  # Check to see if this crater id still appears, and if not, it's gone man.
-                        self.observed.pop(remove_id, None)
+            tag_faces_contig = np.ascontiguousarray(tag_faces, dtype=np.int64)
+            self._tagged_faces[crater.id] = tag_faces_contig
+            self.observed[crater.id] = crater
+
+            # Cookie cutting: remove any smaller craters that are overlapped by this new crater's interior
+            int_seed = base_faces[base_region.face_distance <= crater.radius]
+            if int_seed.size > 0:
+                interior_faces = (
+                    self.surface._region_indices(int_seed)[0]
+                    if crater.radius < base_region.region_radius
+                    else base_faces
+                )
+                if is_local_face is not None:
+                    interior_faces = interior_faces[is_local_face[interior_faces]]
+                if interior_faces.size > 0:
+                    sub_cid = cid_data[interior_faces, :]
+                    unique_ids = np.unique(sub_cid[sub_cid > 0])
+                    if unique_ids.size > 0:
+                        removes = [
+                            int(uid)
+                            for uid in unique_ids
+                            if int(uid) != crater.id
+                            and (obs := self.observed.get(int(uid))) is not None
+                            and obs.diameter < crater.diameter
+                        ]
+                        if removes:
+                            counting_bindings.clear_crater_ids(
+                                cid_data,
+                                np.asarray(removes, dtype=np.uint64),
+                                np.ascontiguousarray(interior_faces, dtype=np.int64),
+                            )
+                            for remove_id in removes:
+                                tf = self._tagged_faces.get(remove_id)
+                                still_present = (
+                                    bool(np.any(cid_data[tf, :] == remove_id))
+                                    if tf is not None
+                                    else bool(np.any(cid_data == remove_id))
+                                )
+                                if not still_present:
+                                    self.observed.pop(remove_id, None)
+                                    self._tagged_faces.pop(remove_id, None)
 
         return crater
 
@@ -341,8 +400,47 @@ class Counting(ComponentBase):
         crater_id : int
             The ID of the crater to be removed.
         """
-        self.surface.remove_tag(name="crater_id", tag=crater_id)
-        self.observed.pop(crater_id, None)
+        cid = int(crater_id)
+        if self.surface.uxds is not None and "crater_id" in self.surface.uxds.variables:
+            cid_data = self.surface.uxds.variables["crater_id"].data
+            tf = self._tagged_faces.pop(cid, None)
+            counting_bindings.clear_crater_ids(cid_data, np.array([cid], dtype=np.uint64), tf)
+        else:
+            self._tagged_faces.pop(cid, None)
+        self.observed.pop(cid, None)
+        return
+
+    def remove_many(self, crater_ids: ArrayLike) -> None:
+        """
+        Remove all instances of multiple crater IDs from the surface in a single pass.
+
+        Parameters
+        ----------
+        crater_ids : array-like of int
+            Collection of crater IDs to remove.
+        """
+        ids_arr = np.ascontiguousarray(np.atleast_1d(np.asarray(crater_ids, dtype=np.uint64)).ravel())
+        if ids_arr.size == 0:
+            return
+        if self.surface.uxds is not None and "crater_id" in self.surface.uxds.variables:
+            cid_data = self.surface.uxds.variables["crater_id"].data
+            if ids_arr.size <= 32 and all(int(uid) in self._tagged_faces for uid in ids_arr):
+                faces = np.unique(np.concatenate([self._tagged_faces[int(uid)] for uid in ids_arr]))
+                counting_bindings.clear_crater_ids(cid_data, ids_arr, np.ascontiguousarray(faces, dtype=np.int64))
+            else:
+                active_faces = None
+                if (
+                    not (self.count_superdomain or self._has_superdomain_tags)
+                    and not self.surface.is_global
+                    and hasattr(self.surface, "local")
+                    and self.surface.local is not None
+                ):
+                    active_faces = np.ascontiguousarray(self.surface.local.face_indices, dtype=np.int64)
+                counting_bindings.clear_crater_ids(cid_data, ids_arr, active_faces)
+        for uid in ids_arr:
+            cid = int(uid)
+            self.observed.pop(cid, None)
+            self._tagged_faces.pop(cid, None)
         return
 
     def fit_crater(self, crater: Crater, fit_vars: list[str, ...], fit_bounds: dict[str, tuple] | None = None, **kwargs) -> Crater:
@@ -427,65 +525,119 @@ class Counting(ComponentBase):
         .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., (2019). The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi: 10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
 
         """
-        from cratermaker.components.surface import LocalSurface
+        from cratermaker.components.surface import LocalSurface, Surface
 
+        surface = self.surface
+        use_superdomain = bool(self.count_superdomain or kwargs.get("count_superdomain", False) or self._has_superdomain_tags)
         if region is None:
-            region = self.surface
-            if hasattr(self.surface, "crater_id"):
-                id_array = self.surface.crater_id
-            else:
+            is_full_tally = True
+            if surface.uxds is None or "crater_id" not in surface.uxds.variables:
                 return
+            if not use_superdomain and not surface.is_global and hasattr(surface, "local") and surface.local is not None:
+                active_faces = np.ascontiguousarray(surface.local.face_indices, dtype=np.int64)
+                tags_complete = True
+            else:
+                active_faces = None
+                tags_complete = False
+        elif isinstance(region, Surface):
+            is_full_tally = True
+            if surface.uxds is None or "crater_id" not in surface.uxds.variables:
+                return
+            active_faces = None
+            tags_complete = False
         elif isinstance(region, LocalSurface):
-            id_array = region.crater_id
+            if surface.uxds is None or "crater_id" not in surface.uxds.variables:
+                return
+            if region.is_global:
+                is_full_tally = True
+                active_faces = None
+                tags_complete = False
+            else:
+                is_local_domain = (
+                    not use_superdomain
+                    and not surface.is_global
+                    and hasattr(surface, "local")
+                    and surface.local is not None
+                    and region is surface.local
+                )
+                is_full_tally = is_local_domain
+                active_faces = (
+                    np.arange(*region.face_indices.indices(surface.n_face), dtype=np.int64)
+                    if isinstance(region.face_indices, slice)
+                    else np.ascontiguousarray(np.asarray(region.face_indices, dtype=np.int64).ravel())
+                )
+                tags_complete = is_local_domain
         else:
             raise TypeError(f"Expected a LocalSurface, but got {type(region).__name__}.")
 
-        unique_ids = np.unique(id_array[id_array > 0])
-        remove_ids = []
-
-        if quiet:
-            iterable = unique_ids
+        obs_craters = list(self.observed.values())
+        n_obs = len(obs_craters)
+        if n_obs > 0:
+            ids = np.fromiter((c.id for c in obs_craters), dtype=np.uint64, count=n_obs)
+            lons = np.empty(n_obs, dtype=np.float64)
+            lats = np.empty(n_obs, dtype=np.float64)
+            radii = np.empty(n_obs, dtype=np.float64)
+            is_simple = np.empty(n_obs, dtype=bool)
+            for k, c in enumerate(obs_craters):
+                mloc = c._var._measured_location if c._var._measured_location is not None else c._fixed.location
+                lons[k] = mloc[0]
+                lats[k] = mloc[1]
+                radii[k] = c._var._measured_radius if c._var._measured_radius is not None else c._fixed.radius
+                is_simple[k] = c._fixed.morphology_type == "simple"
         else:
-            iterable = tqdm(
-                unique_ids,
-                total=len(unique_ids),
-                desc="Counting craters",
-                unit="craters",
-                position=1,
-                leave=False,
-            )
+            ids = np.empty(0, dtype=np.uint64)
+            lons = np.empty(0, dtype=np.float64)
+            lats = np.empty(0, dtype=np.float64)
+            radii = np.empty(0, dtype=np.float64)
+            is_simple = np.empty(0, dtype=bool)
 
-        for id in iterable:
-            # Check if we have orphaned crater ids for some reason and remove them
-            if id not in self.observed:
-                remove_ids.append(id)
+        rim_heights, floor_elevations, evaluated, has_tags, orphan_ids = counting_bindings.tally_craters(
+            ids=ids,
+            lons=lons,
+            lats=lats,
+            measured_radii=radii,
+            is_simple=is_simple,
+            face_elevation=np.ascontiguousarray(surface.uxds.variables["face_elevation"].data, dtype=np.float64),
+            face_area=np.ascontiguousarray(surface.face_area, dtype=np.float64),
+            face_lon=np.ascontiguousarray(surface.face_lon, dtype=np.float64),
+            face_lat=np.ascontiguousarray(surface.face_lat, dtype=np.float64),
+            face_face_connectivity=surface._global_connectivity_args["face_face_connectivity"],
+            crater_id=np.ascontiguousarray(surface.uxds.variables["crater_id"].data, dtype=np.uint64),
+            surface_radius=float(surface.radius),
+            active_faces=active_faces,
+            tags_complete_in_active=tags_complete,
+        )
+
+        remove_ids: list[int] = [int(oid) for oid in orphan_ids]
+
+        for k, crater in enumerate(obs_craters):
+            if not evaluated[k]:
+                continue
+            if not has_tags[k]:
+                if is_full_tally:
+                    remove_ids.append(crater.id)
                 continue
 
-            # Update the crater size measurement before computing the degradation and visibility functions
-            crater = self.observed[id]
-            Kd = self.measure_degradation_state(crater, **kwargs)
-            Kv = self.visibility_function(crater, **kwargs)
-            # Free the regions extracted for the measurement now, rather than holding every observed crater's regions until the loop ends
-            crater.remove_complex_data()
-            if Kd >= Kv:
-                remove_ids.append(id)
-            else:
-                self.observed[id] = crater  # Save the updated measurements to the observed tally
+            rim_h = float(rim_heights[k])
+            floor_h = float(floor_elevations[k])
+            crater._var._measured_rim_height = rim_h
+            crater._var._measured_floor_elevation = floor_h
+            if not (np.isfinite(rim_h) and np.isfinite(floor_h)) or rim_h < -1e200 or floor_h > 1e200:
+                remove_ids.append(crater.id)
+                continue
 
-        if len(remove_ids) > 0:
-            if quiet:
-                iterable = remove_ids
-            else:
-                iterable = tqdm(
-                    remove_ids,
-                    total=len(remove_ids),
-                    desc="Removing craters",
-                    unit="craters",
-                    position=2,
-                    leave=False,
-                )
-            for id in iterable:
-                self.remove(id)
+            crater._var._tally_cached = True
+            try:
+                Kd = self.measure_degradation_state(crater, **kwargs)
+                Kv = self.visibility_function(crater, **kwargs)
+            finally:
+                crater._var._tally_cached = False
+
+            if Kd >= Kv:
+                remove_ids.append(crater.id)
+
+        if remove_ids:
+            self.remove_many(remove_ids)
 
         self.remove_complex_data()
 
@@ -849,34 +1001,46 @@ class Counting(ComponentBase):
             **kwargs,
         )
 
+        xlim = ax.get_xlim()
+        ylim = ax.get_ylim()
+
         if emplaced_color is not None and emplaced is not None and len(emplaced) > 0:
             gs = self.to_geoseries(
-                craters=emplaced, use_measured_properties=False, split_antimeridian=split_antimeridian, autolim=False
+                craters=emplaced, use_measured_properties=False, split_antimeridian=split_antimeridian
             ).to_crs(crs)
             facecolor = kwargs.pop("facecolor", "none")
             edgecolor = emplaced_color
             linewidth = kwargs.pop("linewidth", 0.1)
             linestyle = kwargs.pop("linestyle", "solid")
-            ax = gs.plot(ax=ax, facecolor=facecolor, edgecolor=edgecolor, linewidth=linewidth, linestyle=linestyle, zorder=100)
+            ax = gs.plot(
+                ax=ax, facecolor=facecolor, edgecolor=edgecolor, linewidth=linewidth, linestyle=linestyle, autolim=False, zorder=100
+            )
         if observed_original_color is not None and observed is not None and len(observed) > 0:
             gs = self.to_geoseries(
-                craters=observed, use_measured_properties=False, split_antimeridian=split_antimeridian, autolim=False
+                craters=observed, use_measured_properties=False, split_antimeridian=split_antimeridian
             ).to_crs(crs)
             facecolor = kwargs.pop("facecolor", "none")
             edgecolor = observed_original_color
             linewidth = kwargs.pop("linewidth", 0.1)
             linestyle = kwargs.pop("linestyle", ":")
-            ax = gs.plot(ax=ax, facecolor=facecolor, edgecolor=edgecolor, linewidth=linewidth, linestyle=linestyle, zorder=200)
+            ax = gs.plot(
+                ax=ax, facecolor=facecolor, edgecolor=edgecolor, linewidth=linewidth, linestyle=linestyle, autolim=False, zorder=200
+            )
 
         if observed_color is not None and observed is not None and len(observed) > 0:
             gs = self.to_geoseries(
-                craters=observed, use_measured_properties=True, split_antimeridian=split_antimeridian, autolim=False
+                craters=observed, use_measured_properties=True, split_antimeridian=split_antimeridian
             ).to_crs(crs)
             facecolor = kwargs.pop("facecolor", "none")
             edgecolor = observed_color
             linewidth = kwargs.pop("linewidth", 0.1)
             linestyle = kwargs.pop("linestyle", "solid")
-            ax = gs.plot(ax=ax, facecolor=facecolor, edgecolor=edgecolor, linewidth=linewidth, linestyle=linestyle, zorder=300)
+            ax = gs.plot(
+                ax=ax, facecolor=facecolor, edgecolor=edgecolor, linewidth=linewidth, linestyle=linestyle, autolim=False, zorder=300
+            )
+
+        ax.set_xlim(xlim)
+        ax.set_ylim(ylim)
 
         if save:
             plt.savefig(filename, dpi=ax.figure.get_dpi())

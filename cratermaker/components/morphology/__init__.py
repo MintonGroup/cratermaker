@@ -105,6 +105,7 @@ class MorphologyCraterVariable(CraterVariable):
         object.__setattr__(self, "_emplaceable", None)
         object.__setattr__(self, "_Crater", None)
         object.__setattr__(self, "_frac_ejrim", None)
+        object.__setattr__(self, "_tally_cached", False)
         frac_ejrim = kwargs.pop("frac_ejrim", None)
         if frac_ejrim is not None:
             self.frac_ejrim = frac_ejrim
@@ -428,21 +429,72 @@ class MorphologyCrater(Crater):
             self._var._emplaceable = self.crater_region is not None or self.ejecta_region is not None
         return self._var._emplaceable
 
+    def _measure_rim_and_floor(self) -> tuple[float, float] | None:
+        """Measure `(rim_height, floor_elevation)` relative to a 2R reference plane without extracting `ejecta_rmax`."""
+        if getattr(self._var, "_tally_cached", False):
+            return self._var._measured_rim_height, self._var._measured_floor_elevation
+        if not self._has_initialized_surface_data:
+            if self._var._measured_rim_height is not None and self._var._measured_floor_elevation is not None:
+                return self._var._measured_rim_height, self._var._measured_floor_elevation
+            return None
+
+        surface = self.morphology.surface
+        if surface.uxds is not None and "crater_id" in surface.uxds.variables:
+            counting = self.morphology.counting
+            active_faces = None
+            tags_complete = False
+            if counting is not None and hasattr(counting, "_tagged_faces"):
+                active_faces = counting._tagged_faces.get(self.id)
+                if active_faces is not None:
+                    tags_complete = True
+            if active_faces is None and not surface.is_global and hasattr(surface, "local") and surface.local is not None:
+                if counting is None or not (counting.count_superdomain or getattr(counting, "_has_superdomain_tags", False)):
+                    active_faces = np.ascontiguousarray(surface.local.face_indices, dtype=np.int64)
+                    tags_complete = True
+
+            mlon, mlat = self.measured_location
+            rim_arr, floor_arr, _, _, _ = counting_bindings.tally_craters(
+                ids=np.array([self.id], dtype=np.uint64),
+                lons=np.array([mlon], dtype=np.float64),
+                lats=np.array([mlat], dtype=np.float64),
+                measured_radii=np.array([self.measured_radius], dtype=np.float64),
+                is_simple=np.array([self.morphology_type == "simple"], dtype=bool),
+                face_elevation=np.ascontiguousarray(surface.uxds.variables["face_elevation"].data, dtype=np.float64),
+                face_area=np.ascontiguousarray(surface.face_area, dtype=np.float64),
+                face_lon=np.ascontiguousarray(surface.face_lon, dtype=np.float64),
+                face_lat=np.ascontiguousarray(surface.face_lat, dtype=np.float64),
+                face_face_connectivity=surface._global_connectivity_args["face_face_connectivity"],
+                crater_id=np.ascontiguousarray(surface.uxds.variables["crater_id"].data, dtype=np.uint64),
+                surface_radius=float(surface.radius),
+                active_faces=active_faces,
+                tags_complete_in_active=tags_complete,
+            )
+            rim_h = float(rim_arr[0])
+            floor_h = float(floor_arr[0])
+            self._var._measured_rim_height = rim_h
+            self._var._measured_floor_elevation = floor_h
+            return rim_h, floor_h
+
+        region = surface.extract_region(location=self.measured_location, region_radius=2.0 * self.measured_radius)
+        if region is None:
+            return None
+        region.compute_desloped_face_elevation(reference_radius=2.0 * self.measured_radius)
+        rim_h, floor_h = counting_bindings.measure_rim_and_floor(region, self)
+        self._var._measured_rim_height = rim_h
+        self._var._measured_floor_elevation = floor_h
+        return rim_h, floor_h
+
     @property
     def measured_rim_height(self) -> float | None:
         """The measured rim height of the crater, which is determined based on the morphology model's crater shape and the surface elevation data in the crater region."""
-        if self.crater_region is not None:
-            self.crater_region.compute_desloped_face_elevation()
-            self._var._measured_rim_height = counting_bindings.measure_rim_height(self.crater_region, self)
-        return self._var._measured_rim_height
+        res = self._measure_rim_and_floor()
+        return None if res is None else res[0]
 
     @property
     def measured_floor_elevation(self) -> float | None:
         """The measured floor depth of the crater, which is determined based on the morphology model's crater shape and the surface elevation data in the crater region."""
-        if self.crater_region is not None:
-            self.crater_region.compute_desloped_face_elevation()
-            self._var._measured_floor_elevation = counting_bindings.measure_floor_elevation(self.crater_region, self)
-        return self._var._measured_floor_elevation
+        res = self._measure_rim_and_floor()
+        return None if res is None else res[1]
 
     @property
     def measured_depth_to_diameter(self) -> float | None:
@@ -451,13 +503,11 @@ class MorphologyCrater(Crater):
 
         This is computed from `measured_rim_height`-`measured_floor_elevation`
         """
-        if self.crater_region is not None:
-            self.crater_region._desloped_face_elevation = None
-            floor_elevation = self.measured_floor_elevation
-            rim_height = self.measured_rim_height
-            return (rim_height - floor_elevation) / self.measured_diameter
-        else:
+        res = self._measure_rim_and_floor()
+        if res is None:
             return None
+        rim_height, floor_elevation = res
+        return (rim_height - floor_elevation) / self.measured_diameter
 
 
 class Morphology(ComponentBase):
@@ -844,7 +894,7 @@ class Morphology(ComponentBase):
                 self._queue_manager.pop_batch(batch)
                 nacumulated += len(batch)
                 if self.save_observed and nacumulated >= tally_cadence:
-                    self.counting.tally(quiet=False, **kwargs)
+                    self.counting.tally(**kwargs)
                     nacumulated = 0
 
             return
