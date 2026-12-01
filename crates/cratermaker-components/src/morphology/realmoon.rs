@@ -449,6 +449,7 @@ mod tests {
         BasicMoonCrater {
             diameter: 2.0 * radius,
             radius,
+            transient_radius: Some(radius / 1.19),
             floor_elevation,
             floor_radius,
             wall_curvature: 0.2,

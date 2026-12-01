@@ -169,6 +169,171 @@ class TestCounting(unittest.TestCase):
             self.assertIs(loaded[0].morphology, morphology)
             self.assertEqual(surface.gridlevel, 4)
 
+    def test_tag_layers_and_batch_remove(self):
+        """Overlapping craters populate successive tag layers without overwriting layer -1, and remove_many clears them."""
+        import numpy as np
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surface = Surface.maker(
+                "hireslocal",
+                simdir=simdir,
+                target=target,
+                ask_overwrite=False,
+                reset=True,
+                **surface_args["hireslocal"],
+            )
+            counting = Counting.maker(surface=surface)
+            morphology = Morphology.maker("basicmoon", counting=counting, rng_seed=11)
+            # Place 4 equal-sized craters (R = 1000 m, tag radius = 1500 m) at 1100 m N/E/S/W of (0, 0):
+            # all 4 tag regions overlap at (0, 0) while none cookie-cuts another.
+            locs = surface.compute_location_from_distance_bearing(
+                distances=[1100.0, 1100.0, 1100.0, 1100.0],
+                bearings=[0.0, 90.0, 180.0, 270.0],
+                reference_location=(0.0, 0.0),
+            )
+            emplaced = [
+                morphology.emplace(diameter=2000.0, location=(float(loc[0]), float(loc[1])), monte_carlo=False)[0]
+                for loc in locs
+            ]
+            self.assertEqual(counting.n_observed, 4)
+
+            cid = surface.uxds["crater_id"].data
+            center_face = surface.find_nearest_face((0, 0))
+            row = cid[center_face]
+            present = {int(x) for x in row if x > 0}
+            self.assertEqual(present, {c.id for c in emplaced})
+
+            # Remove two craters at once via remove_many
+            counting.remove_many([emplaced[0].id, emplaced[2].id])
+            self.assertEqual(set(counting.observed), {emplaced[1].id, emplaced[3].id})
+            self.assertFalse(np.any(cid == emplaced[0].id))
+            self.assertFalse(np.any(cid == emplaced[2].id))
+            self.assertTrue(np.any(cid == emplaced[1].id))
+            self.assertTrue(np.any(cid == emplaced[3].id))
+
+    def test_depthcount_degradation_and_visibility_accuracy(self):
+        """DepthCount recovers applied diffusion K on simple and peaked complex craters and removes craters once K >= Kv."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            # 1. Simple crater (D = 500 m) diffusion & visibility removal test
+            surface = Surface.maker(
+                "hireslocal",
+                simdir=f"{simdir}/simple",
+                target=target,
+                pix=12.5,
+                local_location=(0, 0),
+                local_radius=1200.0,
+                superdomain_scale_factor=10000,
+                ask_overwrite=False,
+                reset=True,
+            )
+            counting = Counting.maker("depthcount", surface=surface)
+            morphology = Morphology.maker("basicmoon", counting=counting, rng_seed=42)
+            c_simple = morphology.emplace(diameter=500.0, location=(0, 0), monte_carlo=False)[0]
+            r2 = c_simple.radius**2
+
+            # Fresh crater should measure near-zero degradation
+            k0 = counting.measure_degradation_state(c_simple)
+            self.assertLess(k0 / r2, 0.015)
+
+            kv = counting.visibility_function(c_simple)
+            self.assertGreater(kv / r2, 0.10)
+            self.assertLess(kv / r2, 0.22)
+            # Explicit Kv1 override remains supported
+            self.assertAlmostEqual(counting.visibility_function(c_simple, Kv1=0.17), 0.17 * r2)
+
+            # Apply 0.6 * Kv -> crater recovers K accurately and survives tally
+            k_step1 = 0.6 * kv
+            surface.local.apply_diffusion(k_step1)
+            k_meas1 = counting.measure_degradation_state(c_simple)
+            self.assertAlmostEqual(k_meas1 / r2, k_step1 / r2, delta=0.02)
+            counting.tally(quiet=True)
+            self.assertEqual(counting.n_observed, 1)
+
+            # Apply an additional 0.65 * Kv (total 1.25 * Kv > Kv) -> crater is removed by tally
+            surface.local.apply_diffusion(0.65 * kv)
+            counting.tally(quiet=True)
+            self.assertEqual(counting.n_observed, 0)
+
+            # 2. Peaked complex crater (D = 80 km) — floor estimator must avoid the central peak so fresh K/r^2 ≈ 0
+            surface_c = Surface.maker(
+                "hireslocal",
+                simdir=f"{simdir}/complex",
+                target=target,
+                pix=2000.0,
+                local_location=(0, 0),
+                local_radius=180.0e3,
+                superdomain_scale_factor=100,
+                ask_overwrite=False,
+                reset=True,
+            )
+            counting_c = Counting.maker("depthcount", surface=surface_c)
+            morphology_c = Morphology.maker("realmoon", counting=counting_c, rng_seed=99)
+            c_comp = morphology_c.emplace(diameter=80.0e3, location=(0, 0), monte_carlo=False)[0]
+            self.assertGreater(c_comp.peak_height, 0.0)
+            r2_c = c_comp.radius**2
+            self.assertLess(counting_c.measure_degradation_state(c_comp) / r2_c, 0.02)
+
+            surface_c.local.apply_diffusion(0.12 * r2_c)
+            k_meas_c = counting_c.measure_degradation_state(c_comp) / r2_c
+            self.assertAlmostEqual(k_meas_c, 0.12, delta=0.025)
+
+            # 3. Visibility scaling across sizes and Monte Carlo depth scatter
+            c_50m = morphology.Crater.maker(diameter=50.0, morphology=morphology, morphology_type="simple", monte_carlo=False, conserve_volume=False)
+            c_5km = morphology.Crater.maker(diameter=5000.0, morphology=morphology, morphology_type="simple", monte_carlo=False, conserve_volume=False)
+            c_deep = morphology.Crater.maker(
+                diameter=1000.0, floor_elevation=-220.0, rim_height=50.0, morphology=morphology, morphology_type="simple", conserve_volume=False
+            )
+            c_shallow = morphology.Crater.maker(
+                diameter=1000.0, floor_elevation=-120.0, rim_height=30.0, morphology=morphology, morphology_type="simple", conserve_volume=False
+            )
+            self.assertLess(counting.visibility_function(c_50m) / c_50m.radius**2, counting.visibility_function(c_5km) / c_5km.radius**2)
+            self.assertGreater(counting.visibility_function(c_deep), counting.visibility_function(c_shallow))
+
+    def test_overwritten_local_tags_removed_and_plot_bounds_preserved(self):
+        """Overwritten craters on HiResLocalSurface are purged by tally, and Counting.plot preserves local bounds."""
+        import matplotlib.pyplot as plt
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surface = Surface.maker(
+                "hireslocal",
+                simdir=simdir,
+                target=target,
+                pix=100.0,
+                local_location=(0, 0),
+                local_radius=3000.0,
+                superdomain_scale_factor=1000,
+                ask_overwrite=False,
+                reset=True,
+            )
+            counting = Counting.maker("depthcount", surface=surface)
+            morphology = Morphology.maker("basicmoon", counting=counting, rng_seed=17)
+
+            c_inner = morphology.emplace(diameter=1000.0, location=(0, 0), monte_carlo=False)[0]
+            # Emplace a boundary crater whose rim overhangs the local region boundary
+            c_edge = morphology.emplace(
+                diameter=1600.0, relative_location={"distance": 2800.0, "bearing": 45.0}, monte_carlo=False
+            )[0]
+            self.assertIn(c_inner.id, counting.observed)
+            self.assertIn(c_edge.id, counting.observed)
+
+            # Simulate c_inner's tags being completely overwritten on the 8-layer stack before tally runs
+            cid = surface.uxds.variables["crater_id"].data
+            cid[cid == c_inner.id] = 0
+            counting.tally(quiet=True)
+            self.assertNotIn(c_inner.id, counting.observed)
+            self.assertIn(c_edge.id, counting.observed)
+
+            # Counting.plot must keep the LocalSurface viewport rather than expanding to overhanging rims
+            ax_surf = surface.local.plot(plot_style="hillshade", show=False, save=False, close_when_done=False)
+            xlim_expected = ax_surf.get_xlim()
+            ylim_expected = ax_surf.get_ylim()
+            plt.close(ax_surf.figure)
+
+            ax_cnt = counting.plot(plot_style="hillshade", show=False, save=False, close_when_done=False)
+            self.assertEqual(ax_cnt.get_xlim(), xlim_expected)
+            self.assertEqual(ax_cnt.get_ylim(), ylim_expected)
+            plt.close(ax_cnt.figure)
+
 
 if __name__ == "__main__":
     unittest.main()
