@@ -1242,6 +1242,8 @@ class Simulation(CratermakerBase):
             The name of the variable to plot. If the name of the variable is not already stored on the surface mesh, then the `variable` argument must also be passed. Default is None, which will plot the surface with a uniform light grey matte material.
         variable : (n_face) array, optional
             An array of face values that will be used to color the surface mesh. This is required if `variable_name` is not a face variable that is already saved in the uxds dataset. Default is None.
+        log_scale : bool, optional
+            If True, use a logarithmic (base-10) color scale for scalar values. Press ``g`` during an interactive session to toggle between linear and log scale. Default is False.
         theme : str, optional
             The PyVista plot theme to use. If None, the default PyVista theme will be used. Default is "cratermaker".
         transparent_background : bool, optional
@@ -1293,6 +1295,8 @@ class Simulation(CratermakerBase):
             The name of the variable to plot. If the name of the variable is not already stored on the surface mesh, then the `variable` argument must also be passed. Default is None, which will plot the surface with a uniform light grey matte material.
         variable : (n_face) array, optional
             An array of face values that will be used to color the surface mesh. This is required if `variable_name` is not a face variable that is already saved in the uxds dataset. Default is None.
+        log_scale : bool, optional
+            If True, use a logarithmic (base-10) color scale for scalar values. Press ``g`` during an interactive session to toggle between linear and log scale. Default is False.
         theme : str, optional
             The PyVista plot theme to use. If None, the default PyVista theme will be used. Default is "cratermaker".
         transparent_background : bool, optional
@@ -1344,6 +1348,7 @@ class Simulation(CratermakerBase):
         compact_flag = kwargs.pop("compact", True)
         text_arg_keys = ["position", "font_size", "color", "font", "shadow", "viewport", "orientation", "font_file", "render"]
         new_plotter = plotter is None
+        plot_interval = interval
         if interval is None:
             saved_ivs_check = self.surface.get_saved_interval_numbers()
             saved_list_check = saved_ivs_check[0] if saved_ivs_check and saved_ivs_check[0] else []
@@ -1406,7 +1411,7 @@ class Simulation(CratermakerBase):
 
         if include_counting:
             plotter = self.counting.pyvista_plotter(
-                interval=interval,
+                interval=plot_interval,
                 plotter=plotter,
                 enable_interactive=enable_interactive,
                 theme=theme,
@@ -1415,7 +1420,7 @@ class Simulation(CratermakerBase):
             )
         else:
             plotter = self.surface.pyvista_plotter(
-                interval=interval,
+                interval=plot_interval,
                 plotter=plotter,
                 enable_interactive=enable_interactive,
                 theme=theme,

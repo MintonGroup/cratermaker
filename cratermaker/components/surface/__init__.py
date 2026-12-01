@@ -1269,6 +1269,7 @@ class Surface(ComponentBase):
         transparent_background: bool | None = None,
         plotter: pv.Plotter | None = None,
         enable_interactive: bool = True,
+        log_scale: bool = False,
         **kwargs: Any,
     ) -> pv.Plotter:
         """
@@ -1289,7 +1290,9 @@ class Surface(ComponentBase):
         plotter : pv.Plotter, optional
             An existing PyVista Plotter object to use for the plot. If None, a new Plotter object will be created. Default is None.
         enable_interactive : bool, optional
-            If True, the key events for the plotter will be updated to include custom events for navigating between intervals. Default is True.
+            If True, the key events for the plotter will be updated to include custom events for navigating between intervals, cycling scalar variables, and toggling log scale. Default is True.
+        log_scale : bool, optional
+            If True, use a logarithmic (base-10) color scale for scalar values. Non-positive values are clamped to the bottom of the colorbar; press ``g`` during an interactive session to toggle between linear and log scale. Default is False.
         **kwargs : Any
             |kwargs|
 
@@ -1306,6 +1309,7 @@ class Surface(ComponentBase):
             transparent_background=transparent_background,
             plotter=plotter,
             enable_interactive=enable_interactive,
+            log_scale=log_scale,
             **kwargs,
         )
 
@@ -4312,6 +4316,47 @@ class LocalSurface(CratermakerBase):
                 plt.close()
         return ax
 
+    @staticmethod
+    def _compute_scalar_range(
+        arr: ArrayLike,
+        log_scale: bool = False,
+        clim: tuple[float, float] | None = None,
+    ) -> tuple[float, float] | None:
+        """
+        Compute a safe scalar color range for linear or log10 PyVista color mapping.
+
+        When ``log_scale=True``, returns a strictly positive ``(vmin, vmax)`` range so VTK's
+        log lookup table never receives non-positive bounds. If the data contain non-positive
+        values (e.g., negative crater floors in ``face_elevation`` or exact zeros in
+        ``regolith_thickness``), the lower bound is clamped to ``max(min_pos, vmax * 1e-4)``
+        so floating-point dust does not stretch the colorbar across ~15 decades. Returns
+        ``None`` when ``log_scale=True`` and no positive finite values exist.
+        """
+        vals = np.asarray(arr, dtype=np.float64)
+        finite = vals[np.isfinite(vals)]
+        if finite.size == 0:
+            return None if log_scale else (0.0, 1.0)
+
+        if not log_scale:
+            if clim is not None:
+                return (float(clim[0]), float(clim[1]))
+            return (float(finite.min()), float(finite.max()))
+
+        if clim is not None and clim[0] > 0.0 and clim[1] > clim[0]:
+            return (float(clim[0]), float(clim[1]))
+
+        pos = finite[finite > 0.0]
+        if pos.size == 0:
+            return None
+
+        vmax = float(pos.max())
+        vmin = float(pos.min())
+        if float(finite.min()) <= 0.0:
+            vmin = max(vmin, vmax * 1e-4)
+        if vmin >= vmax:
+            return (vmax * 0.1, vmax * 10.0)
+        return (vmin, vmax)
+
     def pyvista_plotter(
         self,
         variable_name: str | None = None,
@@ -4321,6 +4366,7 @@ class LocalSurface(CratermakerBase):
         transparent_background: bool | None = None,
         plotter: pv.Plotter | None = None,
         enable_interactive: bool = True,
+        log_scale: bool = False,
         **kwargs: Any,
     ) -> pv.Plotter:
         """
@@ -4363,7 +4409,42 @@ class LocalSurface(CratermakerBase):
                 title = variable_name
             return title
 
-        def update_scalars(plotter, cmap):
+        def _format_title(base_title: str, is_log: bool) -> str:
+            clean = base_title[:-6] if base_title.endswith(" (log)") else base_title
+            return f"{clean} (log)" if is_log else clean
+
+        def _apply_scalar_scale(plotter, mesh_actor, arr_name: str, want_log: bool, user_clim=None) -> bool:
+            """Apply linear or log10 scale and a safe scalar range to ``mesh_actor``."""
+            arr = mesh_actor.mapper.dataset[arr_name]
+            rng = self._compute_scalar_range(arr, log_scale=want_log, clim=user_clim)
+            actual_log = want_log
+            if want_log and rng is None:
+                # No positive finite values available for log10; fall back cleanly to linear.
+                actual_log = False
+                rng = self._compute_scalar_range(arr, log_scale=False, clim=user_clim)
+            mesh_actor.mapper.lookup_table.log_scale = actual_log
+            if rng is not None:
+                mesh_actor.mapper.scalar_range = rng
+            if plotter.scalar_bars:
+                sb_key = next(iter(plotter.scalar_bars.keys()))
+                sb = plotter.scalar_bars[sb_key]
+                base = _set_title(self.uxds, arr_name)
+                sb.SetTitle(_format_title(base, actual_log))
+            return actual_log
+
+        def toggle_log_scale(plotter, user_clim=None):
+            mesh_actor = plotter.actors[self.target.name]
+            if not mesh_actor.mapper.GetScalarVisibility():
+                return
+            arr_name = mesh_actor.mapper.array_name
+            if not arr_name or arr_name not in mesh_actor.mapper.dataset.point_data:
+                return
+            want_log = not bool(mesh_actor.mapper.lookup_table.log_scale)
+            _apply_scalar_scale(plotter, mesh_actor, arr_name, want_log, user_clim=user_clim)
+            plotter.update()
+            return
+
+        def update_scalars(plotter, cmap, user_clim=None):
             camera_orig = plotter.camera
             mesh_actor = plotter.actors[self.target.name]
             if not plotter.scalar_bars:
@@ -4391,14 +4472,15 @@ class LocalSurface(CratermakerBase):
                 if scalar_bar_actor is not None:
                     scalar_bar_actor.SetVisibility(False)
             else:
+                want_log = bool(mesh_actor.mapper.lookup_table.log_scale)
                 mesh_actor.mapper.SetScalarVisibility(True)
                 mesh_actor.mapper.array_name = next_scalar_name
                 mesh_actor.mapper.dataset.active_scalars_name = next_scalar_name
-                mesh_actor.mapper.scalar_range = mesh_actor.mapper.dataset.get_data_range(arr_var=next_scalar_name)
                 mesh_actor.mapper.SetColorModeToMapScalars()
                 mesh_actor.mapper.lookup_table.cmap = cmap
                 mesh_actor.mapper.SetScalarVisibility(True)
-                title = _set_title(self.uxds, next_scalar_name)
+                actual_log = _apply_scalar_scale(plotter, mesh_actor, next_scalar_name, want_log, user_clim=user_clim)
+                title = _format_title(_set_title(self.uxds, next_scalar_name), actual_log)
                 if scalar_bar_actor is None:
                     scalar_bar_actor = plotter.add_scalar_bar(title=title, mapper=mesh_actor.mapper)
                 else:
@@ -4521,7 +4603,20 @@ class LocalSurface(CratermakerBase):
             scalars = variable_name
 
         cmap = kwargs.pop("cmap", "cividis")
+        user_clim = kwargs.get("clim", None)
         add_mesh_kwargs = {k: v for k, v in kwargs.items() if k in PYVISTA_ADD_MESH_KWARGS}
+        effective_log_scale = bool(log_scale)
+        if effective_log_scale and scalars in mesh.point_data:
+            log_clim = self._compute_scalar_range(mesh.point_data[scalars], log_scale=True, clim=user_clim)
+            if log_clim is not None:
+                add_mesh_kwargs["clim"] = log_clim
+                add_mesh_kwargs["log_scale"] = True
+            else:
+                effective_log_scale = False
+                add_mesh_kwargs["log_scale"] = False
+        else:
+            add_mesh_kwargs["log_scale"] = False
+
         add_mesh_kwargs = {
             "name": self.target.name,
             "show_edges": False,
@@ -4543,10 +4638,12 @@ class LocalSurface(CratermakerBase):
         if variable_name is None:
             mesh_actor.mapper.SetScalarVisibility(False)
         else:
-            plotter.add_scalar_bar(title=title, mapper=mesh_actor.mapper)
+            plotter.add_scalar_bar(title=_format_title(title, effective_log_scale), mapper=mesh_actor.mapper)
         if enable_interactive and new_plotter:
             plotter = update_pyvista_help_message(plotter, new_message="j: Cycle through scalar face variables")
-            plotter.add_key_event("j", lambda plotter=plotter, cmap=cmap: update_scalars(plotter, cmap=cmap))
+            plotter = update_pyvista_help_message(plotter, new_message="g: Toggle linear/log scalar scale")
+            plotter.add_key_event("j", lambda plotter=plotter, cmap=cmap: update_scalars(plotter, cmap=cmap, user_clim=user_clim))
+            plotter.add_key_event("g", lambda plotter=plotter: toggle_log_scale(plotter, user_clim=user_clim))
             plotter.add_key_event("r", lambda plotter=plotter: reset_view(plotter))
 
         prop = pv.Property()
@@ -4608,7 +4705,13 @@ class LocalSurface(CratermakerBase):
                 mesh.point_data[v] = arr
 
         if mesh_actor.mapper.GetScalarVisibility() and mesh_actor.mapper.array_name in mesh.point_data:
-            mesh_actor.mapper.scalar_range = mesh.get_data_range(arr_var=mesh_actor.mapper.array_name)
+            is_log = bool(mesh_actor.mapper.lookup_table.log_scale)
+            rng = self._compute_scalar_range(mesh.point_data[mesh_actor.mapper.array_name], log_scale=is_log)
+            if is_log and rng is None:
+                mesh_actor.mapper.lookup_table.log_scale = False
+                rng = self._compute_scalar_range(mesh.point_data[mesh_actor.mapper.array_name], log_scale=False)
+            if rng is not None:
+                mesh_actor.mapper.scalar_range = rng
         mesh.Modified()
         return step_state
 

@@ -27,8 +27,7 @@ dependencies:
   - astropy >= 7
   - pytest
   - pip >= 24.2
-  - sphinx < 9
-  - sphinx-autosummary-accessors
+  - sphinx 
   - sphinx-book-theme >= 0.3.0
   - sphinx-copybutton
   - sphinx-design
@@ -50,3 +49,6 @@ dependencies:
   - trame>=2.5.2
   - rasterio>=1.5.0
   - craterstats >= 3.6.3
+  - awkward
+  - ragged
+  - uproot

@@ -52,13 +52,15 @@ dependencies = [
     'pyvista',
     'rasterio>=1.5.0',
     'craterstats>=3.6.3',
+    'awkward',
+    'ragged',
+    'uproot',
 ]
 
 [project.optional-dependencies]
 tests = ["pytest"]
 docs = [
-    'sphinx<9',
-    'sphinx-autosummary-accessors',
+    'sphinx',
     'sphinx-book-theme>=0.3.0',
     'sphinx-copybutton',
     'sphinx-design',

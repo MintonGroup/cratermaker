@@ -182,12 +182,11 @@ pub fn parse_regolith_sources(sources: Option<HashMap<String, bool>>) -> PyResul
             match key.as_str() {
                 "ejecta" => out.ejecta = value,
                 "breccia_lens" => out.breccia_lens = value,
-                "central_peak" => out.central_peak = value,
                 "diffusion" => out.diffusion = value,
                 "slope_collapse" => out.slope_collapse = value,
                 other => {
                     return Err(PyValueError::new_err(format!(
-                        "Unknown regolith source '{other}'. Valid sources are: ejecta, breccia_lens, central_peak, diffusion, slope_collapse"
+                        "Unknown regolith source '{other}'. Valid sources are: ejecta, breccia_lens, diffusion, slope_collapse"
                     )));
                 }
             }

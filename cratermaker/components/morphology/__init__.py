@@ -17,7 +17,6 @@ _SAME_REGION_RADIUS_RTOL = 16 * np.finfo(np.float64).eps
 _DEFAULT_REGOLITH_SOURCES: dict[str, bool] = {
     "ejecta": True,
     "breccia_lens": True,
-    "central_peak": True,
     "diffusion": True,
     "slope_collapse": True,
 }
@@ -37,13 +36,13 @@ def _normalize_regolith_sources(
     if value is None or value is True:
         return dict(_DEFAULT_REGOLITH_SOURCES)
     if value is False:
-        return {k: False for k in valid}
+        return dict.fromkeys(valid, False)
     if isinstance(value, str):
         key = value.strip().lower()
         if key == "all":
             return dict(_DEFAULT_REGOLITH_SOURCES)
         if key == "none":
-            return {k: False for k in valid}
+            return dict.fromkeys(valid, False)
         if key not in _DEFAULT_REGOLITH_SOURCES:
             raise ValueError(f"Unknown regolith source {value!r}. Valid sources are: {', '.join(valid)}")
         return {k: (k == key) for k in valid}
@@ -65,9 +64,8 @@ def _normalize_regolith_sources(
                 raise ValueError(f"Unknown regolith source {item!r}. Valid sources are: {', '.join(valid)}")
             selected.add(item)
         return {k: (k in selected) for k in valid}
-    raise TypeError(
-        "regolith_sources must be None, bool, str, a sequence/set of source names, or a dict[str, bool]"
-    )
+    raise TypeError("regolith_sources must be None, bool, str, a sequence/set of source names, or a dict[str, bool]")
+
 
 if TYPE_CHECKING:
     from cratermaker.components.morphology import Morphology
@@ -666,9 +664,9 @@ class Morphology(ComponentBase):
         Raises
         ------
         KeyError
-            If the specified morphology model name is not found in the registry.
+            If the specified morphology component name not found in the registry.
         TypeError
-            If the specified morphology model is not a string or a subclass of Morphology.
+            If the specified morphology component type is not a string or a subclass of Morphology.
         """
         # Call the base class version of make and pass the morphology argument as the component argument
         if morphology is None:
@@ -1041,9 +1039,7 @@ class Morphology(ComponentBase):
         return dict(self._regolith_sources)
 
     @regolith_sources.setter
-    def regolith_sources(
-        self, value: Mapping[str, bool] | Sequence[str] | set[str] | str | bool | None
-    ) -> None:
+    def regolith_sources(self, value: Mapping[str, bool] | Sequence[str] | set[str] | str | bool | None) -> None:
         self._regolith_sources = _normalize_regolith_sources(value)
 
     @parameter
