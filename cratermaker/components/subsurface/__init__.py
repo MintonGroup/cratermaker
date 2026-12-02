@@ -180,13 +180,20 @@ class CompositionModel:
         onset_radius_ratio: float = 10.0,
         shock_radius_ratio: float = 1.5,
         melt_energy: float = 3.4e6,
+        source_material: str | None = None,
+        min_crater_distance: float | None = None,
+        max_crater_distance: float | None = None,
     ) -> None:
-        """Attach a built-in Tier-1 Rust production & shock/melt destruction model to ``material``.
+        """Attach a built-in Tier-1 Rust production & shock/melt destruction rule to ``material``.
+
+        Multiple rules may be registered (one per target glass material), optionally filtered by
+        parent lithology (``source_material``) and crater-center distance from the local region
+        center (``min_crater_distance`` / ``max_crater_distance`` in meters).
 
         Parameters
         ----------
         material : str
-            Registered material name (automatically marked ``track_age=True``).
+            Registered target glass material name.
         model : {"huang2018_glass", "cintala_grieve_glass"}, optional
             Built-in impact glass spherule production & Zone I/II/III shock-destruction model
             from Huang et al. (2018) using Abramov et al. (2012) melt scaling.
@@ -200,6 +207,16 @@ class CompositionModel:
             Default is 1.5.
         melt_energy : float, optional
             Specific melting energy ``E_m`` (J/kg) in Abramov et al. (2012). Default is ``3.4e6``.
+        source_material : str | None, optional
+            Optional registered parent lithology name (e.g. ``"basalt"`` or ``"anorthosite"``).
+            If provided, glass is produced in proportion to that material's excavated volume.
+            If ``None`` (default), all excavated material contributes.
+        min_crater_distance : float | None, optional
+            Optional minimum great-circle distance (m) from the crater center to ``surface.local_location``
+            for this rule to apply (e.g., ``2 * local_radius`` for exotic glass).
+        max_crater_distance : float | None, optional
+            Optional maximum great-circle distance (m) from the crater center to ``surface.local_location``
+            for this rule to apply (e.g., ``2 * local_radius`` for local glass).
         """
         if str(model).lower() not in ("huang2018_glass", "cintala_grieve_glass", "impact_glass"):
             raise ValueError(
@@ -211,6 +228,9 @@ class CompositionModel:
             float(onset_radius_ratio),
             float(shock_radius_ratio),
             float(melt_energy),
+            str(source_material) if source_material is not None else None,
+            float(min_crater_distance) if min_crater_distance is not None else None,
+            float(max_crater_distance) if max_crater_distance is not None else None,
         )
         self._glass_melt_energy = float(melt_energy)
 
@@ -626,6 +646,8 @@ class CompositionModel:
         """Restore composition stacks from ``surface.ragged['subsurface_composition']`` if present."""
         if _RAGGED_KEY in self._surface.ragged:
             self._stack = subsurface_bindings.CompositionStack.from_ragged(self._surface.get_ragged(_RAGGED_KEY))
+            self._secondary_mixing_factor = float(self._stack.secondary_mixing_factor)
+            self._mixing_mode = "none" if self._secondary_mixing_factor <= 0.0 else "poisson"
             return True
         return False
 

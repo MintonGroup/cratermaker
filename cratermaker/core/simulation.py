@@ -883,12 +883,53 @@ class Simulation(CratermakerBase):
             craterlist = self.production.quasimc_merge(
                 craterlist, time_start=time_start, time_end=time_end, N_D=N_D, N_D_end=N_D_end, **kwargs
             )
+        sub_t_start = float(time_start) if time_start is not None else None
+        sub_t_end = float(time_end) if time_end is not None else None
+        if sub_t_start is None and diameter_number is not None and self.surface.area > 0:
+            sub_t_start = float(
+                self.production.age_from_D_N(
+                    diameter_number[0],
+                    diameter_number[1] / self.surface.area,
+                    validate_inputs=False,
+                )
+            )
+        if sub_t_end is None and diameter_number_end is not None and self.surface.area > 0:
+            if diameter_number_end[1] > 0:
+                sub_t_end = max(
+                    float(
+                        self.production.age_from_D_N(
+                            diameter_number_end[0],
+                            diameter_number_end[1] / self.surface.area,
+                            validate_inputs=False,
+                        )
+                    ),
+                    0.0,
+                )
+            else:
+                sub_t_end = 0.0
+
         if len(craterlist) > 0:
             if emplace:
-                return self.emplace(craterlist, **kwargs)
+                return self.emplace(
+                    craterlist,
+                    subpixel_time_start=sub_t_start,
+                    subpixel_time_end=sub_t_end,
+                    **kwargs,
+                )
             else:
                 return craterlist
         else:
+            if (
+                emplace
+                and self.morphology.do_subpixel_degradation
+                and sub_t_start is not None
+                and sub_t_end is not None
+                and sub_t_start > sub_t_end
+            ):
+                self.morphology.compute_subpixel_degradation(
+                    time_start=sub_t_start, time_end=sub_t_end, **kwargs
+                )
+                self.morphology.apply_subpixel_degradation(**kwargs)
             return []
 
     def emplace(self, craters: list[Crater] | Crater | None = None, **kwargs: Any) -> list[Crater]:
@@ -983,6 +1024,8 @@ class Simulation(CratermakerBase):
             raise ValueError(f"Interval {interval} not found for this Simulation.")
 
         self.surface._load_from_files(interval=interval, reset=False, regrid=False, **kwargs)
+        if self._subsurface is not None and getattr(self._subsurface, "_composition", None) is not None:
+            self._subsurface.composition.load_from_surface()
         self.counting.load(interval=interval)
         self.interval = interval
 

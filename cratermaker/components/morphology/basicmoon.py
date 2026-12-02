@@ -1372,17 +1372,34 @@ class BasicMoonMorphology(Morphology):
 
         crater_ages = None
         crater_melt_fractions = None
+        crater_distances_from_local = None
+        crater_projectile_diameters = None
+        crater_impact_velocities = None
+        g_target = None
         if comp_stack is not None:
             crater_ages = [float(c.time) if c.time is not None else None for c in formed]
-            g = float(getattr(getattr(surface, "target", None), "gravity", 1.62))
-            e_melt = subsurface._composition._glass_melt_energy
-            if e_melt is not None:
-                crater_melt_fractions = []
-                for c in formed:
-                    di = float(c.projectile_diameter) if c.projectile_diameter is not None else 0.05 * float(c.diameter)
-                    vi = float(c.projectile_velocity) if c.projectile_velocity is not None else 18.3e3
-                    f_melt = min(1.0, max(0.0, 2.9 * (e_melt**-0.85) * (di**0.66) * (g**0.66) * (vi**0.37)))
-                    crater_melt_fractions.append(f_melt)
+            g_target = float(getattr(getattr(surface, "target", None), "gravity", 1.62))
+            if comp_stack.has_glass_production:
+                crater_projectile_diameters = [
+                    float(c.projectile_diameter) if c.projectile_diameter is not None else 0.05 * float(c.diameter)
+                    for c in formed
+                ]
+                crater_impact_velocities = [
+                    float(c.projectile_velocity) if c.projectile_velocity is not None else 18.3e3
+                    for c in formed
+                ]
+                e_melt = subsurface._composition._glass_melt_energy or 3.4e6
+                crater_melt_fractions = [
+                    min(1.0, max(0.0, 2.9 * (e_melt**-0.85) * (di**0.66) * (g_target**0.66) * (vi**0.37)))
+                    for di, vi in zip(crater_projectile_diameters, crater_impact_velocities, strict=False)
+                ]
+                local_loc = getattr(surface, "local_location", None)
+                if local_loc is not None and formed:
+                    dists = surface.compute_distances(
+                        np.asarray([c.location for c in formed], dtype=np.float64),
+                        local_loc,
+                    )
+                    crater_distances_from_local = [float(d) for d in np.atleast_1d(dists)]
 
         results = self._form_craters_binding(
             craters=formed,
@@ -1399,6 +1416,10 @@ class BasicMoonMorphology(Morphology):
             composition=comp_stack,
             crater_ages=crater_ages,
             crater_melt_fractions=crater_melt_fractions,
+            crater_distances_from_local=crater_distances_from_local,
+            crater_projectile_diameters=crater_projectile_diameters,
+            crater_impact_velocities=crater_impact_velocities,
+            gravity=g_target,
         )
         if comp_stack is not None:
             variables["regolith_thickness"].data[:] = subsurface.composition.regolith_thickness(superdomain=True)

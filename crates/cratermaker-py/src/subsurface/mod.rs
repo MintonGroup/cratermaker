@@ -283,6 +283,16 @@ impl PyCompositionStack {
         Ok(())
     }
 
+    #[getter]
+    pub fn secondary_mixing_factor(&self) -> f64 {
+        self.inner.secondary_mixing_factor
+    }
+
+    #[getter]
+    pub fn has_glass_production(&self) -> bool {
+        !self.inner.glass_productions.is_empty()
+    }
+
     pub fn apply_poisson_mixing(
         &mut self,
         face_indices: PyReadonlyArray1<'_, i64>,
@@ -345,7 +355,8 @@ impl PyCompositionStack {
             .map_err(PyValueError::new_err)
     }
 
-    #[pyo3(signature = (material, glass_fraction=0.05, onset_radius_ratio=10.0, shock_radius_ratio=1.5, melt_energy=3.4e6))]
+    #[pyo3(signature = (material, glass_fraction=0.05, onset_radius_ratio=10.0, shock_radius_ratio=1.5, melt_energy=3.4e6, source_material=None, min_crater_distance=None, max_crater_distance=None))]
+    #[allow(clippy::too_many_arguments)]
     pub fn set_glass_production(
         &mut self,
         material: &str,
@@ -353,6 +364,9 @@ impl PyCompositionStack {
         onset_radius_ratio: f64,
         shock_radius_ratio: f64,
         melt_energy: f64,
+        source_material: Option<&str>,
+        min_crater_distance: Option<f64>,
+        max_crater_distance: Option<f64>,
     ) -> PyResult<()> {
         self.inner
             .set_glass_production(
@@ -361,6 +375,9 @@ impl PyCompositionStack {
                 onset_radius_ratio,
                 shock_radius_ratio,
                 melt_energy,
+                source_material,
+                min_crater_distance,
+                max_crater_distance,
             )
             .map_err(PyValueError::new_err)
     }

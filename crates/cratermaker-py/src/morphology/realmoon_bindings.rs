@@ -82,7 +82,7 @@ pub fn realmoon_profile<'py>(
 /// * `wall_nominals`, `wall_levels`, `wall_params` - The wall levels of each crater (see `realmoon_profile`; empty for none).
 /// * The other arguments are those of `basicmoon_bindings.form_craters`.
 #[pyfunction]
-#[pyo3(signature = (craters, rims, fields, scarp_radii, scarp_heights, wall_nominals, wall_levels, wall_params, rho_max, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, critical_slope=None, regolith_sources=None, composition=None, crater_ages=None, crater_melt_fractions=None))]
+#[pyo3(signature = (craters, rims, fields, scarp_radii, scarp_heights, wall_nominals, wall_levels, wall_params, rho_max, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, critical_slope=None, regolith_sources=None, composition=None, crater_ages=None, crater_melt_fractions=None, crater_distances_from_local=None, crater_projectile_diameters=None, crater_impact_velocities=None, gravity=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn form_craters<'py>(
     py: Python<'py>,
@@ -108,6 +108,10 @@ pub fn form_craters<'py>(
     composition: Option<PyRefMut<'py, PyCompositionStack>>,
     crater_ages: Option<Vec<Option<f64>>>,
     crater_melt_fractions: Option<Vec<f64>>,
+    crater_distances_from_local: Option<Vec<Option<f64>>>,
+    crater_projectile_diameters: Option<Vec<f64>>,
+    crater_impact_velocities: Option<Vec<f64>>,
+    gravity: Option<f64>,
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
     let n = craters.len();
     if rims.len() != n || fields.len() != n || scarp_radii.len() != n || scarp_heights.len() != n || wall_nominals.len() != n
@@ -132,6 +136,7 @@ pub fn form_craters<'py>(
             })
         })
         .collect::<PyResult<_>>()?;
+    let g_val = gravity.unwrap_or(1.62);
     let events: Vec<cratermaker_components::subsurface::CraterEventInfo> = craters
         .iter()
         .enumerate()
@@ -143,6 +148,18 @@ pub fn form_craters<'py>(
                 .as_ref()
                 .and_then(|v| v.get(k).copied())
                 .unwrap_or(0.0),
+            projectile_diameter: crater_projectile_diameters
+                .as_ref()
+                .and_then(|v| v.get(k).copied())
+                .unwrap_or(0.0),
+            impact_velocity: crater_impact_velocities
+                .as_ref()
+                .and_then(|v| v.get(k).copied())
+                .unwrap_or(0.0),
+            gravity: g_val,
+            distance_from_local: crater_distances_from_local
+                .as_ref()
+                .and_then(|v| v.get(k).copied().flatten()),
         })
         .collect();
     run_form_craters(

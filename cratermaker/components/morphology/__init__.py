@@ -727,6 +727,9 @@ class Morphology(ComponentBase):
             craters = [Crater.maker(diameter=20.0e3), Crater.maker(diameter=20.0e3)]
             morphology.emplace(craters)
         """
+        subpixel_time_start = kwargs.pop("subpixel_time_start", None)
+        subpixel_time_end = kwargs.pop("subpixel_time_end", None)
+
         if craters is None:
             craters = [self.Crater.maker(**kwargs)]
         elif isinstance(craters, (list | tuple)) and len(craters) > 0:
@@ -767,7 +770,7 @@ class Morphology(ComponentBase):
             ):
                 self._enqueue_crater(c)
 
-        self._process_queue(**kwargs)
+        self._process_queue(time_start=subpixel_time_start, time_end=subpixel_time_end, **kwargs)
 
         return craters
 
@@ -860,7 +863,12 @@ class Morphology(ComponentBase):
             self._init_queue_manager()
         self._queue_manager.push(crater)
 
-    def _process_queue(self, **kwargs) -> None:
+    def _process_queue(
+        self,
+        time_start: float | None = None,
+        time_end: float | None = None,
+        **kwargs,
+    ) -> None:
         """
         Process all queued craters in the order they were added, forming non-overlapping batches and applying each to the surface.
 
@@ -872,7 +880,10 @@ class Morphology(ComponentBase):
         if not hasattr(self, "_queue_manager"):
             raise RuntimeError("Queue manager has not been initialized. Call _init_queue_manager first.")
 
+        cursor_time: float | None = float(time_start) if time_start is not None else None
+
         def _batch_process(pbar=None):
+            nonlocal cursor_time
             tally_cadence = 2000
             nacumulated = 0
             while not self._queue_manager.is_empty:
@@ -883,15 +894,22 @@ class Morphology(ComponentBase):
                         pbar.update(prev_len - len(self._queue_manager._queue))
                     continue
 
+                timevals = [float(crater.time) for crater in batch if crater.time is not None]
+                if self.do_subpixel_degradation and timevals:
+                    maxtime = max(timevals)
+                    if cursor_time is None:
+                        cursor_time = maxtime
+                    elif cursor_time > maxtime:
+                        self.compute_subpixel_degradation(time_start=cursor_time, time_end=maxtime, **kwargs)
+                        cursor_time = maxtime
+
                 self.form_craters(batch, **kwargs)
-                if self.do_subpixel_degradation and len(batch) > 1:
-                    # If the craters have time values attached to them, we can perform subpixel degradation between time values
-                    timevals = [crater.time for crater in batch if crater.time is not None]
-                    if len(timevals) > 1:
-                        maxtime = max(timevals)
-                        mintime = min(timevals)
-                        if maxtime > mintime:
-                            self.compute_subpixel_degradation(time_start=maxtime, time_end=mintime, **kwargs)
+
+                if self.do_subpixel_degradation and timevals:
+                    mintime = min(timevals)
+                    if cursor_time is not None and cursor_time > mintime:
+                        self.compute_subpixel_degradation(time_start=cursor_time, time_end=mintime, **kwargs)
+                        cursor_time = mintime
 
                 self._queue_manager.pop_batch(batch)
                 if pbar is not None:
@@ -918,6 +936,9 @@ class Morphology(ComponentBase):
             _batch_process()
 
         if self.do_subpixel_degradation:
+            if time_end is not None and cursor_time is not None and cursor_time > float(time_end):
+                self.compute_subpixel_degradation(time_start=cursor_time, time_end=float(time_end), **kwargs)
+                cursor_time = float(time_end)
             self.apply_subpixel_degradation(**kwargs)
         if self.save_observed:
             self.counting.tally(**kwargs)

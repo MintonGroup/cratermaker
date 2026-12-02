@@ -273,7 +273,7 @@ pub fn run_form_craters<'py, P: CraterProfile>(
             transport_mode: comp.inner.transport_mode,
             secondary_mixing_factor: comp.inner.secondary_mixing_factor,
             age_bin_config: comp.inner.age_bin_config,
-            glass_production: comp.inner.glass_production,
+            glass_productions: comp.inner.glass_productions.clone(),
         })
     } else {
         None
@@ -304,7 +304,7 @@ pub fn run_form_craters<'py, P: CraterProfile>(
             ray_seed,
             critical_slope,
             regolith_sources,
-            composition_config: comp_cfg,
+            composition_config: comp_cfg.clone(),
             crater_event: crater_events.and_then(|evs| evs.get(k).copied()),
         })
         .collect();

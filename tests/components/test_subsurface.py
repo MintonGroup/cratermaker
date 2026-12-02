@@ -154,14 +154,18 @@ class TestSubsurfaceComposition(unittest.TestCase):
                 rel_err = abs(vols_after_mix[mat] - vols_initial[mat]) / vols_initial[mat]
                 self.assertLess(rel_err, 1e-12, f"Vertical mixing did not conserve {mat}: rel_err={rel_err}")
 
-            # 4. Full crater emplacement (excavation + breccia lens + ejecta/rays + burial & degradation
-            #    diffusion + secondary mixing + slope collapse) must conserve total volume to machine precision
-            tot_before_crater = sum(vols_after_mix.values())
+            # 4. Full crater emplacement (excavation + rim uplift + breccia lens + ejecta/rays + burial &
+            #    degradation diffusion + ballistic sedimentation + slope collapse) must conserve EVERY
+            #    individual material's volume to machine precision (no artificial rim-uplift sink).
             sim.emplace(diameter=1.5e3, location=(-0.02, 0.0))
             vols_after_crater = comp.material_volumes(datum=datum, superdomain=True)
-            tot_after_crater = sum(vols_after_crater.values())
-            tot_rel_err = abs(tot_after_crater - tot_before_crater) / tot_before_crater
-            self.assertLess(tot_rel_err, 1e-12, f"Crater emplacement did not conserve total volume: rel_err={tot_rel_err}")
+            for mat in ("basalt", "anorthosite"):
+                rel_err = abs(vols_after_crater[mat] - vols_initial[mat]) / vols_initial[mat]
+                self.assertLess(
+                    rel_err,
+                    1e-11,
+                    f"Crater emplacement did not conserve {mat}: before={vols_initial[mat]}, after={vols_after_crater[mat]}, rel_err={rel_err}",
+                )
 
     def test_huang2018_impact_glass_age_distribution_and_persistence(self):
         """Impact glass production with 50 Ma age bins, onset-distance cutoff, and Zarr round-trip."""
@@ -205,11 +209,102 @@ class TestSubsurfaceComposition(unittest.TestCase):
                 places=3,
             )
 
-            # Save and reload from Zarr and verify age distribution is preserved
+            # Save and reload from Zarr and verify age distribution is preserved AND continued runs still form glass
             sim.save(skip_actions=True)
             reloaded = Simulation(simdir=simdir, reset=False, ask_overwrite=False, quiet=True)
             dist_reloaded = reloaded.subsurface.composition.age_distribution("impact glass", depth=0.10, sigma=50.0)
             np.testing.assert_allclose(dist_reloaded["abundances"], dist_10cm["abundances"], rtol=1e-4, atol=1e-7)
+
+            # Verify sim.load(interval=0) synchronizes subsurface.composition back to initial zero-glass state
+            reloaded.load(interval=0, save_current_interval=False)
+            glass_iv0 = reloaded.subsurface.composition.surface_fraction("impact glass", depth=1.0)
+            np.testing.assert_allclose(glass_iv0, 0.0, atol=1e-12)
+
+            # Reload final interval and emplace a fresh young crater to confirm glass production persists after reload
+            reloaded.load(interval=-1, save_current_interval=False)
+            before_young = float(
+                reloaded.subsurface.composition.age_distribution("impact glass", depth=1.0)["abundances"][0]
+            )
+            reloaded.emplace(diameter=4e3, location=(0.4, 0.0), time=10.0)
+            after_young = float(
+                reloaded.subsurface.composition.age_distribution("impact glass", depth=1.0)["abundances"][0]
+            )
+            self.assertGreaterEqual(after_young, before_young)
+
+    def test_inert_tracer_central_peak_ballistic_sedimentation_and_subpixel_time(self):
+        """Regression tests for zero tracer loss, complex crater conservation, Oberbeck mixing, and 100% subpixel time."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                simdir=simdir,
+                surface="hireslocal",
+                local_location=(0.0, 0.0),
+                local_radius=15e3,
+                pix=300.0,
+                dorays=True,
+                subsurface=["composition"],
+                rng_seed=99,
+                ask_overwrite=False,
+                reset=True,
+                save_actions=[],
+                quiet=True,
+            )
+            comp = sim.subsurface.composition
+            comp.add_material("anorthosite", bulk_density=2700.0, albedo=0.35)
+            comp.add_material("basalt", bulk_density=3000.0, albedo=0.09)
+            comp.add_material("tracer", bulk_density=2800.0, albedo=0.20)
+            comp.set_basement("anorthosite")
+            comp.add_initial_layer("basalt", thickness=3000.0, fragmented=False)
+            comp.add_initial_layer("tracer", thickness=1.0, fragmented=True)
+
+            datum = -6000.0
+            vols0 = comp.material_volumes(datum=datum, superdomain=True)
+
+            # 1. Emplace a 2 km simple crater AND a 22 km complex crater (with central peak):
+            #    all three materials (including the 1 m surface tracer) must be strictly conserved!
+            sim.emplace(diameter=2e3, location=(0.0, 0.0))
+            vols1 = comp.material_volumes(datum=datum, superdomain=True)
+            for mat in ("anorthosite", "basalt", "tracer"):
+                rel_err = abs(vols1[mat] - vols0[mat]) / max(vols0[mat], 1.0)
+                self.assertLess(rel_err, 1e-11, f"Simple crater lost {mat}: rel_err={rel_err}")
+
+            sim.emplace(diameter=22e3, location=(0.05, 0.0))
+            vols2 = comp.material_volumes(datum=datum, superdomain=True)
+            for mat in ("anorthosite", "basalt", "tracer"):
+                rel_err = abs(vols2[mat] - vols0[mat]) / max(vols0[mat], 1.0)
+                self.assertLess(rel_err, 1e-11, f"Complex crater with central peak lost {mat}: rel_err={rel_err}")
+
+            # 2. Emplace a distant 60 km highland crater (~8 deg = ~240 km away) onto a fresh mare local domain:
+            #    Oberbeck ballistic sedimentation (mu ~ 2.15 at 240 km) must dilute incoming highland ejecta
+            #    with >50% local mare basalt even where ejecta thickness exceeds 1 m!
+            sim.subsurface.reset()
+            comp = sim.subsurface.composition
+            comp.set_basement("anorthosite")
+            mare_local = sim.surface.face_lon < 2.0
+            comp.add_initial_layer("basalt", thickness=np.where(mare_local, 3000.0, 0.0), fragmented=True)
+            elev_before = sim.surface.local.face_elevation.copy()
+            sim.emplace(diameter=60e3, location=(8.0, 0.0))
+            dz_local = sim.surface.local.face_elevation - elev_before
+            thick_mask = dz_local > 0.5
+            if np.any(thick_mask):
+                basalt_top = comp.surface_fraction("basalt", depth=0.5)[thick_mask]
+                self.assertGreater(
+                    float(basalt_top.mean()),
+                    0.50,
+                    f"Distal ejecta at ~240 km was not diluted by local substrate: mean basalt={basalt_top.mean()}",
+                )
+
+            # 3. Verify 100% of elapsed time is integrated in compute_subpixel_degradation across populate()
+            integrated_dt = []
+            orig_sub = sim.morphology.compute_subpixel_degradation
+
+            def wrapped_sub(time_start, time_end, **kw):
+                integrated_dt.append(float(time_start) - float(time_end))
+                return orig_sub(time_start=time_start, time_end=time_end, **kw)
+
+            sim.morphology.compute_subpixel_degradation = wrapped_sub
+            sim.largest_crater = 30e3
+            sim.populate(time_start=3000.0, time_end=2900.0)
+            self.assertAlmostEqual(sum(integrated_dt), 100.0, places=9)
 
 
 if __name__ == "__main__":

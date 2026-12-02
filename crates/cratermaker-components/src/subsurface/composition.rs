@@ -121,9 +121,21 @@ pub struct GlassProductionConfig {
     pub shock_radius_ratio: f64,
     /// Specific melting energy E_m [J/kg] for Abramov et al. (2012) melt scaling (default 3.4e6).
     pub melt_energy: f64,
+    /// Optional parent lithology material index; if `Some`, glass is produced only in proportion to
+    /// this material's excavated volume (e.g. mare basalt -> local mare glass). If `None`, all
+    /// excavated material contributes.
+    #[serde(default)]
+    pub source_material_id: Option<usize>,
+    /// Optional minimum crater-center distance (m) from the local region center for this rule to apply.
+    #[serde(default)]
+    pub min_crater_distance: Option<f64>,
+    /// Optional maximum crater-center distance (m) from the local region center for this rule to apply.
+    #[serde(default)]
+    pub max_crater_distance: Option<f64>,
 }
 
-/// Per-crater event metadata passed into [`apply_crater_transport`] for impact glass/melt production.
+/// Per-crater event metadata passed into [`apply_crater_transport`] for impact glass/melt production
+/// and ballistic-sedimentation scaling.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CraterEventInfo {
     /// Final crater radius (m).
@@ -132,8 +144,44 @@ pub struct CraterEventInfo {
     pub transient_radius: f64,
     /// Lookback formation age (Ma), if known.
     pub age_ma: Option<f64>,
-    /// Melt volume fraction `V_melt / V_tc` from Abramov et al. (2012) / Cintala & Grieve (1998).
+    /// Melt volume fraction `V_melt / V_tc` (fallback when `projectile_diameter <= 0.0`).
     pub melt_fraction: f64,
+    /// Projectile diameter (m), if available (enables per-rule `melt_energy` evaluation).
+    pub projectile_diameter: f64,
+    /// Projectile impact velocity (m/s), if available.
+    pub impact_velocity: f64,
+    /// Target surface gravity (m/s^2); defaults to lunar gravity (`1.62`) if `<= 0.0`.
+    pub gravity: f64,
+    /// Great-circle distance (m) from the crater center to the local region center (`HiResLocalSurface`), if available.
+    pub distance_from_local: Option<f64>,
+}
+
+impl CraterEventInfo {
+    /// Effective surface gravity (m/s^2), defaulting to `1.62` (Moon) if unset.
+    #[inline]
+    pub fn effective_gravity(&self) -> f64 {
+        if self.gravity > 0.0 && self.gravity.is_finite() {
+            self.gravity
+        } else {
+            1.62
+        }
+    }
+
+    /// Evaluate `V_melt / V_tc` for a rule's `melt_energy` [J/kg], falling back to `self.melt_fraction`
+    /// when projectile kinematics are not supplied.
+    #[inline]
+    pub fn melt_fraction_for(&self, melt_energy: f64) -> f64 {
+        if self.projectile_diameter > 0.0 && self.impact_velocity > 0.0 && melt_energy > 0.0 {
+            abramov_melt_fraction(
+                self.projectile_diameter,
+                self.effective_gravity(),
+                self.impact_velocity,
+                melt_energy,
+            )
+        } else {
+            self.melt_fraction.clamp(0.0, 1.0)
+        }
+    }
 }
 
 /// Compute Abramov et al. (2012) / Huang et al. (2018) SI Eq. 5 melt volume fraction `V_melt / V_tc`.
@@ -156,6 +204,44 @@ pub fn abramov_melt_fraction(
         * gravity.powf(0.66)
         * impact_velocity.powf(0.37);
     f.clamp(0.0, 1.0)
+}
+
+/// Excavated melt volume fraction `V_melt,ej / V_tc` accounting for interior melt-sheet retention
+/// in large craters (Cintala & Grieve, 1998; Maxwell Z=3 maximum excavation depth `z_exc = 0.25 R_tc`).
+pub fn ejected_melt_fraction(melt_fraction: f64) -> f64 {
+    let fm = melt_fraction.clamp(0.0, 1.0);
+    if !(fm > 0.0) {
+        return 0.0;
+    }
+    let rho_m = fm.cbrt();
+    const ZETA_EXC: f64 = 0.25;
+    let eta = if rho_m <= ZETA_EXC {
+        1.0
+    } else {
+        let x = ZETA_EXC / rho_m;
+        (1.5 * x - 0.5 * x * x * x).clamp(0.0, 1.0)
+    };
+    (fm * eta).clamp(0.0, 1.0)
+}
+
+/// Oberbeck (1975) / Morrison & Oberbeck (1975) / Petro & Pieters (2006) ballistic-sedimentation
+/// local-to-primary mixing ratio `mu'(r)` for ejecta landing at radial distance `distance_m` (m).
+pub fn oberbeck_mixing_ratio(distance_m: f64, gravity: f64) -> f64 {
+    if !(distance_m > 0.0) || !distance_m.is_finite() {
+        return 0.0;
+    }
+    let g_eff = if gravity > 0.0 && gravity.is_finite() {
+        gravity
+    } else {
+        1.62
+    };
+    let r_km_eq = (g_eff / 1.62) * (distance_m * 1e-3);
+    let mu = 0.0183 * r_km_eq.powf(0.87);
+    if mu <= 5.0 {
+        mu
+    } else {
+        0.5 * mu + 2.5
+    }
 }
 
 /// Linear-time sorted merge of two sparse `(bin_id, weight)` vectors: `w_a * a + w_b * b`.
@@ -489,6 +575,185 @@ impl FaceColumn {
         }
     }
 
+    /// Insert a structural uplift stratum at the base of the explicit column (`layers[0]`, directly
+    /// above the semi-infinite basement), preserving overlying surface stratigraphy in place.
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_bottom_with_ages(
+        &mut self,
+        thickness: f64,
+        fractions: &[f64],
+        fragmented_fraction: f64,
+        age_bins: &[Vec<(u16, f64)>],
+        merge_tolerance: f64,
+        min_layer_thickness: f64,
+        max_layers: usize,
+    ) {
+        if !(thickness > 0.0) || !thickness.is_finite() || fractions.is_empty() {
+            return;
+        }
+        let sum: f64 = fractions.iter().copied().filter(|v| *v > 0.0).sum();
+        if !(sum > 0.0) {
+            return;
+        }
+        let inv = 1.0 / sum;
+        let frag = fragmented_fraction.clamp(0.0, 1.0);
+        let has_ages = age_bins.iter().any(|v| !v.is_empty());
+
+        // Because the bottom of `self.layers` sits directly atop the semi-infinite `basement_id`,
+        // uplifting pure matching basement from below is already represented implicitly by the
+        // surface elevation increase without adding an explicit bottom layer.
+        if !has_ages
+            && self.basement_id < fractions.len()
+            && (frag - self.basement_fragmented).abs() <= merge_tolerance
+        {
+            let mut matches_basement = true;
+            for (m, &f) in fractions.iter().enumerate() {
+                let target = if m == self.basement_id { 1.0 } else { 0.0 };
+                if (f.max(0.0) * inv - target).abs() > merge_tolerance {
+                    matches_basement = false;
+                    break;
+                }
+            }
+            if matches_basement {
+                return;
+            }
+        }
+
+        let nm = fractions.len();
+        if let Some(bot) = self.layers.first_mut() {
+            let mut max_diff = bot
+                .fractions
+                .iter()
+                .zip(fractions.iter())
+                .map(|(&a, &b)| (a - b.max(0.0) * inv).abs())
+                .fold(0.0_f64, f64::max)
+                .max((bot.fragmented_fraction - frag).abs());
+
+            if has_ages || !bot.age_bins.is_empty() {
+                for m in 0..nm {
+                    let a_slice: &[(u16, f64)] =
+                        bot.age_bins.get(m).map(|v| v.as_slice()).unwrap_or(&[]);
+                    let b_slice: &[(u16, f64)] =
+                        age_bins.get(m).map(|v| v.as_slice()).unwrap_or(&[]);
+                    if !a_slice.is_empty() || !b_slice.is_empty() {
+                        max_diff = max_diff.max(sparse_l1_diff(a_slice, b_slice));
+                    }
+                }
+            }
+
+            if max_diff <= merge_tolerance || thickness < min_layer_thickness {
+                let new_t = bot.thickness + thickness;
+                let w_old = bot.thickness / new_t;
+                let w_new = thickness / new_t;
+                let mut fsum = 0.0;
+                for (a, &b) in bot.fractions.iter_mut().zip(fractions.iter()) {
+                    *a = (*a * w_old + b.max(0.0) * inv * w_new).clamp(0.0, 1.0);
+                    fsum += *a;
+                }
+                if fsum > 0.0 {
+                    let finv = 1.0 / fsum;
+                    for a in &mut bot.fractions {
+                        *a = (*a * finv).clamp(0.0, 1.0);
+                    }
+                }
+                bot.fragmented_fraction =
+                    (bot.fragmented_fraction * w_old + frag * w_new).clamp(0.0, 1.0);
+                if has_ages || !bot.age_bins.is_empty() {
+                    if bot.age_bins.len() < nm {
+                        bot.age_bins.resize_with(nm, Vec::new);
+                    }
+                    for m in 0..nm {
+                        let b_slice: &[(u16, f64)] =
+                            age_bins.get(m).map(|v| v.as_slice()).unwrap_or(&[]);
+                        if !bot.age_bins[m].is_empty() || !b_slice.is_empty() {
+                            bot.age_bins[m] =
+                                merge_sparse_bins(&bot.age_bins[m], w_old, b_slice, w_new * inv);
+                        }
+                    }
+                }
+                bot.thickness = new_t;
+                return;
+            }
+        }
+
+        let norm_fracs: Vec<f64> = fractions.iter().map(|&v| v.max(0.0) * inv).collect();
+        let norm_ages: Vec<Vec<(u16, f64)>> = if has_ages {
+            (0..nm)
+                .map(|m| {
+                    let src: &[(u16, f64)] = age_bins.get(m).map(|v| v.as_slice()).unwrap_or(&[]);
+                    if src.is_empty() {
+                        Vec::new()
+                    } else {
+                        src.iter()
+                            .filter_map(|&(b, v)| {
+                                let nv = v * inv;
+                                if nv > 1e-18 { Some((b, nv)) } else { None }
+                            })
+                            .collect()
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.layers.insert(
+            0,
+            Layer {
+                thickness,
+                fractions: norm_fracs,
+                fragmented_fraction: frag,
+                age_bins: norm_ages,
+            },
+        );
+
+        if max_layers >= 2 && self.layers.len() > max_layers {
+            self.compress_one();
+        }
+    }
+
+    /// Remove `depth` meters from the base of the explicit column (`layers[0..]`, drawing any
+    /// remainder from `self.basement_id`), preserving overlying surficial layers intact.
+    pub fn pop_bottom_with_ages(
+        &mut self,
+        depth: f64,
+        n_materials: usize,
+    ) -> (Vec<f64>, Vec<Vec<(u16, f64)>>) {
+        let mut out = vec![0.0_f64; n_materials];
+        let mut out_ages: Vec<Vec<(u16, f64)>> = vec![Vec::new(); n_materials];
+        if !(depth > 0.0) || !depth.is_finite() || n_materials == 0 {
+            return (out, out_ages);
+        }
+        let mut rem = depth;
+        while rem > 0.0 {
+            if let Some(bot) = self.layers.first_mut() {
+                let take = bot.thickness.min(rem);
+                for (m, &f) in bot.fractions.iter().enumerate() {
+                    out[m] += take * f;
+                }
+                if !bot.age_bins.is_empty() {
+                    for (m, bins) in bot.age_bins.iter().enumerate() {
+                        if !bins.is_empty() && m < n_materials {
+                            add_sparse_bins_in_place(&mut out_ages[m], bins, take);
+                        }
+                    }
+                }
+                if bot.thickness <= rem {
+                    rem -= take;
+                    self.layers.remove(0);
+                } else {
+                    bot.thickness -= rem;
+                    rem = 0.0;
+                }
+            } else {
+                if self.basement_id < n_materials {
+                    out[self.basement_id] += rem;
+                }
+                rem = 0.0;
+            }
+        }
+        (out, out_ages)
+    }
+
     /// Merge the two adjacent deep layers (excluding the top surface layer) with the smallest
     /// composition + mechanical-state + age-histogram distance so memory stays bounded.
     fn compress_one(&mut self) {
@@ -776,8 +1041,8 @@ pub struct CompositionStack {
     pub secondary_mixing_factor: f64,
     /// Optional age-binning configuration for age-tracked materials (e.g. 50 Ma bins over 3 Ga).
     pub age_bin_config: Option<AgeBinConfig>,
-    /// Optional Tier-1 impact glass spherule production & shock/melt destruction configuration.
-    pub glass_production: Option<GlassProductionConfig>,
+    /// Tier-1 impact glass spherule production & shock/melt destruction rules.
+    pub glass_productions: Vec<GlassProductionConfig>,
 }
 
 impl CompositionStack {
@@ -792,7 +1057,7 @@ impl CompositionStack {
             transport_mode: TransportMode::InvertedStratigraphy,
             secondary_mixing_factor: 0.1,
             age_bin_config: None,
-            glass_production: None,
+            glass_productions: Vec::new(),
         }
     }
 
@@ -806,6 +1071,7 @@ impl CompositionStack {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn set_glass_production(
         &mut self,
         material_name: &str,
@@ -813,10 +1079,20 @@ impl CompositionStack {
         onset_radius_ratio: f64,
         shock_radius_ratio: f64,
         melt_energy: f64,
+        source_material: Option<&str>,
+        min_crater_distance: Option<f64>,
+        max_crater_distance: Option<f64>,
     ) -> Result<(), String> {
         let idx = self
             .material_index(material_name)
             .ok_or_else(|| format!("Unknown material {material_name:?}"))?;
+        let source_material_id = match source_material {
+            Some(name) => Some(
+                self.material_index(name)
+                    .ok_or_else(|| format!("Unknown source material {name:?}"))?,
+            ),
+            None => None,
+        };
         if !glass_fraction.is_finite() || !(0.0..=1.0).contains(&glass_fraction) {
             return Err("glass_fraction must be in [0, 1]".into());
         }
@@ -829,14 +1105,34 @@ impl CompositionStack {
         if !melt_energy.is_finite() || melt_energy <= 0.0 {
             return Err("melt_energy must be positive".into());
         }
-        self.materials[idx].track_age = true;
-        self.glass_production = Some(GlassProductionConfig {
+        if let Some(d) = min_crater_distance {
+            if !d.is_finite() || d < 0.0 {
+                return Err("min_crater_distance must be finite and non-negative".into());
+            }
+        }
+        if let Some(d) = max_crater_distance {
+            if !d.is_finite() || d < 0.0 {
+                return Err("max_crater_distance must be finite and non-negative".into());
+            }
+        }
+        if self.age_bin_config.is_some() {
+            self.materials[idx].track_age = true;
+        }
+        let cfg = GlassProductionConfig {
             material_id: idx,
             glass_fraction,
             onset_radius_ratio,
             shock_radius_ratio,
             melt_energy,
-        });
+            source_material_id,
+            min_crater_distance,
+            max_crater_distance,
+        };
+        if let Some(existing) = self.glass_productions.iter_mut().find(|g| g.material_id == idx) {
+            *existing = cfg;
+        } else {
+            self.glass_productions.push(cfg);
+        }
         Ok(())
     }
 
@@ -1206,7 +1502,10 @@ impl CompositionStack {
             .par_iter()
             .filter_map(|&fi| {
                 let f = fi as usize;
-                if f >= self.n_face || self.columns[f].layers.is_empty() {
+                if f >= self.n_face
+                    || (self.columns[f].layers.is_empty()
+                        && (self.columns[f].basement_fragmented - 1.0).abs() <= merge_tol)
+                {
                     return None;
                 }
                 let face_seed = seed ^ (fi as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -1371,7 +1670,7 @@ impl CompositionStack {
             max_layers_per_face: self.max_layers_per_face,
             secondary_mixing_factor: self.secondary_mixing_factor,
             age_bin_config: self.age_bin_config,
-            glass_production: self.glass_production,
+            glass_productions: self.glass_productions.clone(),
         };
         match face_indices {
             Some(indices) => {
@@ -1379,13 +1678,13 @@ impl CompositionStack {
                     .iter()
                     .map(|&g| std::mem::replace(&mut self.columns[g], FaceColumn::new(0)))
                     .collect();
-                apply_lateral_transport(&mut local_cols, face_area, transfers, cfg);
+                apply_lateral_transport(&mut local_cols, face_area, transfers, &cfg);
                 for (&g, col) in indices.iter().zip(local_cols.into_iter()) {
                     self.columns[g] = col;
                 }
             }
             None => {
-                apply_lateral_transport(&mut self.columns, face_area, transfers, cfg);
+                apply_lateral_transport(&mut self.columns, face_area, transfers, &cfg);
             }
         }
     }
@@ -1442,16 +1741,20 @@ impl CompositionStack {
             "max_layers_per_face".to_string(),
             Value::from(self.max_layers_per_face as u64),
         );
+        attrs.insert(
+            "secondary_mixing_factor".to_string(),
+            Value::from(self.secondary_mixing_factor),
+        );
         if let Some(ab) = self.age_bin_config {
             attrs.insert(
                 "age_bin_config".to_string(),
                 serde_json::to_value(ab).map_err(|e| e.to_string())?,
             );
         }
-        if let Some(gp) = self.glass_production {
+        if !self.glass_productions.is_empty() {
             attrs.insert(
-                "glass_production".to_string(),
-                serde_json::to_value(gp).map_err(|e| e.to_string())?,
+                "glass_productions".to_string(),
+                serde_json::to_value(&self.glass_productions).map_err(|e| e.to_string())?,
             );
         }
         if !active_age_cols.is_empty() {
@@ -1488,6 +1791,12 @@ impl CompositionStack {
             attrs.insert(
                 "basement_fragmented_uniform".to_string(),
                 Value::from(first_frag),
+            );
+        } else {
+            let frags: Vec<f64> = self.columns.iter().map(|c| c.basement_fragmented).collect();
+            attrs.insert(
+                "basement_fragmented_per_face".to_string(),
+                serde_json::to_value(frags).map_err(|e| e.to_string())?,
             );
         }
 
@@ -1558,14 +1867,24 @@ impl CompositionStack {
         if let Some(v) = attrs.get("max_layers_per_face").and_then(|v| v.as_u64()) {
             stack.max_layers_per_face = v as usize;
         }
+        if let Some(v) = attrs
+            .get("secondary_mixing_factor")
+            .and_then(|v| v.as_f64())
+        {
+            stack.secondary_mixing_factor = v.max(0.0);
+        }
         if let Some(ab_val) = attrs.get("age_bin_config") {
             if let Ok(ab) = serde_json::from_value::<AgeBinConfig>(ab_val.clone()) {
                 stack.age_bin_config = Some(ab);
             }
         }
-        if let Some(gp_val) = attrs.get("glass_production") {
+        if let Some(gps_val) = attrs.get("glass_productions") {
+            if let Ok(gps) = serde_json::from_value::<Vec<GlassProductionConfig>>(gps_val.clone()) {
+                stack.glass_productions = gps;
+            }
+        } else if let Some(gp_val) = attrs.get("glass_production") {
             if let Ok(gp) = serde_json::from_value::<GlassProductionConfig>(gp_val.clone()) {
-                stack.glass_production = Some(gp);
+                stack.glass_productions = vec![gp];
             }
         }
         if let Some(b) = attrs.get("basement_uniform").and_then(|v| v.as_u64()) {
@@ -1585,6 +1904,15 @@ impl CompositionStack {
         {
             for col in &mut stack.columns {
                 col.basement_fragmented = bf.clamp(0.0, 1.0);
+            }
+        } else if let Some(arr) = attrs
+            .get("basement_fragmented_per_face")
+            .and_then(|v| v.as_array())
+        {
+            for (col, val) in stack.columns.iter_mut().zip(arr.iter()) {
+                if let Some(bf) = val.as_f64() {
+                    col.basement_fragmented = bf.clamp(0.0, 1.0);
+                }
             }
         }
 
@@ -1623,16 +1951,26 @@ impl CompositionStack {
                 let mut layers = Vec::with_capacity(e - s);
                 for k in s..e {
                     let mut fracs = Vec::with_capacity(nm);
+                    let mut fsum = 0.0_f64;
                     for col in &mat_cols {
-                        fracs.push(col[k] as f64);
+                        let v = (col[k] as f64).max(0.0);
+                        fracs.push(v);
+                        fsum += v;
+                    }
+                    let inv = if fsum > 0.0 { 1.0 / fsum } else { 0.0 };
+                    if inv > 0.0 {
+                        for v in &mut fracs {
+                            *v = (*v * inv).clamp(0.0, 1.0);
+                        }
                     }
                     let fragmented_fraction = frag_col
                         .map(|c| (c[k] as f64).clamp(0.0, 1.0))
                         .unwrap_or(0.0);
                     let mut age_bins: Vec<Vec<(u16, f64)>> = Vec::new();
                     if !age_cols.is_empty() {
+                        let scale = if inv > 0.0 { inv } else { 1.0 };
                         for &(m, b, col) in &age_cols {
-                            let val = col[k] as f64;
+                            let val = (col[k] as f64) * scale;
                             if val > 1e-18 && m < nm {
                                 if age_bins.is_empty() {
                                     age_bins.resize_with(nm, Vec::new);
@@ -1656,7 +1994,7 @@ impl CompositionStack {
 }
 
 /// Configuration passed into [`apply_crater_transport`] for a single crater.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct CraterTransportConfig {
     pub n_materials: usize,
     pub merge_tolerance: f64,
@@ -1667,8 +2005,8 @@ pub struct CraterTransportConfig {
     pub secondary_mixing_factor: f64,
     /// Optional age-binning configuration.
     pub age_bin_config: Option<AgeBinConfig>,
-    /// Optional impact glass spherule production & shock/melt destruction configuration.
-    pub glass_production: Option<GlassProductionConfig>,
+    /// Impact glass spherule production & shock/melt destruction rules.
+    pub glass_productions: Vec<GlassProductionConfig>,
 }
 
 /// Apply crater excavation, floor breccia deposition, and ejecta deposition to a crater's local
@@ -1681,7 +2019,7 @@ pub fn apply_crater_transport(
     crater_elevation_change: ArrayView1<'_, f64>,
     breccia_thickness: Option<ArrayView1<'_, f64>>,
     ejecta_thickness: ArrayView1<'_, f64>,
-    cfg: CraterTransportConfig,
+    cfg: &CraterTransportConfig,
     crater_event: Option<CraterEventInfo>,
 ) {
     let nf = columns.len();
@@ -1690,33 +2028,111 @@ pub fn apply_crater_transport(
         return;
     }
 
-    // Resolve impact glass production & destruction zone radii if enabled
-    let glass_active = cfg
-        .glass_production
-        .filter(|gp| gp.material_id < nm);
-    let r_shock = match (glass_active, crater_event) {
-        (Some(gp), Some(ev)) if ev.melt_fraction > 0.0 => {
-            let r_tc = if ev.transient_radius > 0.0 {
-                ev.transient_radius
-            } else {
-                0.85 * ev.radius
-            };
-            let r_melt = r_tc * ev.melt_fraction.cbrt();
-            (gp.shock_radius_ratio * r_melt).min(r_tc)
+    // Active glass rules with valid target material IDs
+    let valid_glass_rules: Vec<GlassProductionConfig> = cfg
+        .glass_productions
+        .iter()
+        .copied()
+        .filter(|gp| gp.material_id < nm)
+        .collect();
+    let glass_id_set: Vec<bool> = {
+        let mut s = vec![false; nm];
+        for gp in &valid_glass_rules {
+            s[gp.material_id] = true;
         }
-        _ => 0.0,
+        s
     };
-    let r_onset = match (glass_active, crater_event) {
-        (Some(gp), Some(ev)) => gp.onset_radius_ratio * ev.radius,
-        _ => f64::INFINITY,
-    };
-    let new_glass_bin: Option<u16> = match (glass_active, cfg.age_bin_config, crater_event) {
-        (Some(_), Some(ab), Some(ev)) => ev.age_ma.and_then(|t| ab.bin_index(t)),
+
+    // Precompute shock-destruction radius for each valid glass rule using each rule's own `melt_energy`
+    let rule_r_shock: Vec<(GlassProductionConfig, f64)> = valid_glass_rules
+        .iter()
+        .map(|&gp| {
+            let r_s = match crater_event {
+                Some(ev) => {
+                    let fm = ev.melt_fraction_for(gp.melt_energy);
+                    if fm > 0.0 {
+                        let r_tc = if ev.transient_radius > 0.0 {
+                            ev.transient_radius
+                        } else {
+                            0.85 * ev.radius
+                        };
+                        let r_melt = r_tc * fm.cbrt();
+                        (gp.shock_radius_ratio * r_melt).min(r_tc)
+                    } else {
+                        0.0
+                    }
+                }
+                None => 0.0,
+            };
+            (gp, r_s)
+        })
+        .collect();
+
+    let new_glass_bin: Option<u16> = match (cfg.age_bin_config, crater_event) {
+        (Some(ab), Some(ev)) if !valid_glass_rules.is_empty() => ev.age_ma.and_then(|t| ab.bin_index(t)),
         _ => None,
     };
     let track_any_ages = cfg.age_bin_config.is_some();
 
-    // 1. Excavate from every face where crater_elevation_change < 0
+    let destroy_shocked_glass =
+        |f: usize, basement_id: usize, popped: &mut [f64], popped_ages: &mut [Vec<(u16, f64)>]| {
+            for &(gp, r_shock) in &rule_r_shock {
+                if face_distance[f] < r_shock && popped[gp.material_id] > 0.0 {
+                    let destroyed = popped[gp.material_id];
+                    popped[gp.material_id] = 0.0;
+                    popped_ages[gp.material_id].clear();
+                    let host = gp
+                        .source_material_id
+                        .filter(|&sid| sid < nm && !glass_id_set[sid])
+                        .unwrap_or_else(|| {
+                            if basement_id < nm && !glass_id_set[basement_id] {
+                                basement_id
+                            } else {
+                                (0..nm).find(|&m| !glass_id_set[m]).unwrap_or(0)
+                            }
+                        });
+                    popped[host] += destroyed;
+                }
+            }
+        };
+
+    // Measure cavity cut volume (dz < 0), structural rim uplift volume (dz > 0), and ejecta deposit volume.
+    // Separating ballistically excavated upper cavity (`f_ej * |dz| -> ejecta`) from structurally displaced
+    // lower cavity (`(1 - f_ej) * |dz| -> uplifted rim base`) eliminates artificial material sinks.
+    let mut v_cut = 0.0_f64;
+    let mut v_uplift = 0.0_f64;
+    let mut v_dep = 0.0_f64;
+    for f in 0..nf {
+        let area = face_area[f];
+        if !(area > 0.0) {
+            continue;
+        }
+        let dz = crater_elevation_change[f];
+        if dz < 0.0 {
+            v_cut += (-dz) * area;
+        } else if dz > 0.0 {
+            v_uplift += dz * area;
+        }
+        let et = ejecta_thickness[f];
+        if et > 0.0 {
+            v_dep += et * area;
+        }
+    }
+
+    if !(v_cut > 0.0) {
+        return;
+    }
+
+    let f_ej = if !(v_dep > 0.0) {
+        0.0
+    } else if v_dep < v_cut {
+        (v_dep / v_cut).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+
+    // 1. Excavate upper `f_ej * |dz|` into the ballistic ejecta stream, and displace lower
+    //    `(1 - f_ej) * |dz|` into the structural rim uplift (`dz > 0`).
     struct ExcItem {
         dist: f64,
         vol_total: f64,
@@ -1729,69 +2145,106 @@ pub fn apply_crater_transport(
     let mut total_exc_ages: Vec<Vec<(u16, f64)>> = vec![Vec::new(); nm];
     let mut total_exc_vol = 0.0_f64;
 
+    let mut disp_mat = vec![0.0_f64; nm];
+    let mut disp_ages: Vec<Vec<(u16, f64)>> = vec![Vec::new(); nm];
+    let mut total_disp_vol = 0.0_f64;
+
     for f in 0..nf {
         let dz = crater_elevation_change[f];
         if dz < 0.0 {
             let depth = -dz;
             let area = face_area[f];
-            let (mut popped, mut popped_ages) = columns[f].pop_with_ages(depth, nm);
+            if !(area > 0.0) {
+                continue;
+            }
+            let d_ej = depth * f_ej;
+            let d_disp = depth - d_ej;
+            let basement_id = columns[f].basement_id;
 
-            // Zone I (melt) & Zone III (shock > 5 GPa): destroy preexisting impact glass
-            if let Some(gp) = glass_active {
-                if face_distance[f] < r_shock && popped[gp.material_id] > 0.0 {
-                    let destroyed = popped[gp.material_id];
-                    popped[gp.material_id] = 0.0;
-                    popped_ages[gp.material_id].clear();
-                    let host = if columns[f].basement_id < nm && columns[f].basement_id != gp.material_id {
-                        columns[f].basement_id
-                    } else {
-                        (0..nm).find(|&m| m != gp.material_id).unwrap_or(0)
-                    };
-                    popped[host] += destroyed;
+            if d_ej > 0.0 {
+                let (mut popped, mut popped_ages) = columns[f].pop_with_ages(d_ej, nm);
+                destroy_shocked_glass(f, basement_id, &mut popped, &mut popped_ages);
+
+                let mut vol_mat = vec![0.0_f64; nm];
+                let mut vol_ages: Vec<Vec<(u16, f64)>> = vec![Vec::new(); nm];
+                let mut v_tot = 0.0;
+                for m in 0..nm {
+                    let vm = popped[m] * area;
+                    vol_mat[m] = vm;
+                    total_exc_mat[m] += vm;
+                    v_tot += vm;
+                    if track_any_ages && !popped_ages[m].is_empty() {
+                        vol_ages[m] = popped_ages[m]
+                            .iter()
+                            .map(|&(b, h)| (b, h * area))
+                            .collect();
+                        add_sparse_bins_in_place(&mut total_exc_ages[m], &vol_ages[m], 1.0);
+                    }
+                }
+                if v_tot > 0.0 {
+                    total_exc_vol += v_tot;
+                    exc_items.push(ExcItem {
+                        dist: face_distance[f],
+                        vol_total: v_tot,
+                        vol_mat,
+                        vol_ages,
+                    });
                 }
             }
 
-            let mut vol_mat = vec![0.0_f64; nm];
-            let mut vol_ages: Vec<Vec<(u16, f64)>> = vec![Vec::new(); nm];
-            let mut v_tot = 0.0;
-            for m in 0..nm {
-                let vm = popped[m] * area;
-                vol_mat[m] = vm;
-                total_exc_mat[m] += vm;
-                v_tot += vm;
-                if track_any_ages && !popped_ages[m].is_empty() {
-                    vol_ages[m] = popped_ages[m]
-                        .iter()
-                        .map(|&(b, h)| (b, h * area))
-                        .collect();
-                    add_sparse_bins_in_place(&mut total_exc_ages[m], &vol_ages[m], 1.0);
+            if d_disp > 0.0 {
+                let (mut popped, mut popped_ages) = columns[f].pop_with_ages(d_disp, nm);
+                destroy_shocked_glass(f, basement_id, &mut popped, &mut popped_ages);
+                for m in 0..nm {
+                    let vm = popped[m] * area;
+                    disp_mat[m] += vm;
+                    total_disp_vol += vm;
+                    if track_any_ages && !popped_ages[m].is_empty() {
+                        add_sparse_bins_in_place(&mut disp_ages[m], &popped_ages[m], area);
+                    }
                 }
-            }
-            if v_tot > 0.0 {
-                total_exc_vol += v_tot;
-                exc_items.push(ExcItem {
-                    dist: face_distance[f],
-                    vol_total: v_tot,
-                    vol_mat,
-                    vol_ages,
-                });
             }
         }
     }
 
-    if !(total_exc_vol > 0.0) {
-        return;
+    // Emplace structurally displaced deep-cavity rock at the base of uplifted rim columns (`dz > 0`).
+    if v_uplift > 0.0 {
+        if total_disp_vol > 0.0 {
+            let disp_frac: Vec<f64> = disp_mat.iter().map(|&v| v / total_disp_vol).collect();
+            let disp_age_fracs: Vec<Vec<(u16, f64)>> = if track_any_ages {
+                disp_ages
+                    .iter()
+                    .map(|bins| bins.iter().map(|&(b, v)| (b, v / total_disp_vol)).collect())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            for f in 0..nf {
+                let dz = crater_elevation_change[f];
+                if dz > 0.0 && face_area[f] > 0.0 {
+                    columns[f].push_bottom_with_ages(
+                        dz,
+                        &disp_frac,
+                        0.0,
+                        &disp_age_fracs,
+                        cfg.merge_tolerance,
+                        cfg.min_layer_thickness,
+                        cfg.max_layers_per_face,
+                    );
+                }
+            }
+        } else {
+            // Unconserved fallback (`v_dep >= v_cut`): thicken the local bottom unit rather than basement
+            for f in 0..nf {
+                let dz = crater_elevation_change[f];
+                if dz > 0.0 && face_area[f] > 0.0 {
+                    if let Some(bot) = columns[f].layers.first_mut() {
+                        bot.thickness += dz;
+                    }
+                }
+            }
+        }
     }
-
-    let mixed_frac: Vec<f64> = total_exc_mat.iter().map(|&v| v / total_exc_vol).collect();
-    let mixed_ages: Vec<Vec<(u16, f64)>> = if track_any_ages {
-        total_exc_ages
-            .iter()
-            .map(|bins| bins.iter().map(|&(b, v)| (b, v / total_exc_vol)).collect())
-            .collect()
-    } else {
-        Vec::new()
-    };
 
     // 2. Floor breccia lens: volume-conserving in-cavity brecciation / slumping pool.
     if let Some(breccia) = breccia_thickness {
@@ -1802,20 +2255,9 @@ pub fn apply_crater_transport(
             let bt = breccia[f];
             let area = face_area[f];
             if bt > 0.0 && area > 0.0 {
+                let basement_id = columns[f].basement_id;
                 let (mut popped, mut popped_ages) = columns[f].pop_with_ages(bt, nm);
-                if let Some(gp) = glass_active {
-                    if face_distance[f] < r_shock && popped[gp.material_id] > 0.0 {
-                        let destroyed = popped[gp.material_id];
-                        popped[gp.material_id] = 0.0;
-                        popped_ages[gp.material_id].clear();
-                        let host = if columns[f].basement_id < nm && columns[f].basement_id != gp.material_id {
-                            columns[f].basement_id
-                        } else {
-                            (0..nm).find(|&m| m != gp.material_id).unwrap_or(0)
-                        };
-                        popped[host] += destroyed;
-                    }
-                }
+                destroy_shocked_glass(f, basement_id, &mut popped, &mut popped_ages);
                 for m in 0..nm {
                     let vm = popped[m] * area;
                     breccia_mat[m] += vm;
@@ -1853,41 +2295,152 @@ pub fn apply_crater_transport(
         }
     }
 
-    // Compute newly formed glass fraction injected into eligible ejecta faces (dist >= r_onset)
-    let mut eligible_dep_vol = 0.0_f64;
-    if glass_active.is_some() && new_glass_bin.is_some() {
-        for f in 0..nf {
-            let et = ejecta_thickness[f];
-            if et > 0.0 && face_distance[f] >= r_onset {
-                eligible_dep_vol += et * face_area[f];
+    if !(total_exc_vol > 0.0) || !(v_dep > 0.0) {
+        return;
+    }
+
+    let mixed_frac: Vec<f64> = total_exc_mat.iter().map(|&v| v / total_exc_vol).collect();
+    let mixed_ages: Vec<Vec<(u16, f64)>> = if track_any_ages {
+        total_exc_ages
+            .iter()
+            .map(|bins| bins.iter().map(|&(b, v)| (b, v / total_exc_vol)).collect())
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    // Precompute streamtube-local distal glass conversion rates per matching production rule
+    // (Huang et al., 2018 SI; Cintala & Grieve, 1998): new glass is converted strictly from each
+    // distal streamtube's own parent lithology without amplifying by `1 / eligible_dep_vol` or
+    // overwriting surviving Zone II glasses.
+    struct ActiveGlassInjection {
+        material_id: usize,
+        source_material_id: Option<usize>,
+        r_onset: f64,
+        conv_rate: f64,
+    }
+    let mut active_injections: Vec<ActiveGlassInjection> = Vec::new();
+    if let Some(ev) = crater_event {
+        for &gp in &valid_glass_rules {
+            if let Some(min_d) = gp.min_crater_distance {
+                if !ev.distance_from_local.is_some_and(|d| d >= min_d) {
+                    continue;
+                }
+            }
+            if let Some(max_d) = gp.max_crater_distance {
+                if !ev.distance_from_local.is_some_and(|d| d <= max_d) {
+                    continue;
+                }
+            }
+            if let Some(sid) = gp.source_material_id {
+                if sid >= nm || glass_id_set[sid] {
+                    continue;
+                }
+            }
+            let fm = ev.melt_fraction_for(gp.melt_energy);
+            let fm_ej = ejected_melt_fraction(fm);
+            let conv_rate = (fm_ej * gp.glass_fraction).clamp(0.0, 0.95);
+            if conv_rate > 0.0 {
+                active_injections.push(ActiveGlassInjection {
+                    material_id: gp.material_id,
+                    source_material_id: gp.source_material_id,
+                    r_onset: gp.onset_radius_ratio * ev.radius,
+                    conv_rate,
+                });
             }
         }
     }
-    let new_glass_frac_on_eligible: f64 = match (glass_active, new_glass_bin, crater_event) {
-        (Some(gp), Some(_), Some(ev)) if eligible_dep_vol > 0.0 && ev.melt_fraction > 0.0 => {
-            let v_new_glass = (ev.melt_fraction * gp.glass_fraction).clamp(0.0, 0.99) * total_exc_vol;
-            (v_new_glass / eligible_dep_vol).clamp(0.0, 0.95)
-        }
-        _ => 0.0,
-    };
 
     let inject_new_glass = |dist: f64, fracs: &mut Vec<f64>, ages: &mut Vec<Vec<(u16, f64)>>| {
-        if new_glass_frac_on_eligible > 0.0 && dist >= r_onset {
-            if let (Some(gp), Some(b)) = (glass_active, new_glass_bin) {
-                let keep = 1.0 - new_glass_frac_on_eligible;
-                for v in fracs.iter_mut() {
+        if active_injections.is_empty() {
+            return;
+        }
+        let any_eligible = active_injections.iter().any(|inj| dist >= inj.r_onset);
+        if !any_eligible {
+            return;
+        }
+        if new_glass_bin.is_some() && ages.len() < nm {
+            ages.resize_with(nm, Vec::new);
+        }
+
+        // Snapshot pre-injection host lithology fractions so multiple rules convert cleanly from
+        // the incoming unmelted rock without disturbing surviving Zone II glass (`glass_id_set[m]`).
+        let orig_fracs = fracs.clone();
+
+        // 1. Source-specific rules (`source_material_id = Some(sid)`)
+        for sid in 0..nm {
+            if glass_id_set[sid] || !(orig_fracs[sid] > 0.0) {
+                continue;
+            }
+            let mut sum_conv = 0.0_f64;
+            for inj in &active_injections {
+                if dist >= inj.r_onset && inj.source_material_id == Some(sid) {
+                    sum_conv += inj.conv_rate;
+                }
+            }
+            if !(sum_conv > 0.0) {
+                continue;
+            }
+            let scale = if sum_conv > 0.95 { 0.95 / sum_conv } else { 1.0 };
+            let removed_frac = sum_conv * scale;
+            let keep = (1.0 - removed_frac).max(0.0);
+            fracs[sid] = orig_fracs[sid] * keep;
+            if let Some(bins) = ages.get_mut(sid) {
+                for (_, v) in bins.iter_mut() {
                     *v *= keep;
                 }
-                fracs[gp.material_id] += new_glass_frac_on_eligible;
-                if ages.len() < nm {
-                    ages.resize_with(nm, Vec::new);
-                }
-                for bins in ages.iter_mut() {
-                    for (_, v) in bins.iter_mut() {
-                        *v *= keep;
+            }
+            for inj in &active_injections {
+                if dist >= inj.r_onset && inj.source_material_id == Some(sid) {
+                    let add = orig_fracs[sid] * (inj.conv_rate * scale);
+                    fracs[inj.material_id] += add;
+                    if let Some(b) = new_glass_bin {
+                        add_sparse_bins_in_place(&mut ages[inj.material_id], &[(b, add)], 1.0);
                     }
                 }
-                add_sparse_bins_in_place(&mut ages[gp.material_id], &[(b, new_glass_frac_on_eligible)], 1.0);
+            }
+        }
+
+        // 2. Bulk host-rock rules (`source_material_id = None`): convert proportionally from any
+        //    remaining non-glass host rock while leaving surviving Zone II glasses untouched.
+        let mut sum_bulk_conv = 0.0_f64;
+        for inj in &active_injections {
+            if dist >= inj.r_onset && inj.source_material_id.is_none() {
+                sum_bulk_conv += inj.conv_rate;
+            }
+        }
+        if sum_bulk_conv > 0.0 {
+            let host_sum: f64 = (0..nm)
+                .filter(|&m| !glass_id_set[m])
+                .map(|m| fracs[m])
+                .sum();
+            if host_sum > 0.0 {
+                let scale = if sum_bulk_conv > 0.95 {
+                    0.95 / sum_bulk_conv
+                } else {
+                    1.0
+                };
+                let removed_frac = sum_bulk_conv * scale;
+                let keep = (1.0 - removed_frac).max(0.0);
+                for m in 0..nm {
+                    if !glass_id_set[m] {
+                        fracs[m] *= keep;
+                        if let Some(bins) = ages.get_mut(m) {
+                            for (_, v) in bins.iter_mut() {
+                                *v *= keep;
+                            }
+                        }
+                    }
+                }
+                for inj in &active_injections {
+                    if dist >= inj.r_onset && inj.source_material_id.is_none() {
+                        let add = host_sum * (inj.conv_rate * scale);
+                        fracs[inj.material_id] += add;
+                        if let Some(b) = new_glass_bin {
+                            add_sparse_bins_in_place(&mut ages[inj.material_id], &[(b, add)], 1.0);
+                        }
+                    }
+                }
             }
         }
     };
@@ -1937,6 +2490,7 @@ pub fn apply_crater_transport(
             dep_faces.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
 
             // Scale excavated volumes so total excavated stream == total deposited stream
+            // (equals 1.0 whenever `v_dep <= v_cut`, preserving 100% of surficial layers).
             let scale = total_dep_vol / total_exc_vol;
             let mut exc_idx = 0usize;
             let mut exc_rem = exc_items[0].vol_total * scale;
@@ -2016,13 +2570,86 @@ pub fn apply_crater_transport(
     }
 }
 
+/// Apply volume-conserving deep structural deformation (e.g., central peak / peak ring uplift
+/// coupled to surrounding crater-floor subsidence, where `sum(elevation_delta * face_area) == 0`).
+pub fn apply_structural_deformation(
+    columns: &mut [FaceColumn],
+    face_area: ArrayView1<'_, f64>,
+    elevation_delta: ArrayView1<'_, f64>,
+    cfg: &CraterTransportConfig,
+) {
+    let nf = columns.len();
+    let nm = cfg.n_materials;
+    if nf == 0 || nm == 0 {
+        return;
+    }
+    let track_any_ages = cfg.age_bin_config.is_some();
+    let mut sub_mat = vec![0.0_f64; nm];
+    let mut sub_ages: Vec<Vec<(u16, f64)>> = vec![Vec::new(); nm];
+    let mut sub_vol = 0.0_f64;
+    let mut up_vol = 0.0_f64;
+
+    for f in 0..nf {
+        let area = face_area[f];
+        if !(area > 0.0) {
+            continue;
+        }
+        let dz = elevation_delta[f];
+        if dz < 0.0 {
+            let depth = -dz;
+            let (popped, popped_ages) = columns[f].pop_bottom_with_ages(depth, nm);
+            for m in 0..nm {
+                let vm = popped[m] * area;
+                sub_mat[m] += vm;
+                sub_vol += vm;
+                if track_any_ages && !popped_ages[m].is_empty() {
+                    add_sparse_bins_in_place(&mut sub_ages[m], &popped_ages[m], area);
+                }
+            }
+        } else if dz > 0.0 {
+            up_vol += dz * area;
+        }
+    }
+
+    if !(up_vol > 0.0) {
+        return;
+    }
+
+    if sub_vol > 0.0 {
+        let up_frac: Vec<f64> = sub_mat.iter().map(|&v| v / sub_vol).collect();
+        let up_ages: Vec<Vec<(u16, f64)>> = if track_any_ages {
+            sub_ages
+                .iter()
+                .map(|bins| bins.iter().map(|&(b, v)| (b, v / sub_vol)).collect())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for f in 0..nf {
+            let dz = elevation_delta[f];
+            if dz > 0.0 && face_area[f] > 0.0 {
+                // Central peaks expose deep uplifted rock (`fragmented_fraction = 0.0`) at the summit/flanks
+                columns[f].push_with_ages(
+                    dz,
+                    &up_frac,
+                    0.0,
+                    &up_ages,
+                    cfg.merge_tolerance,
+                    cfg.min_layer_thickness,
+                    cfg.max_layers_per_face,
+                );
+            }
+        }
+    }
+}
+
 /// Apply exact volume-conserving lateral material transport across mesh edges from a diffusion
 /// or slope-collapse step (preserving both material fractions and sparse age histograms).
 pub fn apply_lateral_transport(
     columns: &mut [FaceColumn],
     face_area: ArrayView1<'_, f64>,
     transfers: &[crate::surface::EdgeTransfer],
-    cfg: CraterTransportConfig,
+    cfg: &CraterTransportConfig,
 ) {
     let nf = columns.len();
     let nm = cfg.n_materials;
@@ -2197,7 +2824,7 @@ mod tests {
             transport_mode: TransportMode::InvertedStratigraphy,
             secondary_mixing_factor: 0.0,
             age_bin_config: None,
-            glass_production: None,
+            glass_productions: Vec::new(),
         };
         apply_crater_transport(
             &mut cols,
@@ -2206,7 +2833,7 @@ mod tests {
             crater_dz.view(),
             None,
             ejecta.view(),
-            cfg,
+            &cfg,
             None,
         );
 
@@ -2337,7 +2964,7 @@ mod tests {
         stack.set_age_bins(3000.0, 0.0, 50.0).unwrap();
         // Onset distance = 10 R; crater radius = 500 m -> onset = 5000 m
         stack
-            .set_glass_production("impact glass", 0.1, 10.0, 1.5, 3.4e6)
+            .set_glass_production("impact glass", 0.1, 10.0, 1.5, 3.4e6, None, None, None)
             .unwrap();
 
         // Seed preexisting old glass (age bin 40 -> ~2025 Ma) on BOTH inner (Zone I/III) and outer (Zone II) cavity faces
@@ -2363,13 +2990,14 @@ mod tests {
             transport_mode: TransportMode::InvertedStratigraphy,
             secondary_mixing_factor: 0.0,
             age_bin_config: stack.age_bin_config,
-            glass_production: stack.glass_production,
+            glass_productions: stack.glass_productions.clone(),
         };
         let ev = CraterEventInfo {
             radius: 500.0,
             transient_radius: 400.0,
             age_ma: Some(25.0),
             melt_fraction: 0.02,
+            ..Default::default()
         };
         apply_crater_transport(
             &mut stack.columns,
@@ -2378,7 +3006,7 @@ mod tests {
             crater_dz.view(),
             None,
             ejecta.view(),
-            cfg,
+            &cfg,
             Some(ev),
         );
 
@@ -2403,5 +3031,153 @@ mod tests {
         for (a, b) in h_orig.iter().zip(h_rest.iter()) {
             assert!((a - b).abs() < 1e-6, "age histogram mismatch after ragged roundtrip: {a} vs {b}");
         }
+    }
+
+    #[test]
+    fn test_rim_uplift_and_cavity_conserve_every_material_and_tracer() {
+        // 4 faces: Face 0 (bowl, dz = -100 m), Face 1 (structural rim uplift, dz = +43 m, ejecta = +20 m),
+        //          Face 2 (ejecta, +37 m), Face 3 (untouched) => V_cut = 10000, V_uplift = 4300, V_dep = 5700.
+        // Shallow crater in 1000 m basalt over anorthosite basement, capped by 1 m inert surface tracer.
+        let mut stack = CompositionStack::new(4);
+        stack.add_material(MaterialSpec::new("anorthosite")).unwrap();
+        stack.add_material(MaterialSpec::new("basalt")).unwrap();
+        stack.add_material(MaterialSpec::new("tracer")).unwrap();
+        stack.set_basement_uniform("anorthosite", 0.0).unwrap();
+        stack.add_initial_layer("basalt", &[1000.0, 1000.0, 1000.0, 1000.0], 0.0).unwrap();
+        stack.add_initial_layer("tracer", &[1.0, 1.0, 1.0, 1.0], 1.0).unwrap();
+
+        let dist = array![200.0, 1100.0, 2500.0, 5000.0];
+        let area = array![100.0, 100.0, 100.0, 100.0];
+        let mut elev = array![0.0, 0.0, 0.0, 0.0];
+        let crater_dz = array![-100.0, 43.0, 0.0, 0.0];
+        let ejecta = array![0.0, 20.0, 37.0, 0.0];
+        let datum = -3000.0;
+
+        let before_datum = stack.material_volumes_above_datum(area.view(), elev.view(), datum, None);
+        let before_explicit = stack.explicit_material_volumes(area.view(), None);
+
+        let cfg = CraterTransportConfig {
+            n_materials: 3,
+            merge_tolerance: 1e-3,
+            min_layer_thickness: 1e-4,
+            max_layers_per_face: 64,
+            transport_mode: TransportMode::InvertedStratigraphy,
+            secondary_mixing_factor: 0.0,
+            age_bin_config: None,
+            glass_productions: Vec::new(),
+        };
+        apply_crater_transport(
+            &mut stack.columns,
+            dist.view(),
+            area.view(),
+            crater_dz.view(),
+            None,
+            ejecta.view(),
+            &cfg,
+            None,
+        );
+        elev += &(&crater_dz + &ejecta);
+
+        let after_datum = stack.material_volumes_above_datum(area.view(), elev.view(), datum, None);
+        let after_explicit = stack.explicit_material_volumes(area.view(), None);
+
+        for m in 0..3 {
+            let err = (after_datum[m] - before_datum[m]).abs();
+            assert!(
+                err < 1e-9,
+                "material {m} above datum not conserved: before={}, after={}, err={err}",
+                before_datum[m],
+                after_datum[m]
+            );
+            let exp_err = (after_explicit[m] - before_explicit[m]).abs();
+            assert!(
+                exp_err < 1e-9,
+                "explicit material {m} lost/created: before={}, after={}, err={exp_err}",
+                before_explicit[m],
+                after_explicit[m]
+            );
+        }
+    }
+
+    #[test]
+    fn test_source_specific_glass_preserves_surviving_glass_and_other_lithologies() {
+        // Inner cavity (Face 0, r=200 > r_shock=150 -> Zone II!) has pure anorthosite + 10% surviving old glass;
+        // Outer cavity (Face 1, r=400 > r_shock) has pure basalt.
+        // Distal Face 3 (r=8000 >= 10 R) receives inner cavity (anorthosite + old glass):
+        // mare_glass rule (source="basalt") must produce ZERO mare_glass on Face 3, highland_glass rule
+        // (source="anorthosite") must convert only from anorthosite, and old_glass must remain 0.10 intact!
+        let mut stack = CompositionStack::new(4);
+        stack.add_material(MaterialSpec::new("anorthosite")).unwrap(); // 0
+        stack.add_material(MaterialSpec::new("basalt")).unwrap(); // 1
+        stack.add_material(MaterialSpec::new("mare_glass")).unwrap(); // 2
+        stack.add_material(MaterialSpec::new("highland_glass")).unwrap(); // 3
+        stack.add_material(MaterialSpec::new("old_glass")).unwrap(); // 4
+        stack.set_basement_uniform("anorthosite", 0.0).unwrap();
+        stack
+            .set_glass_production("mare_glass", 0.10, 10.0, 1.5, 3.4e6, Some("basalt"), None, None)
+            .unwrap();
+        stack
+            .set_glass_production("highland_glass", 0.10, 10.0, 1.5, 3.4e6, Some("anorthosite"), None, None)
+            .unwrap();
+        stack
+            .set_glass_production("old_glass", 0.0, 10.0, 1.5, 3.4e6, None, None, None)
+            .unwrap();
+
+        // Face 0: 90% anorthosite + 10% old_glass (at r=200 > r_shock ~ 163, so Zone II survives!)
+        stack.columns[0].push(10.0, &[0.9, 0.0, 0.0, 0.0, 0.1], 1.0, 1e-3, 1e-4, 64);
+        // Face 1: 100% basalt
+        stack.columns[1].push(10.0, &[0.0, 1.0, 0.0, 0.0, 0.0], 1.0, 1e-3, 1e-4, 64);
+
+        let dist = array![200.0, 400.0, 1500.0, 8000.0];
+        let area = array![100.0, 100.0, 100.0, 100.0];
+        let crater_dz = array![-10.0, -10.0, 0.0, 0.0];
+        let ejecta = array![0.0, 0.0, 10.0, 10.0];
+        let cfg = CraterTransportConfig {
+            n_materials: 5,
+            merge_tolerance: 1e-3,
+            min_layer_thickness: 1e-4,
+            max_layers_per_face: 64,
+            transport_mode: TransportMode::InvertedStratigraphy,
+            secondary_mixing_factor: 0.0,
+            age_bin_config: None,
+            glass_productions: stack.glass_productions.clone(),
+        };
+        let ev = CraterEventInfo {
+            radius: 500.0,
+            transient_radius: 400.0,
+            melt_fraction: 0.02,
+            ..Default::default()
+        };
+        apply_crater_transport(
+            &mut stack.columns,
+            dist.view(),
+            area.view(),
+            crater_dz.view(),
+            None,
+            ejecta.view(),
+            &cfg,
+            Some(ev),
+        );
+
+        let distal = stack.columns[3].surface_fractions(10.0, 5);
+        assert_eq!(distal[2], 0.0, "mare_glass must not form from pure anorthosite streamtube");
+        assert!(distal[3] > 0.0 && distal[3] < 0.01, "highland_glass must form at realistic streamtube rate: {}", distal[3]);
+        assert!((distal[4] - 0.1).abs() < 1e-12, "surviving Zone II old_glass must not be overwritten: {}", distal[4]);
+        assert!((distal.iter().sum::<f64>() - 1.0).abs() < 1e-14);
+    }
+
+    #[test]
+    fn test_poisson_mixing_gardens_bare_unfragmented_basement() {
+        let mut stack = CompositionStack::new(2);
+        stack.add_material(MaterialSpec::new("anorthosite")).unwrap();
+        stack.set_basement_uniform("anorthosite", 0.0).unwrap();
+        assert!(stack.columns[0].layers.is_empty());
+
+        stack
+            .apply_poisson_mixing(&[0, 1], &[0.5, 1.0], &[1.0, 1.0], 42)
+            .unwrap();
+        let reg = stack.regolith_thickness(0.5, None);
+        assert!((reg[0] - 1.0).abs() < 1e-12);
+        assert!((reg[1] - 1.0).abs() < 1e-12);
     }
 }

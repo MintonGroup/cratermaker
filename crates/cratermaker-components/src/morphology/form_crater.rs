@@ -27,7 +27,7 @@ use crate::morphology::central_peak::{CentralPeak, central_peak, PeakModel};
 use crate::morphology::realmoon::{RealMoonField, realmoon_profile};
 use crate::subsurface::composition::{
     CraterEventInfo, CraterTransportConfig, FaceColumn, apply_crater_transport,
-    apply_lateral_transport,
+    apply_lateral_transport, apply_structural_deformation, oberbeck_mixing_ratio,
 };
 use crate::surface::{
     LocalSurfaceView, apply_diffusion, apply_diffusion_with_transfers, fit_reference_plane,
@@ -686,10 +686,22 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
         state.regolith_thickness += &thickness.slice(s![..nf]);
     }
 
-    // 4b. Subsurface composition transport (excavate cavity, deposit breccia + ray-modulated ejecta)
+    // 5a. Pre-crater burial and distal degradation diffusion on pre-impact topography & columns
+    let burial: Array1<f64> = thickness
+        .slice(s![..nf])
+        .mapv(|t| model.burial_degradation(t));
+    diffuse(region, state, &burial, reg.diffusion, options.composition_config.as_ref())?;
+
+    let k_degradation = model.degradation();
+    let degradation: Array1<f64> = degradation_intensity
+        .slice(s![..nf])
+        .mapv(|i| k_degradation * i);
+    diffuse(region, state, &degradation, reg.diffusion, options.composition_config.as_ref())?;
+
+    // 5b. Subsurface composition transport (excavate cavity, uplift structural rim, deposit breccia + ejecta)
     if let (Some(cols), Some(cfg)) = (
         state.composition.as_deref_mut(),
-        options.composition_config,
+        options.composition_config.as_ref(),
     ) {
         apply_crater_transport(
             cols,
@@ -701,33 +713,35 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
             cfg,
             options.crater_event,
         );
-    }
 
-    let burial: Array1<f64> = thickness
-        .slice(s![..nf])
-        .mapv(|t| model.burial_degradation(t));
-    diffuse(region, state, &burial, reg.diffusion, options.composition_config)?;
-
-    let k_degradation = model.degradation();
-    let degradation: Array1<f64> = degradation_intensity
-        .slice(s![..nf])
-        .mapv(|i| k_degradation * i);
-    diffuse(region, state, &degradation, reg.diffusion, options.composition_config)?;
-
-    // 5b. Secondary-crater / ballistic-sedimentation vertical mixing in the ejecta blanket & rays.
-    // Uses the Minton et al. (2019) distal degradation field K_c(r, phi) as a proxy for secondary
-    // cratering intensity (Costello et al., 2018, 2021): z_sec = factor * sqrt(2 * K_c).
-    if let (Some(cols), Some(cfg)) = (
-        state.composition.as_deref_mut(),
-        options.composition_config,
-    ) {
+        // 5c. Syn-depositional ballistic sedimentation (Oberbeck, 1975; Morrison & Oberbeck, 1975;
+        // Petro & Pieters, 2006) & secondary-crater vertical mixing beneath newly deposited ejecta.
         if cfg.secondary_mixing_factor > 0.0 {
+            let g_eff = options
+                .crater_event
+                .map(|ev| ev.effective_gravity())
+                .unwrap_or(1.62);
             for f in 0..nf {
+                let dist = region.face_distance[f];
+                if dist <= radius {
+                    continue;
+                }
+                let et = thickness[f];
                 let kd = degradation[f];
-                if kd > 0.0 {
-                    let z_sec = cfg.secondary_mixing_factor * (2.0 * kd).sqrt();
+                let z_bs = if et > 0.0 {
+                    oberbeck_mixing_ratio(dist, g_eff) * et
+                } else {
+                    0.0
+                };
+                let z_sec = if kd > 0.0 {
+                    cfg.secondary_mixing_factor * (2.0 * kd).sqrt()
+                } else {
+                    0.0
+                };
+                let z_sub = z_bs.max(z_sec);
+                if z_sub > 0.0 {
                     cols[f].mix_top(
-                        z_sec,
+                        et + z_sub,
                         cfg.n_materials,
                         cfg.merge_tolerance,
                         cfg.min_layer_thickness,
@@ -748,6 +762,12 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
     // 7. Central peak or peak ring.
     if let Some(peak) = model.central_peak() {
         let change = central_peak(region, &peak, &PeakModel::default())?;
+        if let (Some(cols), Some(cfg)) = (
+            state.composition.as_deref_mut(),
+            options.composition_config.as_ref(),
+        ) {
+            apply_structural_deformation(cols, region.face_area, change.view(), cfg);
+        }
         state.face_elevation += &change;
         state.node_elevation = {
             let view = region.kernel_view(state.face_elevation.view(), state.node_elevation.view());
@@ -759,7 +779,7 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
     if let Some(critical_slope) = options.critical_slope {
         if let (Some(cols), Some(cfg)) = (
             state.composition.as_deref_mut(),
-            options.composition_config,
+            options.composition_config.as_ref(),
         ) {
             let (delta, transfers) = {
                 let view =
@@ -791,7 +811,7 @@ fn diffuse(
     state: &mut CraterSurfaceState,
     kdiff: &Array1<f64>,
     track_regolith: bool,
-    composition_config: Option<CraterTransportConfig>,
+    composition_config: Option<&CraterTransportConfig>,
 ) -> Result<(), String> {
     if kdiff.iter().any(|&k| k < 0.0) {
         return Err("kdiff must be greater than 0.0".to_string());
