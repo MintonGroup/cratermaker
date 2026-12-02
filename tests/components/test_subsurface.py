@@ -163,6 +163,54 @@ class TestSubsurfaceComposition(unittest.TestCase):
             tot_rel_err = abs(tot_after_crater - tot_before_crater) / tot_before_crater
             self.assertLess(tot_rel_err, 1e-12, f"Crater emplacement did not conserve total volume: rel_err={tot_rel_err}")
 
+    def test_huang2018_impact_glass_age_distribution_and_persistence(self):
+        """Impact glass production with 50 Ma age bins, onset-distance cutoff, and Zarr round-trip."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                simdir=simdir,
+                surface="hireslocal",
+                local_location=(0.0, 0.0),
+                local_radius=5e3,
+                pix=250.0,
+                dorays=True,
+                subsurface=["composition"],
+                rng_seed=7,
+                ask_overwrite=False,
+                reset=True,
+                save_actions=[],
+                quiet=True,
+            )
+            comp = sim.subsurface.composition
+            comp.add_material("regolith", bulk_density=2700.0, albedo=0.20)
+            comp.add_material("impact glass", bulk_density=2800.0, albedo=0.15, track_age=True)
+            comp.set_basement("regolith")
+            comp.set_age_bins(time_start=3000.0, time_end=0.0, bin_width=50.0)
+            comp.set_production(
+                "impact glass",
+                model="huang2018_glass",
+                glass_fraction=0.05,
+                onset_radius_ratio=10.0,
+            )
+            sim.largest_crater = 15e3
+            sim.run(time_start=3000.0, time_end=0.0, ninterval=2)
+
+            dist_10cm = comp.age_distribution("impact glass", depth=0.10, sigma=50.0)
+            dist_3m = comp.age_distribution("impact glass", depth=3.0, sigma=50.0)
+            self.assertEqual(len(dist_10cm["bin_centers"]), 60)
+            self.assertGreater(float(dist_10cm["abundances"].sum()), 0.0)
+            self.assertGreater(float(dist_3m["abundances"].sum()), 0.0)
+            self.assertAlmostEqual(
+                float(np.trapezoid(dist_10cm["relative_probability"], dist_10cm["ages"])),
+                1.0,
+                places=3,
+            )
+
+            # Save and reload from Zarr and verify age distribution is preserved
+            sim.save(skip_actions=True)
+            reloaded = Simulation(simdir=simdir, reset=False, ask_overwrite=False, quiet=True)
+            dist_reloaded = reloaded.subsurface.composition.age_distribution("impact glass", depth=0.10, sigma=50.0)
+            np.testing.assert_allclose(dist_reloaded["abundances"], dist_10cm["abundances"], rtol=1e-4, atol=1e-7)
+
 
 if __name__ == "__main__":
     unittest.main()

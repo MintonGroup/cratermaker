@@ -9,7 +9,9 @@ use cratermaker_components::morphology::form_crater::{
     CraterProfile, CraterRegionView, CraterSurfaceState, FormCraterOptions, RegolithSources,
     form_crater,
 };
-use cratermaker_components::subsurface::composition::{CraterTransportConfig, FaceColumn};
+use cratermaker_components::subsurface::composition::{
+    CraterEventInfo, CraterTransportConfig, FaceColumn,
+};
 use numpy::ndarray::Array1;
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
@@ -212,6 +214,7 @@ pub fn run_form_craters<'py, P: CraterProfile>(
     critical_slope: Option<f64>,
     regolith_sources: Option<HashMap<String, bool>>,
     mut composition: Option<PyRefMut<'py, PyCompositionStack>>,
+    crater_events: Option<&[CraterEventInfo]>,
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
     let regolith_sources = parse_regolith_sources(regolith_sources)?;
     let n = models.len();
@@ -269,6 +272,8 @@ pub fn run_form_craters<'py, P: CraterProfile>(
             max_layers_per_face: comp.inner.max_layers_per_face,
             transport_mode: comp.inner.transport_mode,
             secondary_mixing_factor: comp.inner.secondary_mixing_factor,
+            age_bin_config: comp.inner.age_bin_config,
+            glass_production: comp.inner.glass_production,
         })
     } else {
         None
@@ -293,12 +298,14 @@ pub fn run_form_craters<'py, P: CraterProfile>(
         .collect();
     let options: Vec<FormCraterOptions> = ray_seeds
         .iter()
-        .map(|&ray_seed| FormCraterOptions {
+        .enumerate()
+        .map(|(k, &ray_seed)| FormCraterOptions {
             conserve_volume,
             ray_seed,
             critical_slope,
             regolith_sources,
             composition_config: comp_cfg,
+            crater_event: crater_events.and_then(|evs| evs.get(k).copied()),
         })
         .collect();
 

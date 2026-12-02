@@ -1370,6 +1370,20 @@ class BasicMoonMorphology(Morphology):
             else None
         )
 
+        crater_ages = None
+        crater_melt_fractions = None
+        if comp_stack is not None:
+            crater_ages = [float(c.time) if c.time is not None else None for c in formed]
+            g = float(getattr(getattr(surface, "target", None), "gravity", 1.62))
+            e_melt = subsurface._composition._glass_melt_energy
+            if e_melt is not None:
+                crater_melt_fractions = []
+                for c in formed:
+                    di = float(c.projectile_diameter) if c.projectile_diameter is not None else 0.05 * float(c.diameter)
+                    vi = float(c.projectile_velocity) if c.projectile_velocity is not None else 18.3e3
+                    f_melt = min(1.0, max(0.0, 2.9 * (e_melt**-0.85) * (di**0.66) * (g**0.66) * (vi**0.37)))
+                    crater_melt_fractions.append(f_melt)
+
         results = self._form_craters_binding(
             craters=formed,
             regions=regions,
@@ -1383,6 +1397,8 @@ class BasicMoonMorphology(Morphology):
             critical_slope=float(np.tan(np.deg2rad(self._CRITICAL_SLOPE_ANGLE))) if self.do_slope_collapse else None,
             regolith_sources=self.regolith_sources,
             composition=comp_stack,
+            crater_ages=crater_ages,
+            crater_melt_fractions=crater_melt_fractions,
         )
         if comp_stack is not None:
             variables["regolith_thickness"].data[:] = subsurface.composition.regolith_thickness(superdomain=True)

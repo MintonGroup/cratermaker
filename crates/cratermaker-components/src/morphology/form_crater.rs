@@ -26,7 +26,8 @@ use crate::morphology::basicmoon::{
 use crate::morphology::central_peak::{CentralPeak, central_peak, PeakModel};
 use crate::morphology::realmoon::{RealMoonField, realmoon_profile};
 use crate::subsurface::composition::{
-    CraterTransportConfig, FaceColumn, apply_crater_transport, apply_lateral_transport,
+    CraterEventInfo, CraterTransportConfig, FaceColumn, apply_crater_transport,
+    apply_lateral_transport,
 };
 use crate::surface::{
     LocalSurfaceView, apply_diffusion, apply_diffusion_with_transfers, fit_reference_plane,
@@ -492,6 +493,8 @@ pub struct FormCraterOptions {
     pub regolith_sources: RegolithSources,
     /// Optional subsurface composition transport configuration.
     pub composition_config: Option<CraterTransportConfig>,
+    /// Optional per-crater event metadata (formation age, melt fraction) for impact glass/melt production.
+    pub crater_event: Option<CraterEventInfo>,
 }
 
 /// What happened when a crater was formed.
@@ -696,6 +699,7 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
             breccia_arr.as_ref().map(|b| b.view()),
             thickness.slice(s![..nf]),
             cfg,
+            options.crater_event,
         );
     }
 
