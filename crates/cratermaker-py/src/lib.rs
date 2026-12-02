@@ -1,6 +1,7 @@
 pub mod counting;
 pub mod morphology;
 pub mod scaling;
+pub mod subsurface;
 pub mod surface;
 
 #[cfg(not(target_env = "msvc"))]
@@ -48,6 +49,12 @@ mod cratermaker {
     mod scaling_bindings {
         #[pymodule_export]
         use crate::scaling::scaling_bindings::{projectile_to_transient, transient_to_projectile};
+    }
+
+    #[pymodule]
+    mod subsurface_bindings {
+        #[pymodule_export]
+        use crate::subsurface::PyCompositionStack;
     }
 
     #[pymodule]

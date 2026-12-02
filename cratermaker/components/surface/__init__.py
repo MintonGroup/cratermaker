@@ -1191,6 +1191,7 @@ class Surface(ComponentBase):
         filename: str | Path | None = None,
         plot_style: Literal["map", "hillshade"] = "map",
         variable_name: str | None = None,
+        variable: ArrayLike | UxDataArray | None = None,
         interval: int | None = None,
         cmap: str | None = None,
         label: str | None = None,
@@ -1211,9 +1212,11 @@ class Surface(ComponentBase):
         filename : Path | str | None, optional
             The path to save the plot to. If None, and save is True, the plot will be saved to the default plot directory with a filename based on the interval number. Default is None.
         plot_style : str, optional
-            The style of the plot. Options are "map" and "hillshade". In "map" mode, the variable is displayed as a colored map. In "hillshade" mode, a hillshade image is generated using "face_elevation" data. If a different variable is passed to `variable`, then the hillshade will be overlayed with that variable's data. Default is "map".
+            The style of the plot. Options are "map" and "hillshade". In "map" mode, the variable is displayed as a colored map. In "hillshade" mode, a hillshade image is generated using "face_elevation" data. If a different variable is passed to `variable` or `variable_name`, then the hillshade will be overlayed with that variable's data. Default is "map".
         variable_name : str | None, optional
-            The variable to plot. If None is provided then "face_elevation" is used in "map" mode.
+            The name of the variable to plot (or the colorbar label when `variable` is passed as an array). If None and `variable` is None, "face_elevation" is used in "map" mode.
+        variable : (n_face) array or UxDataArray, optional
+            An array of face values to plot directly without adding it to the surface dataset.
         interval: int | None, optional
             The interval number of the surface to plot. If None, the currently loaded surface data will be used.
         cmap : str, optional
@@ -1246,6 +1249,7 @@ class Surface(ComponentBase):
             scalebar = False
         return self._full().plot(
             variable_name=variable_name,
+            variable=variable,
             plot_style=plot_style,
             filename=filename,
             cmap=cmap,
@@ -2950,9 +2954,22 @@ class LocalSurface(CratermakerBase):
         if abs(kdiffmax) < _VSMALL:
             return
 
-        delta_face_elevation = surface_bindings.apply_diffusion(face_kappa=kdiff, face_variable=self.face_elevation, region=self)
+        subsurface = getattr(self.surface, "_subsurface", None)
+        comp_stack = (
+            subsurface.composition._stack
+            if subsurface is not None and subsurface.composition is not None and subsurface.composition.n_materials > 0
+            else None
+        )
+        delta_face_elevation = surface_bindings.apply_diffusion(
+            face_kappa=kdiff,
+            face_variable=self.face_elevation,
+            region=self,
+            composition=comp_stack,
+        )
         self.update_elevation(delta_face_elevation)
-        if track_regolith:
+        if comp_stack is not None:
+            subsurface.composition.sync_regolith_to_surface()
+        elif track_regolith:
             self.add_data(
                 name="regolith_thickness",
                 long_name="regolith thickness",
@@ -2979,9 +2996,21 @@ class LocalSurface(CratermakerBase):
         except ValueError as e:
             raise ValueError("critical_slope_angle must be between 0 and 90 degrees") from e
 
-        delta_face_elevation = surface_bindings.slope_collapse(critical_slope=critical_slope, region=self)
+        subsurface = getattr(self.surface, "_subsurface", None)
+        comp_stack = (
+            subsurface.composition._stack
+            if subsurface is not None and subsurface.composition is not None and subsurface.composition.n_materials > 0
+            else None
+        )
+        delta_face_elevation = surface_bindings.slope_collapse(
+            critical_slope=critical_slope,
+            region=self,
+            composition=comp_stack,
+        )
         self.update_elevation(delta_face_elevation)
-        if track_regolith:
+        if comp_stack is not None:
+            subsurface.composition.sync_regolith_to_surface()
+        elif track_regolith:
             self.add_data(
                 name="regolith_thickness",
                 long_name="regolith thickness",
@@ -4079,6 +4108,7 @@ class LocalSurface(CratermakerBase):
         filename: Path | str | None = None,
         plot_style: Literal["map", "hillshade"] = "map",
         variable_name: str | None = None,
+        variable: ArrayLike | UxDataArray | None = None,
         interval: int | None = None,
         cmap: str | None = None,
         label: str | None = None,
@@ -4099,9 +4129,11 @@ class LocalSurface(CratermakerBase):
         filename : Path | str | None, optional
             The path to save the plot to. If None, and save is True, the plot will be saved to the default plot directory with a filename based on the interval number. Default is None.
         plot_style : str, optional
-            The style of the plot. Options are "map" and "hillshade". In "map" mode, the variable is displayed as a colored map. In "hillshade" mode, a hillshade image is generated using "face_elevation" data. If a different variable is passed to `variable`, then the hillshade will be overlayed with that variable's data. Default is "map".
+            The style of the plot. Options are "map" and "hillshade". In "map" mode, the variable is displayed as a colored map. In "hillshade" mode, a hillshade image is generated using "face_elevation" data. If a different variable is passed to `variable` or `variable_name`, then the hillshade will be overlayed with that variable's data. Default is "map".
         variable_name : str | None, optional
-            The variable to plot. If None is provided then "face_elevation" is used in "map" mode.
+            The name of the variable to plot (or the colorbar label when `variable` is passed as an array). If None and `variable` is None, "face_elevation" is used in "map" mode.
+        variable : (n_face) array or UxDataArray, optional
+            An array of face values to plot directly without adding it to the surface dataset.
         interval: int | None, optional
             The interval number of the surface to plot. If None, the currently loaded surface data will be used.
         cmap : str, optional
@@ -4144,25 +4176,43 @@ class LocalSurface(CratermakerBase):
             interval = uxds.interval.data.item()
             uxds = uxds.sel(interval=interval)
 
-        if variable_name is not None:
-            variable_name = _resolve_variable_name(variable_name, uxds)
-        if variable_name is not None and variable_name not in uxds:
-            raise ValueError(f"Variable '{variable_name}' not found in the surface data.")
-        if variable_name is None and plot_style == "map":
-            variable_name = "face_elevation"
-        if plot_style == "hillshade":
-            if variable_name is None:
-                do_overlay = False
+        variable_uxda = None
+        variable_long_name = ""
+        variable_units = ""
+        if variable is not None:
+            if isinstance(variable, UxDataArray):
+                variable_uxda = variable
+                variable_long_name = variable.attrs.get("long_name", variable_name or variable.name or "")
+                variable_units = variable.attrs.get("units", kwargs.pop("units", ""))
             else:
-                do_overlay = True
+                arr = np.asarray(variable)
+                if arr.size != self.n_face:
+                    raise ValueError(
+                        f"Variable array length ({arr.size}) does not match number of faces ({self.n_face})."
+                    )
+                variable_uxda = uxds["face_elevation"].copy(data=arr)
+                variable_long_name = kwargs.pop("long_name", None) or variable_name or ""
+                variable_units = kwargs.pop("units", "")
+        else:
+            if variable_name is not None:
+                variable_name = _resolve_variable_name(variable_name, uxds)
+            if variable_name is not None and variable_name not in uxds:
+                raise ValueError(f"Variable '{variable_name}' not found in the surface data.")
+            if variable_name is None and plot_style == "map":
+                variable_name = "face_elevation"
+            if variable_name is not None:
+                variable_uxda = uxds[variable_name].load()
+                variable_long_name = uxds[variable_name].attrs.get("long_name", variable_name)
+                variable_units = uxds[variable_name].attrs.get("units", "")
+
+        if plot_style == "hillshade":
+            do_overlay = variable_uxda is not None
         if close_when_done is None:
             close_when_done = save and not show
         colorbar = colorbar and (plot_style == "map" or do_overlay)
 
-        if variable_name is not None:
-            ret = self.to_raster(uxda=uxds[variable_name].load())
-            variable_long_name = uxds[variable_name].attrs.get("long_name", variable_name)
-            variable_units = uxds[variable_name].attrs.get("units", "")
+        if variable_uxda is not None:
+            ret = self.to_raster(uxda=variable_uxda)
             variable_raster = ret[0]
             extent = ret[1]
             H, W = variable_raster.shape
@@ -4174,8 +4224,6 @@ class LocalSurface(CratermakerBase):
                 vmax = np.nanmax(variable_raster) if np.any(~np.isnan(variable_raster)) else 1.0
             norm = Normalize(vmin=vmin, vmax=vmax)
         else:
-            variable_long_name = ""
-            variable_units = ""
             vmin = kwargs.pop("vmin", 0.0)
             vmax = kwargs.pop("vmax", 1.0)
 
@@ -4292,7 +4340,9 @@ class LocalSurface(CratermakerBase):
                 norm = Normalize(vmin=vmin, vmax=vmax)
                 sm = plt.cm.ScalarMappable(norm=norm, cmap=cmap)
                 cbar = plt.colorbar(sm, ax=ax, orientation="horizontal", shrink=0.5)
-                cbar.set_label(label=f"{variable_long_name} [{variable_units}]")
+                cbar_label = f"{variable_long_name} [{variable_units}]" if variable_units else variable_long_name
+                if cbar_label:
+                    cbar.set_label(label=cbar_label)
 
             if save:
                 file_prefix = f"{self.output_file_prefix}_{plot_style}"
@@ -4568,17 +4618,28 @@ class LocalSurface(CratermakerBase):
         # variables at its points
         mesh = self.to_vtk_dual_mesh(uxds)
 
+        has_subsurface_albedo = False
+        subsurface = getattr(self.surface, "_subsurface", None)
+        if (
+            subsurface is not None
+            and getattr(subsurface, "_composition", None) is not None
+            and subsurface._composition.n_materials > 0
+            and "albedo" not in mesh.point_data
+        ):
+            mesh.point_data["albedo"] = subsurface._composition.surface_albedo(depth=0.0, region=self)
+            has_subsurface_albedo = True
+
         if new_plotter:
             reset_view(plotter)
 
-        face_variables = [v for v in mesh.point_data.keys() if v in uxds.data_vars]
-        component_variables = [v for v in face_variables if uxds[v].ndim == 2]
+        face_variables = [v for v in mesh.point_data.keys() if v in uxds.data_vars or v == "albedo"]
+        component_variables = [v for v in face_variables if v in uxds.data_vars and uxds[v].ndim == 2]
 
         if variable_name is not None and variable is None:
             variable_name = _resolve_variable_name(variable_name, uxds)
         component = kwargs.pop("component", None)
         if variable_name is not None and variable_name in face_variables:
-            title = _set_title(uxds, variable_name)
+            title = "Albedo" if variable_name == "albedo" else _set_title(uxds, variable_name)
             if variable_name in component_variables:
                 component = 0 if component is None else component
                 title += f" (layer {component})"
@@ -4597,14 +4658,20 @@ class LocalSurface(CratermakerBase):
                     f"Variable '{variable_name}' not found in the surface data. The 'variable' argument must be provided with scalar values for the faces."
                 )
 
-        if variable_name is None:
+        use_default_albedo = variable_name is None and has_subsurface_albedo
+        if use_default_albedo:
+            scalars = "albedo"
+        elif variable_name is None:
             scalars = "face_elevation"  # Add a default scalar to enable the cmap to be applied properly if we decide to turn them back on later
         else:
             scalars = variable_name
 
-        cmap = kwargs.pop("cmap", "cividis")
-        user_clim = kwargs.get("clim", None)
+        default_cmap = "gray" if scalars == "albedo" else "cividis"
+        cmap = kwargs.pop("cmap", default_cmap)
+        user_clim = kwargs.get("clim", (0.0, 1.0) if scalars == "albedo" else None)
         add_mesh_kwargs = {k: v for k, v in kwargs.items() if k in PYVISTA_ADD_MESH_KWARGS}
+        if scalars == "albedo" and "clim" not in add_mesh_kwargs:
+            add_mesh_kwargs["clim"] = (0.0, 1.0)
         effective_log_scale = bool(log_scale)
         if effective_log_scale and scalars in mesh.point_data:
             log_clim = self._compute_scalar_range(mesh.point_data[scalars], log_scale=True, clim=user_clim)
@@ -4635,9 +4702,9 @@ class LocalSurface(CratermakerBase):
         if new_plotter and self.is_global:
             plotter.view_yz()
 
-        if variable_name is None:
+        if variable_name is None and not use_default_albedo:
             mesh_actor.mapper.SetScalarVisibility(False)
-        else:
+        elif variable_name is not None:
             plotter.add_scalar_bar(title=_format_title(title, effective_log_scale), mapper=mesh_actor.mapper)
         if enable_interactive and new_plotter:
             plotter = update_pyvista_help_message(plotter, new_message="j: Cycle through scalar face variables")

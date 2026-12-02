@@ -75,12 +75,55 @@ pub struct LocalSurfaceView<'a> {
 ///
 /// A NumPy array of shape (n_face,) giving the elevation change per face of the local mesh for this update step.
 ///
+/// Directed volume transfer between two adjacent local-region faces produced by a diffusion or
+/// slope-collapse step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EdgeTransfer {
+    /// Local index of the donor face.
+    pub src: usize,
+    /// Local index of the receiver face.
+    pub dst: usize,
+    /// Positive volume transferred from `src` to `dst` [m^3].
+    pub volume: f64,
+}
+
+fn edge_volumes_to_transfers(edge_faces: &[[usize; 2]], net_edge_vol: &[f64]) -> Vec<EdgeTransfer> {
+    let mut out = Vec::new();
+    for (&[f1, f2], &v) in edge_faces.iter().zip(net_edge_vol.iter()) {
+        if v > 0.0 {
+            out.push(EdgeTransfer {
+                src: f2,
+                dst: f1,
+                volume: v,
+            });
+        } else if v < 0.0 {
+            out.push(EdgeTransfer {
+                src: f1,
+                dst: f2,
+                volume: -v,
+            });
+        }
+    }
+    out
+}
+
 pub fn apply_diffusion(
     face_kappa: ArrayView1<'_, f64>,
     face_variable: ArrayView1<'_, f64>,
     region: &LocalSurfaceView<'_>,
 ) -> ArrayResult {
-    apply_diffusion_with_topology(face_kappa, face_variable, region, &mut None)
+    let (delta, _) = apply_diffusion_with_topology(face_kappa, face_variable, region, &mut None, false)?;
+    Ok(delta)
+}
+
+/// Same as [`apply_diffusion`], additionally returning the exact net directed volume transfers
+/// across every active mesh edge so lateral material transport conserves volume identically.
+pub fn apply_diffusion_with_transfers(
+    face_kappa: ArrayView1<'_, f64>,
+    face_variable: ArrayView1<'_, f64>,
+    region: &LocalSurfaceView<'_>,
+) -> Result<(Array1<f64>, Vec<EdgeTransfer>), String> {
+    apply_diffusion_with_topology(face_kappa, face_variable, region, &mut None, true)
 }
 
 /// Minimum number of items per rayon task in the diffusion loops. Small regions are processed on fewer threads, which avoids
@@ -147,14 +190,15 @@ fn apply_diffusion_with_topology(
     face_variable: ArrayView1<'_, f64>,
     region: &LocalSurfaceView<'_>,
     topology: &mut Option<DiffusionTopology>,
-) -> ArrayResult {
+    record_transfers: bool,
+) -> Result<(Array1<f64>, Vec<EdgeTransfer>), String> {
     // Compute initial dt von neumann stability condition
     let dt_max = compute_dt_max(face_kappa, region);
 
     let mut face_delta = Array1::<f64>::zeros(region.n_face);
 
     if !dt_max.is_finite() || dt_max <= 0.0 {
-        return Ok(face_delta);
+        return Ok((face_delta, Vec::new()));
     }
 
     let nloops = (1.0 / dt_max).ceil() as usize;
@@ -166,6 +210,11 @@ fn apply_diffusion_with_topology(
     let offsets = &topology.offsets;
     let incidence = &topology.incidence;
     let mut flux = vec![0.0f64; edge_faces.len()];
+    let mut net_edge_vol = if record_transfers {
+        vec![0.0f64; edge_faces.len()]
+    } else {
+        Vec::new()
+    };
 
     for _ in 0..nloops {
         // Flux across each edge, using the face_delta from the previous step
@@ -186,6 +235,16 @@ fn apply_diffusion_with_topology(
 
                 *flux_e = (k1 + k2) * (h2 - h1) / distance * length;
             });
+
+        if record_transfers {
+            net_edge_vol
+                .par_iter_mut()
+                .with_min_len(DIFFUSION_MIN_PAR_LEN)
+                .zip(flux.par_iter())
+                .for_each(|(acc, &fl)| {
+                    *acc += fac * fl;
+                });
+        }
 
         // Gather each face's flux contributions in edge order and update it
         face_delta
@@ -208,7 +267,12 @@ fn apply_diffusion_with_topology(
             });
     }
 
-    Ok(face_delta)
+    let transfers = if record_transfers {
+        edge_volumes_to_transfers(edge_faces, &net_edge_vol)
+    } else {
+        Vec::new()
+    };
+    Ok((face_delta, transfers))
 }
 
 /// Computes the gradient vector in a radial direction defined by the face bearing at a face using the Green-Gauss method.
@@ -463,6 +527,16 @@ pub fn slope_collapse(critical_slope: f64, region: &LocalSurfaceView<'_>) -> Arr
     slope_collapse_field(critical.view(), region)
 }
 
+/// Same as [`slope_collapse`], additionally returning the exact net directed volume transfers
+/// across every active mesh edge.
+pub fn slope_collapse_with_transfers(
+    critical_slope: f64,
+    region: &LocalSurfaceView<'_>,
+) -> Result<(Array1<f64>, Vec<EdgeTransfer>), String> {
+    let critical = Array1::<f64>::from_elem(region.n_face, critical_slope);
+    slope_collapse_field_with_transfers(critical.view(), region)
+}
+
 /// The upper envelope of cones dropping from each face at a slope that varies from face to face.
 ///
 /// Each face is raised to the highest of its own height and `h(g) - max_slope(f) * d(f, g)` over the faces g it is connected
@@ -538,6 +612,24 @@ pub fn slope_limited_envelope(
 ///
 /// The change in elevation of each face.
 pub fn slope_collapse_field(critical_slope: ArrayView1<'_, f64>, region: &LocalSurfaceView<'_>) -> ArrayResult {
+    let (delta, _) = slope_collapse_field_inner(critical_slope, region, false)?;
+    Ok(delta)
+}
+
+/// Same as [`slope_collapse_field`], additionally returning the exact net directed volume transfers
+/// across every active mesh edge.
+pub fn slope_collapse_field_with_transfers(
+    critical_slope: ArrayView1<'_, f64>,
+    region: &LocalSurfaceView<'_>,
+) -> Result<(Array1<f64>, Vec<EdgeTransfer>), String> {
+    slope_collapse_field_inner(critical_slope, region, true)
+}
+
+fn slope_collapse_field_inner(
+    critical_slope: ArrayView1<'_, f64>,
+    region: &LocalSurfaceView<'_>,
+    record_transfers: bool,
+) -> Result<(Array1<f64>, Vec<EdgeTransfer>), String> {
     const LOOP_LIMIT: usize = 1000;
     let n_face = region.n_face;
     if critical_slope.len() != n_face {
@@ -559,11 +651,16 @@ pub fn slope_collapse_field(critical_slope: ArrayView1<'_, f64>, region: &LocalS
         .filter(|&f| slope_sq[f] > critical_slope_sq[f])
         .collect();
     if steep.is_empty() {
-        return Ok(total_delta);
+        return Ok((total_delta, Vec::new()));
     }
 
     let topology = DiffusionTopology::new(region);
     let mut scratch = ActiveDiffusionScratch::new(n_face, topology.edge_faces.len());
+    let mut net_edge_vol = if record_transfers {
+        vec![0.0f64; topology.edge_faces.len()]
+    } else {
+        Vec::new()
+    };
     let mut kappa = vec![0.0f64; n_face];
     let mut face_mark = vec![false; n_face];
 
@@ -581,6 +678,11 @@ pub fn slope_collapse_field(critical_slope: ArrayView1<'_, f64>, region: &LocalS
             region,
             &topology,
             &mut scratch,
+            if record_transfers {
+                Some(&mut net_edge_vol)
+            } else {
+                None
+            },
         );
         for &(f, step) in &touched {
             total_delta[f] += step;
@@ -623,7 +725,12 @@ pub fn slope_collapse_field(critical_slope: ArrayView1<'_, f64>, region: &LocalS
             }
         }
     }
-    Ok(total_delta)
+    let transfers = if record_transfers {
+        edge_volumes_to_transfers(&topology.edge_faces, &net_edge_vol)
+    } else {
+        Vec::new()
+    };
+    Ok((total_delta, transfers))
 }
 
 /// Reusable work arrays for [`diffuse_active_edges`], kept all-zero (or unset) between calls.
@@ -664,6 +771,7 @@ fn diffuse_active_edges(
     region: &LocalSurfaceView<'_>,
     topology: &DiffusionTopology,
     scratch: &mut ActiveDiffusionScratch,
+    mut net_edge_vol: Option<&mut [f64]>,
 ) -> Vec<(usize, f64)> {
     // The edges of the active faces, in increasing order, and the faces on them
     let mut edges: Vec<usize> = Vec::new();
@@ -727,6 +835,11 @@ fn diffuse_active_edges(
                         * region.edge_length[e]
                 })
                 .collect();
+            if let Some(acc) = net_edge_vol.as_deref_mut() {
+                for (&e, &fl) in edges.iter().zip(flux.iter()) {
+                    acc[e] += fac * fl;
+                }
+            }
             let edge_position = &scratch.edge_position;
             let dhdt: Vec<f64> = faces
                 .par_iter()

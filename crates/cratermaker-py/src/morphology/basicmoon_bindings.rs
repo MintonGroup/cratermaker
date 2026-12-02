@@ -1,4 +1,5 @@
 use crate::morphology::form_crater_bindings::run_form_craters;
+use crate::subsurface::PyCompositionStack;
 use cratermaker_components::morphology::basicmoon::BasicMoonCrater;
 use cratermaker_components::morphology::form_crater::BasicMoonModel;
 use numpy::ndarray::{Array1, Array2};
@@ -264,7 +265,7 @@ pub fn degradation_function_array<'py>(
 /// * A list of `(excavated_volume, conservation_factor)` for each crater, where `conservation_factor` is None if the crater was
 ///   not formed because its excavated volume was not negative.
 #[pyfunction]
-#[pyo3(signature = (craters, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, critical_slope=None, regolith_sources=None))]
+#[pyo3(signature = (craters, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, critical_slope=None, regolith_sources=None, composition=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn form_craters<'py>(
     py: Python<'py>,
@@ -279,6 +280,7 @@ pub fn form_craters<'py>(
     conserve_volume: bool,
     critical_slope: Option<f64>,
     regolith_sources: Option<HashMap<String, bool>>,
+    composition: Option<PyRefMut<'py, PyCompositionStack>>,
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
     let models: Vec<BasicMoonModel> = craters
         .iter()
@@ -297,6 +299,7 @@ pub fn form_craters<'py>(
         conserve_volume,
         critical_slope,
         regolith_sources,
+        composition,
     )
 }
 

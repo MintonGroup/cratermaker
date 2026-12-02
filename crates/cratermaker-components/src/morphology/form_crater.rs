@@ -25,9 +25,12 @@ use crate::morphology::basicmoon::{
 };
 use crate::morphology::central_peak::{CentralPeak, central_peak, PeakModel};
 use crate::morphology::realmoon::{RealMoonField, realmoon_profile};
+use crate::subsurface::composition::{
+    CraterTransportConfig, FaceColumn, apply_crater_transport, apply_lateral_transport,
+};
 use crate::surface::{
-    LocalSurfaceView, apply_diffusion, fit_reference_plane, interpolate_node_elevation_from_faces,
-    slope_collapse,
+    LocalSurfaceView, apply_diffusion, apply_diffusion_with_transfers, fit_reference_plane,
+    interpolate_node_elevation_from_faces, slope_collapse, slope_collapse_with_transfers,
 };
 use numpy::ndarray::concatenate;
 use numpy::ndarray::prelude::*;
@@ -454,6 +457,7 @@ pub struct CraterSurfaceState {
     pub face_elevation: Array1<f64>,
     pub node_elevation: Array1<f64>,
     pub regolith_thickness: Array1<f64>,
+    pub composition: Option<Vec<FaceColumn>>,
 }
 
 /// Which processes contribute to the surface's `regolith_thickness` layer during crater formation.
@@ -486,6 +490,8 @@ pub struct FormCraterOptions {
     pub critical_slope: Option<f64>,
     /// Which processes contribute to `regolith_thickness`.
     pub regolith_sources: RegolithSources,
+    /// Optional subsurface composition transport configuration.
+    pub composition_config: Option<CraterTransportConfig>,
 }
 
 /// What happened when a crater was formed.
@@ -635,12 +641,15 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
                 (state.regolith_thickness[f] + elevation_change[f]).max(0.0);
         }
     }
-    if reg.breccia_lens {
+    let breccia_arr = if reg.breccia_lens {
         let breccia = model.breccia_lens(region.face_distance, bearing.slice(s![..nf]));
         for f in 0..nf {
             state.regolith_thickness[f] = state.regolith_thickness[f].max(breccia[f]);
         }
-    }
+        Some(breccia)
+    } else {
+        None
+    };
 
     // 4-5. Ejecta blanket and the degradation it causes
     let zeros = Array1::<f64>::zeros(distance.len());
@@ -674,16 +683,56 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
         state.regolith_thickness += &thickness.slice(s![..nf]);
     }
 
+    // 4b. Subsurface composition transport (excavate cavity, deposit breccia + ray-modulated ejecta)
+    if let (Some(cols), Some(cfg)) = (
+        state.composition.as_deref_mut(),
+        options.composition_config,
+    ) {
+        apply_crater_transport(
+            cols,
+            region.face_distance,
+            region.face_area,
+            elevation_change.slice(s![..nf]),
+            breccia_arr.as_ref().map(|b| b.view()),
+            thickness.slice(s![..nf]),
+            cfg,
+        );
+    }
+
     let burial: Array1<f64> = thickness
         .slice(s![..nf])
         .mapv(|t| model.burial_degradation(t));
-    diffuse(region, state, &burial, reg.diffusion)?;
+    diffuse(region, state, &burial, reg.diffusion, options.composition_config)?;
 
     let k_degradation = model.degradation();
     let degradation: Array1<f64> = degradation_intensity
         .slice(s![..nf])
         .mapv(|i| k_degradation * i);
-    diffuse(region, state, &degradation, reg.diffusion)?;
+    diffuse(region, state, &degradation, reg.diffusion, options.composition_config)?;
+
+    // 5b. Secondary-crater / ballistic-sedimentation vertical mixing in the ejecta blanket & rays.
+    // Uses the Minton et al. (2019) distal degradation field K_c(r, phi) as a proxy for secondary
+    // cratering intensity (Costello et al., 2018, 2021): z_sec = factor * sqrt(2 * K_c).
+    if let (Some(cols), Some(cfg)) = (
+        state.composition.as_deref_mut(),
+        options.composition_config,
+    ) {
+        if cfg.secondary_mixing_factor > 0.0 {
+            for f in 0..nf {
+                let kd = degradation[f];
+                if kd > 0.0 {
+                    let z_sec = cfg.secondary_mixing_factor * (2.0 * kd).sqrt();
+                    cols[f].mix_top(
+                        z_sec,
+                        cfg.n_materials,
+                        cfg.merge_tolerance,
+                        cfg.min_layer_thickness,
+                        cfg.max_layers_per_face,
+                    );
+                }
+            }
+        }
+    }
 
     elevation_change += &thickness;
     let conservation_factor = Some(factor);
@@ -704,11 +753,26 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
 
     // 8. Slope collapse
     if let Some(critical_slope) = options.critical_slope {
-        let delta = {
-            let view = region.kernel_view(state.face_elevation.view(), state.node_elevation.view());
-            slope_collapse(critical_slope, &view)?
-        };
-        apply_face_change(region, state, &delta, reg.slope_collapse);
+        if let (Some(cols), Some(cfg)) = (
+            state.composition.as_deref_mut(),
+            options.composition_config,
+        ) {
+            let (delta, transfers) = {
+                let view =
+                    region.kernel_view(state.face_elevation.view(), state.node_elevation.view());
+                slope_collapse_with_transfers(critical_slope, &view)
+                    .map_err(|e| e.to_string())?
+            };
+            apply_lateral_transport(cols, region.face_area, &transfers, cfg);
+            apply_face_change(region, state, &delta, reg.slope_collapse);
+        } else {
+            let delta = {
+                let view =
+                    region.kernel_view(state.face_elevation.view(), state.node_elevation.view());
+                slope_collapse(critical_slope, &view)?
+            };
+            apply_face_change(region, state, &delta, reg.slope_collapse);
+        }
     }
 
     Ok(FormCraterOutcome {
@@ -723,6 +787,7 @@ fn diffuse(
     state: &mut CraterSurfaceState,
     kdiff: &Array1<f64>,
     track_regolith: bool,
+    composition_config: Option<CraterTransportConfig>,
 ) -> Result<(), String> {
     if kdiff.iter().any(|&k| k < 0.0) {
         return Err("kdiff must be greater than 0.0".to_string());
@@ -731,11 +796,23 @@ fn diffuse(
     if !kdiff.iter().any(|&k| k > 0.0) {
         return Ok(());
     }
-    let delta = {
-        let view = region.kernel_view(state.face_elevation.view(), state.node_elevation.view());
-        apply_diffusion(kdiff.view(), state.face_elevation.view(), &view)?
-    };
-    apply_face_change(region, state, &delta, track_regolith);
+    if let (Some(cols), Some(cfg)) = (state.composition.as_deref_mut(), composition_config) {
+        let (delta, transfers) = {
+            let view =
+                region.kernel_view(state.face_elevation.view(), state.node_elevation.view());
+            apply_diffusion_with_transfers(kdiff.view(), state.face_elevation.view(), &view)
+                .map_err(|e| e.to_string())?
+        };
+        apply_lateral_transport(cols, region.face_area, &transfers, cfg);
+        apply_face_change(region, state, &delta, track_regolith);
+    } else {
+        let delta = {
+            let view =
+                region.kernel_view(state.face_elevation.view(), state.node_elevation.view());
+            apply_diffusion(kdiff.view(), state.face_elevation.view(), &view)?
+        };
+        apply_face_change(region, state, &delta, track_regolith);
+    }
     Ok(())
 }
 

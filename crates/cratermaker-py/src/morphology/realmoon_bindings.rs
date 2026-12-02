@@ -1,4 +1,5 @@
 use crate::morphology::form_crater_bindings::{PyCraterRegion, run_form_craters};
+use crate::subsurface::PyCompositionStack;
 use cratermaker_components::morphology::central_peak::{CentralPeak, PeakModel};
 use cratermaker_components::morphology::basicmoon::BasicMoonCrater;
 use cratermaker_components::morphology::form_crater::RealMoonModel;
@@ -81,7 +82,7 @@ pub fn realmoon_profile<'py>(
 /// * `wall_nominals`, `wall_levels`, `wall_params` - The wall levels of each crater (see `realmoon_profile`; empty for none).
 /// * The other arguments are those of `basicmoon_bindings.form_craters`.
 #[pyfunction]
-#[pyo3(signature = (craters, rims, fields, scarp_radii, scarp_heights, wall_nominals, wall_levels, wall_params, rho_max, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, critical_slope=None, regolith_sources=None))]
+#[pyo3(signature = (craters, rims, fields, scarp_radii, scarp_heights, wall_nominals, wall_levels, wall_params, rho_max, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, critical_slope=None, regolith_sources=None, composition=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn form_craters<'py>(
     py: Python<'py>,
@@ -104,6 +105,7 @@ pub fn form_craters<'py>(
     conserve_volume: bool,
     critical_slope: Option<f64>,
     regolith_sources: Option<HashMap<String, bool>>,
+    composition: Option<PyRefMut<'py, PyCompositionStack>>,
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
     let n = craters.len();
     if rims.len() != n || fields.len() != n || scarp_radii.len() != n || scarp_heights.len() != n || wall_nominals.len() != n
@@ -141,6 +143,7 @@ pub fn form_craters<'py>(
         conserve_volume,
         critical_slope,
         regolith_sources,
+        composition,
     )
 }
 

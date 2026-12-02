@@ -4,10 +4,12 @@
 //! crater's region geometry from its Python `LocalSurface`, gathers the region's values from the global surface arrays, forms
 //! the craters in parallel with the GIL released, and writes the results back into the global arrays in place.
 
+use crate::subsurface::PyCompositionStack;
 use cratermaker_components::morphology::form_crater::{
     CraterProfile, CraterRegionView, CraterSurfaceState, FormCraterOptions, RegolithSources,
     form_crater,
 };
+use cratermaker_components::subsurface::composition::{CraterTransportConfig, FaceColumn};
 use numpy::ndarray::Array1;
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
@@ -209,6 +211,7 @@ pub fn run_form_craters<'py, P: CraterProfile>(
     conserve_volume: bool,
     critical_slope: Option<f64>,
     regolith_sources: Option<HashMap<String, bool>>,
+    mut composition: Option<PyRefMut<'py, PyCompositionStack>>,
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
     let regolith_sources = parse_regolith_sources(regolith_sources)?;
     let n = models.len();
@@ -251,13 +254,41 @@ pub fn run_form_craters<'py, P: CraterProfile>(
     check_disjoint(&faces, face_global.len(), "face")?;
     check_disjoint(&nodes, node_global.len(), "node")?;
 
+    let comp_cfg = if let Some(ref comp) = composition {
+        if comp.inner.n_face != face_global.len() {
+            return Err(PyValueError::new_err(format!(
+                "CompositionStack n_face ({}) does not match surface n_face ({})",
+                comp.inner.n_face,
+                face_global.len()
+            )));
+        }
+        Some(CraterTransportConfig {
+            n_materials: comp.inner.n_materials(),
+            merge_tolerance: comp.inner.merge_tolerance,
+            min_layer_thickness: comp.inner.min_layer_thickness,
+            max_layers_per_face: comp.inner.max_layers_per_face,
+            transport_mode: comp.inner.transport_mode,
+            secondary_mixing_factor: comp.inner.secondary_mixing_factor,
+        })
+    } else {
+        None
+    };
+
     let mut states: Vec<CraterSurfaceState> = faces
         .iter()
         .zip(nodes.iter())
-        .map(|(f, nd)| CraterSurfaceState {
-            face_elevation: Array1::from_iter(f.iter().map(|&i| face_global[i])),
-            node_elevation: Array1::from_iter(nd.iter().map(|&i| node_global[i])),
-            regolith_thickness: Array1::from_iter(f.iter().map(|&i| regolith_global[i])),
+        .map(|(f, nd)| {
+            let local_cols = composition.as_deref_mut().map(|comp| {
+                f.iter()
+                    .map(|&g| std::mem::replace(&mut comp.inner.columns[g], FaceColumn::new(0)))
+                    .collect::<Vec<FaceColumn>>()
+            });
+            CraterSurfaceState {
+                face_elevation: Array1::from_iter(f.iter().map(|&i| face_global[i])),
+                node_elevation: Array1::from_iter(nd.iter().map(|&i| node_global[i])),
+                regolith_thickness: Array1::from_iter(f.iter().map(|&i| regolith_global[i])),
+                composition: local_cols,
+            }
         })
         .collect();
     let options: Vec<FormCraterOptions> = ray_seeds
@@ -267,6 +298,7 @@ pub fn run_form_craters<'py, P: CraterProfile>(
             ray_seed,
             critical_slope,
             regolith_sources,
+            composition_config: comp_cfg,
         })
         .collect();
 
@@ -280,10 +312,17 @@ pub fn run_form_craters<'py, P: CraterProfile>(
         })
         .map_err(PyValueError::new_err)?;
 
-    for ((state, f), nd) in states.iter().zip(faces.iter()).zip(nodes.iter()) {
+    for ((state, f), nd) in states.iter_mut().zip(faces.iter()).zip(nodes.iter()) {
         for (i, &g) in f.iter().enumerate() {
             face_global[g] = state.face_elevation[i];
             regolith_global[g] = state.regolith_thickness[i];
+        }
+        if let (Some(comp), Some(mut local_cols)) =
+            (composition.as_deref_mut(), state.composition.take())
+        {
+            for (g, col) in f.iter().copied().zip(local_cols.drain(..)) {
+                comp.inner.columns[g] = col;
+            }
         }
         for (i, &g) in nd.iter().enumerate() {
             node_global[g] = state.node_elevation[i];

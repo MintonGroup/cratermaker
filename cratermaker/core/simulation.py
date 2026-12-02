@@ -84,6 +84,7 @@ class Simulation(CratermakerBase):
         projectile: Projectile | str | None = None,
         surface: Surface | str | None = None,
         counting: Counting | str | None = None,
+        subsurface: Any | None = None,
         simdir: str | Path | None = None,
         rng: Generator | None = None,
         rng_seed: int | None = None,
@@ -102,6 +103,7 @@ class Simulation(CratermakerBase):
         object.__setattr__(self, "_projectile", None)
         object.__setattr__(self, "_surface", None)
         object.__setattr__(self, "_counting", None)
+        object.__setattr__(self, "_subsurface", None)
         object.__setattr__(self, "_interval", None)
         object.__setattr__(self, "_elapsed_time", None)
         object.__setattr__(self, "_time", None)
@@ -285,6 +287,16 @@ class Simulation(CratermakerBase):
 
         if not self.is_new and self.counting is not None:
             self.counting.load(interval=-1)
+
+        if subsurface is not None or (not self.is_new and "subsurface_composition" in self.surface.ragged):
+            from cratermaker.components.subsurface import Subsurface
+
+            sub_spec = subsurface if subsurface is not None else ["composition"]
+            object.__setattr__(
+                self,
+                "_subsurface",
+                Subsurface.maker(sub_spec, surface=self.surface, reset=self.is_new, **vars(self.common_args)),
+            )
 
         self._max_crater_diameter_range = (min(self.surface.face_size), self.target.diameter)
         self.smallest_crater = max(self.smallest_crater, self._max_crater_diameter_range[0])
@@ -793,9 +805,12 @@ class Simulation(CratermakerBase):
 
             if from_projectile:
                 smallest_projectile = self._get_diameter_limit("smallest", crater_diameter=smallest_crater)
-                diam_min = max(smallest_projectile, diam_min)
+                bin_diam_min = max(smallest_projectile, diam_min)
             else:
-                diam_min = max(smallest_crater, diam_min)
+                bin_diam_min = max(smallest_crater, diam_min)
+
+            if bin_diam_min >= diam_max:
+                continue
 
             diameter_number_local = (diameter_number[0], diameter_number[1] * area_ratio) if diameter_number is not None else None
 
@@ -810,7 +825,7 @@ class Simulation(CratermakerBase):
             diameters, times = self.production.sample(
                 diameter_number=diameter_number_local,
                 diameter_number_end=diameter_number_end_local,
-                diameter_range=(diam_min, diam_max),
+                diameter_range=(bin_diam_min, diam_max),
                 area=total_bin_area,
                 **kwargs,
             )
@@ -935,6 +950,8 @@ class Simulation(CratermakerBase):
             Additional keyword argumments to pass to the component save methods.
         """
         save_args = {"interval": self.interval, "time_variables": self.time_variables, **kwargs}
+        if self._subsurface is not None:
+            self._subsurface.sync_to_surface()
         self.surface.save(**save_args)
 
         self.counting.save(**save_args)
@@ -1121,6 +1138,7 @@ class Simulation(CratermakerBase):
         interval: int | None = None,
         plot_style: str = "hillshade",
         variable_name: str | None = None,
+        variable: Any | None = None,
         label="default",
         show=False,
         save=True,
@@ -1196,6 +1214,7 @@ class Simulation(CratermakerBase):
             "interval": interval,
             "plot_style": plot_style,
             "variable_name": variable_name,
+            "variable": variable,
             "filename": filename,
             "label": label,
             "show": show,
@@ -1724,6 +1743,13 @@ class Simulation(CratermakerBase):
         if not isinstance(value, (Counting | str)):
             raise TypeError("counting must be of Counting type or str")
         self._counting = value
+
+    @property
+    def subsurface(self):
+        """
+        The subsurface material-tracking coordinator, or None if disabled.
+        """
+        return self._subsurface
 
     @property
     def n_node(self):

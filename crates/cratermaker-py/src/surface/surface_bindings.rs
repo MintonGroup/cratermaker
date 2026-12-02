@@ -246,20 +246,43 @@ impl<'py> PyReadonlyLocalSurface<'py> {
 ///
 /// A NumPy array of shape (n_face,) giving the elevation change per face of the local mesh for this update step.
 #[pyfunction]
+#[pyo3(signature = (face_kappa, face_variable, region, composition=None))]
 pub fn apply_diffusion<'py>(
     py: Python<'py>,
     face_kappa: PyReadonlyArray1<'py, f64>,
     face_variable: PyReadonlyArray1<'py, f64>,
     region: Bound<'py, PyAny>,
+    composition: Option<&Bound<'py, crate::subsurface::PyCompositionStack>>,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
     let region_py = PyReadonlyLocalSurface::from_py(&region)?;
     let region_v = region_py.as_views();
     let face_kappa_v = face_kappa.as_array();
     let face_variable_v = face_variable.as_array();
 
-    let result =
+    let result = if let Some(comp) = composition {
+        let (delta, transfers) = cratermaker_components::surface::apply_diffusion_with_transfers(
+            face_kappa_v,
+            face_variable_v,
+            &region_v,
+        )
+        .map_err(|msg| PyErr::new::<PyValueError, _>(msg.to_string()))?;
+        let mut comp_mut = comp.borrow_mut();
+        if comp_mut.inner.n_materials() > 0 && !transfers.is_empty() {
+            let indices: Vec<usize> = region_py
+                .face_indices
+                .as_slice()?
+                .iter()
+                .map(|&i| i as usize)
+                .collect();
+            comp_mut
+                .inner
+                .apply_lateral_transport_subset(Some(&indices), region_v.face_area, &transfers);
+        }
+        delta
+    } else {
         cratermaker_components::surface::apply_diffusion(face_kappa_v, face_variable_v, &region_v)
-            .map_err(|msg| PyErr::new::<PyValueError, _>(msg))?;
+            .map_err(|msg| PyErr::new::<PyValueError, _>(msg))?
+    };
 
     Ok(PyArray1::from_owned_array(py, result))
 }
@@ -334,15 +357,38 @@ pub fn compute_slope<'py>(
 ///
 /// A NumPy array of `face_kappa` values.
 #[pyfunction]
+#[pyo3(signature = (critical_slope, region, composition=None))]
 pub fn slope_collapse<'py>(
     py: Python<'py>,
     critical_slope: f64,
     region: Bound<'py, PyAny>,
+    composition: Option<&Bound<'py, crate::subsurface::PyCompositionStack>>,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
     let region_py = PyReadonlyLocalSurface::from_py(&region)?;
     let region_v = region_py.as_views();
-    let result = cratermaker_components::surface::slope_collapse(critical_slope, &region_v)
-        .map_err(|msg| PyErr::new::<PyValueError, _>(msg))?;
+    let result = if let Some(comp) = composition {
+        let (delta, transfers) = cratermaker_components::surface::slope_collapse_with_transfers(
+            critical_slope,
+            &region_v,
+        )
+        .map_err(|msg| PyErr::new::<PyValueError, _>(msg.to_string()))?;
+        let mut comp_mut = comp.borrow_mut();
+        if comp_mut.inner.n_materials() > 0 && !transfers.is_empty() {
+            let indices: Vec<usize> = region_py
+                .face_indices
+                .as_slice()?
+                .iter()
+                .map(|&i| i as usize)
+                .collect();
+            comp_mut
+                .inner
+                .apply_lateral_transport_subset(Some(&indices), region_v.face_area, &transfers);
+        }
+        delta
+    } else {
+        cratermaker_components::surface::slope_collapse(critical_slope, &region_v)
+            .map_err(|msg| PyErr::new::<PyValueError, _>(msg))?
+    };
     Ok(PyArray1::from_owned_array(py, result))
 }
 

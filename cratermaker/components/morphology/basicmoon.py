@@ -1361,6 +1361,15 @@ class BasicMoonMorphology(Morphology):
                 indices = np.arange(n_total)[indices]
             return np.ascontiguousarray(indices, dtype=np.int64)
 
+        subsurface = getattr(surface, "_subsurface", None)
+        comp_stack = (
+            subsurface._composition._stack
+            if subsurface is not None
+            and subsurface._composition is not None
+            and subsurface._composition.n_materials > 0
+            else None
+        )
+
         results = self._form_craters_binding(
             craters=formed,
             regions=regions,
@@ -1373,7 +1382,10 @@ class BasicMoonMorphology(Morphology):
             conserve_volume=kwargs.get("conserve_volume", self.conserve_volume),
             critical_slope=float(np.tan(np.deg2rad(self._CRITICAL_SLOPE_ANGLE))) if self.do_slope_collapse else None,
             regolith_sources=self.regolith_sources,
+            composition=comp_stack,
         )
+        if comp_stack is not None:
+            variables["regolith_thickness"].data[:] = subsurface.composition.regolith_thickness(superdomain=True)
 
         for crater, region, (excavated_volume, conservation_factor) in zip(formed, regions, results, strict=True):
             # A crater that removes no net volume on the mesh is not formed, and is not recorded. This is expected of a crater the
@@ -1667,6 +1679,16 @@ class BasicMoonMorphology(Morphology):
             diameters = np.exp(log_d)
             delta_kdiff = np.sum(weights * diameters * _subpixel_degradation(diameters))
             self._Kdiff[face_indices] += delta_kdiff
+
+        # Subpixel Poisson overturning (Gault 1974 / Costello et al. 2018) on subsurface composition stacks
+        subsurface = getattr(self.surface, "_subsurface", None)
+        if subsurface is not None and getattr(subsurface, "_composition", None) is not None:
+            subsurface._composition.apply_subpixel_poisson_mixing(
+                production=self.production,
+                time_start=time_start,
+                time_end=time_end,
+                rng=self.rng,
+            )
 
         # If any Kdiff values reaches a threshold where a meaningful amount of diffusion will occur on the surface, then go ahead and apply it.
         # Otherwise, degradation will continue to accumulate until the next batch of craters is processed.

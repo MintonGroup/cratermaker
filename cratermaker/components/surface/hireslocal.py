@@ -58,6 +58,8 @@ class HiResLocalSurface(Surface):
         local_radius: FloatLike,
         local_location: PairOfFloats | None = None,
         superdomain_scale_factor: FloatLike | None = None,
+        superdomain_function_slope: FloatLike | None = None,
+        superdomain_function_exponent: FloatLike | None = None,
         target: Target | str | None = None,
         reset: bool = True,
         regrid: bool = False,
@@ -76,6 +78,10 @@ class HiResLocalSurface(Surface):
         if local_location is None:
             local_location = (0.0, 0.0)
         self.local_location = local_location
+        if superdomain_function_slope is not None:
+            self.superdomain_function_slope = superdomain_function_slope
+        if superdomain_function_exponent is not None:
+            self.superdomain_function_exponent = superdomain_function_exponent
         if superdomain_scale_factor is not None:
             if superdomain_scale_factor < 0:
                 self.set_superdomain(reset=reset, regrid=regrid, **kwargs)
@@ -251,6 +257,7 @@ class HiResLocalSurface(Surface):
         filename: str | Path | None = None,
         plot_style: Literal["map", "hillshade"] = "map",
         variable_name: str | None = None,
+        variable: Any | None = None,
         interval: int | None = None,
         cmap: str | None = None,
         label: str | None = None,
@@ -307,6 +314,7 @@ class HiResLocalSurface(Surface):
                 filename=filename,
                 plot_style=plot_style,
                 variable_name=variable_name,
+                variable=variable,
                 interval=interval,
                 cmap=cmap,
                 label=label,
@@ -326,6 +334,7 @@ class HiResLocalSurface(Surface):
                 filename=filename,
                 plot_style=plot_style,
                 variable_name=variable_name,
+                variable=variable,
                 interval=interval,
                 cmap=cmap,
                 label=label,
@@ -510,12 +519,12 @@ class HiResLocalSurface(Surface):
 
         try:
             popt = curve_fit(plaw, dvals, sdvals, p0=[1.0, 1.0])[0]
-            self._superdomain_function_slope = popt[0]
-            self._superdomain_function_exponent = popt[1]
+            self.superdomain_function_slope = popt[0]
+            self.superdomain_function_exponent = popt[1]
         except Exception:
             print("Could not fit superdomain function, using default values.")
-            self._superdomain_function_slope = 1.0
-            self._superdomain_function_exponent = 1.0
+            self.superdomain_function_slope = 1.0
+            self.superdomain_function_exponent = 1.0
         self.superdomain_scale_factor = self.superdomain_function(antipode_distance)
 
         morphology.scaling.monte_carlo = monte_carlo_orig
@@ -838,7 +847,7 @@ class HiResLocalSurface(Surface):
         """
         return self.output_dir / f"local_{self._grid_file_prefix}_indices.{self._local_grid_indices_file_extension}"
 
-    @property
+    @parameter
     def superdomain_function_slope(self):
         if self._superdomain_function_slope is None:
             d0 = self.local_radius
@@ -848,11 +857,19 @@ class HiResLocalSurface(Surface):
             self._superdomain_function_slope = (pix_hi - pix_lo) / (d1 - d0)
         return self._superdomain_function_slope
 
-    @property
+    @superdomain_function_slope.setter
+    def superdomain_function_slope(self, value: FloatLike):
+        self._superdomain_function_slope = float(value)
+
+    @parameter
     def superdomain_function_exponent(self):
         if self._superdomain_function_exponent is None:
             self._superdomain_function_exponent = 1.0
         return self._superdomain_function_exponent
+
+    @superdomain_function_exponent.setter
+    def superdomain_function_exponent(self, value: FloatLike):
+        self._superdomain_function_exponent = float(value)
 
     @parameter
     def superdomain_scale_factor(self):
