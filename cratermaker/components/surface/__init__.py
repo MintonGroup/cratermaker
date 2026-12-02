@@ -1451,7 +1451,7 @@ class Surface(ComponentBase):
             Flag to indicate whether to regrid the surface. Default is False.
         """
         # Get the names of all data files in the data directory that are not the grid file
-        regrid = self._regrid_if_needed(regrid=regrid, **kwargs)
+        regrid = self._regrid_if_needed(regrid=regrid, reset=reset, **kwargs)
         reset = reset or regrid
         self.is_new = reset
         ask_overwrite = self.ask_overwrite  # Store this in case of regridding. If regridding, we need it to be False for the reset
@@ -1568,15 +1568,20 @@ class Surface(ComponentBase):
         """Return expected ``(n_face, n_node)`` if known analytically for this surface type, else None."""
         return None
 
-    @property
-    def _is_same_grid(self):
-        """Check if the existing grid matches the one defined by the current parameters (metadata-only read)."""
+    def _check_same_grid(self, allow_legacy: bool = False) -> bool:
+        """Check if the existing grid matches the one defined by the current parameters (metadata-only read).
+
+        When ``allow_legacy`` is True (i.e. loading an archived run with ``reset=False`` and ``regrid=False``),
+        an existing structurally valid ``grid.nc`` whose dimensions match any saved store is accepted even if its
+        ``_id`` hash was produced by an older Cratermaker grid-geometry version.
+        """
         try:
             with xr.open_dataset(self.grid_file, engine="h5netcdf") as ds:
                 old_id = ds.attrs.get("_id")
                 if old_id is None and "grid_topology" in ds:
                     old_id = ds["grid_topology"].attrs.get("_id")
-                if old_id != self._id:
+                id_matches = old_id == self._id
+                if not id_matches and not allow_legacy:
                     return False
 
                 n_face = int(ds.sizes.get("n_face", 0))
@@ -1587,9 +1592,10 @@ class Surface(ComponentBase):
                 if fconn.ndim != 2 or fconn.shape[0] != n_face or fconn.shape[1] < 3:
                     return False
 
-                expected = self._expected_grid_counts()
-                if expected is not None and (n_face, n_node) != expected:
-                    return False
+                if id_matches:
+                    expected = self._expected_grid_counts()
+                    if expected is not None and (n_face, n_node) != expected:
+                        return False
 
                 # Also verify saved Zarr store dimensions match grid.nc if a store already exists
                 if self._has_zarr_store():
@@ -1617,7 +1623,12 @@ class Surface(ComponentBase):
             print("Generating a new grid.")
             return False
 
-    def _regrid_if_needed(self, regrid: bool = False, **kwargs: Any) -> bool:
+    @property
+    def _is_same_grid(self):
+        """Check if the existing grid matches the one defined by the current parameters (metadata-only read)."""
+        return self._check_same_grid(allow_legacy=False)
+
+    def _regrid_if_needed(self, regrid: bool = False, reset: bool = False, **kwargs: Any) -> bool:
         """
         Check if the existing grid matches the desired parameters determine if regridding is necessary.
 
@@ -1628,6 +1639,9 @@ class Surface(ComponentBase):
         ----------
         regrid: bool, optional
             Flag to force regridding even if the grid file exists. Default is False.
+        reset: bool, optional
+            When False (loading an existing run), allow structurally valid archived grids whose ``_id`` hash came
+            from an older grid-geometry version. Default is False.
 
         Returns
         -------
@@ -1639,7 +1653,7 @@ class Surface(ComponentBase):
         regrid = regrid or not Path(self.grid_file).exists()
 
         if not regrid:
-            regrid = not self._is_same_grid
+            regrid = not self._check_same_grid(allow_legacy=not reset)
 
         if regrid:
             print("Creating a new grid")
@@ -4169,10 +4183,14 @@ class LocalSurface(CratermakerBase):
         if scalebar is None:
             scalebar = True
         interval_numbers = self.surface.get_saved_interval_numbers()[0]
-        if interval is None or interval == interval_numbers[-1]:
+        if interval is None or (interval_numbers and interval == interval_numbers[-1]):
             uxds = self.uxds
         else:
             uxds = self.read_saved_output(interval=interval, reset=False)
+            if uxds is None or "interval" not in uxds.coords:
+                raise ValueError(
+                    f"Interval {interval} was not found in saved surface outputs (available intervals: {interval_numbers})."
+                )
             interval = uxds.interval.data.item()
             uxds = uxds.sel(interval=interval)
 
@@ -4274,19 +4292,18 @@ class LocalSurface(CratermakerBase):
             raster_height, raster_width = np.shape(cvals)[:2]
             fig_height = raster_height / raster_width + (_COLORBAR_HEIGHT if colorbar else 0.0)
             _, ax = plt.subplots(figsize=(1, fig_height), dpi=dpi, frameon=False, layout="constrained")
+            # Scale point-sized elements relative to the 1-inch high-DPI figure width
+            scale_fraction = 72 * ax_width_inches / dpi
+            scaled_params = {
+                k: v * scale_fraction
+                for k, v in rcParams.items()
+                if v is not None and type(v) is float and ("pad" in k or "width" in k or "size" in k)
+            }
+            scaled_params["font.size"] = 24 * scale_fraction
         else:
-            # An axes supplied by the caller can be any size, so scale the text and line elements to its actual width
+            # Caller-managed Axes already uses standard Matplotlib figure sizing and DPI
             ax_width_inches = ax.get_position().width * ax.figure.get_figwidth()
-
-        # This helps scale plot elements that are sized in points, because we're using a somewhat non-standard dpi and figure size to plot the rasterio-genrated surface data.
-        # Elements are sized relative to the width of the plot, the same way on a supplied axes as on the default 1-inch figure.
-        scale_fraction = 72 * ax_width_inches / dpi
-        scaled_params = {
-            k: v * scale_fraction
-            for k, v in rcParams.items()
-            if v is not None and type(v) is float and ("pad" in k or "width" in k or "size" in k)
-        }
-        scaled_params["font.size"] = 24 * scale_fraction
+            scaled_params = {"font.size": max(8.0, min(14.0, 2.0 * ax_width_inches))}
 
         with rc_context(scaled_params):
             ax.imshow(cvals, interpolation=interpolation, cmap=cmap, vmin=vmin, vmax=vmax, aspect="equal", extent=extent)

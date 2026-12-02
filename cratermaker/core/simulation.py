@@ -1236,6 +1236,379 @@ class Simulation(CratermakerBase):
             ax = self.surface.plot(**plot_args)
         return ax
 
+    def _resolve_interval_time_vars(self, interval: int | None = None) -> dict[str, float]:
+        """Return ``{'elapsed_n1', 'elapsed_time', 'time'}`` for the requested interval (or current state)."""
+        if interval is None or interval == self.interval:
+            return {
+                "elapsed_n1": float(self.elapsed_n1) if self.elapsed_n1 is not None else 1.0,
+                "elapsed_time": float(self.elapsed_time) if self.elapsed_time is not None else 0.0,
+                "time": float(self.time) if self.time is not None else 0.0,
+            }
+        tda, _ = self.counting.get_time_variables(interval=interval)
+        if tda.size == 0:
+            tda, _ = self.surface.get_time_variables(interval=interval)
+        out: dict[str, float] = {}
+        if tda.size > 0:
+            for key in ("elapsed_n1", "elapsed_time", "time"):
+                if key in tda.coords:
+                    val = float(np.asarray(tda.coords[key].values).ravel()[-1])
+                    if np.isfinite(val):
+                        out[key] = val
+        out.setdefault("elapsed_n1", float(self.elapsed_n1) if self.elapsed_n1 is not None else 1.0)
+        out.setdefault("elapsed_time", float(self.elapsed_time) if self.elapsed_time is not None else 0.0)
+        out.setdefault("time", float(self.time) if self.time is not None else 0.0)
+        return out
+
+    def sfd_plot(
+        self,
+        y_axis: str = "cumulative",
+        x_axis: Literal["diameter", "radius"] = "diameter",
+        units: Literal["auto", "m", "km"] = "auto",
+        interval: int | None = None,
+        ax: Axes | None = None,
+        figsize: tuple[float, float] = (6.2, 5.4),
+        dpi: int = 150,
+        d_min: float | None = None,
+        d_max: float | None = None,
+        palette: dict[str, str] | None = None,
+    ):
+        """
+        Create a composable :py:class:`~cratermaker.utils.plotting_utils.SFDPlot` pre-bound to this Simulation's
+        counting model, production function, and interval chronology.
+        """
+        tv = self._resolve_interval_time_vars(interval=interval)
+        return self.counting.sfd_plot(
+            y_axis=y_axis,
+            x_axis=x_axis,
+            units=units,
+            interval=interval,
+            ax=ax,
+            figsize=figsize,
+            dpi=dpi,
+            production=self.production,
+            elapsed_n1=tv["elapsed_n1"],
+            d_min=d_min,
+            d_max=d_max,
+            palette=palette,
+        )
+
+    def plot_sfd(
+        self,
+        y_axis: str = "cumulative",
+        x_axis: Literal["diameter", "radius"] = "diameter",
+        units: Literal["auto", "m", "km"] = "auto",
+        interval: int | None = None,
+        title: str | None = "default",
+        **kwargs: Any,
+    ):
+        """
+        Generate a single-panel SFD plot with this Simulation's production function and chronology pre-wired.
+
+        See :py:meth:`Counting.plot_sfd` for all supported options (``observed``, ``emplaced``, ``expected``,
+        ``equilibrium``, ``saturation``, ``completeness``, ``isochrons``, ``errors``, ``return_plot``, etc.).
+        """
+        tv = self._resolve_interval_time_vars(interval=interval)
+        if title == "default":
+            title = self.labelmaker(interval=interval, compact=True)
+        kwargs.setdefault("production", self.production)
+        kwargs.setdefault("elapsed_n1", tv["elapsed_n1"])
+        return self.counting.plot_sfd(
+            y_axis=y_axis,
+            x_axis=x_axis,
+            units=units,
+            interval=interval,
+            title=title,
+            **kwargs,
+        )
+
+    def plot_density_vs_time(self, **kwargs: Any):
+        """Generate a single-panel crater density vs. time plot via :py:meth:`Counting.plot_density_vs_time`."""
+        return self.counting.plot_density_vs_time(**kwargs)
+
+    def plot_panels(
+        self,
+        panels: list[Any] = ("hillshade", "csfd"),
+        *,
+        interval: int | None = None,
+        figsize: tuple[float, float] | None = None,
+        dpi: int = 160,
+        width_ratios: list[float] | None = None,
+        height_ratios: list[float] | None = None,
+        panel_labels: bool | list[str] = True,
+        suptitle: str | None = "default",
+        filename: str | Path | None = None,
+        show: bool = False,
+        save: bool = True,
+        close_when_done: bool | None = None,
+    ):
+        """
+        Compose a multi-panel figure by stitching together surface, counting, SFD, time-series, or custom panels.
+
+        Parameters
+        ----------
+        panels : list of panel specs (1D row or 2D grid), default=("hillshade", "csfd")
+            Each panel spec may be:
+            - A shorthand string: ``"hillshade"``, ``"map"``, ``"counting"``, ``"csfd"``, ``"dsfd"``,
+              ``"rplot"`` / ``"relative"``, ``"hartmann"``, ``"density_vs_time"``.
+            - A ``(name, kwargs_dict)`` tuple to pass custom keyword arguments to that panel.
+            - A callable ``fn(sim, ax, interval)`` for arbitrary user-defined panels.
+        interval : int, optional
+            Simulation interval to plot across all panels. Defaults to ``self.interval``.
+        figsize : tuple of (width, height), optional
+            Figure size in inches. Auto-computed from grid shape if None.
+        dpi : int, default=160
+            Figure resolution in dots per inch.
+        width_ratios, height_ratios : list of float, optional
+            Relative column / row sizes passed to ``gridspec_kw``.
+        panel_labels : bool or list of str, default=True
+            Add uppercase panel labels (``"A"``, ``"B"``, ...) to the top-left corner of each panel.
+        suptitle : str or None, default="default"
+            Figure-level title. ``"default"`` uses :py:meth:`labelmaker`.
+        filename : str or Path, optional
+            Output file path when ``save=True``. Defaults to ``self.surface.plot_dir / "panels<interval>.png"``.
+        show : bool, default=False
+            Display the figure interactively.
+        save : bool, default=True
+            Save the figure to disk.
+        close_when_done : bool, optional
+            Close the figure after saving/showing. Defaults to ``save and not show``.
+
+        Returns
+        -------
+        fig : matplotlib.figure.Figure
+        axes : list of matplotlib.axes.Axes
+        """
+        import string
+
+        import matplotlib.pyplot as plt
+
+        if close_when_done is None:
+            close_when_done = save and not show
+        if interval is None:
+            interval = self.interval
+
+        # Normalize 1D or 2D panel specification
+        panels_list = list(panels)
+        if panels_list and isinstance(panels_list[0], list):
+            nrows = len(panels_list)
+            ncols = max(len(row) for row in panels_list)
+            grid: list[list[Any]] = panels_list
+        else:
+            nrows = 1
+            ncols = len(panels_list)
+            grid = [panels_list]
+
+        if figsize is None:
+            figsize = (5.6 * ncols, 5.2 * nrows)
+
+        gridspec_kw: dict[str, Any] = {}
+        if width_ratios is not None:
+            gridspec_kw["width_ratios"] = width_ratios
+        elif nrows == 1 and ncols == 2:
+            gridspec_kw["width_ratios"] = [1.0, 1.15]
+        if height_ratios is not None:
+            gridspec_kw["height_ratios"] = height_ratios
+
+        fig, raw_axes = plt.subplots(
+            nrows,
+            ncols,
+            figsize=figsize,
+            dpi=dpi,
+            gridspec_kw=gridspec_kw or None,
+            layout="constrained",
+            squeeze=False,
+        )
+
+        if suptitle == "default":
+            suptitle_text = self.labelmaker(interval=interval, compact=False)
+        else:
+            suptitle_text = suptitle
+
+        axes_out: list[Axes] = []
+        panel_idx = 0
+        for r in range(nrows):
+            for c in range(ncols):
+                ax = raw_axes[r, c]
+                if c >= len(grid[r]) or grid[r][c] is None:
+                    ax.axis("off")
+                    continue
+                spec = grid[r][c]
+                if callable(spec):
+                    spec(self, ax, interval)
+                else:
+                    if isinstance(spec, tuple) and len(spec) == 2 and isinstance(spec[1], dict):
+                        name, pkw = str(spec[0]).strip().lower(), dict(spec[1])
+                    else:
+                        name, pkw = str(spec).strip().lower(), {}
+
+                    if name in ("hillshade", "map", "counting"):
+                        pkw.setdefault("plot_style", "map" if name == "map" else "hillshade")
+                        pkw.setdefault("include_counting", name == "counting")
+                        if suptitle_text is not None:
+                            pkw.setdefault("label", None)
+                        self.plot(
+                            interval=interval,
+                            ax=ax,
+                            save=False,
+                            show=False,
+                            close_when_done=False,
+                            **pkw,
+                        )
+                    elif name in ("csfd", "dsfd", "rplot", "relative", "hartmann", "cumulative", "differential", "sfd"):
+                        y_axis = "cumulative" if name == "sfd" else name
+                        pkw.setdefault("title", None)
+                        self.plot_sfd(
+                            y_axis=y_axis,
+                            interval=interval,
+                            ax=ax,
+                            save=False,
+                            show=False,
+                            close_when_done=False,
+                            **pkw,
+                        )
+                    elif name == "density_vs_time":
+                        pkw.setdefault("current_interval", interval)
+                        pkw.setdefault("title", None)
+                        self.plot_density_vs_time(
+                            ax=ax,
+                            save=False,
+                            show=False,
+                            close_when_done=False,
+                            **pkw,
+                        )
+                    else:
+                        raise ValueError(
+                            f"Unknown panel shorthand '{name}'. Valid options: 'hillshade', 'map', 'counting', "
+                            "'csfd', 'dsfd', 'rplot', 'hartmann', 'density_vs_time', or pass a callable fn(sim, ax, interval)."
+                        )
+
+                if panel_labels:
+                    lbl_txt = (
+                        panel_labels[panel_idx]
+                        if isinstance(panel_labels, (list, tuple))
+                        else string.ascii_uppercase[panel_idx % 26]
+                    )
+                    ax.text(
+                        0.025,
+                        0.975,
+                        lbl_txt,
+                        transform=ax.transAxes,
+                        fontsize=14,
+                        fontweight="bold",
+                        ha="left",
+                        va="top",
+                        zorder=500,
+                    )
+                axes_out.append(ax)
+                panel_idx += 1
+
+        if suptitle_text:
+            fig.suptitle(suptitle_text, fontsize=12, fontweight="bold")
+
+        if save:
+            if filename is None:
+                iv_str = f"{interval:06d}" if interval is not None else ""
+                filename = self.surface.plot_dir / f"panels{iv_str}.{self.surface.output_image_file_extension}"
+            out_path = Path(filename)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            fig.savefig(out_path, dpi=dpi)
+        if show:
+            plt.show()
+        if close_when_done:
+            plt.close(fig)
+
+        return fig, axes_out
+
+    def animate(
+        self,
+        panels: list[Any] = ("hillshade", "csfd"),
+        intervals: list[int] | None = None,
+        output_file: str | Path | None = None,
+        fps: int = 15,
+        dpi: int = 150,
+        keep_frames: bool = False,
+        **panel_kwargs: Any,
+    ) -> Path:
+        """
+        Render a sequence of intervals with :py:meth:`plot_panels` and encode an MP4 animation using ``ffmpeg``.
+
+        Parameters
+        ----------
+        panels : list of panel specs, default=("hillshade", "csfd")
+            Panel specification forwarded to :py:meth:`plot_panels`.
+        intervals : list of int, optional
+            Intervals to animate. Defaults to all saved surface/counting intervals.
+        output_file : str or Path, optional
+            Destination ``.mp4`` file. Defaults to ``self.surface.plot_dir / "simulation.mp4"``.
+        fps : int, default=15
+            Frames per second.
+        dpi : int, default=150
+            Frame resolution.
+        keep_frames : bool, default=False
+            Retain individual PNG frame files after encoding.
+        **panel_kwargs : Any
+            Additional keyword arguments passed to :py:meth:`plot_panels`.
+
+        Returns
+        -------
+        Path
+            Path to the generated MP4 video.
+        """
+        import shutil
+        import subprocess
+        import tempfile
+
+        if shutil.which("ffmpeg") is None:
+            raise RuntimeError("ffmpeg is required for Simulation.animate() but was not found on PATH.")
+
+        if intervals is None:
+            obs_ivs, _ = self.counting.get_saved_interval_numbers()
+            intervals = list(obs_ivs) if obs_ivs else [self.interval]
+        if not intervals:
+            raise ValueError("No intervals available to animate.")
+
+        out_path = Path(output_file) if output_file is not None else (self.surface.plot_dir / "simulation.mp4")
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+
+        frame_dir = (out_path.parent / f"{out_path.stem}_frames") if keep_frames else Path(tempfile.mkdtemp(prefix="cm_anim_"))
+        frame_dir.mkdir(parents=True, exist_ok=True)
+
+        try:
+            for idx, iv in enumerate(tqdm(intervals, desc="Rendering animation frames", unit="frame")):
+                frame_path = frame_dir / f"frame_{idx:06d}.png"
+                self.plot_panels(
+                    panels=panels,
+                    interval=int(iv),
+                    filename=frame_path,
+                    dpi=dpi,
+                    save=True,
+                    show=False,
+                    close_when_done=True,
+                    **panel_kwargs,
+                )
+
+            cmd = [
+                "ffmpeg",
+                "-y",
+                "-framerate",
+                str(fps),
+                "-i",
+                str(frame_dir / "frame_%06d.png"),
+                "-vf",
+                "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                str(out_path),
+            ]
+            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        finally:
+            if not keep_frames:
+                shutil.rmtree(frame_dir, ignore_errors=True)
+
+        return out_path
+
     def show3d(
         self,
         **kwargs: Any,
