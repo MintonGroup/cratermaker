@@ -199,6 +199,13 @@ Components of Cratermaker
 
         Represents a single crater: its size, location, and morphology type, along with the projectile and transient crater that made it. 
 
+    .. grid-item-card::  Subsurface
+        :columns: 12 6 4 3
+        :link: subsurface
+        :link-type: doc
+
+        Tracks per-face vertical stratigraphy, lithological mixing, competent/fragmented regolith, and age-binned impact products.
+
 
 .. toctree::
    :maxdepth: 4
@@ -208,6 +215,7 @@ Components of Cratermaker
    morphology
    production
    counting
+   subsurface
    projectile
    scaling
    surface

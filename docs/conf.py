@@ -104,6 +104,7 @@ sphinx_gallery_conf = {
     "gallery_dirs": "auto_examples",
     "filename_pattern": r"\.py",  # Allows all Python files to be found, not just ones that begin with `plot_`
     "image_scrapers": (DynamicScraper(), "matplotlib"),
+    "matplotlib_animations": (True, "mp4"),
     # Within each folder, order the examples by their number (1.2 before 1.10; see _exts/gallery_sort.py)
     "within_subsection_order": "gallery_sort.example_number",
     # Run examples serially on Read the Docs (limited container RAM) and during high-res
@@ -214,5 +215,6 @@ rst_prolog = """
 .. |Counting| replace:: :py:class:`~cratermaker.components.counting.Counting`
 .. |Projectile| replace:: :py:class:`~cratermaker.components.projectile.Projectile`
 .. |Scaling| replace:: :py:class:`~cratermaker.components.scaling.Scaling`
-.. |Layers| replace:: :py:class:`~cratermaker.components.layers.Layers`
+.. |Subsurface| replace:: :py:class:`~cratermaker.components.subsurface.Subsurface`
+.. |CompositionModel| replace:: :py:class:`~cratermaker.components.subsurface.CompositionModel`
 """

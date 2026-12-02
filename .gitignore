@@ -73,7 +73,7 @@ cratermaker/_version.py
 !docs/_prerendered/**/
 !docs/_prerendered/**/*.vtksz
 !docs/_prerendered/**/*.png
-!docs/_prerendered/**/*.png
+!docs/_prerendered/**/*.mp4
 !docs/_prerendered/**/*.json
 !docs/_prerendered/**/*.md5
 !docs/_prerendered/**/*.rst
@@ -109,6 +109,7 @@ docs/_images/local_surface_hillshade_ejecta_thickness000000.png
 !examples/04-morphology/Pike1974-Mare.csv
 !examples/04-morphology/Pike1974-Highlands.csv
 !examples/05-counting/
+!examples/06-subsurface/
 !examples/**/*.rst 
 !examples/**/*.py
 !.gitattributes
