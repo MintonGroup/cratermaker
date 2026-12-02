@@ -306,6 +306,50 @@ class TestSubsurfaceComposition(unittest.TestCase):
             sim.populate(time_start=3000.0, time_end=2900.0)
             self.assertAlmostEqual(sum(integrated_dt), 100.0, places=9)
 
+    def test_hybrid_minton_costello_gardening(self):
+        """Verify hybrid Minton->Costello gardening reworks the upper decimeters and conserves material volume."""
+        results = {}
+        for mode in ("primary_only", "hybrid"):
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+                sim = Simulation(
+                    simdir=simdir,
+                    surface="hireslocal",
+                    local_location=(0.0, 0.0),
+                    local_radius=5e3,
+                    pix=250.0,
+                    dorays=True,
+                    subsurface=["composition"],
+                    rng_seed=1234,
+                    ask_overwrite=False,
+                    reset=True,
+                    save_actions=[],
+                    quiet=True,
+                )
+                comp = sim.subsurface.composition
+                comp.set_mixing(mode=mode)
+                comp.add_material("anorthosite", bulk_density=2700.0, albedo=0.35)
+                comp.add_material("marker", bulk_density=2700.0, albedo=0.10)
+                comp.set_basement("anorthosite")
+                comp.add_initial_layer("anorthosite", thickness=10.0, fragmented=True)
+                comp.add_initial_layer("marker", thickness=0.05, fragmented=True)
+
+                vols0 = comp.material_volumes(datum=-100e3, superdomain=True)
+                sim.populate(time_start=100.0, time_end=0.0)
+                vols1 = comp.material_volumes(datum=-100e3, superdomain=True)
+
+                for mat in ("anorthosite", "marker"):
+                    rel_err = abs(vols1[mat] - vols0[mat]) / max(vols0[mat], 1.0)
+                    self.assertLess(rel_err, 1e-11, f"{mode} mode lost {mat}: rel_err={rel_err}")
+
+                # Mean marker fraction in the top 5 cm: unmixed = 1.0; gardening dilutes it downward into the top 30-50 cm
+                results[mode] = float(comp.surface_fraction("marker", depth=0.05).mean())
+
+        self.assertLess(
+            results["hybrid"],
+            results["primary_only"] * 0.5,
+            f"Hybrid secondary gardening did not dilute surface marker much faster than primary_only: {results}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

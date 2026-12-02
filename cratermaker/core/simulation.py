@@ -12,7 +12,7 @@ from tqdm import tqdm
 from cratermaker.components.counting import Counting
 from cratermaker.components.crater import Crater
 from cratermaker.components.morphology import Morphology
-from cratermaker.components.production import Production
+from cratermaker.components.production import Production, _protected_zone_mask
 from cratermaker.components.projectile import Projectile
 from cratermaker.components.scaling import Scaling
 from cratermaker.components.surface import Surface
@@ -20,7 +20,7 @@ from cratermaker.components.surface.hireslocal import HiResLocalSurface
 from cratermaker.components.target import Target
 from cratermaker.constants import _COMPONENT_NAMES, _CONFIG_FILE_NAME, _DSTD, FloatLike, PairOfFloats
 from cratermaker.core.base import CratermakerBase, _convert_for_yaml
-from cratermaker.utils.general_utils import _set_properties, format_large_units, parameter
+from cratermaker.utils.general_utils import _set_properties, format_large_units, parameter, validate_and_normalize_location
 
 
 class Simulation(CratermakerBase):
@@ -112,10 +112,12 @@ class Simulation(CratermakerBase):
         object.__setattr__(self, "_is_new", False)
         object.__setattr__(self, "_do_quasimc", None)
         object.__setattr__(self, "_max_crater_diameter_range", None)
+        object.__setattr__(self, "_protected_zones", [])
 
-        # The production size limits can only be applied once the production component and the surface exist (see below)
+        # The production size limits and protected zones can only be applied once the production component and the surface exist (see below)
         smallest_crater = kwargs.pop("smallest_crater", None)
         largest_crater = kwargs.pop("largest_crater", None)
+        protected_zones = kwargs.pop("protected_zones", None)
 
         super().__init__(simdir=simdir, rng=rng, rng_seed=rng_seed, rng_state=rng_state, ask_overwrite=ask_overwrite, **kwargs)
 
@@ -305,6 +307,8 @@ class Simulation(CratermakerBase):
             self.smallest_crater = smallest_crater
         if largest_crater is not None:
             self.largest_crater = largest_crater
+        if protected_zones is not None:
+            self.protected_zones = protected_zones
         if self.production._Crater is None:
             self.production._Crater = self.Crater
             if self.production.quasimc_craters is not None:
@@ -839,13 +843,24 @@ class Simulation(CratermakerBase):
                 locations = self.surface.get_random_location_on_face(face_indices)
                 impact_locations.extend(np.array(locations).T.tolist())
 
-        # If quasi-Monte Carlo is enabled, we need to extract the quasimc craters that
+        # Filter stochastic Monte Carlo impacts against any active protected zones before merging quasimc craters
         craterlist = []
         if len(impact_diameters) > 0:
-            # Sort the times, diameters, and locations so that they are in order of decreasing age
             impact_diameters = np.asarray(impact_diameters)
             impact_times = np.asarray(impact_times)
             impact_locations = np.array(impact_locations)
+            if self._protected_zones and not from_projectile:
+                blocked = _protected_zone_mask(
+                    diameters=impact_diameters,
+                    locations=impact_locations,
+                    times=impact_times,
+                    protected_zones=self._protected_zones,
+                    body_radius=float(self.surface.radius),
+                )
+                keep = ~blocked
+                impact_diameters = impact_diameters[keep]
+                impact_times = impact_times[keep]
+                impact_locations = impact_locations[keep]
             for diameter, location, time in tqdm(
                 zip(impact_diameters, impact_locations, impact_times, strict=False),
                 total=len(impact_diameters),
@@ -864,6 +879,15 @@ class Simulation(CratermakerBase):
                         **kwargs,
                     )
                 )
+            if self._protected_zones and from_projectile and len(craterlist) > 0:
+                blocked = _protected_zone_mask(
+                    diameters=[c.diameter for c in craterlist],
+                    locations=[c.location for c in craterlist],
+                    times=[c.time for c in craterlist],
+                    protected_zones=self._protected_zones,
+                    body_radius=float(self.surface.radius),
+                )
+                craterlist = [c for c, flag in zip(craterlist, blocked, strict=True) if not flag]
         craterlist.sort(key=lambda c: c.time, reverse=True)
         if self.do_quasimc:
             if time_start is None:
@@ -881,7 +905,14 @@ class Simulation(CratermakerBase):
             else:
                 N_D_end = None
             craterlist = self.production.quasimc_merge(
-                craterlist, time_start=time_start, time_end=time_end, N_D=N_D, N_D_end=N_D_end, **kwargs
+                craterlist,
+                time_start=time_start,
+                time_end=time_end,
+                N_D=N_D,
+                N_D_end=N_D_end,
+                protected_zones=self._protected_zones,
+                surface=self.surface,
+                **kwargs,
             )
         sub_t_start = float(time_start) if time_start is not None else None
         sub_t_end = float(time_end) if time_end is not None else None
@@ -2572,11 +2603,136 @@ class Simulation(CratermakerBase):
         This is a wrapper for |production.quasimc_merge|
         """
         if self.production is not None:
+            kwargs.setdefault("protected_zones", self._protected_zones)
+            kwargs.setdefault("surface", self.surface)
             return self.production.quasimc_merge(
                 craters=craters, time_start=time_start, time_end=time_end, N_D=N_D, N_D_end=N_D_end, **kwargs
             )
         else:
             raise RuntimeError("Production model must be defined to use quasimc_merge")
+
+    def _normalize_protected_zone(self, zone: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(zone, dict):
+            raise TypeError("Each protected zone must be a dictionary")
+        loc = zone.get("location")
+        if loc is None:
+            if self.surface is not None and hasattr(self.surface, "local_location") and self.surface.local_location is not None:
+                loc = self.surface.local_location
+            else:
+                raise ValueError("location must be provided when the surface does not define a local_location")
+        norm_loc = validate_and_normalize_location(loc)
+
+        radius = zone.get("radius")
+        if radius is None:
+            if self.surface is not None and hasattr(self.surface, "local_radius") and self.surface.local_radius is not None:
+                radius = float(self.surface.local_radius)
+            else:
+                raise ValueError("radius must be provided when the surface does not define a local_radius")
+        radius = float(radius)
+        if radius < 0.0:
+            raise ValueError("radius must be non-negative")
+
+        max_diameter = float(zone.get("max_diameter", 0.0))
+        if max_diameter < 0.0:
+            raise ValueError("max_diameter must be non-negative")
+
+        standoff_radii = float(zone.get("standoff_radii", 0.0))
+        if standoff_radii < 0.0:
+            raise ValueError("standoff_radii must be non-negative")
+
+        time_start = zone.get("time_start")
+        time_end = zone.get("time_end")
+        if time_start is not None:
+            time_start = float(time_start)
+        if time_end is not None:
+            time_end = float(time_end)
+        if time_start is not None and time_end is not None and time_start < time_end:
+            raise ValueError("time_start must be greater than or equal to time_end (ages in My before present)")
+
+        normalized: dict[str, Any] = {
+            "location": [float(norm_loc[0]), float(norm_loc[1])],
+            "radius": radius,
+            "max_diameter": max_diameter,
+            "standoff_radii": standoff_radii,
+            "time_start": time_start,
+            "time_end": time_end,
+        }
+        if zone.get("name") is not None:
+            normalized["name"] = str(zone["name"])
+        return normalized
+
+    @parameter
+    def protected_zones(self) -> list[dict[str, Any]]:
+        """
+        Spatial zones protected from stochastic Monte Carlo craters larger than `max_diameter`.
+
+        Quasi-Monte Carlo (`quasimc`) craters are never blocked by protected zones, allowing deterministic cataloged craters or basins to be combined with a stochastic background capped at `max_diameter` inside a region of interest.
+        """
+        return list(self._protected_zones)
+
+    @protected_zones.setter
+    def protected_zones(self, value: list[dict[str, Any]] | None):
+        if value is None:
+            self._protected_zones = []
+            return
+        if not isinstance(value, (list, tuple)):
+            raise TypeError("protected_zones must be a list of dictionaries or None")
+        self._protected_zones = [self._normalize_protected_zone(z) for z in value]
+
+    def add_protected_zone(
+        self,
+        location: PairOfFloats | dict[str, FloatLike] | None = None,
+        radius: FloatLike | None = None,
+        max_diameter: FloatLike = 0.0,
+        standoff_radii: FloatLike = 0.0,
+        time_start: FloatLike | None = None,
+        time_end: FloatLike | None = None,
+        name: str | None = None,
+    ) -> dict[str, Any]:
+        """
+        Protect a spherical cap from stochastic Monte Carlo craters above `max_diameter`.
+
+        A random Monte Carlo impact with diameter `D > max_diameter` (and age within `[time_end, time_start]`) is excluded if its center lies within `radius + standoff_radii * (D / 2)` of `location`. Setting `standoff_radii > 0` (e.g. `2.0` to `3.0`) also prevents larger exterior stochastic craters from burying the zone beneath their continuous ejecta blankets. Explicit `quasimc_craters` are never excluded.
+
+        Parameters
+        ----------
+        location : tuple[float, float] or dict, optional
+            `(longitude, latitude)` in degrees. On a `HiResLocalSurface`, defaults to `surface.local_location`.
+        radius : float, optional
+            Protected zone radius in meters. On a `HiResLocalSurface`, defaults to `surface.local_radius`.
+        max_diameter : float, default 0.0
+            Maximum stochastic crater diameter (m) permitted inside the zone (`0.0` excludes all resolved stochastic craters).
+        standoff_radii : float, default 0.0
+            Additional exclusion buffer in units of candidate crater radius (`D / 2`).
+        time_start : float, optional
+            Oldest age (My before present) at which protection begins. `None` applies back to the start of the simulation.
+        time_end : float, optional
+            Youngest age (My before present) at which protection ends. `None` applies down to the present (`0 My`).
+        name : str, optional
+            Optional human-readable label for the protected zone.
+
+        Returns
+        -------
+        dict[str, Any]
+            The normalized protected-zone dictionary added to `self.protected_zones`.
+        """
+        zone = self._normalize_protected_zone(
+            {
+                "location": location,
+                "radius": radius,
+                "max_diameter": max_diameter,
+                "standoff_radii": standoff_radii,
+                "time_start": time_start,
+                "time_end": time_end,
+                "name": name,
+            }
+        )
+        self.protected_zones = [*self._protected_zones, zone]
+        return zone
+
+    def clear_protected_zones(self) -> None:
+        """Remove all protected zones from the simulation."""
+        self.protected_zones = []
 
     @property
     def face_variables(self) -> list[str]:

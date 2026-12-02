@@ -1705,7 +1705,7 @@ class BasicMoonMorphology(Morphology):
                     validate_inputs=False,
                 )
             ).reshape(diameter.shape)
-            degradation_region_area = np.pi * (diameter / 2) ** 2 * fe
+            degradation_region_area = np.pi * (diameter / 2) ** 2 * fe**2
             return k * n * degradation_region_area
 
         for face_indices, dc_max in zip(self.surface.face_bin_indices, self.surface.face_bin_max_sizes, strict=False):
@@ -1717,7 +1717,7 @@ class BasicMoonMorphology(Morphology):
             delta_kdiff = np.sum(weights * diameters * _subpixel_degradation(diameters))
             self._Kdiff[face_indices] += delta_kdiff
 
-        # Subpixel Poisson overturning (Gault 1974 / Costello et al. 2018) on subsurface composition stacks
+        # Hybrid Minton et al. (2019) -> Costello et al. (2018, 2020) Poisson overturning on subsurface stacks
         subsurface = getattr(self.surface, "_subsurface", None)
         if subsurface is not None and getattr(subsurface, "_composition", None) is not None:
             subsurface._composition.apply_subpixel_poisson_mixing(
@@ -1725,6 +1725,7 @@ class BasicMoonMorphology(Morphology):
                 time_start=time_start,
                 time_end=time_end,
                 rng=self.rng,
+                degradation_function=self.degradation_function,
             )
 
         # If any Kdiff values reaches a threshold where a meaningful amount of diffusion will occur on the surface, then go ahead and apply it.

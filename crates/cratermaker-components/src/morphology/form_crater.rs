@@ -28,6 +28,7 @@ use crate::morphology::realmoon::{RealMoonField, realmoon_profile};
 use crate::subsurface::composition::{
     CraterEventInfo, CraterTransportConfig, FaceColumn, apply_crater_transport,
     apply_lateral_transport, apply_structural_deformation, oberbeck_mixing_ratio,
+    sample_secondary_poisson_depth,
 };
 use crate::surface::{
     LocalSurfaceView, apply_diffusion, apply_diffusion_with_transfers, fit_reference_plane,
@@ -715,12 +716,17 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
         );
 
         // 5c. Syn-depositional ballistic sedimentation (Oberbeck, 1975; Morrison & Oberbeck, 1975;
-        // Petro & Pieters, 2006) & secondary-crater vertical mixing beneath newly deposited ejecta.
+        // Petro & Pieters, 2006) & stochastic Minton et al. (2019) -> Costello et al. (2018, 2020)
+        // secondary-crater Poisson overturning beneath newly deposited ejecta and rays.
         if cfg.secondary_mixing_factor > 0.0 {
             let g_eff = options
                 .crater_event
                 .map(|ev| ev.effective_gravity())
                 .unwrap_or(1.62);
+            // Default `secondary_mixing_factor = 0.1` corresponds to 1.0x nominal Minton-Costello secondary rate
+            let sec_scale = (cfg.secondary_mixing_factor / 0.1).max(0.0);
+            let primary_diam = 2.0 * radius;
+            let seed_base = options.ray_seed.unwrap_or(0) ^ radius.to_bits();
             for f in 0..nf {
                 let dist = region.face_distance[f];
                 if dist <= radius {
@@ -734,7 +740,14 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
                     0.0
                 };
                 let z_sec = if kd > 0.0 {
-                    cfg.secondary_mixing_factor * (2.0 * kd).sqrt()
+                    sample_secondary_poisson_depth(
+                        kd,
+                        primary_diam,
+                        sec_scale,
+                        cfg.min_layer_thickness,
+                        seed_base,
+                        f,
+                    )
                 } else {
                     0.0
                 };

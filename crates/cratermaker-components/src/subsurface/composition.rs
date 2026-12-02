@@ -244,6 +244,114 @@ pub fn oberbeck_mixing_ratio(distance_m: f64, gravity: f64) -> f64 {
     }
 }
 
+/// Default constants for the Minton et al. (2019) -> Costello et al. (2018, 2020) equivalent
+/// secondary-crater gardening conversion:
+/// - `SEC_MAX_FRAC = 0.05`: maximum secondary crater diameter as a fraction of primary diameter
+///   (Shoemaker, 1965; McEwen et al., 2005; Costello et al., 2018).
+/// - `SEC_D_MIN = 2.5e-3` m: minimum secondary crater diameter (2.5 mm, overturning ~0.2 mm skin).
+/// - `SEC_H_RATIO = 0.08`: secondary crater excavation depth-to-diameter ratio `d_exc / D_s`
+///   (Costello et al., 2018 Table 2 gives 1/11 ≈ 0.091; Costello et al., 2020 gives 0.04).
+/// - `SEC_KP1 = 0.27`: proximal single-crater degradation coefficient `K_{d,1}` for `f_e = 1`
+///   (Minton et al., 2019 §3.1).
+pub const SEC_MAX_FRAC: f64 = 0.05;
+pub const SEC_D_MIN: f64 = 2.5e-3;
+pub const SEC_H_RATIO: f64 = 0.08;
+pub const SEC_KP1: f64 = 0.27;
+
+/// Expected number of secondary-crater overturns `lambda_sec(z)` at depth `z` (m) produced by a
+/// Minton et al. (2019) diffusive degradation increment `delta_k` (m^2) from a primary crater of
+/// diameter `primary_diameter` (m), converted to an equivalent `N_sec(>D_s) ~ D_s^-4` population
+/// integrated over a parabolic excavation bowl (Costello et al., 2018, 2020).
+#[inline]
+pub fn minton_costello_secondary_lambda(
+    depth: f64,
+    delta_k: f64,
+    primary_diameter: f64,
+    scale_factor: f64,
+) -> f64 {
+    if !(depth > 0.0) || !(delta_k > 0.0) || !(primary_diameter > 0.0) || !(scale_factor > 0.0) {
+        return 0.0;
+    }
+    let ds_max = (SEC_MAX_FRAC * primary_diameter).max(2.0 * SEC_D_MIN);
+    let z_max = SEC_H_RATIO * ds_max;
+    if depth >= z_max {
+        return 0.0;
+    }
+    let ln_span = (ds_max / SEC_D_MIN).ln().max(1.0);
+    let pref = (2.0 * SEC_H_RATIO * SEC_H_RATIO) / (3.0 * SEC_KP1 * ln_span);
+    let q = depth / z_max;
+    let taper = (1.0 - 3.0 * q * q + 2.0 * q * q * q).max(0.0);
+    scale_factor * pref * (delta_k / (depth * depth)) * taper
+}
+
+/// Draw a stochastic secondary-crater overturning depth `z_sec` (m) on face `face_id` from the
+/// Minton et al. (2019) -> Costello et al. (2018, 2020) equivalent secondary Poisson distribution
+/// for a resolved crater of `primary_diameter` (m) delivering ray degradation `delta_k` (m^2).
+pub fn sample_secondary_poisson_depth(
+    delta_k: f64,
+    primary_diameter: f64,
+    scale_factor: f64,
+    min_depth: f64,
+    seed: u64,
+    face_id: usize,
+) -> f64 {
+    if !(delta_k > 0.0) || !(primary_diameter > 0.0) || !(scale_factor > 0.0) {
+        return 0.0;
+    }
+    let ds_max = (SEC_MAX_FRAC * primary_diameter).max(2.0 * SEC_D_MIN);
+    let z_max = SEC_H_RATIO * ds_max;
+    let z_lo = min_depth.max(1e-4);
+    if z_max <= z_lo {
+        return 0.0;
+    }
+
+    let face_seed = seed
+        .wrapping_add(0xD1B5_4A32_D192_ED03)
+        ^ (face_id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut rng = ChaCha12Rng::seed_from_u64(face_seed);
+    let u: f64 = rng.random();
+    if !(u > 0.0 && u < 1.0) {
+        return 0.0;
+    }
+    let target_lam = -(1.0 - u).ln();
+
+    let lam_lo = minton_costello_secondary_lambda(z_lo, delta_k, primary_diameter, scale_factor);
+    if lam_lo <= target_lam {
+        return 0.0;
+    }
+
+    // Analytic q -> 0 initial guess, clamped inside (z_lo, z_max), refined by safeguarded Newton-bisection
+    let ln_span = (ds_max / SEC_D_MIN).ln().max(1.0);
+    let pref = scale_factor * (2.0 * SEC_H_RATIO * SEC_H_RATIO) / (3.0 * SEC_KP1 * ln_span);
+    let mut lo = z_lo;
+    let mut hi = z_max;
+    let mut z = ((pref * delta_k / target_lam).sqrt()).clamp(lo * 1.0001, hi * 0.9999);
+
+    for _ in 0..8 {
+        let q = z / z_max;
+        let taper = (1.0 - 3.0 * q * q + 2.0 * q * q * q).max(0.0);
+        let lam = pref * (delta_k / (z * z)) * taper;
+        let f = lam - target_lam;
+        if f.abs() <= 1e-10 * target_lam {
+            break;
+        }
+        if f > 0.0 {
+            lo = z;
+        } else {
+            hi = z;
+        }
+        // Derivative d(lam)/dz = -2 * pref * delta_k / z^3 * (1 - 3 q^3 + ... -> exact: d/dz [z^-2 - 3 z_max^-2 + 2 z / z_max^3] = -2 z^-3 + 2 z_max^-3)
+        let dlam_dz = pref * delta_k * (-2.0 / (z * z * z) + 2.0 / (z_max * z_max * z_max));
+        let next = if dlam_dz < -1e-30 { z - f / dlam_dz } else { 0.5 * (lo + hi) };
+        z = if next > lo && next < hi {
+            next
+        } else {
+            0.5 * (lo + hi)
+        };
+    }
+    z
+}
+
 /// Linear-time sorted merge of two sparse `(bin_id, weight)` vectors: `w_a * a + w_b * b`.
 fn merge_sparse_bins(a: &[(u16, f64)], w_a: f64, b: &[(u16, f64)], w_b: f64) -> Vec<(u16, f64)> {
     let mut out = Vec::with_capacity(a.len() + b.len());
@@ -1575,7 +1683,7 @@ impl CompositionStack {
                 return;
             }
             let mut rem = (elev - datum).max(0.0);
-            for l in &col.layers {
+            for l in col.layers.iter().rev() {
                 if !(rem > 0.0) {
                     break;
                 }
@@ -3179,5 +3287,36 @@ mod tests {
         let reg = stack.regolith_thickness(0.5, None);
         assert!((reg[0] - 1.0).abs() < 1e-12);
         assert!((reg[1] - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_minton_costello_secondary_poisson_distribution() {
+        let delta_k = 83.3_f64; // ~100 Myr lunar NPF degradation state (m^2)
+        let d_primary = 10_000.0_f64; // d_sec_max = 500 m -> z_max = 40 m
+        let z_max = SEC_H_RATIO * SEC_MAX_FRAC * d_primary;
+
+        let l_shallow = minton_costello_secondary_lambda(0.05, delta_k, d_primary, 1.0);
+        let l_mid = minton_costello_secondary_lambda(0.40, delta_k, d_primary, 1.0);
+        let l_deep = minton_costello_secondary_lambda(5.0, delta_k, d_primary, 1.0);
+        let l_beyond = minton_costello_secondary_lambda(z_max + 0.1, delta_k, d_primary, 1.0);
+
+        assert!(l_shallow > l_mid && l_mid > l_deep && l_deep > 0.0);
+        assert_eq!(l_beyond, 0.0);
+
+        // Across 4,000 face draws, empirical median z_50 must satisfy lambda(z_50) ~= ln(2) (~0.34 m at 100 Myr)
+        let mut draws: Vec<f64> = (0..4000)
+            .map(|fid| sample_secondary_poisson_depth(delta_k, d_primary, 1.0, 1e-4, 2026, fid))
+            .collect();
+        draws.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let z_50 = 0.5 * (draws[1999] + draws[2000]);
+        let lam_at_z50 = minton_costello_secondary_lambda(z_50, delta_k, d_primary, 1.0);
+        assert!(
+            (lam_at_z50 - std::f64::consts::LN_2).abs() < 0.05,
+            "Expected lambda(z_50) ~= ln(2), got {lam_at_z50} at z_50={z_50}"
+        );
+        assert!(
+            (0.25..=0.55).contains(&z_50),
+            "Unexpected 100 Myr median secondary gardening depth z_50={z_50} m"
+        );
     }
 }

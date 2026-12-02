@@ -34,10 +34,11 @@ class CompositionModel:
     def __init__(self, surface: Surface, stack: Any | None = None) -> None:
         self._surface = surface
         self._stack = stack if stack is not None else subsurface_bindings.CompositionStack(int(surface.n_face))
-        self._mixing_mode: str = "poisson"
+        self._mixing_mode: str = "hybrid"
         self._excavation_ratio: float = 0.1
         self._secondary_mixing_factor: float = 0.1
         self._glass_melt_energy: float | None = None
+        self._bin_resolution_cache: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None
 
     @property
     def surface(self) -> Surface:
@@ -326,39 +327,46 @@ class CompositionModel:
 
     def set_mixing(
         self,
-        mode: str | None = "poisson",
+        mode: str | None = "hybrid",
         *,
         excavation_ratio: float = 0.1,
         secondary_factor: float | None = None,
     ) -> None:
         """
-        Configure vertical impact gardening (subpixel primaries + ejecta/ray secondaries).
+        Configure vertical impact gardening (hybrid primary + equivalent-secondary Poisson overturning).
 
         Parameters
         ----------
-        mode : {"poisson", "none", None}, optional
-            - ``"poisson"`` (default): Stochastic Gault (1974) / Costello et al. (2018) Poisson
-              overturning model integrated over the subpixel primary SFD, paired with
-              Minton et al. (2019) ejecta/ray secondary-crater mixing during crater formation.
+        mode : {"hybrid", "poisson", "primary_only", "none", None}, optional
+            - ``"hybrid"`` / ``"poisson"`` / ``"costello"`` (default): Full hybrid model combining
+              Gault (1974) / Costello et al. (2018) subpixel primary Poisson overturning with an
+              equivalent ``D^-4`` secondary population derived from Minton et al. (2019)'s
+              degradation function ``K_d(D)`` (both unresolved background secondaries and resolved
+              distal ray secondaries) plus Oberbeck (1975) syn-depositional ballistic sedimentation.
+            - ``"primary_only"`` / ``"gault"``: Subpixel primary SFD Poisson overturning only.
             - ``"none"`` or ``None``: Disables both subpixel and secondary vertical mixing.
         excavation_ratio : float, optional
             Simple-crater excavation depth-to-diameter ratio ``alpha = d_exc / D`` used in
-            the Gault/Costello Poisson integral. Default is 0.1.
+            the primary Gault/Costello Poisson integral. Default is 0.1.
         secondary_factor : float | None, optional
-            Multiplier for secondary-crater / ballistic-sedimentation mixing in ejecta blankets
-            and rays (``z_sec = secondary_factor * sqrt(2 * K_c)``). Since ``sqrt(2 * K_c)``
-            scales with the horizontal secondary crater diameter (Minton et al., 2019) and
-            vertical overturn depth is ``~0.1 * D`` (Costello et al., 2018), defaults to ``0.1``
-            when ``mode="poisson"`` and ``0.0`` when ``mode="none"``.
+            Scale factor for secondary-crater / ballistic-sedimentation mixing (`0.1` = 1.0x nominal
+            Minton-Costello secondary rate; `0.0` disables syn-emplacement mixing). Defaults to
+            ``0.1`` when ``mode`` is ``"hybrid"``/``"poisson"`` and ``0.0`` when ``"primary_only"``
+            or ``"none"``.
         """
         if mode is None or str(mode).lower() == "none":
             self._mixing_mode = "none"
             sec = 0.0 if secondary_factor is None else float(secondary_factor)
-        elif str(mode).lower() in ("poisson", "gault", "costello"):
-            self._mixing_mode = "poisson"
+        elif str(mode).lower() in ("hybrid", "poisson", "costello"):
+            self._mixing_mode = "hybrid"
             sec = 0.1 if secondary_factor is None else float(secondary_factor)
+        elif str(mode).lower() in ("primary_only", "gault"):
+            self._mixing_mode = "primary_only"
+            sec = 0.0 if secondary_factor is None else float(secondary_factor)
         else:
-            raise ValueError(f"Unknown mixing mode {mode!r}; expected 'poisson' or 'none'")
+            raise ValueError(
+                f"Unknown mixing mode {mode!r}; expected 'hybrid'/'poisson', 'primary_only', or 'none'"
+            )
         if excavation_ratio <= 0.0 or sec < 0.0:
             raise ValueError("excavation_ratio must be positive and secondary_factor must be non-negative")
         self._excavation_ratio = float(excavation_ratio)
@@ -376,58 +384,159 @@ class CompositionModel:
             full_d = self._expand_to_global(arr, fill_value=0.0, dtype=np.float64)
         self._stack.apply_vertical_mixing(full_d)
 
+    def _get_radial_resolution_profile(self) -> tuple[NDArray[np.float64], NDArray[np.float64]] | None:
+        """Return cached ``(bin_d_min, bin_r_max)`` arrays for ``HiResLocalSurface`` meshes, or ``None``."""
+        if self._bin_resolution_cache is not None:
+            return self._bin_resolution_cache
+        local_loc = getattr(self._surface, "local_location", None)
+        local_reg = getattr(self._surface, "local", None)
+        if local_loc is None or local_reg is None or len(self._surface.face_bin_indices) < 2:
+            return None
+        coords = np.column_stack([self._surface.face_lon, self._surface.face_lat])
+        dists = np.asarray(self._surface.compute_distances(coords, local_loc), dtype=np.float64)
+        d_mins = []
+        r_maxs = []
+        for idx, d_min in zip(self._surface.face_bin_indices, self._surface.face_bin_min_sizes, strict=False):
+            if len(idx) == 0:
+                continue
+            d_mins.append(float(d_min))
+            r_maxs.append(float(dists[idx].max()))
+        if not d_mins:
+            return None
+        order = np.argsort(d_mins)
+        d_arr = np.asarray(d_mins, dtype=np.float64)[order]
+        r_arr = np.maximum.accumulate(np.asarray(r_maxs, dtype=np.float64)[order])
+        self._bin_resolution_cache = (d_arr, r_arr)
+        return self._bin_resolution_cache
+
     def apply_subpixel_poisson_mixing(
         self,
         production: Any,
         time_start: float,
         time_end: float,
         rng: Any | None = None,
+        degradation_function: Any | None = None,
     ) -> None:
         """
-        Apply stochastic Gault (1974) / Costello et al. (2018) Poisson overturning for subpixel primaries.
-
-        Integrates the differential subpixel crater SFD over ``[time_start, time_end]`` for each
-        face-size bin to compute the cumulative overturning probability ``P(>=1 overturn to depth >= z)``
-        and samples an independent stochastic mixing depth per face in parallel in Rust.
+        Apply stochastic Poisson overturning for subpixel primaries and (when ``mode="hybrid"``)
+        the equivalent ``D^-4`` secondary population constrained by Minton et al. (2019)'s
+        degradation function ``K_d(D)`` (Costello et al., 2018, 2020).
         """
-        if self._mixing_mode != "poisson" or self.n_materials == 0 or time_end >= time_start:
+        if self._mixing_mode == "none" or self.n_materials == 0 or time_end >= time_start:
             return
 
         alpha = self._excavation_ratio
-        n_grid = 64
-        z_min = max(self._surface.smallest_length, 1e-4)
+        include_secondaries = self._mixing_mode == "hybrid" and self._secondary_mixing_factor > 0.0
+        sec_scale = max(self._secondary_mixing_factor / 0.1, 0.0)
+        fe = 100.0
+        sec_max_frac = 0.05
+        sec_d_min = 2.5e-3
+        sec_h_ratio = 0.08
+        sec_kp1 = 0.27
+
+        if include_secondaries and degradation_function is None:
+            from cratermaker.bindings import basicmoon_bindings
+
+            def _default_deg_fn(diam: NDArray[np.float64], fe_val: float = 100.0) -> NDArray[np.float64]:
+                return np.asarray(
+                    basicmoon_bindings.degradation_function_array(np.ascontiguousarray(diam, dtype=np.float64), float(fe_val)),
+                    dtype=np.float64,
+                )
+
+            degradation_function = _default_deg_fn
+
+        rad_prof = self._get_radial_resolution_profile() if include_secondaries else None
+        max_globe_r = float(np.pi * getattr(getattr(self._surface, "target", None), "radius", 1737.4e3))
+        d_sec_cap = float(self._surface.face_bin_max_sizes[-1]) if len(self._surface.face_bin_max_sizes) > 0 else 100e3
+        d_sec_cap = max(d_sec_cap, 100e3)
+
+        n_grid = 80
+        z_min = max(min(float(self._surface.smallest_length), 1e-3), 1e-4)
+        base_d_max = float(self._surface.face_bin_max_sizes[0]) if len(self._surface.face_bin_max_sizes) > 0 else 0.0
 
         for face_indices, dc_max in zip(self._surface.face_bin_indices, self._surface.face_bin_max_sizes, strict=False):
-            z_max = alpha * float(dc_max)
-            if z_max <= z_min or len(face_indices) == 0:
+            dc_max_f = float(dc_max)
+            if len(face_indices) == 0 or dc_max_f <= 0.0:
                 continue
 
-            # Log-spaced diameter grid D in [z_min / alpha, dc_max]; corresponding depth grid z = alpha * D
-            d_min = z_min / alpha
-            d_edges = np.geomspace(d_min, float(dc_max), n_grid + 1)
-            # Cumulative crater density N(>D) per m^2 formed in [time_start, time_end]
-            n_cum = np.asarray(
-                production.function(
-                    diameter=d_edges,
-                    time_start=time_start,
-                    time_end=time_end,
-                    cumulative=True,
-                    validate_inputs=False,
-                ),
-                dtype=np.float64,
-            )
-            # Differential crater count per m^2 in each diameter bin [d_edges[j], d_edges[j+1]]
-            dn = np.maximum(n_cum[:-1] - n_cum[1:], 0.0)
-            d_mid = np.sqrt(d_edges[:-1] * d_edges[1:])
-            r_mid = 0.5 * d_mid
-            depths = alpha * d_mid
+            is_local_bin = rad_prof is not None and dc_max_f <= 1.05 * base_d_max
+            d_upper_sec = d_sec_cap if is_local_bin else dc_max_f
+            z_max_pri = alpha * dc_max_f
+            z_max_sec = sec_h_ratio * sec_max_frac * d_upper_sec if include_secondaries else 0.0
+            z_max = max(z_max_pri, min(z_max_sec, max(z_max_pri, 50.0)))
+            if z_max <= z_min:
+                continue
 
-            # Parabolic bowl overturning area at depth z: A(D, z) = pi * r^2 * max(0, 1 - z / (alpha * D))
-            # Broadcast (n_grid depths, n_grid diameter bins) -> vectorized sum
-            area_mat = np.pi * (r_mid[None, :] ** 2) * np.maximum(0.0, 1.0 - depths[:, None] / (alpha * d_mid[None, :]))
-            lam = area_mat @ dn
+            depths = np.geomspace(z_min, z_max, n_grid)
+
+            # 1. Subpixel primary overturning (`D <= dc_max`)
+            d_min_pri = z_min / alpha
+            if dc_max_f > d_min_pri:
+                d_edges_pri = np.geomspace(d_min_pri, dc_max_f, n_grid + 1)
+                n_cum_pri = np.asarray(
+                    production.function(
+                        diameter=d_edges_pri,
+                        time_start=time_start,
+                        time_end=time_end,
+                        cumulative=True,
+                        validate_inputs=False,
+                    ),
+                    dtype=np.float64,
+                )
+                dn_pri = np.maximum(n_cum_pri[:-1] - n_cum_pri[1:], 0.0)
+                d_mid_pri = np.sqrt(d_edges_pri[:-1] * d_edges_pri[1:])
+                r_mid_pri = 0.5 * d_mid_pri
+                area_mat = np.pi * (r_mid_pri[None, :] ** 2) * np.maximum(
+                    0.0, 1.0 - depths[:, None] / (alpha * d_mid_pri[None, :])
+                )
+                lam = area_mat @ dn_pri
+            else:
+                lam = np.zeros_like(depths)
+
+            # 2. Equivalent Minton et al. (2019) -> Costello et al. (2018, 2020) secondary overturning
+            if include_secondaries and d_upper_sec > (2.0 * sec_d_min / sec_max_frac):
+                d_min_sec_p = max(2.0 * sec_d_min / sec_max_frac, z_min / (sec_h_ratio * sec_max_frac))
+                if d_upper_sec > d_min_sec_p:
+                    d_edges_sec = np.geomspace(d_min_sec_p, d_upper_sec, 97)
+                    n_cum_sec = np.asarray(
+                        production.function(
+                            diameter=d_edges_sec,
+                            time_start=time_start,
+                            time_end=time_end,
+                            cumulative=True,
+                            validate_inputs=False,
+                        ),
+                        dtype=np.float64,
+                    )
+                    dn_sec = np.maximum(n_cum_sec[:-1] - n_cum_sec[1:], 0.0)
+                    d_mid_sec = np.sqrt(d_edges_sec[:-1] * d_edges_sec[1:])
+
+                    if is_local_bin and rad_prof is not None:
+                        bin_d_min, bin_r_max = rad_prof
+                        r_res = np.interp(d_mid_sec, bin_d_min, bin_r_max, left=0.0, right=max_globe_r)
+                        r_deg = 0.5 * fe * d_mid_sec
+                        f_unres = np.where(
+                            d_mid_sec <= dc_max_f,
+                            1.0,
+                            np.clip(1.0 - (r_res / np.maximum(r_deg, 1e-9)) ** 2, 0.0, 1.0),
+                        )
+                    else:
+                        f_unres = np.ones_like(d_mid_sec)
+
+                    kd_vals = np.asarray(degradation_function(d_mid_sec, fe), dtype=np.float64)
+                    dk_vec = f_unres * kd_vals * (np.pi * (0.5 * d_mid_sec) ** 2 * (fe**2)) * dn_sec
+
+                    ds_max = np.maximum(sec_max_frac * d_mid_sec, 2.0 * sec_d_min)
+                    z_sec_max = sec_h_ratio * ds_max
+                    ln_span = np.maximum(np.log(ds_max / sec_d_min), 1.0)
+                    pref = sec_scale * (2.0 * sec_h_ratio**2) / (3.0 * sec_kp1 * ln_span)
+
+                    q = depths[:, None] / z_sec_max[None, :]
+                    taper = np.where(q < 1.0, np.maximum(0.0, 1.0 - 3.0 * q**2 + 2.0 * q**3), 0.0)
+                    lam_sec = ((pref[None, :] * taper) / (depths[:, None] ** 2)) @ dk_vec
+                    lam = lam + lam_sec
+
             probs = -np.expm1(-np.maximum(lam, 0.0))
-
             if probs[0] <= 0.0:
                 continue
 
@@ -647,7 +756,7 @@ class CompositionModel:
         if _RAGGED_KEY in self._surface.ragged:
             self._stack = subsurface_bindings.CompositionStack.from_ragged(self._surface.get_ragged(_RAGGED_KEY))
             self._secondary_mixing_factor = float(self._stack.secondary_mixing_factor)
-            self._mixing_mode = "none" if self._secondary_mixing_factor <= 0.0 else "poisson"
+            self._mixing_mode = "none" if self._secondary_mixing_factor <= 0.0 else "hybrid"
             return True
         return False
 
