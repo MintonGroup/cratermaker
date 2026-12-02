@@ -20,7 +20,7 @@
 !cratermaker/components/surface/
 !cratermaker/components/target/
 !cratermaker/components/counting/
-!cratermaker/components/layers/
+!cratermaker/components/subsurface/
 !cratermaker/utils/
 !cratermaker/**/*.py
 !cratermaker/**/*.pyx
@@ -39,6 +39,7 @@ cratermaker/_version.py
 !crates/cratermaker-components/src/surface/
 !crates/cratermaker-components/src/target/
 !crates/cratermaker-components/src/counting/
+!crates/cratermaker-components/src/subsurface/
 !crates/cratermaker-py/
 !crates/cratermaker-py/src/
 !crates/cratermaker-py/src/crater/
@@ -49,6 +50,7 @@ cratermaker/_version.py
 !crates/cratermaker-py/src/surface/
 !crates/cratermaker-py/src/target/
 !crates/cratermaker-py/src/counting/
+!crates/cratermaker-py/src/subsurface/
 !pytest.ini
 !tests/
 !tests/core/
