@@ -402,9 +402,12 @@ class TestSubsurfaceComposition(unittest.TestCase):
             self.assertEqual(float(g_exo.max()), 0.0, "Copernicus must not double-count into generic exotic glass")
             self.assertEqual(float(g_loc.max()), 0.0, "Copernicus must not count as local glass")
 
-            # Verify center of Apollo 12 receives strong ray intensity compared to patch edges perpendicular to ray
-            center_core = comp.sample_core(location=apollo12, max_depth=1.0)
-            self.assertGreater(float(center_core["fractions"]["copernicus glass"][0]), float(g_cop.mean()))
+            # Verify center of Apollo 12 receives stronger column-integrated ray glass than the patch mean
+            # (depth=50 m integrates through the full Oberbeck-mixed ray deposit)
+            g_cop_col = comp.surface_fraction("copernicus glass", depth=50.0)
+            center_core = comp.sample_core(location=apollo12, max_depth=50.0)
+            center_glass_col = float(np.sum(center_core["thicknesses"] * center_core["fractions"]["copernicus glass"])) / 50.0
+            self.assertGreater(center_glass_col, float(g_cop_col.mean()))
 
             # 2. Emplace an unnamed exotic crater (>300 km away) aimed at Apollo 12 -> must go into exotic glass only
             other = Crater.maker(
@@ -486,6 +489,50 @@ class TestSubsurfaceComposition(unittest.TestCase):
                 melt_surf,
                 atol=1e-6,
             )
+
+    def test_impact_melt_radial_enrichment_in_ejecta(self):
+        """Verify Maxwell Z-model streamtube transport enriches distal ejecta in impact melt relative to proximal rim ejecta."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                simdir=simdir,
+                surface="hireslocal",
+                local_location=(0.0, 0.0),
+                local_radius=120e3,
+                pix=2000.0,
+                dorays=False,
+                subsurface=["composition"],
+                rng_seed=777,
+                ask_overwrite=False,
+                reset=True,
+                save_actions=[],
+                quiet=True,
+            )
+            comp = sim.subsurface.composition
+            comp.add_material("anorthosite", bulk_density=2700.0, albedo=0.35)
+            comp.add_material("impact melt", bulk_density=2800.0, albedo=0.12)
+            comp.set_basement("anorthosite")
+            comp.set_mixing(None)
+            comp.set_production("impact melt", model="impact_melt", shock_radius_ratio=1.0)
+
+            # Emplace a 40 km crater (R = 20 km) so local_radius = 120 km covers 1R to 6R
+            sim.emplace(diameter=40e3, location=(0.0, 0.0))
+
+            local = sim.surface.local
+            dist = np.asarray(local.face_distance, dtype=np.float64)
+            # Depth = 0.0 samples the freshly deposited top ejecta layer directly (unaffected by ejecta thickness thinning)
+            melt_top = comp.surface_fraction("impact melt", depth=0.0)
+
+            proximal = (dist >= 22e3) & (dist <= 30e3)   # 1.1R - 1.5R
+            mid_range = (dist >= 50e3) & (dist <= 70e3)  # 2.5R - 3.5R
+            distal = (dist >= 95e3) & (dist <= 115e3)    # 4.75R - 5.75R
+
+            m_prox = float(np.mean(melt_top[proximal]))
+            m_mid = float(np.mean(melt_top[mid_range]))
+            m_dist = float(np.mean(melt_top[distal]))
+
+            self.assertGreater(m_prox, 0.0, "Proximal ejecta should contain nonzero impact melt")
+            self.assertGreater(m_mid, m_prox, f"Mid-range melt ({m_mid:.4f}) must exceed proximal ({m_prox:.4f})")
+            self.assertGreater(m_dist, m_mid, f"Distal melt ({m_dist:.4f}) must exceed mid-range ({m_mid:.4f})")
 
 
 if __name__ == "__main__":

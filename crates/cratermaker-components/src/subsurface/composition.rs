@@ -257,6 +257,77 @@ pub fn ejected_melt_fraction(melt_fraction: f64) -> f64 {
     (fm * eta).clamp(0.0, 1.0)
 }
 
+/// Solve the Maxwell Z=3 streamtube volume integral `4 u_m - 3 u_m^(4/3) = fm_ej` for the
+/// cumulative distal ejecta volume fraction `u_m = (r_m / R_tc)^3` inside which streamtubes
+/// lie wholly within the hemispherical melt zone (100% impact melt).
+pub fn maxwell_z_melt_u(ejected_melt_frac: f64) -> f64 {
+    if !(ejected_melt_frac > 0.0) || !ejected_melt_frac.is_finite() {
+        return 0.0;
+    }
+    if ejected_melt_frac >= 1.0 {
+        return 1.0;
+    }
+    // Let x = u_m^(1/3) in (0, 1), solving h(x) = 4 x^3 - 3 x^4 = fm_ej (strictly increasing).
+    let mut lo = 0.0_f64;
+    let mut hi = 1.0_f64;
+    let mut x = (ejected_melt_frac / 4.0).cbrt().clamp(1e-12, 1.0 - 1e-12);
+    for _ in 0..32 {
+        let x2 = x * x;
+        let x3 = x2 * x;
+        let f = 4.0 * x3 - 3.0 * x3 * x - ejected_melt_frac;
+        if f.abs() <= 1e-15 {
+            break;
+        }
+        if f < 0.0 {
+            lo = x;
+        } else {
+            hi = x;
+        }
+        let df = 12.0 * x2 * (1.0 - x);
+        let cand = if df > 1e-30 {
+            x - f / df
+        } else {
+            0.5 * (lo + hi)
+        };
+        x = if cand > lo && cand < hi {
+            cand
+        } else {
+            0.5 * (lo + hi)
+        };
+    }
+    (x * x * x).clamp(0.0, 1.0)
+}
+
+/// Exact average Maxwell Z=3 streamtube melt fraction over a cumulative distal ejecta volume
+/// interval `[u0, u1]` (where `u = 0` is the farthest distal ejecta and `u = 1` is the crater rim).
+///
+/// Along a Maxwell Z=3 streamtube (`r(theta) = r0 * (1 - cos theta)`), streamtubes with
+/// `u <= u_m` originate wholly inside the hemispherical melt zone (`f = 1`), while outer
+/// streamtubes (`u > u_m`) have melt fraction `(u_m / u)^(4/3)`, so distal ejecta is strongly
+/// enriched in impact melt relative to proximal rim ejecta (Huang et al., 2018; Liu et al., 2022;
+/// Blevins et al., 2025a,b) while conserving the total ejected melt volume `fm_ej * V_dep` exactly.
+pub fn maxwell_z_streamtube_melt_fraction(u0: f64, u1: f64, u_m: f64) -> f64 {
+    let a = u0.clamp(0.0, 1.0);
+    let b = u1.clamp(0.0, 1.0);
+    if !(u_m > 0.0) || !(b > a) {
+        return 0.0;
+    }
+    if u_m >= 1.0 || b <= u_m {
+        return 1.0;
+    }
+    if a >= u_m {
+        // Cancellation-free exact average of (u_m / u)^(4/3) over [a, b]:
+        //   3 * u_m^(4/3) / (p * q * (p^2 + p*q + q^2)) with p = a^(1/3), q = b^(1/3).
+        let p = a.cbrt();
+        let q = b.cbrt();
+        let um_43 = u_m * u_m.cbrt();
+        return (3.0 * um_43 / (p * q * (p * p + p * q + q * q))).clamp(0.0, 1.0);
+    }
+    // Straddles u_m: integral over [a, u_m] is (u_m - a); over [u_m, b] is 3*u_m*(1 - (u_m/b)^(1/3)).
+    let integ = (u_m - a) + 3.0 * u_m * (1.0 - (u_m / b).cbrt());
+    (integ / (b - a)).clamp(0.0, 1.0)
+}
+
 /// Oberbeck (1975) / Morrison & Oberbeck (1975) / Petro & Pieters (2006) ballistic-sedimentation
 /// local-to-primary mixing ratio `mu'(r)` for ejecta landing at radial distance `distance_m` (m).
 pub fn oberbeck_mixing_ratio(distance_m: f64, gravity: f64) -> f64 {
@@ -2457,15 +2528,19 @@ pub fn apply_crater_transport(
         Vec::new()
     };
 
-    // Precompute streamtube-local distal glass conversion rates per matching production rule
-    // (Huang et al., 2018 SI; Cintala & Grieve, 1998): new glass is converted strictly from each
-    // distal streamtube's own parent lithology without amplifying by `1 / eligible_dep_vol` or
-    // overwriting surviving Zone II glasses.
+    // Precompute streamtube-local distal glass/melt conversion parameters per matching production rule
+    // (Huang et al., 2018 SI; Cintala & Grieve, 1998; Liu et al., 2022; Blevins et al., 2025a,b):
+    // under `InvertedStratigraphy`, each deposit face receives the exact Maxwell Z=3 streamtube melt
+    // fraction for its cumulative distal volume interval `[u0, u1]` (melt-rich distally, clast-rich
+    // proximally, conserving total ejected melt volume `fm_ej * V_dep` to machine precision); under
+    // `WellMixed`, the cavity-averaged rate `fm_ej * glass_fraction` is applied uniformly.
     struct ActiveGlassInjection {
         material_id: usize,
         source_material_id: Option<usize>,
         r_onset: f64,
-        conv_rate: f64,
+        glass_fraction: f64,
+        fm_ej: f64,
+        u_m: f64,
     }
     let mut active_injections: Vec<ActiveGlassInjection> = Vec::new();
     if let Some(ev) = crater_event {
@@ -2499,19 +2574,24 @@ pub fn apply_crater_transport(
             }
             let fm = ev.melt_fraction_for(gp.melt_energy);
             let fm_ej = ejected_melt_fraction(fm);
-            let conv_rate = (fm_ej * gp.glass_fraction).clamp(0.0, 0.95);
-            if conv_rate > 0.0 {
+            let glass_fraction = gp.glass_fraction.clamp(0.0, 1.0);
+            if fm_ej > 0.0 && glass_fraction > 0.0 {
                 active_injections.push(ActiveGlassInjection {
                     material_id: gp.material_id,
                     source_material_id: gp.source_material_id,
                     r_onset: gp.onset_radius_ratio * ev.radius,
-                    conv_rate,
+                    glass_fraction,
+                    fm_ej,
+                    u_m: maxwell_z_melt_u(fm_ej),
                 });
             }
         }
     }
 
-    let inject_new_glass = |dist: f64, fracs: &mut Vec<f64>, ages: &mut Vec<Vec<(u16, f64)>>| {
+    let inject_new_glass = |dist: f64,
+                            u_interval: Option<(f64, f64)>,
+                            fracs: &mut Vec<f64>,
+                            ages: &mut Vec<Vec<(u16, f64)>>| {
         if active_injections.is_empty() {
             return;
         }
@@ -2522,6 +2602,14 @@ pub fn apply_crater_transport(
         if new_glass_bin.is_some() && ages.len() < nm {
             ages.resize_with(nm, Vec::new);
         }
+
+        let rate_for = |inj: &ActiveGlassInjection| -> f64 {
+            let melt_f = match u_interval {
+                Some((u0, u1)) => maxwell_z_streamtube_melt_fraction(u0, u1, inj.u_m),
+                None => inj.fm_ej,
+            };
+            (melt_f * inj.glass_fraction).clamp(0.0, 1.0)
+        };
 
         // Snapshot pre-injection host lithology fractions so multiple rules convert cleanly from
         // the incoming unmelted rock without disturbing surviving Zone II glass (`glass_id_set[m]`).
@@ -2535,14 +2623,14 @@ pub fn apply_crater_transport(
             let mut sum_conv = 0.0_f64;
             for inj in &active_injections {
                 if dist >= inj.r_onset && inj.source_material_id == Some(sid) {
-                    sum_conv += inj.conv_rate;
+                    sum_conv += rate_for(inj);
                 }
             }
             if !(sum_conv > 0.0) {
                 continue;
             }
-            let scale = if sum_conv > 0.95 { 0.95 / sum_conv } else { 1.0 };
-            let removed_frac = sum_conv * scale;
+            let scale = if sum_conv > 1.0 { 1.0 / sum_conv } else { 1.0 };
+            let removed_frac = (sum_conv * scale).clamp(0.0, 1.0);
             let keep = (1.0 - removed_frac).max(0.0);
             fracs[sid] = orig_fracs[sid] * keep;
             if let Some(bins) = ages.get_mut(sid) {
@@ -2552,7 +2640,7 @@ pub fn apply_crater_transport(
             }
             for inj in &active_injections {
                 if dist >= inj.r_onset && inj.source_material_id == Some(sid) {
-                    let add = orig_fracs[sid] * (inj.conv_rate * scale);
+                    let add = orig_fracs[sid] * (rate_for(inj) * scale);
                     fracs[inj.material_id] += add;
                     if let Some(b) = new_glass_bin {
                         add_sparse_bins_in_place(&mut ages[inj.material_id], &[(b, add)], 1.0);
@@ -2566,7 +2654,7 @@ pub fn apply_crater_transport(
         let mut sum_bulk_conv = 0.0_f64;
         for inj in &active_injections {
             if dist >= inj.r_onset && inj.source_material_id.is_none() {
-                sum_bulk_conv += inj.conv_rate;
+                sum_bulk_conv += rate_for(inj);
             }
         }
         if sum_bulk_conv > 0.0 {
@@ -2575,12 +2663,12 @@ pub fn apply_crater_transport(
                 .map(|m| fracs[m])
                 .sum();
             if host_sum > 0.0 {
-                let scale = if sum_bulk_conv > 0.95 {
-                    0.95 / sum_bulk_conv
+                let scale = if sum_bulk_conv > 1.0 {
+                    1.0 / sum_bulk_conv
                 } else {
                     1.0
                 };
-                let removed_frac = sum_bulk_conv * scale;
+                let removed_frac = (sum_bulk_conv * scale).clamp(0.0, 1.0);
                 let keep = (1.0 - removed_frac).max(0.0);
                 for m in 0..nm {
                     if !glass_id_set[m] {
@@ -2594,7 +2682,7 @@ pub fn apply_crater_transport(
                 }
                 for inj in &active_injections {
                     if dist >= inj.r_onset && inj.source_material_id.is_none() {
-                        let add = host_sum * (inj.conv_rate * scale);
+                        let add = host_sum * (rate_for(inj) * scale);
                         fracs[inj.material_id] += add;
                         if let Some(b) = new_glass_bin {
                             add_sparse_bins_in_place(&mut ages[inj.material_id], &[(b, add)], 1.0);
@@ -2613,7 +2701,7 @@ pub fn apply_crater_transport(
                 if et > 0.0 {
                     let mut fracs = mixed_frac.clone();
                     let mut ages = mixed_ages.clone();
-                    inject_new_glass(face_distance[f], &mut fracs, &mut ages);
+                    inject_new_glass(face_distance[f], None, &mut fracs, &mut ages);
                     columns[f].push_with_ages(
                         et,
                         &fracs,
@@ -2654,6 +2742,7 @@ pub fn apply_crater_transport(
             let scale = total_dep_vol / total_exc_vol;
             let mut exc_idx = 0usize;
             let mut exc_rem = exc_items[0].vol_total * scale;
+            let mut cum_dep_vol = 0.0_f64;
             let mut dep_frac = vec![0.0_f64; nm];
             let mut dep_ages: Vec<Vec<(u16, f64)>> = if track_any_ages {
                 vec![Vec::new(); nm]
@@ -2662,6 +2751,10 @@ pub fn apply_crater_transport(
             };
 
             for (f, dist, dep_vol) in dep_faces {
+                let u0 = cum_dep_vol / total_dep_vol;
+                cum_dep_vol += dep_vol;
+                let u1 = (cum_dep_vol / total_dep_vol).min(1.0);
+
                 dep_frac.fill(0.0);
                 for bins in &mut dep_ages {
                     bins.clear();
@@ -2689,7 +2782,8 @@ pub fn apply_crater_transport(
                         }
                     }
                 }
-                // Normalize dep_frac & dep_ages, inject newly formed glass if dist >= r_onset, and push
+                // Normalize dep_frac & dep_ages, inject newly formed melt/glass via Maxwell Z=3
+                // streamtube melt fraction for `[u0, u1]` if dist >= r_onset, and push
                 let fsum: f64 = dep_frac.iter().sum();
                 if fsum > 0.0 {
                     let inv = 1.0 / fsum;
@@ -2701,7 +2795,7 @@ pub fn apply_crater_transport(
                             *v *= inv;
                         }
                     }
-                    inject_new_glass(dist, &mut dep_frac, &mut dep_ages);
+                    inject_new_glass(dist, Some((u0, u1)), &mut dep_frac, &mut dep_ages);
                     columns[f].push_with_ages(
                         ejecta_thickness[f],
                         &dep_frac,
@@ -2714,7 +2808,7 @@ pub fn apply_crater_transport(
                 } else {
                     let mut fracs = mixed_frac.clone();
                     let mut ages = mixed_ages.clone();
-                    inject_new_glass(dist, &mut fracs, &mut ages);
+                    inject_new_glass(dist, Some((u0, u1)), &mut fracs, &mut ages);
                     columns[f].push_with_ages(
                         ejecta_thickness[f],
                         &fracs,
@@ -3679,5 +3773,101 @@ mod tests {
             assert_eq!(stack.columns[f].surface_fractions(1.0, 2)[1], 0.0);
             assert!((stack.columns[f].regolith_thickness(0.5) - 50.0).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn test_maxwell_z_streamtube_radial_melt_enrichment_and_conservation() {
+        // 1. Direct verification of Maxwell Z=3 streamtube solver and exact integral conservation
+        for &fm_ej in &[1e-4, 0.01, 0.05, 0.25, 0.75, 0.99] {
+            let u_m = maxwell_z_melt_u(fm_ej);
+            assert!(u_m > 0.0 && u_m < 1.0);
+            let check = 4.0 * u_m - 3.0 * u_m.powf(4.0 / 3.0);
+            assert!(
+                (check - fm_ej).abs() < 1e-13,
+                "maxwell_z_melt_u({fm_ej}) = {u_m}, residual = {}",
+                (check - fm_ej).abs()
+            );
+
+            // Partition [0, 1] into 20 non-uniform intervals; weighted average must equal fm_ej
+            let edges: Vec<f64> = (0..=20).map(|i| (i as f64 / 20.0).powi(2)).collect();
+            let mut prev_f = 1.0_f64;
+            let mut total_integ = 0.0_f64;
+            for w in edges.windows(2) {
+                let f_avg = maxwell_z_streamtube_melt_fraction(w[0], w[1], u_m);
+                assert!(f_avg <= prev_f + 1e-14, "melt fraction must decrease monotonically with u");
+                prev_f = f_avg;
+                total_integ += f_avg * (w[1] - w[0]);
+            }
+            assert!(
+                (total_integ - fm_ej).abs() < 1e-12,
+                "streamtube integral {total_integ} != fm_ej {fm_ej}"
+            );
+        }
+
+        // 2. End-to-end apply_crater_transport with 1 cavity face and 4 radial ejecta rings
+        let mut stack = CompositionStack::new(5);
+        stack.add_material(MaterialSpec::new("anorthosite")).unwrap(); // 0
+        stack.add_material(MaterialSpec::new("impact melt")).unwrap(); // 1
+        stack.set_basement_uniform("anorthosite", 0.0).unwrap();
+        stack
+            .set_glass_production("impact melt", 1.0, 0.0, 1.0, 3.4e6, None, None, None, None, true)
+            .unwrap();
+
+        // Face 0: cavity (r=200 m, dz=-40 m)
+        // Faces 1..4: ejecta rings at 1.5 R (proximal), 3 R, 6 R, 12 R (distal)
+        let dist = array![200.0, 1500.0, 3000.0, 6000.0, 12000.0];
+        let area = array![100.0, 100.0, 100.0, 100.0, 100.0];
+        let crater_dz = array![-40.0, 0.0, 0.0, 0.0, 0.0];
+        let ejecta = array![0.0, 25.0, 10.0, 4.0, 1.0]; // V_dep = 4000 m^3 == V_cut
+        let fm = 0.08_f64;
+        let fm_ej = ejected_melt_fraction(fm);
+        let cfg = CraterTransportConfig {
+            n_materials: 2,
+            merge_tolerance: 1e-6,
+            min_layer_thickness: 1e-6,
+            max_layers_per_face: 64,
+            transport_mode: TransportMode::InvertedStratigraphy,
+            secondary_mixing_factor: 0.0,
+            age_bin_config: None,
+            glass_productions: stack.glass_productions.clone(),
+        };
+        let ev = CraterEventInfo {
+            radius: 1000.0,
+            transient_radius: 850.0,
+            melt_fraction: fm,
+            ..Default::default()
+        };
+        apply_crater_transport(
+            &mut stack.columns,
+            dist.view(),
+            area.view(),
+            crater_dz.view(),
+            None,
+            ejecta.view(),
+            &cfg,
+            Some(ev),
+        );
+
+        let f_prox = stack.columns[1].surface_fractions(1.0, 2)[1];
+        let f_mid1 = stack.columns[2].surface_fractions(1.0, 2)[1];
+        let f_mid2 = stack.columns[3].surface_fractions(1.0, 2)[1];
+        let f_dist = stack.columns[4].surface_fractions(1.0, 2)[1];
+
+        // Strictly increasing melt fraction with distance from crater rim
+        assert!(
+            f_dist > f_mid2 && f_mid2 > f_mid1 && f_mid1 > f_prox && f_prox > 0.0,
+            "expected strictly increasing radial melt enrichment: prox={f_prox}, mid1={f_mid1}, mid2={f_mid2}, dist={f_dist}"
+        );
+        // Distal ejecta should be strongly melt-enriched compared to average fm_ej, and proximal depleted
+        assert!(f_dist > 5.0 * fm_ej, "distal melt fraction {f_dist} should greatly exceed average {fm_ej}");
+        assert!(f_prox < 0.5 * fm_ej, "proximal melt fraction {f_prox} should be well below average {fm_ej}");
+
+        // Total ejected melt volume must equal fm_ej * V_dep to machine precision
+        let total_melt_vol = stack.explicit_material_volumes(area.view(), None)[1];
+        let expected_melt_vol = fm_ej * 4000.0;
+        assert!(
+            (total_melt_vol - expected_melt_vol).abs() / expected_melt_vol < 1e-12,
+            "total ejected melt volume {total_melt_vol} != expected {expected_melt_vol}"
+        );
     }
 }

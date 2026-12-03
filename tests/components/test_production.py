@@ -212,6 +212,51 @@ class TestProduction(unittest.TestCase):
                     small_inside += 1
             self.assertGreater(small_inside, 0, "Small stochastic craters (D <= 4 km) should still populate inside the zone")
 
+    def test_robbins_production_chronology_and_comparison(self):
+        """Verify Robbins (2014) chronology values, SFD shape, linear/quadratic fits, and NPF crossover."""
+        from pathlib import Path
+
+        rpf_quad = Production.maker(production="robbins")
+        rpf_lin = Production.maker(production="robbins", fit="linear")
+        npf = Production.maker(production="neukum", version="Moon")
+
+        self.assertEqual(rpf_quad.fit, "quadratic")
+        self.assertEqual(rpf_lin.fit, "linear")
+
+        # 1. Exact Table 2 N(1) values (per km^2) for quadratic and linear fits
+        for age_ma in (100.0, 1000.0, 3200.0, 3600.0, 3920.0):
+            t_gyr = age_ma * 1e-3
+            expected_quad = 7.26e-41 * (np.exp(22.6 * t_gyr) - 1.0) + 9.49e-4 * t_gyr + 1.88e-4 * t_gyr**2
+            expected_lin = 9.83e-31 * (np.exp(16.7 * t_gyr) - 1.0) + 1.19e-3 * t_gyr
+            got_quad = float(rpf_quad.function(diameter=1000.0, time_start=age_ma)) * 1e6
+            got_lin = float(rpf_lin.function(diameter=1000.0, time_start=age_ma)) * 1e6
+            self.assertAlmostEqual(got_quad, expected_quad, places=10)
+            self.assertAlmostEqual(got_lin, expected_lin, places=10)
+
+        # 2. Same lunar NPF SFD shape (normalized at D = 1 km)
+        diams = np.array([50.0, 200.0, 1000.0, 10e3, 100e3])
+        rpf_shape = rpf_quad.csfd(diams) / rpf_quad.csfd(1000.0)
+        npf_shape = npf.csfd(diams) / npf.csfd(1000.0)
+        np.testing.assert_allclose(rpf_shape, npf_shape, rtol=1e-12)
+
+        # 3. Late Imbrian crossover behavior (Robbins 2014 Fig. 2; Blevins et al. 2025a Fig. 1):
+        #    At 3.2 Ga, RPF has higher N(1) than NPF; at 3.75 Ga, RPF has lower N(1) than NPF (steeper decline)
+        n1_rpf_32 = float(rpf_quad.function(diameter=1000.0, time_start=3200.0))
+        n1_npf_32 = float(npf.function(diameter=1000.0, time_start=3200.0))
+        self.assertGreater(n1_rpf_32, n1_npf_32)
+
+        n1_rpf_375 = float(rpf_quad.function(diameter=1000.0, time_start=3750.0))
+        n1_npf_375 = float(npf.function(diameter=1000.0, time_start=3750.0))
+        self.assertLess(n1_rpf_375, n1_npf_375)
+
+        # 4. Works with quasimc_file initialization
+        qmc_csv = Path(__file__).resolve().parents[2] / "docs" / "_static" / "qmc_input.csv"
+        rpf_qmc = Production.maker(production="robbins", quasimc_file=qmc_csv, rng_seed=11)
+        self.assertGreater(len(rpf_qmc.quasimc_craters), 0)
+
+        with self.assertRaises(ValueError):
+            Production.maker(production="robbins", fit="cubic")
+
 
 if __name__ == "__main__":
     unittest.main()
