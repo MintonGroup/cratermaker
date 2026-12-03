@@ -62,6 +62,7 @@ pub fn realmoon_profile<'py>(
         scarp_radius: scarp_radius.as_ref().map_or(ArrayView1::from(&empty[..]), |a| a.as_array()),
         scarp_height: scarp_height.as_ref().map_or(ArrayView1::from(&empty[..]), |a| a.as_array()),
         wall: wall_view(wall_nominal.as_ref(), wall_levels.as_ref(), wall_params.as_ref())?,
+        min_wavelength_rho: 0.0,
     };
     let rd = radial_distances.as_array();
     let br = bearings.as_array();
@@ -136,6 +137,16 @@ pub fn form_craters<'py>(
     }
     let models: Vec<RealMoonModel> = (0..n)
         .map(|i| {
+            let min_area = regions[i]
+                .getattr("face_area")
+                .and_then(|a| Ok(a.extract::<PyReadonlyArray1<'py, f64>>()?))
+                .map(|arr| arr.as_array().iter().copied().fold(f64::INFINITY, f64::min))
+                .unwrap_or(f64::INFINITY);
+            let min_wavelength_rho = if min_area.is_finite() && min_area > 0.0 && craters[i].radius > 0.0 {
+                2.5 * min_area.sqrt() / craters[i].radius
+            } else {
+                0.0
+            };
             Ok(RealMoonModel {
                 crater: &craters[i],
                 field: RealMoonField {
@@ -145,6 +156,7 @@ pub fn form_craters<'py>(
                     scarp_radius: scarp_radii[i].as_array(),
                     scarp_height: scarp_heights[i].as_array(),
                     wall: wall_view(Some(&wall_nominals[i]), Some(&wall_levels[i]), Some(&wall_params[i]))?,
+                    min_wavelength_rho,
                 },
             })
         })

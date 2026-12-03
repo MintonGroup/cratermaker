@@ -33,7 +33,7 @@ def run_dir(name: str) -> Path:
 
 
 def out_path(name: str, theme: str | None = None) -> Path:
-    """Return the output PNG path, e.g. ``scaling_card.png`` or ``production_card_dark.png``."""
+    """Return the output PNG path, e.g. ``scaling_card_light.png`` or ``production_card_dark.png``."""
     suffix = f"_{theme}" if theme else ""
     return OUT_DIR / f"{name}_card{suffix}.png"
 

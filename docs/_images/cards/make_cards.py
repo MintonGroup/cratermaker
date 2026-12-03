@@ -64,7 +64,17 @@ def local_sim(
 
 
 def plot_terrain(sim: Simulation, ax, **kwargs) -> None:
-    sim.plot(ax=ax, plot_style="hillshade", label=None, scalebar=False, colorbar=False, save=False, show=False, close_when_done=False, **kwargs)
+    sim.plot(
+        ax=ax,
+        plot_style="hillshade",
+        label=None,
+        scalebar=False,
+        colorbar=False,
+        save=False,
+        show=False,
+        close_when_done=False,
+        **kwargs,
+    )
     ax.set_axis_off()
 
 
@@ -150,10 +160,10 @@ def surface():
 @card
 def visualizing():
     """Oblique 3D render of a mature cratered landscape."""
-    radius = 20.0e3
-    sim = local_sim("visualizing", radius, extent=3.0, npix=500, reset=False)
+    radius = 250.0e3
+    sim = local_sim("visualizing", radius, extent=3.0, npix=500, reset=True)
     if sim.interval == 0:
-        sim.run(age=3800)
+        sim.run(age=4200)
     screenshot_3d(sim, "visualizing", distance=6.0 * radius, elevation_deg=30.0)
 
 

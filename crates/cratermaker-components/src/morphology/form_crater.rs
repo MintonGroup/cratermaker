@@ -597,18 +597,15 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
     } else {
         Array1::ones(distance.len())
     };
-    // Outside the rim the reference is the surface itself. Inside it, the reference starts from the crater's base and blends up
-    // the wall (a smoothstep from the floor radius to the rim) into the pre-existing surface, so that the rim sits on the
-    // surface, higher where the surface is high and lower where it is low, and the crater is continuous with its surroundings
-    // however far the surface departs from a plane (drawn on the plane, the rim of a basin on terrain that varies on its scale
-    // stood above or below the surface just outside it by more than its height, and the basin showed as a disk). The base of a
-    // crater with a flat floor (transitional and complex) is a level floor (at the plane's level at the crater center, as the
-    // flat floors of fresh lunar complex craters are nearly level, rather than tilted with the surface around them), tilted by
-    // the crater's own floor tilt; that of a simple crater (a bowl) is the plane, as simple craters on the walls of larger
-    // craters follow the slope.
+    // Outside the rim the reference is the surface itself. Inside it, the excavated cavity and inner wall
+    // (out to 85% of the rim radius, or floor_radius if larger) sit cleanly on the crater's base so smaller
+    // pre-existing craters inside the new crater's wall are obliterated rather than stamped onto the fresh
+    // wall. Across the outer rim shoulder [blend_start, radius] the reference blends smoothly into the
+    // pre-existing surface so the rim crest stays continuous with regional terrain slopes.
     let radius = model.radius();
     let (gx, gy) = model.floor_gradient();
     let floor_radius = model.floor_radius().clamp(0.0, radius);
+    let blend_start = floor_radius.max(0.85 * radius);
     for i in 0..distance.len() {
         if distance[i] > radius {
             reference_elevation[i] = original_elevation[i];
@@ -618,7 +615,11 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
             (true, Some((_, _, c))) => c + gx * x[i] + gy * y[i],
             _ => reference_elevation[i],
         };
-        let t = if radius > floor_radius { ((distance[i] - floor_radius) / (radius - floor_radius)).clamp(0.0, 1.0) } else { 1.0 };
+        let t = if radius > blend_start {
+            ((distance[i] - blend_start) / (radius - blend_start)).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         let w = t * t * (3.0 - 2.0 * t);
         reference_elevation[i] = base + w * (original_elevation[i] - base);
     }
