@@ -116,11 +116,24 @@ pub fn finish_texture(x: ArrayView2<'_, f64>, rho: ArrayView1<'_, f64>, spec: &T
         envelope_kmin = spec.texture_kmin;
     }
     // 2. The ejecta texture
-    let ejecta = ejecta_plane(&mut rng, n_theta, rho, spec.ejecta_kappa_min, spec.ejecta_slope);
-    for j in 0..n_rho {
-        let (w, rms) = (spec.ejecta_blend[j], spec.ejecta_rms[j]);
-        for i in 0..n_theta {
-            field[[i, j]] = (1.0 - w) * field[[i, j]] + w * rms * ejecta[[i, j]];
+    let has_ejecta = (0..n_rho).any(|j| spec.ejecta_blend[j] > 0.0 && spec.ejecta_rms[j] > 0.0);
+    if has_ejecta {
+        let ejecta = ejecta_plane(&mut rng, n_theta, rho, spec.ejecta_kappa_min, spec.ejecta_slope);
+        for j in 0..n_rho {
+            let (w, rms) = (spec.ejecta_blend[j], spec.ejecta_rms[j]);
+            for i in 0..n_theta {
+                field[[i, j]] = (1.0 - w) * field[[i, j]] + w * rms * ejecta[[i, j]];
+            }
+        }
+    } else if spec.ejecta_blend.iter().any(|&w| w > 0.0) {
+        for j in 0..n_rho {
+            let w = spec.ejecta_blend[j];
+            if w > 0.0 {
+                let keep = 1.0 - w;
+                for i in 0..n_theta {
+                    field[[i, j]] *= keep;
+                }
+            }
         }
     }
     // 3. The turbulence envelope
@@ -316,9 +329,15 @@ fn ejecta_plane(rng: &mut ChaCha8Rng, n_theta: usize, rho: ArrayView1<'_, f64>, 
 /// kept.
 pub fn isotropic_texture(rng: &mut ChaCha8Rng, x: ArrayView2<'_, f64>, rho: ArrayView1<'_, f64>, kmin: usize, slope: f64) -> Array2<f64> {
     let (n_theta, _) = x.dim();
+    if kmin > n_theta / 2 {
+        return x.to_owned();
+    }
     let low = broad_part(x, kmin);
     let texture = &x - &low;
     let target = column_moments(&texture);
+    if target.iter().all(|&(_, sd)| sd <= 0.0) {
+        return low;
+    }
     let sampled = isotropic_plane(rng, n_theta, rho, kmin as f64 / TAU, slope);
     let mut out = low;
     for (j, mut col) in out.columns_mut().into_iter().enumerate() {
@@ -341,6 +360,9 @@ fn texture_envelope(
     wavelength: f64,
 ) {
     let (n_theta, n_rho) = field.dim();
+    if kmin > n_theta / 2 || sigma.iter().all(|&s| s == 0.0) {
+        return;
+    }
     let low = broad_part(field.view(), kmin);
     let seed: u32 = rng.random();
     let gens: Vec<SuperSimplex> = (0..WALL_TURBULENCE_OCTAVES).map(|o| SuperSimplex::new(seed.wrapping_add(o))).collect();

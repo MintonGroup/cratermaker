@@ -388,3 +388,134 @@ pub fn finish_texture<'py>(
     let out = py.detach(|| finish_texture_impl(x, rho, &spec, seed));
     Ok(PyArray2::from_owned_array(py, out))
 }
+
+/// Finish the textures of a batch of craters in parallel using Rayon, scaling each finished field by `relief`.
+#[pyfunction]
+pub fn finish_textures_batch<'py>(
+    py: Python<'py>,
+    jobs: Vec<Bound<'py, pyo3::types::PyTuple>>,
+) -> PyResult<Vec<Bound<'py, PyArray2<f64>>>> {
+    use rayon::prelude::*;
+
+    struct OwnedJob {
+        x: numpy::ndarray::Array2<f64>,
+        rho: numpy::ndarray::Array1<f64>,
+        seed: u64,
+        kmin: usize,
+        texture_kmin: usize,
+        texture_slope: f64,
+        floor_blend: Option<numpy::ndarray::Array1<f64>>,
+        floor_slope: f64,
+        ejecta_blend: numpy::ndarray::Array1<f64>,
+        ejecta_rms: numpy::ndarray::Array1<f64>,
+        ejecta_kappa_min: f64,
+        ejecta_slope: f64,
+        envelope_sigma: numpy::ndarray::Array1<f64>,
+        envelope_wavelength: f64,
+        floor_rho: f64,
+        floor_amplitude: f64,
+        island_kappa_min: f64,
+        island_slope: f64,
+        island_threshold: f64,
+        island_edge: f64,
+        noise_kappa_min: f64,
+        noise_slope: f64,
+        noise_fade: f64,
+        relief: f64,
+    }
+
+    let mut owned = Vec::with_capacity(jobs.len());
+    for j in jobs {
+        if j.len() != 24 {
+            return Err(PyValueError::new_err(format!("Expected 24-tuple job, got {}", j.len())));
+        }
+        let x: PyReadonlyArray2<'py, f64> = j.get_item(0)?.extract()?;
+        let rho: PyReadonlyArray1<'py, f64> = j.get_item(1)?.extract()?;
+        let floor_blend_opt: Option<PyReadonlyArray1<'py, f64>> = j.get_item(6)?.extract()?;
+        let ejecta_blend_ro: PyReadonlyArray1<'py, f64> = j.get_item(8)?.extract()?;
+        let ejecta_rms_ro: PyReadonlyArray1<'py, f64> = j.get_item(9)?.extract()?;
+        let envelope_sigma_ro: PyReadonlyArray1<'py, f64> = j.get_item(12)?.extract()?;
+
+        let x = x.as_array().to_owned();
+        let rho = rho.as_array().to_owned();
+        let n_rho = x.ncols();
+        let floor_blend = floor_blend_opt.as_ref().map(|a| a.as_array().to_owned());
+        let ejecta_blend = ejecta_blend_ro.as_array().to_owned();
+        let ejecta_rms = ejecta_rms_ro.as_array().to_owned();
+        let envelope_sigma = envelope_sigma_ro.as_array().to_owned();
+        if rho.len() != n_rho
+            || ejecta_blend.len() != n_rho
+            || ejecta_rms.len() != n_rho
+            || envelope_sigma.len() != n_rho
+            || floor_blend.as_ref().is_some_and(|fb| fb.len() != n_rho)
+        {
+            return Err(PyValueError::new_err("finish_textures_batch array length mismatch"));
+        }
+        owned.push(OwnedJob {
+            x,
+            rho,
+            seed: j.get_item(2)?.extract()?,
+            kmin: j.get_item(3)?.extract()?,
+            texture_kmin: j.get_item(4)?.extract()?,
+            texture_slope: j.get_item(5)?.extract()?,
+            floor_blend,
+            floor_slope: j.get_item(7)?.extract()?,
+            ejecta_blend,
+            ejecta_rms,
+            ejecta_kappa_min: j.get_item(10)?.extract()?,
+            ejecta_slope: j.get_item(11)?.extract()?,
+            envelope_sigma,
+            envelope_wavelength: j.get_item(13)?.extract()?,
+            floor_rho: j.get_item(14)?.extract()?,
+            floor_amplitude: j.get_item(15)?.extract()?,
+            island_kappa_min: j.get_item(16)?.extract()?,
+            island_slope: j.get_item(17)?.extract()?,
+            island_threshold: j.get_item(18)?.extract()?,
+            island_edge: j.get_item(19)?.extract()?,
+            noise_kappa_min: j.get_item(20)?.extract()?,
+            noise_slope: j.get_item(21)?.extract()?,
+            noise_fade: j.get_item(22)?.extract()?,
+            relief: j.get_item(23)?.extract()?,
+        });
+    }
+
+    let results: Vec<numpy::ndarray::Array2<f64>> = py.detach(|| {
+        owned
+            .par_iter()
+            .map(|job| {
+                let spec = TextureSpec {
+                    kmin: job.kmin,
+                    texture_kmin: job.texture_kmin,
+                    texture_slope: job.texture_slope,
+                    floor_blend: job.floor_blend.as_ref().map(|a| a.view()),
+                    floor_slope: job.floor_slope,
+                    ejecta_blend: job.ejecta_blend.view(),
+                    ejecta_rms: job.ejecta_rms.view(),
+                    ejecta_kappa_min: job.ejecta_kappa_min,
+                    ejecta_slope: job.ejecta_slope,
+                    envelope_sigma: job.envelope_sigma.view(),
+                    envelope_wavelength: job.envelope_wavelength,
+                    floor_rho: job.floor_rho,
+                    floor_amplitude: job.floor_amplitude,
+                    island_kappa_min: job.island_kappa_min,
+                    island_slope: job.island_slope,
+                    island_threshold: job.island_threshold,
+                    island_edge: job.island_edge,
+                    noise_kappa_min: job.noise_kappa_min,
+                    noise_slope: job.noise_slope,
+                    noise_fade: job.noise_fade,
+                };
+                let mut out = finish_texture_impl(job.x.view(), job.rho.view(), &spec, job.seed);
+                if job.relief != 1.0 {
+                    out.mapv_inplace(|v| v * job.relief);
+                }
+                out
+            })
+            .collect()
+    });
+
+    Ok(results
+        .into_iter()
+        .map(|arr| PyArray2::from_owned_array(py, arr))
+        .collect())
+}

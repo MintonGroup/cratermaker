@@ -34,15 +34,18 @@ mod cratermaker {
         #[pymodule_export]
         use crate::morphology::basicmoon_bindings::{
             basicmoon_profile, crater_profile_function, degradation_function,
-            degradation_function_array, ejecta_profile_function, form_craters, ray_intensity, rmax,
-            volume_integrand, volume_integrand_fracs, solve_ejecta_volume_balance,
+            degradation_function_array, ejecta_profile_function, expand_bin_kdiff, form_craters,
+            ray_intensity, rmax, solve_ejecta_volume_balance, subpixel_degradation_quadrature,
+            volume_integrand, volume_integrand_fracs,
         };
     }
 
     #[pymodule]
     mod realmoon_bindings {
         #[pymodule_export]
-        use crate::morphology::realmoon_bindings::{central_peak, finish_texture, form_craters, realmoon_profile};
+        use crate::morphology::realmoon_bindings::{
+            central_peak, finish_texture, finish_textures_batch, form_craters, realmoon_profile,
+        };
     }
 
     #[pymodule]

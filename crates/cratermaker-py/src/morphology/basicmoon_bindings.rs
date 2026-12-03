@@ -243,6 +243,66 @@ pub fn degradation_function_array<'py>(
     PyArray1::from_owned_array(py, result)
 }
 
+/// Builds the composite 8-point Gauss-Legendre quadrature abscissas and combined degradation kernel weights
+/// for subpixel degradation over `[dc_min, dc_max]` in `ln(D)`.
+///
+/// # Arguments
+///
+/// * `py` - Python GIL token.
+/// * `dc_min` - Minimum crater diameter (meters).
+/// * `dc_max` - Maximum subpixel crater diameter for the bin (meters).
+/// * `fe` - Degradation function size factor.
+///
+/// # Returns
+///
+/// * Tuple `(diameters, weights_times_kernel)` of 1D float64 NumPy arrays.
+#[pyfunction]
+pub fn subpixel_degradation_quadrature<'py>(
+    py: Python<'py>,
+    dc_min: f64,
+    dc_max: f64,
+    fe: f64,
+) -> (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>) {
+    let (diameters, wt_kernel) =
+        cratermaker_components::morphology::basicmoon::subpixel_degradation_quadrature(
+            dc_min, dc_max, fe,
+        );
+    (
+        PyArray1::from_owned_array(py, diameters),
+        PyArray1::from_owned_array(py, wt_kernel),
+    )
+}
+
+/// Expands per-bin accumulated `Kdiff` values onto a per-face array of length `n_face`.
+///
+/// # Arguments
+///
+/// * `py` - Python GIL token.
+/// * `n_face` - Total number of faces on the surface mesh.
+/// * `bin_indices` - Sequence of 1D int64 face-index arrays, one per face-size bin.
+/// * `bin_values` - 1D float64 array of accumulated `Kdiff` scalars, one per bin.
+///
+/// # Returns
+///
+/// * A length-`n_face` float64 NumPy array of per-face `Kdiff` values.
+#[pyfunction]
+pub fn expand_bin_kdiff<'py>(
+    py: Python<'py>,
+    n_face: usize,
+    bin_indices: Vec<PyReadonlyArray1<'py, i64>>,
+    bin_values: PyReadonlyArray1<'py, f64>,
+) -> Bound<'py, PyArray1<f64>> {
+    let views: Vec<_> = bin_indices.iter().map(|a| a.as_array()).collect();
+    let vals_arr = bin_values.as_array();
+    let vals_owned: Vec<f64> = vals_arr.iter().copied().collect();
+    let result = cratermaker_components::morphology::basicmoon::expand_bin_kdiff(
+        n_face,
+        &views,
+        &vals_owned,
+    );
+    PyArray1::from_owned_array(py, result)
+}
+
 /// Forms a batch of basic lunar craters with non-overlapping regions, updating the global surface arrays in place.
 ///
 /// Each crater goes through the whole formation sequence (crater shape, excavated volume, ejecta with volume conservation,

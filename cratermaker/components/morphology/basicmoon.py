@@ -1346,6 +1346,8 @@ class BasicMoonMorphology(Morphology):
         if not formed:
             return
 
+        self._finalize_prepared_craters(formed)
+
         surface = regions[0].surface
         if "regolith_thickness" not in surface.uxds.data_vars:
             if "ejecta_thickness" in surface.uxds.data_vars:
@@ -1467,6 +1469,10 @@ class BasicMoonMorphology(Morphology):
         crater : BasicMoonCrater
             The crater about to be formed.
         """
+        return
+
+    def _finalize_prepared_craters(self, craters: list[BasicMoonCrater]) -> None:
+        """Finalize any batched crater preparations (e.g., parallel texture finishing) before Rust `form_craters`."""
         return
 
     def crater_profile(
@@ -1715,6 +1721,37 @@ class BasicMoonMorphology(Morphology):
         intensity = np.reshape(intensity, radial_distances.shape)
         return intensity
 
+    def _get_subpixel_degradation_cache(
+        self,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], list[NDArray[np.int64]]]:
+        """Return cached per-bin subpixel degradation rates, minimum face areas, and contiguous bin index arrays."""
+        face_bin_indices = self.surface.face_bin_indices
+        cache_key = (id(self.production), id(self.surface), len(face_bin_indices))
+        cache = getattr(self, "_subpixel_cache", None)
+        if cache is not None and cache[0] == cache_key:
+            return cache[1], cache[2], cache[3]
+
+        dc_min = 1e-8  # Minimum crater size for subpixel degradation calculation.
+        fe = 100.0
+        bin_indices = [np.ascontiguousarray(idx, dtype=np.int64) for idx in face_bin_indices]
+        face_area = self.surface.face_area
+        bin_min_areas = np.array([float(np.min(face_area[idx])) for idx in bin_indices], dtype=np.float64)
+
+        base_rates = np.empty(len(bin_indices), dtype=np.float64)
+        for i, dc_max in enumerate(self.surface.face_bin_max_sizes):
+            diameters, wt_kernel = basicmoon_bindings.subpixel_degradation_quadrature(dc_min, float(dc_max), fe)
+            if diameters.size == 0:
+                base_rates[i] = 0.0
+            else:
+                csfd_vals = np.asarray(self.production.csfd(diameters, validate_inputs=False), dtype=np.float64).reshape(
+                    diameters.shape
+                )
+                base_rates[i] = float(np.dot(wt_kernel, csfd_vals))
+
+        self._subpixel_cache = (cache_key, base_rates, bin_min_areas, bin_indices)
+        self._Kdiff_bins = np.zeros(len(bin_indices), dtype=np.float64)
+        return base_rates, bin_min_areas, bin_indices
+
     def compute_subpixel_degradation(
         self,
         time_start: float,
@@ -1734,38 +1771,16 @@ class BasicMoonMorphology(Morphology):
             The time of the surface at the end of the degradation.
             |kwargs|
         """
-        dc_min = 1e-8  # Minimum crater size for subpixel degradation calculation.
-
         if time_end >= time_start:
             raise ValueError("time_end must be less than time_start.")
         if self.production is None:
             raise RuntimeError("Production model must be set in the Morphology object to compute subpixel degradation.")
 
-        if not hasattr(self, "_Kdiff"):
-            self._Kdiff = np.zeros_like(self.surface.face_elevation)
-
-        def _subpixel_degradation(diameter):
-            fe = 100.0
-            k = self.degradation_function(diameter, fe)
-            n = np.asarray(
-                self.production.function(
-                    diameter=diameter,
-                    time_start=time_start,
-                    time_end=time_end,
-                    validate_inputs=False,
-                )
-            ).reshape(diameter.shape)
-            degradation_region_area = np.pi * (diameter / 2) ** 2 * fe**2
-            return k * n * degradation_region_area
-
-        for face_indices, dc_max in zip(self.surface.face_bin_indices, self.surface.face_bin_max_sizes, strict=False):
-            # The integrand spans many orders of magnitude in diameter, so integrate in log(D) with a composite Gauss-Legendre rule
-            # (two 8-point subintervals per decade). All points are evaluated in a single vectorized call.
-            n_intervals = max(1, math.ceil(2 * math.log10(dc_max / dc_min)))
-            log_d, weights = _gauss_legendre_points(np.linspace(math.log(dc_min), math.log(dc_max), n_intervals + 1))
-            diameters = np.exp(log_d)
-            delta_kdiff = np.sum(weights * diameters * _subpixel_degradation(diameters))
-            self._Kdiff[face_indices] += delta_kdiff
+        base_rates, bin_min_areas, _ = self._get_subpixel_degradation_cache()
+        chron = float(
+            np.asarray(self.production.chronology(time_start=time_start, time_end=time_end, validate_inputs=False)).item()
+        )
+        self._Kdiff_bins += base_rates * chron
 
         # Hybrid Minton et al. (2019) -> Costello et al. (2018, 2020) Poisson overturning on subsurface stacks
         subsurface = getattr(self.surface, "_subsurface", None)
@@ -1778,9 +1793,9 @@ class BasicMoonMorphology(Morphology):
                 degradation_function=self.degradation_function,
             )
 
-        # If any Kdiff values reaches a threshold where a meaningful amount of diffusion will occur on the surface, then go ahead and apply it.
+        # If any Kdiff value reaches a threshold where a meaningful amount of diffusion will occur on the surface, then go ahead and apply it.
         # Otherwise, degradation will continue to accumulate until the next batch of craters is processed.
-        if np.any(self._Kdiff / self.surface.face_area > 1):
+        if np.any(self._Kdiff_bins > bin_min_areas):
             self.apply_subpixel_degradation()
             if self.save_observed:
                 self.counting.tally(**kwargs)
@@ -1794,11 +1809,13 @@ class BasicMoonMorphology(Morphology):
         This method is called after all craters have been processed and is used to
         apply the accumulated degradation effects.
         """
-        if not hasattr(self, "_Kdiff"):
+        if not hasattr(self, "_Kdiff_bins") or not np.any(self._Kdiff_bins > 0.0):
             return
 
-        self.surface.apply_diffusion(self._Kdiff, track_regolith=self.regolith_sources["diffusion"])
-        self._Kdiff = np.zeros_like(self.surface.face_elevation)
+        _, _, bin_indices = self._get_subpixel_degradation_cache()
+        kdiff = basicmoon_bindings.expand_bin_kdiff(self.surface.n_face, bin_indices, self._Kdiff_bins)
+        self.surface.apply_diffusion(kdiff, track_regolith=self.regolith_sources["diffusion"])
+        self._Kdiff_bins.fill(0.0)
         return
 
     def rmax(

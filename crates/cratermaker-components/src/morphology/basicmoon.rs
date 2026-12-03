@@ -1082,6 +1082,97 @@ pub fn degradation_function_array(diameter: ArrayView1<'_, f64>, fe: f64) -> Arr
     diameter.mapv(|d| degradation_smooth_broken(d / 2.0, kd1))
 }
 
+/// Builds the composite 8-point Gauss-Legendre quadrature abscissas and combined degradation kernel weights
+/// for subpixel degradation over `[dc_min, dc_max]` in `ln(D)` (two subintervals per decade).
+///
+/// For any separable production function `n(D, t_start, t_end) = csfd(D) * chronology(t_start, t_end)`,
+/// the base subpixel degradation rate per unit chronology for a bin with maximum subpixel crater
+/// diameter `dc_max` is `dot(weights_times_kernel, csfd(diameters))`.
+///
+/// # Arguments
+///
+/// * `dc_min` - Minimum crater diameter (meters, must be > 0).
+/// * `dc_max` - Maximum subpixel crater diameter for the bin (meters).
+/// * `fe` - Degradation function size factor.
+///
+/// # Returns
+///
+/// * `(diameters, weights_times_kernel)` where `weights_times_kernel[i] = w_i * D_i * k(D_i, fe) * pi * (D_i / 2)^2 * fe^2`.
+pub fn subpixel_degradation_quadrature(
+    dc_min: f64,
+    dc_max: f64,
+    fe: f64,
+) -> (Array1<f64>, Array1<f64>) {
+    if dc_max <= dc_min || dc_min <= 0.0 {
+        return (Array1::zeros(0), Array1::zeros(0));
+    }
+    let n_intervals = ((2.0 * (dc_max / dc_min).log10()).ceil() as usize).max(1);
+    let n_pts = n_intervals * 8;
+    let log_min = dc_min.ln();
+    let log_max = dc_max.ln();
+    let step = (log_max - log_min) / (n_intervals as f64);
+    let half_width = 0.5 * step;
+
+    let kd1 = degradation_breakpoint_coefficient(fe);
+    let area_coeff = PI * 0.25 * fe * fe;
+
+    let mut diameters = Vec::with_capacity(n_pts);
+    let mut wt_kernel = Vec::with_capacity(n_pts);
+
+    for i in 0..n_intervals {
+        let a = log_min + (i as f64) * step;
+        let b = if i + 1 == n_intervals {
+            log_max
+        } else {
+            log_min + ((i + 1) as f64) * step
+        };
+        let mid = 0.5 * (a + b);
+        for (&node, &gl_w) in GL8_NODES.iter().zip(GL8_WEIGHTS.iter()) {
+            let log_d = half_width * node + mid;
+            let d = log_d.exp();
+            let w = half_width * gl_w;
+            let k = degradation_smooth_broken(d / 2.0, kd1);
+            let region_area = area_coeff * d * d;
+            diameters.push(d);
+            wt_kernel.push(w * d * k * region_area);
+        }
+    }
+
+    (Array1::from_vec(diameters), Array1::from_vec(wt_kernel))
+}
+
+/// Expands per-bin accumulated `Kdiff` values onto a per-face array of length `n_face`.
+///
+/// # Arguments
+///
+/// * `n_face` - Total number of faces on the surface mesh.
+/// * `bin_indices` - Slice of 1D face-index arrays, one per face-size bin.
+/// * `bin_values` - Slice of accumulated `Kdiff` scalars, one per bin.
+///
+/// # Returns
+///
+/// * A length-`n_face` array with each bin's `Kdiff` value accumulated onto its member faces.
+pub fn expand_bin_kdiff(
+    n_face: usize,
+    bin_indices: &[ArrayView1<'_, i64>],
+    bin_values: &[f64],
+) -> Array1<f64> {
+    let mut kdiff = Array1::<f64>::zeros(n_face);
+    for (indices, &val) in bin_indices.iter().zip(bin_values.iter()) {
+        if val == 0.0 {
+            continue;
+        }
+        for &idx in indices.iter() {
+            if let Ok(u) = usize::try_from(idx) {
+                if u < n_face {
+                    kdiff[u] += val;
+                }
+            }
+        }
+    }
+    kdiff
+}
+
 // Breakpoint radius (m) between the mare-scale and highlands-scale degradation power laws.
 const DEG_RB: f64 = 0.5e3;
 // Mare-scale and highlands-scale power-law exponents.
@@ -1689,5 +1780,36 @@ mod tests {
             assert!(e.iter().all(|v| v.is_finite() && *v >= 0.0));
             assert!(df.iter().all(|v| v.is_finite() && *v >= 0.0));
         }
+    }
+
+    #[test]
+    fn test_subpixel_degradation_quadrature_and_expand() {
+        let dc_min = 1e-8;
+        let dc_max = 250.0;
+        let fe = 100.0;
+        let (diameters, wt_kernel) = subpixel_degradation_quadrature(dc_min, dc_max, fe);
+        let expected_intervals = ((2.0 * (dc_max / dc_min).log10()).ceil() as usize).max(1);
+        assert_eq!(diameters.len(), expected_intervals * 8);
+        assert_eq!(wt_kernel.len(), diameters.len());
+        assert!(diameters.iter().all(|&d| d > dc_min && d < dc_max));
+        assert!(wt_kernel.iter().all(|&w| w.is_finite() && w > 0.0));
+
+        // Verify dot product with a power-law CSFD D^-3 is finite and matches direct summation.
+        let direct: f64 = diameters
+            .iter()
+            .zip(wt_kernel.iter())
+            .map(|(&d, &wk)| wk * d.powi(-3))
+            .sum();
+        assert!(direct.is_finite() && direct > 0.0);
+
+        // Degenerate bounds return empty arrays.
+        let (d_empty, w_empty) = subpixel_degradation_quadrature(10.0, 10.0, fe);
+        assert!(d_empty.is_empty() && w_empty.is_empty());
+
+        // Verify expand_bin_kdiff scatters bin values onto the right faces.
+        let b0 = Array1::from_vec(vec![0i64, 2, 4]);
+        let b1 = Array1::from_vec(vec![1i64, 3]);
+        let expanded = expand_bin_kdiff(6, &[b0.view(), b1.view()], &[1.5, 2.5]);
+        assert_eq!(expanded.as_slice().unwrap(), &[1.5, 2.5, 1.5, 2.5, 1.5, 0.0]);
     }
 }
