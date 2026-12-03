@@ -106,8 +106,19 @@ impl AgeBinConfig {
     }
 }
 
+/// Deterministic 64-bit FNV-1a hash of a crater name for fast `Copy` matching in `CraterEventInfo`.
+#[inline]
+pub fn hash_crater_name(name: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in name.trim().as_bytes() {
+        h ^= b.to_ascii_lowercase() as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
 /// Tier-1 impact glass spherule production & shock/melt destruction parameters (Huang et al., 2018).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GlassProductionConfig {
     /// Material index in `CompositionStack::materials` for the produced glass (e.g. `"impact glass"`).
     pub material_id: usize,
@@ -132,6 +143,26 @@ pub struct GlassProductionConfig {
     /// Optional maximum crater-center distance (m) from the local region center for this rule to apply.
     #[serde(default)]
     pub max_crater_distance: Option<f64>,
+    /// Optional case-insensitive crater name filter (e.g. `"Copernicus"` or `"Smythii"`).
+    /// When at least one rule matches an incoming crater's name, generic (`crater_name = None`) rules
+    /// are skipped for that crater so its glass is attributed exclusively to the named rule(s).
+    #[serde(default)]
+    pub crater_name: Option<String>,
+    /// If `true` (`model="impact_melt"`), emplace the retained interior melt volume
+    /// `(f_m - f_{m,ej}) * V_tc` as a coherent (`fragmented_fraction = 0.0`) melt sheet ponded
+    /// in the lowest elevation contours of the crater floor on top of the floor breccia lens.
+    #[serde(default)]
+    pub emplace_interior_melt: bool,
+}
+
+impl GlassProductionConfig {
+    #[inline]
+    pub fn crater_name_hash(&self) -> Option<u64> {
+        self.crater_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(hash_crater_name)
+    }
 }
 
 /// Per-crater event metadata passed into [`apply_crater_transport`] for impact glass/melt production
@@ -154,6 +185,8 @@ pub struct CraterEventInfo {
     pub gravity: f64,
     /// Great-circle distance (m) from the crater center to the local region center (`HiResLocalSurface`), if available.
     pub distance_from_local: Option<f64>,
+    /// Optional FNV-1a hash of the crater's name (via [`hash_crater_name`]) for named-crater glass rules.
+    pub crater_name_hash: Option<u64>,
 }
 
 impl CraterEventInfo {
@@ -1190,6 +1223,8 @@ impl CompositionStack {
         source_material: Option<&str>,
         min_crater_distance: Option<f64>,
         max_crater_distance: Option<f64>,
+        crater_name: Option<&str>,
+        emplace_interior_melt: bool,
     ) -> Result<(), String> {
         let idx = self
             .material_index(material_name)
@@ -1226,6 +1261,9 @@ impl CompositionStack {
         if self.age_bin_config.is_some() {
             self.materials[idx].track_age = true;
         }
+        let clean_name = crater_name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         let cfg = GlassProductionConfig {
             material_id: idx,
             glass_fraction,
@@ -1235,6 +1273,8 @@ impl CompositionStack {
             source_material_id,
             min_crater_distance,
             max_crater_distance,
+            crater_name: clean_name,
+            emplace_interior_melt,
         };
         if let Some(existing) = self.glass_productions.iter_mut().find(|g| g.material_id == idx) {
             *existing = cfg;
@@ -2140,7 +2180,7 @@ pub fn apply_crater_transport(
     let valid_glass_rules: Vec<GlassProductionConfig> = cfg
         .glass_productions
         .iter()
-        .copied()
+        .cloned()
         .filter(|gp| gp.material_id < nm)
         .collect();
     let glass_id_set: Vec<bool> = {
@@ -2154,7 +2194,7 @@ pub fn apply_crater_transport(
     // Precompute shock-destruction radius for each valid glass rule using each rule's own `melt_energy`
     let rule_r_shock: Vec<(GlassProductionConfig, f64)> = valid_glass_rules
         .iter()
-        .map(|&gp| {
+        .map(|gp| {
             let r_s = match crater_event {
                 Some(ev) => {
                     let fm = ev.melt_fraction_for(gp.melt_energy);
@@ -2172,7 +2212,7 @@ pub fn apply_crater_transport(
                 }
                 None => 0.0,
             };
-            (gp, r_s)
+            (gp.clone(), r_s)
         })
         .collect();
 
@@ -2184,7 +2224,7 @@ pub fn apply_crater_transport(
 
     let destroy_shocked_glass =
         |f: usize, basement_id: usize, popped: &mut [f64], popped_ages: &mut [Vec<(u16, f64)>]| {
-            for &(gp, r_shock) in &rule_r_shock {
+            for &(ref gp, r_shock) in &rule_r_shock {
                 if face_distance[f] < r_shock && popped[gp.material_id] > 0.0 {
                     let destroyed = popped[gp.material_id];
                     popped[gp.material_id] = 0.0;
@@ -2429,7 +2469,19 @@ pub fn apply_crater_transport(
     }
     let mut active_injections: Vec<ActiveGlassInjection> = Vec::new();
     if let Some(ev) = crater_event {
-        for &gp in &valid_glass_rules {
+        let claimed_by_named_rule = ev.crater_name_hash.is_some_and(|h| {
+            valid_glass_rules
+                .iter()
+                .any(|gp| gp.crater_name_hash() == Some(h))
+        });
+        for gp in &valid_glass_rules {
+            if let Some(rule_h) = gp.crater_name_hash() {
+                if ev.crater_name_hash != Some(rule_h) {
+                    continue;
+                }
+            } else if claimed_by_named_rule {
+                continue;
+            }
             if let Some(min_d) = gp.min_crater_distance {
                 if !ev.distance_from_local.is_some_and(|d| d >= min_d) {
                     continue;
@@ -2676,6 +2728,216 @@ pub fn apply_crater_transport(
             }
         }
     }
+}
+
+/// Emplace the retained interior impact melt volume `(f_m - f_{m,ej}) * V_tc * glass_fraction`
+/// as a coherent (`fragmented_fraction = 0.0`) melt sheet ponded in the lowest elevation contours
+/// of the crater floor on top of the floor breccia lens.
+///
+/// Uses exact hypsometric water-filling across interior faces (`face_distance[f] < ev.radius`)
+/// so the melt sheet naturally fills the flat crater floor and laps around any central peak,
+/// peak ring, or crater walls without overflowing the rim. Does not alter `face_elevation`;
+/// instead replaces the top `h_melt = z_pool - z_f` meters of each submerged column in-place with
+/// coherent impact melt. Returns the list of face indices where coherent melt was emplaced.
+pub fn apply_interior_melt_sheet(
+    columns: &mut [FaceColumn],
+    face_distance: ArrayView1<'_, f64>,
+    face_area: ArrayView1<'_, f64>,
+    face_elevation: ArrayView1<'_, f64>,
+    cfg: &CraterTransportConfig,
+    crater_event: Option<CraterEventInfo>,
+) -> Vec<usize> {
+    let nf = columns.len();
+    let nm = cfg.n_materials;
+    if nf == 0 || nm == 0 || cfg.glass_productions.is_empty() {
+        return Vec::new();
+    }
+    let Some(ev) = crater_event else {
+        return Vec::new();
+    };
+    if !(ev.radius > 0.0) || !ev.radius.is_finite() {
+        return Vec::new();
+    }
+
+    let valid_glass_rules: Vec<&GlassProductionConfig> = cfg
+        .glass_productions
+        .iter()
+        .filter(|gp| gp.material_id < nm)
+        .collect();
+    if valid_glass_rules.is_empty() {
+        return Vec::new();
+    }
+    let mut glass_id_set = vec![false; nm];
+    for gp in &valid_glass_rules {
+        glass_id_set[gp.material_id] = true;
+    }
+
+    let claimed_by_named_rule = ev.crater_name_hash.is_some_and(|h| {
+        valid_glass_rules
+            .iter()
+            .any(|gp| gp.crater_name_hash() == Some(h))
+    });
+
+    // Collect interior faces (`r < R`) sorted ascending by post-impact floor elevation.
+    let mut interior: Vec<(usize, f64, f64)> = Vec::new();
+    for f in 0..nf {
+        let d = face_distance[f];
+        let a = face_area[f];
+        let z = face_elevation[f];
+        if d < ev.radius && a > 0.0 && z.is_finite() {
+            interior.push((f, z, a));
+        }
+    }
+    if interior.is_empty() {
+        return Vec::new();
+    }
+
+    // Optional interior lithology weights if any active rule filters on `source_material_id`.
+    let needs_source_weights = valid_glass_rules
+        .iter()
+        .any(|gp| gp.emplace_interior_melt && gp.source_material_id.is_some());
+    let interior_source_fracs: Vec<f64> = if needs_source_weights {
+        let mut sums = vec![0.0_f64; nm];
+        let mut area_sum = 0.0_f64;
+        for &(f, _, a) in &interior {
+            let fracs = columns[f].surface_fractions(1.0, nm);
+            for m in 0..nm {
+                sums[m] += fracs[m] * a;
+            }
+            area_sum += a;
+        }
+        if area_sum > 0.0 {
+            sums.into_iter().map(|s| s / area_sum).collect()
+        } else {
+            vec![0.0_f64; nm]
+        }
+    } else {
+        Vec::new()
+    };
+
+    let r_tc = if ev.transient_radius > 0.0 && ev.transient_radius.is_finite() {
+        ev.transient_radius
+    } else {
+        0.85 * ev.radius
+    };
+    let v_tc = (std::f64::consts::PI / 3.0) * r_tc * r_tc * r_tc;
+    if !(v_tc > 0.0) || !v_tc.is_finite() {
+        return Vec::new();
+    }
+
+    let mut rule_vols = vec![0.0_f64; nm];
+    let mut v_tot = 0.0_f64;
+    for gp in &valid_glass_rules {
+        if !gp.emplace_interior_melt {
+            continue;
+        }
+        if let Some(rule_h) = gp.crater_name_hash() {
+            if ev.crater_name_hash != Some(rule_h) {
+                continue;
+            }
+        } else if claimed_by_named_rule {
+            continue;
+        }
+        if let Some(min_d) = gp.min_crater_distance {
+            if !ev.distance_from_local.is_some_and(|d| d >= min_d) {
+                continue;
+            }
+        }
+        if let Some(max_d) = gp.max_crater_distance {
+            if !ev.distance_from_local.is_some_and(|d| d <= max_d) {
+                continue;
+            }
+        }
+        let source_weight = if let Some(sid) = gp.source_material_id {
+            if sid >= nm || glass_id_set[sid] {
+                continue;
+            }
+            interior_source_fracs[sid]
+        } else {
+            1.0
+        };
+        if !(source_weight > 0.0) {
+            continue;
+        }
+        let fm = ev.melt_fraction_for(gp.melt_energy);
+        let fm_ej = ejected_melt_fraction(fm);
+        let fm_ret = (fm - fm_ej).max(0.0);
+        let v_ret = fm_ret * v_tc * gp.glass_fraction * source_weight;
+        if v_ret > 0.0 {
+            rule_vols[gp.material_id] += v_ret;
+            v_tot += v_ret;
+        }
+    }
+    if !(v_tot > 0.0) {
+        return Vec::new();
+    }
+
+    // Exact hypsometric water-filling across interior faces sorted ascending by elevation.
+    interior.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
+    let z_min = interior[0].1;
+    let z_max = interior[interior.len() - 1].1;
+    let total_area: f64 = interior.iter().map(|x| x.2).sum();
+    if !(total_area > 0.0) {
+        return Vec::new();
+    }
+    let z_pool = if z_max <= z_min + 1e-12 {
+        // Uniform-elevation floor: pond uniformly across the interior, capped at 0.25 R
+        z_min + (v_tot / total_area).min(0.25 * ev.radius)
+    } else {
+        let mut cum_area = 0.0_f64;
+        let mut cum_vol = 0.0_f64;
+        let mut found_z = None;
+        for i in 0..(interior.len() - 1) {
+            cum_area += interior[i].2;
+            let dz = interior[i + 1].1 - interior[i].1;
+            if dz > 0.0 {
+                let next_vol = cum_vol + cum_area * dz;
+                if next_vol >= v_tot {
+                    found_z = Some(interior[i].1 + (v_tot - cum_vol) / cum_area);
+                    break;
+                }
+                cum_vol = next_vol;
+            }
+        }
+        // Cap at z_max so the ponded melt sheet never overflows the crater rim
+        found_z.unwrap_or(z_max)
+    };
+
+    let inv_v = 1.0 / v_tot;
+    let melt_fracs: Vec<f64> = rule_vols.iter().map(|&v| v * inv_v).collect();
+    let new_glass_bin: Option<u16> = cfg
+        .age_bin_config
+        .and_then(|ab| ev.age_ma.and_then(|age| ab.bin_index(age)));
+    let melt_ages: Vec<Vec<(u16, f64)>> = if let Some(b) = new_glass_bin {
+        melt_fracs
+            .iter()
+            .map(|&f| if f > 0.0 { vec![(b, f)] } else { Vec::new() })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let mut modified_faces = Vec::new();
+    for &(f, z_f, _) in &interior {
+        let h_melt = z_pool - z_f;
+        if !(h_melt > 0.0) {
+            break;
+        }
+        // Replace the top `h_melt` meters of the floor column in-place with coherent
+        // (`fragmented_fraction = 0.0`) impact melt sitting on top of the breccia lens.
+        columns[f].pop(h_melt, nm);
+        columns[f].push_with_ages(
+            h_melt,
+            &melt_fracs,
+            0.0,
+            &melt_ages,
+            cfg.merge_tolerance,
+            cfg.min_layer_thickness,
+            cfg.max_layers_per_face,
+        );
+        modified_faces.push(f);
+    }
+    modified_faces
 }
 
 /// Apply volume-conserving deep structural deformation (e.g., central peak / peak ring uplift
@@ -3072,7 +3334,7 @@ mod tests {
         stack.set_age_bins(3000.0, 0.0, 50.0).unwrap();
         // Onset distance = 10 R; crater radius = 500 m -> onset = 5000 m
         stack
-            .set_glass_production("impact glass", 0.1, 10.0, 1.5, 3.4e6, None, None, None)
+            .set_glass_production("impact glass", 0.1, 10.0, 1.5, 3.4e6, None, None, None, None, false)
             .unwrap();
 
         // Seed preexisting old glass (age bin 40 -> ~2025 Ma) on BOTH inner (Zone I/III) and outer (Zone II) cavity faces
@@ -3222,13 +3484,13 @@ mod tests {
         stack.add_material(MaterialSpec::new("old_glass")).unwrap(); // 4
         stack.set_basement_uniform("anorthosite", 0.0).unwrap();
         stack
-            .set_glass_production("mare_glass", 0.10, 10.0, 1.5, 3.4e6, Some("basalt"), None, None)
+            .set_glass_production("mare_glass", 0.10, 10.0, 1.5, 3.4e6, Some("basalt"), None, None, None, false)
             .unwrap();
         stack
-            .set_glass_production("highland_glass", 0.10, 10.0, 1.5, 3.4e6, Some("anorthosite"), None, None)
+            .set_glass_production("highland_glass", 0.10, 10.0, 1.5, 3.4e6, Some("anorthosite"), None, None, None, false)
             .unwrap();
         stack
-            .set_glass_production("old_glass", 0.0, 10.0, 1.5, 3.4e6, None, None, None)
+            .set_glass_production("old_glass", 0.0, 10.0, 1.5, 3.4e6, None, None, None, None, false)
             .unwrap();
 
         // Face 0: 90% anorthosite + 10% old_glass (at r=200 > r_shock ~ 163, so Zone II survives!)
@@ -3318,5 +3580,104 @@ mod tests {
             (0.25..=0.55).contains(&z_50),
             "Unexpected 100 Myr median secondary gardening depth z_50={z_50} m"
         );
+    }
+
+    #[test]
+    fn test_interior_melt_sheet_ponds_in_lowest_floor_contours() {
+        // 5 faces inside/outside a crater of R = 1000 m, R_tc = 850 m:
+        //   Face 0 (r=300 m, z=-200 m): deepest flat floor ring
+        //   Face 1 (r=500 m, z=-195 m): slightly higher floor ring
+        //   Face 2 (r=50  m, z=-100 m): central peak summit (above melt pool!)
+        //   Face 3 (r=850 m, z=-50  m): crater wall (above melt pool!)
+        //   Face 4 (r=1500m, z=-250 m): outside crater rim (must NOT receive interior melt!)
+        let mut stack = CompositionStack::new(5);
+        stack.add_material(MaterialSpec::new("anorthosite")).unwrap(); // 0
+        stack.add_material(MaterialSpec::new("impact melt")).unwrap(); // 1
+        stack.set_basement_uniform("anorthosite", 0.0).unwrap();
+        // Seed 50 m of fragmented floor breccia on all faces so we verify melt sits coherently on top
+        stack
+            .add_initial_layer("anorthosite", &[50.0, 50.0, 50.0, 50.0, 50.0], 1.0)
+            .unwrap();
+        stack
+            .set_glass_production(
+                "impact melt",
+                1.0,
+                0.0,
+                1.5,
+                3.4e6,
+                None,
+                None,
+                None,
+                None,
+                true,
+            )
+            .unwrap();
+
+        let dist = array![300.0, 500.0, 50.0, 850.0, 1500.0];
+        let area = array![1.0e6, 1.0e6, 2.0e5, 1.0e6, 1.0e6];
+        let elev = array![-200.0, -198.0, -100.0, -50.0, -250.0];
+        let cfg = CraterTransportConfig {
+            n_materials: 2,
+            merge_tolerance: 1e-3,
+            min_layer_thickness: 1e-4,
+            max_layers_per_face: 64,
+            transport_mode: TransportMode::InvertedStratigraphy,
+            secondary_mixing_factor: 0.0,
+            age_bin_config: None,
+            glass_productions: stack.glass_productions.clone(),
+        };
+        let ev = CraterEventInfo {
+            radius: 1000.0,
+            transient_radius: 850.0,
+            melt_fraction: 0.05,
+            ..Default::default()
+        };
+
+        let fm_ret = (0.05 - ejected_melt_fraction(0.05)).max(0.0);
+        let expected_v_ret = fm_ret * (std::f64::consts::PI / 3.0) * 850.0_f64.powi(3);
+        assert!(expected_v_ret > 0.0);
+
+        let before_total_vol: f64 = stack
+            .explicit_material_volumes(area.view(), None)
+            .iter()
+            .sum();
+
+        let modified = apply_interior_melt_sheet(
+            &mut stack.columns,
+            dist.view(),
+            area.view(),
+            elev.view(),
+            &cfg,
+            Some(ev),
+        );
+
+        let after_vols = stack.explicit_material_volumes(area.view(), None);
+        let after_total_vol: f64 = after_vols.iter().sum();
+
+        // Total column volume is strictly conserved (in-place replacement)
+        assert!((after_total_vol - before_total_vol).abs() < 1e-6);
+        // Emplaced melt volume matches V_ret to machine precision
+        assert!(
+            (after_vols[1] - expected_v_ret).abs() / expected_v_ret < 1e-9,
+            "emplaced melt vol {} != expected {}",
+            after_vols[1],
+            expected_v_ret
+        );
+        // Only the two low floor faces (0 and 1) are submerged; central peak (2), wall (3), and exterior (4) stay unmelted
+        assert_eq!(modified.len(), 2);
+        assert!(modified.contains(&0) && modified.contains(&1));
+        // Face 0 (deepest) has thicker melt sheet than Face 1 (2 m higher)
+        let h0 = stack.columns[0].layers.last().unwrap().thickness;
+        let h1 = stack.columns[1].layers.last().unwrap().thickness;
+        assert!((h0 - h1 - 2.0).abs() < 1e-9, "expected h0 - h1 == 2 m, got {h0} vs {h1}");
+        // Melt sheet is coherent (fragmented_fraction == 0.0) on top of fragmented breccia (1.0)
+        assert_eq!(stack.columns[0].layers.last().unwrap().fragmented_fraction, 0.0);
+        assert_eq!(stack.columns[0].regolith_thickness(0.5), 0.0);
+        assert_eq!(stack.columns[1].regolith_thickness(0.5), 0.0);
+        // Central peak, wall, and exterior keep their original 50 m regolith and 0% melt
+        for f in [2usize, 3, 4] {
+            assert_eq!(stack.columns[f].surface_fractions(1.0, 2)[1], 0.0);
+            assert!((stack.columns[f].regolith_thickness(0.5) - 50.0).abs() < 1e-9);
+        }
     }
 }

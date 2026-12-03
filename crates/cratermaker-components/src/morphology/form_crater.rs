@@ -27,8 +27,8 @@ use crate::morphology::central_peak::{CentralPeak, central_peak, PeakModel};
 use crate::morphology::realmoon::{RealMoonField, realmoon_profile};
 use crate::subsurface::composition::{
     CraterEventInfo, CraterTransportConfig, FaceColumn, apply_crater_transport,
-    apply_lateral_transport, apply_structural_deformation, oberbeck_mixing_ratio,
-    sample_secondary_poisson_depth,
+    apply_interior_melt_sheet, apply_lateral_transport, apply_structural_deformation,
+    oberbeck_mixing_ratio, sample_secondary_poisson_depth,
 };
 use crate::surface::{
     LocalSurfaceView, apply_diffusion, apply_diffusion_with_transfers, fit_reference_plane,
@@ -488,6 +488,8 @@ pub struct FormCraterOptions {
     pub conserve_volume: bool,
     /// Seed of the ray pattern. If `None`, the ejecta has no rays and a uniform intensity of 1.
     pub ray_seed: Option<u64>,
+    /// Clockwise rotation offset (radians) applied to the crater's ray pattern (0.0 for unrotated).
+    pub ray_rotation: f64,
     /// Critical slope (rise over run) for slope collapse. If `None`, slopes are not collapsed.
     pub critical_slope: Option<f64>,
     /// Which processes contribute to `regolith_thickness`.
@@ -661,8 +663,13 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
         model.profile(distance.view(), bearing.view(), zeros.view(), false, true)?;
     let degradation_intensity = match options.ray_seed {
         Some(seed) => {
+            let ray_bearing = if options.ray_rotation != 0.0 {
+                bearing.mapv(|b| (b - options.ray_rotation).rem_euclid(std::f64::consts::TAU))
+            } else {
+                bearing.clone()
+            };
             let (ej_intensity, diff_intensity) =
-                model.ray_patterns(distance.view(), bearing.view(), seed)?;
+                model.ray_patterns(distance.view(), ray_bearing.view(), seed)?;
             thickness *= &ej_intensity;
             diff_intensity
         }
@@ -786,6 +793,25 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
             let view = region.kernel_view(state.face_elevation.view(), state.node_elevation.view());
             interpolate_node_elevation_from_faces(&view)?
         };
+    }
+
+    // 7b. Coherent interior impact melt sheet ponded in the lowest contours of the crater floor
+    // on top of the floor breccia lens (for `model="impact_melt"` rules).
+    if let (Some(cols), Some(cfg)) = (
+        state.composition.as_deref_mut(),
+        options.composition_config.as_ref(),
+    ) {
+        let melt_faces = apply_interior_melt_sheet(
+            cols,
+            region.face_distance,
+            region.face_area,
+            state.face_elevation.view(),
+            cfg,
+            options.crater_event,
+        );
+        for f in melt_faces {
+            state.regolith_thickness[f] = cols[f].regolith_thickness(0.5);
+        }
     }
 
     // 8. Slope collapse

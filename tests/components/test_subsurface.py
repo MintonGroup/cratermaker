@@ -350,6 +350,143 @@ class TestSubsurfaceComposition(unittest.TestCase):
             f"Hybrid secondary gardening did not dilute surface marker much faster than primary_only: {results}",
         )
 
+    def test_ray_target_and_named_crater_glass(self):
+        """Verify ray_target aims a primary ray across local_location and crater_name attributes glass exclusively."""
+        from cratermaker import Crater
+
+        apollo12 = (-23.42157, -3.01239)
+        copernicus_loc = (-20.0786, 9.6209)
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                simdir=simdir,
+                surface="hireslocal",
+                local_location=apollo12,
+                local_radius=20e3,
+                pix=1000.0,
+                dorays=True,
+                subsurface=["composition"],
+                rng_seed=77,
+                ask_overwrite=False,
+                reset=True,
+                save_actions=[],
+                quiet=True,
+            )
+            comp = sim.subsurface.composition
+            comp.add_material("anorthosite", bulk_density=2700.0, albedo=0.35)
+            comp.add_material("basalt", bulk_density=3000.0, albedo=0.09)
+            comp.add_material("local glass", bulk_density=2850.0, albedo=0.14)
+            comp.add_material("copernicus glass", bulk_density=2800.0, albedo=0.22)
+            comp.add_material("exotic glass", bulk_density=2780.0, albedo=0.18)
+            comp.set_basement("anorthosite")
+            comp.add_initial_layer("basalt", thickness=1000.0, fragmented=True)
+
+            comp.set_production("local glass", glass_fraction=0.05, onset_radius_ratio=5.0, max_crater_distance=300e3)
+            comp.set_production("copernicus glass", glass_fraction=0.05, onset_radius_ratio=5.0, crater_name="Copernicus")
+            comp.set_production("exotic glass", glass_fraction=0.05, onset_radius_ratio=5.0, min_crater_distance=300e3)
+
+            # 1. Emplace Copernicus (~396 km away = 8.25 R) aimed directly at Apollo 12
+            cop = Crater.maker(
+                name="Copernicus",
+                diameter=96.07e3,
+                location=copernicus_loc,
+                ray_target=apollo12,
+                ray_seed=12345,
+            )
+            sim.emplace(cop)
+
+            g_cop = comp.surface_fraction("copernicus glass", depth=0.5)
+            g_exo = comp.surface_fraction("exotic glass", depth=0.5)
+            g_loc = comp.surface_fraction("local glass", depth=0.5)
+            self.assertGreater(float(g_cop.max()), 1e-4, "Oriented Copernicus ray must deposit copernicus glass on local patch")
+            self.assertEqual(float(g_exo.max()), 0.0, "Copernicus must not double-count into generic exotic glass")
+            self.assertEqual(float(g_loc.max()), 0.0, "Copernicus must not count as local glass")
+
+            # Verify center of Apollo 12 receives strong ray intensity compared to patch edges perpendicular to ray
+            center_core = comp.sample_core(location=apollo12, max_depth=1.0)
+            self.assertGreater(float(center_core["fractions"]["copernicus glass"][0]), float(g_cop.mean()))
+
+            # 2. Emplace an unnamed exotic crater (>300 km away) aimed at Apollo 12 -> must go into exotic glass only
+            other = Crater.maker(
+                name="Kepler_Analog",
+                diameter=60e3,
+                location=(-38.0, 8.1),
+                ray_target=apollo12,
+                ray_seed=54321,
+            )
+            sim.emplace(other)
+            self.assertGreater(float(comp.surface_fraction("exotic glass", depth=0.5).max()), 1e-5)
+
+    def test_impact_melt_floor_sheet_and_ejecta(self):
+        """Verify model='impact_melt' emplaces a coherent floor melt sheet in the lowest floor contours and tags ejecta."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                simdir=simdir,
+                surface="hireslocal",
+                local_location=(0.0, 0.0),
+                local_radius=35e3,
+                pix=700.0,
+                dorays=True,
+                subsurface=["composition"],
+                rng_seed=314,
+                ask_overwrite=False,
+                reset=True,
+                save_actions=[],
+                quiet=True,
+            )
+            comp = sim.subsurface.composition
+            comp.add_material("anorthosite", bulk_density=2700.0, albedo=0.35)
+            comp.add_material("impact melt", bulk_density=2800.0, albedo=0.12)
+            comp.set_basement("anorthosite")
+            comp.add_initial_layer("anorthosite", thickness=100.0, fragmented=True)
+            comp.set_production("impact melt", model="impact_melt")
+
+            # Emplace a 30 km complex crater (has flat floor + central peak) centered in the local patch
+            sim.emplace(diameter=30e3, location=(0.0, 0.0))
+
+            local = sim.surface.local
+            elev = np.asarray(local.face_elevation, dtype=np.float64)
+            dist = np.asarray(local.face_distance, dtype=np.float64)
+            melt_surf = comp.surface_fraction("impact melt", depth=0.5)
+            reg_thick = np.asarray(local.regolith_thickness, dtype=np.float64)
+
+            interior = dist < 15e3
+            exterior = (dist > 16e3) & (dist < 30e3)
+
+            # 1. Coherent interior melt sheet ponds in the lowest floor contours (with regolith_thickness == 0)
+            melt_pond = interior & (melt_surf > 0.9)
+            self.assertGreater(int(melt_pond.sum()), 10, "Complex crater floor must host a ponded coherent melt sheet")
+            self.assertEqual(
+                float(reg_thick[melt_pond].max()),
+                0.0,
+                "Fresh coherent floor melt sheet must have 0 m regolith thickness",
+            )
+
+            # 2. The ponded melt sheet must occupy lower elevations than unmelted interior faces (central peak / walls)
+            unmelted_interior = interior & (melt_surf < 0.1)
+            self.assertGreater(int(unmelted_interior.sum()), 10, "Central peak / upper walls should rise above the melt pool")
+            self.assertLess(
+                float(elev[melt_pond].max()),
+                float(elev[unmelted_interior].min()) + 50.0,
+                "Melt sheet should follow the lowest elevation contours of the crater floor",
+            )
+
+            # 3. Ejecta outside the rim must also contain impact melt (onset_radius_ratio=0.0 default)
+            self.assertGreater(
+                float(melt_surf[exterior].max()),
+                1e-4,
+                "model='impact_melt' must also tag melt in the ejecta blanket",
+            )
+
+            # 4. Verify persistence roundtrip preserves the melt sheet & emplace_interior_melt rule
+            sim.save()
+            reloaded = Simulation(simdir=simdir, ask_overwrite=False, quiet=True)
+            np.testing.assert_allclose(
+                reloaded.subsurface.composition.surface_fraction("impact melt", depth=0.5),
+                melt_surf,
+                atol=1e-6,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

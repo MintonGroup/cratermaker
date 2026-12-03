@@ -355,7 +355,7 @@ impl PyCompositionStack {
             .map_err(PyValueError::new_err)
     }
 
-    #[pyo3(signature = (material, glass_fraction=0.05, onset_radius_ratio=10.0, shock_radius_ratio=1.5, melt_energy=3.4e6, source_material=None, min_crater_distance=None, max_crater_distance=None))]
+    #[pyo3(signature = (material, glass_fraction=0.05, onset_radius_ratio=10.0, shock_radius_ratio=1.5, melt_energy=3.4e6, source_material=None, min_crater_distance=None, max_crater_distance=None, crater_name=None, emplace_interior_melt=false))]
     #[allow(clippy::too_many_arguments)]
     pub fn set_glass_production(
         &mut self,
@@ -367,6 +367,8 @@ impl PyCompositionStack {
         source_material: Option<&str>,
         min_crater_distance: Option<f64>,
         max_crater_distance: Option<f64>,
+        crater_name: Option<&str>,
+        emplace_interior_melt: bool,
     ) -> PyResult<()> {
         self.inner
             .set_glass_production(
@@ -378,6 +380,8 @@ impl PyCompositionStack {
                 source_material,
                 min_crater_distance,
                 max_crater_distance,
+                crater_name,
+                emplace_interior_melt,
             )
             .map_err(PyValueError::new_err)
     }

@@ -177,32 +177,45 @@ class CompositionModel:
         material: str,
         *,
         model: str = "huang2018_glass",
-        glass_fraction: float = 0.05,
-        onset_radius_ratio: float = 10.0,
+        glass_fraction: float | None = None,
+        onset_radius_ratio: float | None = None,
         shock_radius_ratio: float = 1.5,
         melt_energy: float = 3.4e6,
         source_material: str | None = None,
         min_crater_distance: float | None = None,
         max_crater_distance: float | None = None,
+        crater_name: str | None = None,
     ) -> None:
         """Attach a built-in Tier-1 Rust production & shock/melt destruction rule to ``material``.
 
-        Multiple rules may be registered (one per target glass material), optionally filtered by
-        parent lithology (``source_material``) and crater-center distance from the local region
-        center (``min_crater_distance`` / ``max_crater_distance`` in meters).
+        Multiple rules may be registered (one per target glass or impact melt material),
+        optionally filtered by parent lithology (``source_material``), crater-center distance
+        from the local region center (``min_crater_distance`` / ``max_crater_distance`` in
+        meters), and/or specific crater name (``crater_name``, e.g. ``"Copernicus"`` or
+        ``"Smythii"``). When a named-crater rule matches an emplaced crater, generic unnamed
+        rules are skipped for that crater.
 
         Parameters
         ----------
         material : str
-            Registered target glass material name.
-        model : {"huang2018_glass", "cintala_grieve_glass"}, optional
-            Built-in impact glass spherule production & Zone I/II/III shock-destruction model
-            from Huang et al. (2018) using Abramov et al. (2012) melt scaling.
-        glass_fraction : float, optional
-            Fraction of excavated melt that quenches into glass spherules. Default is 0.05.
-        onset_radius_ratio : float, optional
+            Registered target glass or impact melt material name.
+        model : {"huang2018_glass", "cintala_grieve_glass", "impact_melt"}, optional
+            Built-in impact melt / glass production & Zone I/II/III shock-destruction model
+            using Abramov et al. (2012) & Cintala & Grieve (1998) melt scaling:
+            - ``"huang2018_glass"`` / ``"cintala_grieve_glass"``: distal impact glass spherules
+              only (defaults: ``glass_fraction=0.05``, ``onset_radius_ratio=10.0``; no interior
+              melt sheet).
+            - ``"impact_melt"``: total impact melt in both ejecta (defaults: ``glass_fraction=1.0``,
+              ``onset_radius_ratio=0.0``) and a coherent (``fragmented_fraction=0.0``) interior
+              melt sheet ponded in the lowest elevation contours of the crater floor on top of
+              the floor breccia lens.
+        glass_fraction : float | None, optional
+            Fraction of melt converted into ``material``. Defaults to ``1.0`` for
+            ``model="impact_melt"`` and ``0.05`` for glass spherule models.
+        onset_radius_ratio : float | None, optional
             Minimum ejecta landing distance in final crater radii (``r / R``) where newly formed
-            glass spherules are deposited (Huang et al., 2018: 0, 2.5, 10, or 20). Default is 10.0.
+            melt/glass is deposited in the ejecta blanket. Defaults to ``0.0`` for
+            ``model="impact_melt"`` and ``10.0`` for glass spherule models.
         shock_radius_ratio : float, optional
             Shock-destruction zone radius as a multiple of the melt-zone radius (Zone III > 5 GPa).
             Default is 1.5.
@@ -210,28 +223,42 @@ class CompositionModel:
             Specific melting energy ``E_m`` (J/kg) in Abramov et al. (2012). Default is ``3.4e6``.
         source_material : str | None, optional
             Optional registered parent lithology name (e.g. ``"basalt"`` or ``"anorthosite"``).
-            If provided, glass is produced in proportion to that material's excavated volume.
-            If ``None`` (default), all excavated material contributes.
+            If provided, melt/glass is produced in proportion to that material's volume.
+            If ``None`` (default), all target material contributes.
         min_crater_distance : float | None, optional
             Optional minimum great-circle distance (m) from the crater center to ``surface.local_location``
             for this rule to apply (e.g., ``2 * local_radius`` for exotic glass).
         max_crater_distance : float | None, optional
             Optional maximum great-circle distance (m) from the crater center to ``surface.local_location``
             for this rule to apply (e.g., ``2 * local_radius`` for local glass).
+        crater_name : str | None, optional
+            Optional case-insensitive crater name filter (e.g. ``"Copernicus"``). When matched,
+            generic rules with ``crater_name=None`` do not fire for that crater.
         """
-        if str(model).lower() not in ("huang2018_glass", "cintala_grieve_glass", "impact_glass"):
+        model_norm = str(model).lower()
+        if model_norm == "impact_melt":
+            emplace_interior_melt = True
+            eff_glass_fraction = 1.0 if glass_fraction is None else float(glass_fraction)
+            eff_onset_ratio = 0.0 if onset_radius_ratio is None else float(onset_radius_ratio)
+        elif model_norm in ("huang2018_glass", "cintala_grieve_glass", "impact_glass"):
+            emplace_interior_melt = False
+            eff_glass_fraction = 0.05 if glass_fraction is None else float(glass_fraction)
+            eff_onset_ratio = 10.0 if onset_radius_ratio is None else float(onset_radius_ratio)
+        else:
             raise ValueError(
-                f"Unknown production model {model!r}; expected 'huang2018_glass' or 'cintala_grieve_glass'"
+                f"Unknown production model {model!r}; expected 'huang2018_glass', 'cintala_grieve_glass', or 'impact_melt'"
             )
         self._stack.set_glass_production(
             str(material),
-            float(glass_fraction),
-            float(onset_radius_ratio),
+            eff_glass_fraction,
+            eff_onset_ratio,
             float(shock_radius_ratio),
             float(melt_energy),
             str(source_material) if source_material is not None else None,
             float(min_crater_distance) if min_crater_distance is not None else None,
             float(max_crater_distance) if max_crater_distance is not None else None,
+            str(crater_name) if crater_name is not None else None,
+            emplace_interior_melt,
         )
         self._glass_melt_energy = float(melt_energy)
 

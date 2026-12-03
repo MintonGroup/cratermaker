@@ -207,6 +207,7 @@ pub fn run_form_craters<'py, P: CraterProfile>(
     face_indices: &[PyReadonlyArray1<'py, i64>],
     node_indices: &[PyReadonlyArray1<'py, i64>],
     ray_seeds: &[Option<u64>],
+    ray_rotations: Option<&[f64]>,
     face_elevation: &Bound<'py, PyArray1<f64>>,
     node_elevation: &Bound<'py, PyArray1<f64>>,
     regolith_thickness: &Bound<'py, PyArray1<f64>>,
@@ -302,6 +303,9 @@ pub fn run_form_craters<'py, P: CraterProfile>(
         .map(|(k, &ray_seed)| FormCraterOptions {
             conserve_volume,
             ray_seed,
+            ray_rotation: ray_rotations
+                .and_then(|v| v.get(k).copied())
+                .unwrap_or(0.0),
             critical_slope,
             regolith_sources,
             composition_config: comp_cfg.clone(),

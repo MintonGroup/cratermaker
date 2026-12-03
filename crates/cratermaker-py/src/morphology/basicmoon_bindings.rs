@@ -265,7 +265,7 @@ pub fn degradation_function_array<'py>(
 /// * A list of `(excavated_volume, conservation_factor)` for each crater, where `conservation_factor` is None if the crater was
 ///   not formed because its excavated volume was not negative.
 #[pyfunction]
-#[pyo3(signature = (craters, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, critical_slope=None, regolith_sources=None, composition=None, crater_ages=None, crater_melt_fractions=None, crater_distances_from_local=None, crater_projectile_diameters=None, crater_impact_velocities=None, gravity=None))]
+#[pyo3(signature = (craters, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, critical_slope=None, regolith_sources=None, composition=None, crater_ages=None, crater_melt_fractions=None, crater_distances_from_local=None, crater_projectile_diameters=None, crater_impact_velocities=None, gravity=None, crater_names=None, ray_rotations=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn form_craters<'py>(
     py: Python<'py>,
@@ -287,6 +287,8 @@ pub fn form_craters<'py>(
     crater_projectile_diameters: Option<Vec<f64>>,
     crater_impact_velocities: Option<Vec<f64>>,
     gravity: Option<f64>,
+    crater_names: Option<Vec<Option<String>>>,
+    ray_rotations: Option<Vec<f64>>,
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
     let models: Vec<BasicMoonModel> = craters
         .iter()
@@ -316,6 +318,12 @@ pub fn form_craters<'py>(
             distance_from_local: crater_distances_from_local
                 .as_ref()
                 .and_then(|v| v.get(k).copied().flatten()),
+            crater_name_hash: crater_names
+                .as_ref()
+                .and_then(|v| v.get(k))
+                .and_then(|opt| opt.as_deref())
+                .filter(|s| !s.trim().is_empty())
+                .map(cratermaker_components::subsurface::hash_crater_name),
         })
         .collect();
     run_form_craters(
@@ -325,6 +333,7 @@ pub fn form_craters<'py>(
         &face_indices,
         &node_indices,
         &ray_seeds,
+        ray_rotations.as_deref(),
         &face_elevation,
         &node_elevation,
         &regolith_thickness,
