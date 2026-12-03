@@ -226,6 +226,7 @@ Two dimensional plots of the surface can be made with the |sim.plot| method, whi
         local_location=(0, 0),
         resolution=50.0,
         local_radius=20.0e3,
+        seed=80982453,
     )
     sim.emplace(diameter=10e3, location=(0, 0))
     sim.plot(plot_style="hillshade", variable_name="regolith_thickness", show=False, save=True)

@@ -97,6 +97,16 @@ pub trait CraterProfile: Sync {
         ray_intensity(radial_distances, bearings, self.diameter(), seed)
     }
 
+    /// Optional rim-warped radial distances used when evaluating ray patterns so rays and distal
+    /// degradation start smoothly at an irregular rim outline rather than an unwarped circle.
+    fn warped_ray_distances(
+        &self,
+        _radial_distances: ArrayView1<'_, f64>,
+        _bearings: ArrayView1<'_, f64>,
+    ) -> Option<Array1<f64>> {
+        None
+    }
+
     /// Both ejecta-thickness and distal-degradation ray patterns at each point (bearings in radians).
     fn ray_patterns(
         &self,
@@ -304,6 +314,16 @@ impl CraterProfile for RealMoonModel<'_> {
             seed: self.crater.peak_seed,
         };
         peak.is_present().then_some(peak)
+    }
+
+    fn warped_ray_distances(
+        &self,
+        radial_distances: ArrayView1<'_, f64>,
+        bearings: ArrayView1<'_, f64>,
+    ) -> Option<Array1<f64>> {
+        Some(Array1::from_shape_fn(radial_distances.len(), |i| {
+            radial_distances[i] / self.field.rim_at(bearings[i]).max(crate::VSMALL)
+        }))
     }
 
     fn breccia_lens(
@@ -668,8 +688,10 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
             } else {
                 bearing.clone()
             };
+            let warped_dist = model.warped_ray_distances(distance.view(), bearing.view());
+            let ray_dist = warped_dist.as_ref().map_or_else(|| distance.view(), |w| w.view());
             let (ej_intensity, diff_intensity) =
-                model.ray_patterns(distance.view(), ray_bearing.view(), seed)?;
+                model.ray_patterns(ray_dist, ray_bearing.view(), seed)?;
             thickness *= &ej_intensity;
             diff_intensity
         }

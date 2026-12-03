@@ -19,7 +19,7 @@ import matplotlib.pyplot as plt
 OUT_DIR = Path(__file__).resolve().parent
 RUN_DIR = Path(os.environ.get("CRATERMAKER_CARD_RUNS", Path.home() / ".cache" / "cratermaker" / "cards"))
 
-SEED = 4242
+SEED = 11019824234
 CARD_SIZE_IN = (5.0, 3.75)  # 4:3, matches the sphinx-design card image area
 CARD_DPI = 160  # 800 x 600 px
 CMAP = "Greys_r"

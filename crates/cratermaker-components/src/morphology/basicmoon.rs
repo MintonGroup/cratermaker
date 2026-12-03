@@ -774,8 +774,14 @@ fn ray_patterns_point(
     inv_weight_sum: f64,
 ) -> (f64, f64) {
     let r = r_m / crater_radius;
-    if !r.is_finite() || r < 1.0 || r > rray {
+    if !r.is_finite() || r > rray {
         return (0.0, 0.0);
+    }
+    // Inside the crater rim (r <= 1.0), ejecta thickness is already smoothly tapered to zero by
+    // ejecta_rim_function; keep the ejecta multiplier at 1.0 so there is no step cliff at r = 1.0,
+    // while distal secondary-crater degradation (which scales as (r - 1)^4) is smoothly zero.
+    if r <= 1.0 {
+        return (1.0, 0.0);
     }
 
     let rtrans = r - 1.0;
@@ -847,7 +853,17 @@ fn ray_patterns_point(
         diff_sum += layer.weight * diff_pat;
     }
 
-    (ej_sum * inv_weight_sum, diff_sum * inv_weight_sum)
+    // Smoothly blend the ejecta ray multiplier from 1.0 at the rim crest (r = 1.0) into the ray
+    // pattern across the continuous ejecta blanket [1.0, rmin], avoiding any C0/C1 ridge at r = 1.0.
+    let ej_raw = ej_sum * inv_weight_sum;
+    let ej_out = if rmin > 1.0 && r < rmin {
+        let blend = smootherstep((r - 1.0) / (rmin - 1.0));
+        1.0 + blend * (ej_raw - 1.0)
+    } else {
+        ej_raw
+    };
+
+    (ej_out, diff_sum * inv_weight_sum)
 }
 
 /// Computes both the ejecta-thickness and distal-degradation ray patterns using the CTEM /
@@ -1471,9 +1487,10 @@ mod tests {
         assert_eq!(ej1, ej2, "ray_patterns must be deterministic for a given seed");
         assert_eq!(diff1, diff2);
 
-        // Inside the crater rim (r = 0.5 R), both ejecta and degradation patterns must be zero.
+        // Inside the crater rim (r = 0.5 R), ejecta multiplier is 1.0 (no cliff at r = 1 R)
+        // while distal degradation is 0.0.
         for k in 0..n_theta {
-            assert_eq!(ej1[k], 0.0);
+            assert_eq!(ej1[k], 1.0);
             assert_eq!(diff1[k], 0.0);
         }
 
