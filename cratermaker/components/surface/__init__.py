@@ -465,6 +465,109 @@ class Surface(ComponentBase):
             **self._global_connectivity_args,
         )
 
+    def _prepare_regions_batch(self, regions: list[LocalSurface]) -> None:
+        """
+        Precompute local connectivity and face/node distances, bearings, and projections for a batch of
+        ``LocalSurface`` views in parallel via Rust Rayon.
+        """
+        todo: list[LocalSurface] = []
+        fi_list: list[NDArray[np.int64]] = []
+        ni_list: list[NDArray[np.int64]] = []
+        ei_list: list[NDArray[np.int64]] = []
+        origins: list[tuple[float, float]] = []
+        for reg in regions:
+            if reg._location is None or (reg._face_edge_connectivity is not None and reg._face_distance is not None):
+                continue
+            fi, ni, ei = reg.face_indices, reg.node_indices, reg.edge_indices
+            if not all(isinstance(idx, np.ndarray) and idx.dtype.kind in "iu" for idx in (fi, ni, ei)):
+                continue
+            todo.append(reg)
+            fi_list.append(np.ascontiguousarray(fi.ravel(), dtype=np.int64))
+            ni_list.append(np.ascontiguousarray(ni.ravel(), dtype=np.int64))
+            ei_list.append(np.ascontiguousarray(ei.ravel(), dtype=np.int64))
+            origins.append((float(reg._location[0]), float(reg._location[1])))
+        if len(todo) < 2:
+            return
+        results = surface_bindings.prepare_regions_batch(
+            face_indices_list=fi_list,
+            node_indices_list=ni_list,
+            edge_indices_list=ei_list,
+            origins=origins,
+            face_lon=np.ascontiguousarray(self.face_lon, dtype=np.float64),
+            face_lat=np.ascontiguousarray(self.face_lat, dtype=np.float64),
+            node_lon=np.ascontiguousarray(self.node_lon, dtype=np.float64),
+            node_lat=np.ascontiguousarray(self.node_lat, dtype=np.float64),
+            radius=float(self.radius),
+            **self._global_connectivity_args,
+        )
+        for reg, (conn, f_dist, n_dist) in zip(todo, results, strict=True):
+            (
+                reg._face_edge_connectivity,
+                reg._face_node_connectivity,
+                reg._face_face_connectivity,
+                reg._node_face_connectivity,
+                reg._edge_face_connectivity,
+                reg._edge_node_connectivity,
+            ) = conn
+            reg._face_distance, reg._face_bearing, reg._face_proj_x, reg._face_proj_y = f_dist
+            reg._node_distance, reg._node_bearing, reg._node_proj_x, reg._node_proj_y = n_dist
+
+    def _extract_regions_batch(
+        self,
+        locations: list[tuple[float, float]],
+        region_radii: list[float],
+    ) -> list[LocalSurface | None]:
+        """
+        Extract a batch of ``LocalSurface`` views in parallel using Rust ``build_region_indices_batch``.
+        """
+        n = len(locations)
+        if n == 0:
+            return []
+        kdtree = self._get_face_kdtree()
+        inv_r = 1.0 / float(self.radius)
+        out: list[LocalSurface | None] = [None] * n
+        seed_indices: list[int] = []
+        seed_faces_list: list[NDArray[np.int64]] = []
+        common = vars(self.common_args)
+
+        for i in range(n):
+            loc = validate_and_normalize_location(locations[i])
+            rad = float(region_radii[i])
+            ang = rad * inv_r
+            if ang >= np.pi:
+                out[i] = LocalSurface(
+                    surface=self,
+                    face_indices=self.face_indices,
+                    node_indices=self.node_indices,
+                    edge_indices=self.edge_indices,
+                    location=loc,
+                    region_radius=rad,
+                    **common,
+                )
+            else:
+                sf = kdtree.query_radius(float(loc[0]), float(loc[1]), ang)
+                if len(sf) > 0:
+                    seed_indices.append(i)
+                    seed_faces_list.append(np.ascontiguousarray(sf, dtype=np.int64))
+
+        if seed_faces_list:
+            expanded = surface_bindings.build_region_indices_batch(
+                seed_faces_list=seed_faces_list,
+                **self._global_connectivity_args,
+            )
+            for idx, (fi, ni, ei) in zip(seed_indices, expanded, strict=True):
+                loc = validate_and_normalize_location(locations[idx])
+                out[idx] = LocalSurface(
+                    surface=self,
+                    face_indices=fi,
+                    node_indices=ni,
+                    edge_indices=ei,
+                    location=loc,
+                    region_radius=float(region_radii[idx]),
+                    **common,
+                )
+        return out
+
     def extract_region(
         self,
         location: tuple[FloatLike, FloatLike],
@@ -1547,11 +1650,24 @@ class Surface(ComponentBase):
         """
         # Ignore divide by zero warnings that occur due to matmul on some systems (e.g. MacOS with M4 chips). These warnings do not affect the functionality of the code, so we can safely ignore them.
         orig_settings = np.seterr(divide="ignore", over="ignore", invalid="ignore")
-        points = self._generate_face_distribution(**kwargs)
+        from scipy.spatial import ConvexHull
+        from uxarray.constants import INT_FILL_VALUE
 
-        threshold = min(10 ** np.floor(np.log10(self.pix / self.radius)), 1e-15)
-        uxgrid = uxr.Grid.from_points(points, method="spherical_voronoi", threshold=threshold)
-        uxgrid = _merge_coincident_nodes(uxgrid, tolerance=_COINCIDENT_NODE_TOLERANCE * self.pix / self.radius)
+        points = self._generate_face_distribution(**kwargs)
+        pts_arr = np.asarray(points, dtype=np.float64)
+        if pts_arr.ndim == 2 and pts_arr.shape[0] == 3 and pts_arr.shape[1] != 3:
+            pts_arr = pts_arr.T
+        norms = np.linalg.norm(pts_arr, axis=1, keepdims=True)
+        pts = np.ascontiguousarray(pts_arr / norms, dtype=np.float64)
+        hull = ConvexHull(pts)
+        simplices = np.ascontiguousarray(hull.simplices, dtype=np.int32)
+        node_lon, node_lat, face_node_conn = surface_bindings.build_spherical_voronoi_from_hull(
+            pts,
+            simplices,
+            float(_COINCIDENT_NODE_TOLERANCE * self.pix / self.radius),
+            int(INT_FILL_VALUE),
+        )
+        uxgrid = uxr.Grid.from_topology(node_lon, node_lat, face_node_conn, fill_value=INT_FILL_VALUE)
 
         uxgrid.attrs["_id"] = self._id
         self._write_grid_file(uxgrid=uxgrid)

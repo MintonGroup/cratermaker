@@ -498,6 +498,19 @@ class RealMoonMorphology(BasicMoonMorphology):
         object.__setattr__(self, "_hfield_scale", scale_all)
         object.__setattr__(self, "_n_intervals", n_intervals)
         object.__setattr__(self, "_interval_divisors", interval_divisors)
+        object.__setattr__(
+            self,
+            "_rust_hfield_model",
+            realmoon_bindings.HfieldModel(
+                eigenvector=np.ascontiguousarray(model["eigenvector"], dtype=np.float32),
+                scale=np.ascontiguousarray(scale_all, dtype=np.float64),
+                nearest=np.ascontiguousarray(nearest_all, dtype=np.int64),
+                nodes_by_type={k: (v[0].tolist(), v[1].tolist()) for k, v in nodes_by_type.items()},
+                kmax_rim=_KMAX_RIM,
+                basin_scale_max_diameter=_BASIN_SCALE_MAX_DIAMETER,
+                rim_lobe_sigma_ln=_RIM_LOBE_SIGMA_LN,
+            ),
+        )
         object.__setattr__(self, "_hfield_model_file", hfield_model_file)
         object.__setattr__(self, "_hfield_pix", hfield_pix)
         super().__init__(dorays=dorays, **kwargs)
@@ -566,7 +579,59 @@ class RealMoonMorphology(BasicMoonMorphology):
         rho_max = float(rho[-1])
 
         rng = _crater_rng(crater, 0, self.rng)
-        rim, X_model = self._draw_hfield(rng, crater.morphology_type, crater.diameter, kmax, n_theta, elements)
+        draw_seed = int(rng.integers(2**63))
+        relief = max(crater.rim_height - crater.floor_elevation, 0.0)
+        mtype = crater.morphology_type
+        nodes, rms = _EJECTA_TEXTURE.get(mtype, _EJECTA_TEXTURE["complex"])
+        ejecta_rms = np.ascontiguousarray(np.interp(rho, nodes, rms) * self._ejecta_thickness_fade(crater, rho), dtype=np.float64)
+        ejecta_blend = np.ascontiguousarray(_cosine_step(rho, *_EJECTA_BLEND), dtype=np.float64)
+        kind = mtype if mtype in _FLOOR_NOISE else "complex"
+        size = min(crater.diameter, _FLOOR_NOISE_MAX_DIAMETER) / _FLOOR_NOISE_REFERENCE_DIAMETER
+        scale_cap = min(1.0, _BASIN_SCALE_MAX_DIAMETER / max(crater.diameter, 1.0))
+        envelope_sigma = np.ascontiguousarray(np.interp(rho, *_TEXTURE_ENVELOPE), dtype=np.float64)
+
+        if mtype not in _WALL_TYPES:
+            # Fast path (99%+ of craters): defer BOTH H-field drawing and texture finishing to a single Rust Rayon batch!
+            object.__setattr__(crater._var, "_wall", _NO_WALL)
+            amplitude = _FLOOR_NOISE[kind] * size ** _FLOOR_NOISE_SIZE_SLOPE[kind]
+            amplitude *= float(math.exp(_FLOOR_NOISE_SCATTER * float(rng.standard_normal())))
+            tex_seed = int(rng.integers(2**63))
+            draw_job = (
+                str(mtype),
+                float(crater.diameter),
+                int(kmax),
+                int(n_theta),
+                np.ascontiguousarray(elements, dtype=np.int64),
+                draw_seed,
+                np.ascontiguousarray(rho, dtype=np.float64),
+                tex_seed,
+                int(_TEXTURE_KMIN),
+                _TEXTURE_KMIN,
+                _TEXTURE_SPECTRAL_SLOPE,
+                _FLOOR_SPECTRAL_SLOPE,
+                ejecta_blend,
+                ejecta_rms,
+                1.0 / (_EJECTA_TEXTURE_MAX_WAVELENGTH * scale_cap),
+                _EJECTA_SPECTRAL_SLOPE,
+                envelope_sigma,
+                _TEXTURE_ENVELOPE_WAVELENGTH * scale_cap,
+                float(crater.floor_radius / R),
+                amplitude,
+                1.0 / (_FLOOR_ISLAND_WAVELENGTH[kind] * scale_cap),
+                _TEXTURE_SPECTRAL_SLOPE,
+                _FLOOR_ISLAND_THRESHOLD[kind],
+                _FLOOR_ISLAND_EDGE[kind],
+                1.0 / (_FLOOR_NOISE_WAVELENGTH * scale_cap),
+                _FLOOR_NOISE_SLOPE,
+                _FLOOR_NOISE_FADE,
+                float(relief),
+            )
+            return None, rho_max, ("draw", draw_job)
+
+        # Wall-level craters (complex/basins): draw H-field in Rust, apply wall levels, then queue finish_texture job
+        rim, X_model = self._rust_hfield_model.draw_hfield(
+            str(mtype), float(crater.diameter), int(kmax), int(n_theta), np.ascontiguousarray(elements, dtype=np.int64), draw_seed
+        )
         n_model_cols = X_model.shape[1]
         if n_rho > n_model_cols:
             X_field = np.zeros((n_theta, n_rho), dtype=np.float64)
@@ -574,53 +639,34 @@ class RealMoonMorphology(BasicMoonMorphology):
         else:
             X_field = np.ascontiguousarray(X_model, dtype=np.float64)
 
-        relief = max(crater.rim_height - crater.floor_elevation, 0.0)
         wall = _NO_WALL
         floor_blend: NDArray[np.float64] | None = None
-        if crater.morphology_type in _WALL_TYPES:
-            # Only the texture of the field on the wall and beyond; the wall levels replace its broad structure and the rim
-            # outline. The floor keeps the whole field (see _FLOOR_FIELD_FADE)
-            full = X_field.copy()
-            F = np.fft.rfft(X_field, axis=0)
-            F[: _WALL_FIELD_KMIN + 1] = 0.0
-            X_field = np.fft.irfft(F, n=n_theta, axis=0)
-            drawn = self._draw_wall(rng, crater, n_theta)
-            lowest = drawn[0][-1] if drawn is not None else crater.floor_radius / R
-            floor = _cosine_step(rho, lowest, lowest - _FLOOR_FIELD_FADE)
-            X_field = floor[None, :] * full + (1.0 - floor)[None, :] * X_field
-            if floor.any():
-                floor_blend = np.ascontiguousarray(floor, dtype=np.float64)
-            if drawn is not None:
-                wall = drawn
-                # The rim outline is the smooth part (k <= _KMAX_RIM, as the outlines of the model) of the crest, the outermost
-                # level at each bearing; the crest's finer irregularities stay on the wall and fade outside it (see OUTLINE_FADE
-                # in realmoon.rs), so that the warp of the profile by the outline does not carry them across the ejecta
-                Fc = np.fft.rfft(np.log(wall[1][0].max(axis=0)))
-                Fc[_KMAX_RIM + 1 :] = 0.0
-                rim = np.ascontiguousarray(np.exp(np.fft.irfft(Fc, n=n_theta)), dtype=np.float64)
-            kmin = _WALL_FIELD_KMIN + 1
-            floor_rho = float(lowest)
-        else:
-            kmin = _TEXTURE_KMIN
-            floor_rho = float(crater.floor_radius / R)
+        full = X_field.copy()
+        F = np.fft.rfft(X_field, axis=0)
+        F[: _WALL_FIELD_KMIN + 1] = 0.0
+        X_field = np.fft.irfft(F, n=n_theta, axis=0)
+        drawn = self._draw_wall(rng, crater, n_theta)
+        lowest = drawn[0][-1] if drawn is not None else crater.floor_radius / R
+        floor = _cosine_step(rho, lowest, lowest - _FLOOR_FIELD_FADE)
+        X_field = floor[None, :] * full + (1.0 - floor)[None, :] * X_field
+        if floor.any():
+            floor_blend = np.ascontiguousarray(floor, dtype=np.float64)
+        if drawn is not None:
+            wall = drawn
+            Fc = np.fft.rfft(np.log(wall[1][0].max(axis=0)))
+            Fc[_KMAX_RIM + 1 :] = 0.0
+            rim = np.ascontiguousarray(np.exp(np.fft.irfft(Fc, n=n_theta)), dtype=np.float64)
         object.__setattr__(crater._var, "_wall", wall)
 
-        mtype = crater.morphology_type
-        nodes, rms = _EJECTA_TEXTURE.get(mtype, _EJECTA_TEXTURE["complex"])
-        ejecta_rms = np.ascontiguousarray(np.interp(rho, nodes, rms) * self._ejecta_thickness_fade(crater, rho), dtype=np.float64)
-        ejecta_blend = np.ascontiguousarray(_cosine_step(rho, *_EJECTA_BLEND), dtype=np.float64)
-        kind = mtype if mtype in _FLOOR_NOISE else "complex"
-        size = min(crater.diameter, _FLOOR_NOISE_MAX_DIAMETER) / _FLOOR_NOISE_REFERENCE_DIAMETER
         amplitude = _FLOOR_NOISE[kind] * size ** _FLOOR_NOISE_SIZE_SLOPE[kind]
         amplitude *= float(math.exp(_FLOOR_NOISE_SCATTER * float(rng.standard_normal())))
-        scale_cap = min(1.0, _BASIN_SCALE_MAX_DIAMETER / max(crater.diameter, 1.0))
-        seed = int(rng.integers(2**63))
-        envelope_sigma = np.ascontiguousarray(np.interp(rho, *_TEXTURE_ENVELOPE), dtype=np.float64)
-        job = (
+        tex_seed = int(rng.integers(2**63))
+
+        finish_job = (
             np.ascontiguousarray(X_field, dtype=np.float64),
             np.ascontiguousarray(rho, dtype=np.float64),
-            seed,
-            int(kmin),
+            tex_seed,
+            int(_WALL_FIELD_KMIN + 1),
             _TEXTURE_KMIN,
             _TEXTURE_SPECTRAL_SLOPE,
             floor_blend,
@@ -631,7 +677,7 @@ class RealMoonMorphology(BasicMoonMorphology):
             _EJECTA_SPECTRAL_SLOPE,
             envelope_sigma,
             _TEXTURE_ENVELOPE_WAVELENGTH * scale_cap,
-            floor_rho,
+            float(lowest),
             amplitude,
             1.0 / (_FLOOR_ISLAND_WAVELENGTH[kind] * scale_cap),
             _TEXTURE_SPECTRAL_SLOPE,
@@ -642,7 +688,7 @@ class RealMoonMorphology(BasicMoonMorphology):
             _FLOOR_NOISE_FADE,
             float(relief),
         )
-        return rim, rho_max, job
+        return rim, rho_max, ("finish", finish_job)
 
     def hfield_data(self, crater: RealMoonCrater) -> tuple[NDArray[np.float64], NDArray[np.float64], float]:
         """
@@ -677,7 +723,11 @@ class RealMoonMorphology(BasicMoonMorphology):
         rho_max : float
             The largest warped radius of the field.
         """
-        rim, rho_max, job = self._build_hfield_job(crater)
+        rim, rho_max, tagged = self._build_hfield_job(crater)
+        mode, job = tagged
+        if mode == "draw":
+            [(rim, field)] = self._rust_hfield_model.draw_and_finish_batch([job])
+            return rim, field, rho_max
         field = realmoon_bindings.finish_texture(*job[:-1])
         relief = job[-1]
         if relief != 1.0:
@@ -927,34 +977,15 @@ class RealMoonMorphology(BasicMoonMorphology):
         X : NDArray[np.float64]
             The drawn elements at each bearing (n_theta x len(elements)); the field in units of the relief.
         """
-        m = self._hfield_model
-        F = np.zeros((n_theta // 2 + 1, len(elements)), dtype=np.complex128)
-        nearest = self._hfield_nearest[:kmax]
-        n_k = kmax
-        n_elem = len(elements)
-        inv_sqrt2 = 1.0 / math.sqrt(2.0)
-        for node, weight in self._nodes(morphology_type, diameter):
-            scale = self._hfield_scale[node, 1 : kmax + 1, :]
-            z = (rng.standard_normal(scale.shape) + 1j * rng.standard_normal(scale.shape)) * inv_sqrt2
-            weights = (math.sqrt(weight) * scale) * z
-            if n_k * n_elem < _GATHER_ALL_LIMIT:
-                V = m["eigenvector"][node][nearest[:, None], elements[None, :], :]  # (k, element, mode)
-                F[1 : kmax + 1] += np.einsum("km,kem->ke", weights, V)
-            else:
-                nodes_used, group = np.unique(nearest, return_inverse=True)
-                V = m["eigenvector"][node][nodes_used[:, None], elements[None, :], :]  # (wavenumber node, element, mode)
-                for g in range(len(nodes_used)):
-                    sel = group == g
-                    F[1 + np.flatnonzero(sel)] += weights[sel] @ V[g].T
-        # Compute rim directly from F[:, 0] without an inverse+forward FFT roundtrip
-        Fr = np.zeros(n_theta // 2 + 1, dtype=np.complex128)
-        k_rim = min(_KMAX_RIM, kmax)
-        lobe_cap = min(1.0, _BASIN_SCALE_MAX_DIAMETER / max(diameter, 1.0))
-        lobe_scale = lobe_cap * math.exp(_RIM_LOBE_SIGMA_LN * float(rng.standard_normal()) - _RIM_LOBE_SIGMA_LN**2)
-        Fr[1 : k_rim + 1] = F[1 : k_rim + 1, 0] * (n_theta * lobe_scale)
-        rim = np.exp(np.fft.irfft(Fr, n=n_theta))
-        X_field = np.fft.irfft(F[:, 1:] * n_theta, n=n_theta, axis=0)
-        return np.ascontiguousarray(rim, dtype=np.float64), X_field
+        draw_seed = int(rng.integers(2**63))
+        return self._rust_hfield_model.draw_hfield(
+            str(morphology_type),
+            float(diameter),
+            int(kmax),
+            int(n_theta),
+            np.ascontiguousarray(elements, dtype=np.int64),
+            draw_seed,
+        )
 
     def scarp_outline_data(self, crater: RealMoonCrater) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         """
@@ -997,23 +1028,35 @@ class RealMoonMorphology(BasicMoonMorphology):
         _ = crater.scarp_outline
 
     def _finalize_prepared_craters(self, craters: list[RealMoonCrater]) -> None:
-        """Run all pending `finish_texture` jobs in parallel across CPU cores via Rust Rayon."""
-        pending_craters: list[RealMoonCrater] = []
-        meta: list[tuple[NDArray[np.float64], float]] = []
-        jobs: list[tuple[Any, ...]] = []
+        """Run all pending H-field draw + `finish_texture` jobs in parallel across CPU cores via Rust Rayon."""
+        draw_craters: list[RealMoonCrater] = []
+        draw_rho_max: list[float] = []
+        draw_jobs: list[tuple[Any, ...]] = []
+        finish_craters: list[RealMoonCrater] = []
+        finish_meta: list[tuple[NDArray[np.float64], float]] = []
+        finish_jobs: list[tuple[Any, ...]] = []
         for crater in craters:
             pending = getattr(crater._var, "_hfield_pending", None)
             if pending is not None:
-                rim, rho_max, job = pending
-                pending_craters.append(crater)
-                meta.append((rim, rho_max))
-                jobs.append(job)
-        if not jobs:
-            return
-        fields = realmoon_bindings.finish_textures_batch(jobs)
-        for crater, (rim, rho_max), field in zip(pending_craters, meta, fields, strict=True):
-            object.__setattr__(crater._var, "_hfield", (rim, field, rho_max))
-            object.__setattr__(crater._var, "_hfield_pending", None)
+                rim, rho_max, (mode, job) = pending
+                if mode == "draw":
+                    draw_craters.append(crater)
+                    draw_rho_max.append(rho_max)
+                    draw_jobs.append(job)
+                else:
+                    finish_craters.append(crater)
+                    finish_meta.append((rim, rho_max))
+                    finish_jobs.append(job)
+        if draw_jobs:
+            drawn = self._rust_hfield_model.draw_and_finish_batch(draw_jobs)
+            for crater, rho_max, (rim, field) in zip(draw_craters, draw_rho_max, drawn, strict=True):
+                object.__setattr__(crater._var, "_hfield", (rim, field, rho_max))
+                object.__setattr__(crater._var, "_hfield_pending", None)
+        if finish_jobs:
+            fields = realmoon_bindings.finish_textures_batch(finish_jobs)
+            for crater, (rim, rho_max), field in zip(finish_craters, finish_meta, fields, strict=True):
+                object.__setattr__(crater._var, "_hfield", (rim, field, rho_max))
+                object.__setattr__(crater._var, "_hfield_pending", None)
 
     def _form_craters_binding(self, craters: list[RealMoonCrater], **kwargs: Any):
         data = [crater.hfield for crater in craters]

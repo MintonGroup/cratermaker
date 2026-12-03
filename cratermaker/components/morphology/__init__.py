@@ -1203,6 +1203,38 @@ class Morphology(ComponentBase):
             list of Crater
                 The next batch of craters that can be processed simultaneously without overlap.
             """
+            # Pre-extract crater_region in parallel via Rust Rayon for a small lookahead window at the front of the queue.
+            if len(self._queue) >= 4:
+                to_extract: list[Crater] = []
+                locs: list[tuple[float, float]] = []
+                radii: list[float] = []
+                surface = None
+                for idx_q, c in enumerate(self._queue):
+                    if idx_q >= 32:
+                        break
+                    if (
+                        getattr(c, "_has_initialized_surface_data", False)
+                        and c._var._crater_region is None
+                        and c._var._emplaceable is None
+                    ):
+                        morph = c.morphology
+                        if surface is None:
+                            surface = morph.surface
+                        min_t = surface.smallest_length
+                        rad = max(
+                            morph.rmax(c, minimum_thickness=min_t, feature="crater"),
+                            morph.rmax(c, minimum_thickness=min_t, feature="ejecta"),
+                        )
+                        to_extract.append(c)
+                        locs.append(c.location)
+                        radii.append(float(rad))
+                if surface is not None and len(to_extract) >= 2 and hasattr(surface, "_extract_regions_batch"):
+                    regions = surface._extract_regions_batch(locs, radii)
+                    for c, reg in zip(to_extract, regions, strict=True):
+                        c._var._crater_region = reg
+                        if reg is None:
+                            c._var._emplaceable = False
+
             # Drop any leading non-emplaceable craters immediately
             while self._queue and not self._queue[0].emplaceable:
                 dropped = self._queue.popleft()

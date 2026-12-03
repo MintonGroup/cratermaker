@@ -4,10 +4,11 @@ use cratermaker_components::morphology::central_peak::{CentralPeak, PeakModel};
 use cratermaker_components::morphology::basicmoon::BasicMoonCrater;
 use cratermaker_components::morphology::form_crater::RealMoonModel;
 use cratermaker_components::morphology::realmoon::{RealMoonField, WallLevels};
-use cratermaker_components::morphology::realmoon_texture::{TextureSpec, finish_texture as finish_texture_impl};
-use numpy::PyArray2;
+use cratermaker_components::morphology::realmoon_texture::{
+    HfieldModel, TextureSpec, finish_texture as finish_texture_impl,
+};
+use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3, PyReadonlyArray4};
 use numpy::ndarray::ArrayView1;
-use numpy::{PyArray1, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::collections::HashMap;
@@ -518,4 +519,211 @@ pub fn finish_textures_batch<'py>(
         .into_iter()
         .map(|arr| PyArray2::from_owned_array(py, arr))
         .collect())
+}
+
+/// Preloaded H-field EOF model stored in Rust for parallel batch drawing + texture finishing.
+#[pyclass(name = "HfieldModel")]
+pub struct PyHfieldModel {
+    inner: HfieldModel,
+}
+
+#[pymethods]
+impl PyHfieldModel {
+    #[new]
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        eigenvector: PyReadonlyArray4<'_, f32>,
+        scale: PyReadonlyArray3<'_, f64>,
+        nearest: PyReadonlyArray1<'_, i64>,
+        nodes_by_type: HashMap<String, (Vec<i64>, Vec<f64>)>,
+        kmax_rim: usize,
+        basin_scale_max_diameter: f64,
+        rim_lobe_sigma_ln: f64,
+    ) -> PyResult<Self> {
+        let nearest_usize: Vec<usize> = nearest
+            .as_slice()?
+            .iter()
+            .map(|&v| usize::try_from(v).map_err(|_| PyValueError::new_err("nearest must be non-negative")))
+            .collect::<PyResult<_>>()?;
+        let mut nbt = HashMap::with_capacity(nodes_by_type.len());
+        for (k, (idxs, log_d)) in nodes_by_type {
+            let u_idxs: Vec<usize> = idxs
+                .into_iter()
+                .map(|v| usize::try_from(v).map_err(|_| PyValueError::new_err("node index must be non-negative")))
+                .collect::<PyResult<_>>()?;
+            nbt.insert(k, (u_idxs, log_d));
+        }
+        Ok(Self {
+            inner: HfieldModel {
+                eigenvector: eigenvector.as_array().to_owned(),
+                scale: scale.as_array().to_owned(),
+                nearest: nearest_usize,
+                nodes_by_type: nbt,
+                kmax_rim,
+                basin_scale_max_diameter,
+                rim_lobe_sigma_ln,
+            },
+        })
+    }
+
+    /// Draw a single crater's `(rim, X_field)` in Rust.
+    pub fn draw_hfield<'py>(
+        &self,
+        py: Python<'py>,
+        morphology_type: &str,
+        diameter: f64,
+        kmax: usize,
+        n_theta: usize,
+        elements: PyReadonlyArray1<'py, i64>,
+        seed: u64,
+    ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray2<f64>>)> {
+        let elems: Vec<usize> = elements
+            .as_slice()?
+            .iter()
+            .map(|&v| usize::try_from(v).map_err(|_| PyValueError::new_err("element index must be non-negative")))
+            .collect::<PyResult<_>>()?;
+        let (rim, x_field) = self
+            .inner
+            .draw_hfield(morphology_type, diameter, kmax, n_theta, &elems, seed);
+        Ok((
+            PyArray1::from_owned_array(py, rim),
+            PyArray2::from_owned_array(py, x_field),
+        ))
+    }
+
+    /// Draw and finish a batch of non-wall craters' `(rim, finished_field)` in parallel across CPU cores.
+    pub fn draw_and_finish_batch<'py>(
+        &self,
+        py: Python<'py>,
+        jobs: Vec<Bound<'py, pyo3::types::PyTuple>>,
+    ) -> PyResult<Vec<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray2<f64>>)>> {
+        use rayon::prelude::*;
+
+        struct OwnedDrawJob {
+            morphology_type: String,
+            diameter: f64,
+            kmax: usize,
+            n_theta: usize,
+            elements: Vec<usize>,
+            draw_seed: u64,
+            rho: numpy::ndarray::Array1<f64>,
+            tex_seed: u64,
+            kmin: usize,
+            texture_kmin: usize,
+            texture_slope: f64,
+            floor_slope: f64,
+            ejecta_blend: numpy::ndarray::Array1<f64>,
+            ejecta_rms: numpy::ndarray::Array1<f64>,
+            ejecta_kappa_min: f64,
+            ejecta_slope: f64,
+            envelope_sigma: numpy::ndarray::Array1<f64>,
+            envelope_wavelength: f64,
+            floor_rho: f64,
+            floor_amplitude: f64,
+            island_kappa_min: f64,
+            island_slope: f64,
+            island_threshold: f64,
+            island_edge: f64,
+            noise_kappa_min: f64,
+            noise_slope: f64,
+            noise_fade: f64,
+            relief: f64,
+        }
+
+        let mut owned = Vec::with_capacity(jobs.len());
+        for j in &jobs {
+            if j.len() != 28 {
+                return Err(PyValueError::new_err(format!("Expected 28-tuple draw job, got {}", j.len())));
+            }
+            let elems_ro: PyReadonlyArray1<'py, i64> = j.get_item(4)?.extract()?;
+            let elements: Vec<usize> = elems_ro
+                .as_slice()?
+                .iter()
+                .map(|&v| usize::try_from(v).map_err(|_| PyValueError::new_err("element index must be non-negative")))
+                .collect::<PyResult<_>>()?;
+            let rho_ro: PyReadonlyArray1<'py, f64> = j.get_item(6)?.extract()?;
+            let ej_blend_ro: PyReadonlyArray1<'py, f64> = j.get_item(12)?.extract()?;
+            let ej_rms_ro: PyReadonlyArray1<'py, f64> = j.get_item(13)?.extract()?;
+            let env_sig_ro: PyReadonlyArray1<'py, f64> = j.get_item(16)?.extract()?;
+
+            owned.push(OwnedDrawJob {
+                morphology_type: j.get_item(0)?.extract()?,
+                diameter: j.get_item(1)?.extract()?,
+                kmax: j.get_item(2)?.extract()?,
+                n_theta: j.get_item(3)?.extract()?,
+                elements,
+                draw_seed: j.get_item(5)?.extract()?,
+                rho: rho_ro.as_array().to_owned(),
+                tex_seed: j.get_item(7)?.extract()?,
+                kmin: j.get_item(8)?.extract()?,
+                texture_kmin: j.get_item(9)?.extract()?,
+                texture_slope: j.get_item(10)?.extract()?,
+                floor_slope: j.get_item(11)?.extract()?,
+                ejecta_blend: ej_blend_ro.as_array().to_owned(),
+                ejecta_rms: ej_rms_ro.as_array().to_owned(),
+                ejecta_kappa_min: j.get_item(14)?.extract()?,
+                ejecta_slope: j.get_item(15)?.extract()?,
+                envelope_sigma: env_sig_ro.as_array().to_owned(),
+                envelope_wavelength: j.get_item(17)?.extract()?,
+                floor_rho: j.get_item(18)?.extract()?,
+                floor_amplitude: j.get_item(19)?.extract()?,
+                island_kappa_min: j.get_item(20)?.extract()?,
+                island_slope: j.get_item(21)?.extract()?,
+                island_threshold: j.get_item(22)?.extract()?,
+                island_edge: j.get_item(23)?.extract()?,
+                noise_kappa_min: j.get_item(24)?.extract()?,
+                noise_slope: j.get_item(25)?.extract()?,
+                noise_fade: j.get_item(26)?.extract()?,
+                relief: j.get_item(27)?.extract()?,
+            });
+        }
+
+        let model = &self.inner;
+        let results: Vec<(numpy::ndarray::Array1<f64>, numpy::ndarray::Array2<f64>)> = py.detach(|| {
+            owned
+                .par_iter()
+                .map(|job| {
+                    let spec = TextureSpec {
+                        kmin: job.kmin,
+                        texture_kmin: job.texture_kmin,
+                        texture_slope: job.texture_slope,
+                        floor_blend: None,
+                        floor_slope: job.floor_slope,
+                        ejecta_blend: job.ejecta_blend.view(),
+                        ejecta_rms: job.ejecta_rms.view(),
+                        ejecta_kappa_min: job.ejecta_kappa_min,
+                        ejecta_slope: job.ejecta_slope,
+                        envelope_sigma: job.envelope_sigma.view(),
+                        envelope_wavelength: job.envelope_wavelength,
+                        floor_rho: job.floor_rho,
+                        floor_amplitude: job.floor_amplitude,
+                        island_kappa_min: job.island_kappa_min,
+                        island_slope: job.island_slope,
+                        island_threshold: job.island_threshold,
+                        island_edge: job.island_edge,
+                        noise_kappa_min: job.noise_kappa_min,
+                        noise_slope: job.noise_slope,
+                        noise_fade: job.noise_fade,
+                    };
+                    model.draw_and_finish_one(
+                        &job.morphology_type,
+                        job.diameter,
+                        job.kmax,
+                        job.n_theta,
+                        &job.elements,
+                        job.draw_seed,
+                        job.rho.view(),
+                        &spec,
+                        job.tex_seed,
+                        job.relief,
+                    )
+                })
+                .collect()
+        });
+
+        Ok(results
+            .into_iter()
+            .map(|(rim, field)| (PyArray1::from_owned_array(py, rim), PyArray2::from_owned_array(py, field)))
+            .collect())
+    }
 }

@@ -183,6 +183,16 @@ class HiResLocalSurface(Surface):
 
         return LocalHiResLocalSurface(local, **vars(self.common_args))
 
+    def _extract_regions_batch(
+        self,
+        locations: list[tuple[float, float]],
+        region_radii: list[float],
+    ) -> list[LocalHiResLocalSurface | None]:
+        """Extract a batch of ``LocalHiResLocalSurface`` views in parallel via Rust ``build_region_indices_batch``."""
+        locals_list = super()._extract_regions_batch(locations=locations, region_radii=region_radii)
+        common = vars(self.common_args)
+        return [LocalHiResLocalSurface(loc, **common) if loc is not None else None for loc in locals_list]
+
     def save(
         self,
         interval: int = 0,

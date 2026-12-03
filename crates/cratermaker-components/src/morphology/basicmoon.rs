@@ -1,5 +1,5 @@
 use crate::ArrayResult;
-use crate::morphology::{blend_step, smooth_clamp, smooth_positive_part, smootherstep};
+use crate::morphology::{blend_step, smooth_clamp, smooth_positive_part, smootherstep, standard_normal};
 use crate::rootfind::{BRENTQ_MAXITER, BRENTQ_RTOL, BRENTQ_XTOL, BrentqResult, brentq};
 use libm::erf;
 use numpy::ndarray::prelude::*;
@@ -7,7 +7,7 @@ use pyo3::FromPyObject;
 use rand::SeedableRng;
 use rand::prelude::*;
 use rand::seq::SliceRandom;
-use rand_chacha::ChaCha12Rng;
+use rand_chacha::{ChaCha8Rng, ChaCha12Rng};
 use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator};
 use std::f64::consts::{PI, SQRT_2, TAU};
 
@@ -1535,6 +1535,457 @@ pub fn solve_ejecta_volume_balance(
     }
 
     (frac_out, ejp_out)
+}
+
+/// Sampled morphometric parameters for a `BasicMoonCrater`.
+#[derive(Clone, Copy, Debug)]
+pub struct SampledBasicMoonMorphometry {
+    pub rim_height: f64,
+    pub rim_width: f64,
+    pub floor_elevation: f64,
+    pub floor_radius: f64,
+    pub wall_curvature: f64,
+    pub floor_blend: f64,
+    pub frac_ejrim: f64,
+    pub ejprofile: f64,
+    pub peak_height: f64,
+    pub peak_width: f64,
+    pub peak_ring_radius: f64,
+    pub floor_tilt: f64,
+    pub floor_tilt_bearing: f64,
+    pub scarp_radius: f64,
+    pub scarp_height: f64,
+    pub scarp_width: f64,
+}
+
+#[derive(Clone, Copy)]
+enum FitScale {
+    LogLog,
+    LogX,
+}
+
+#[derive(Clone, Copy)]
+enum ScatterModel {
+    Normal,
+    LogNormal,
+}
+
+#[derive(Clone, Copy)]
+struct MorphFit {
+    coeffs: [f64; 3],
+    c: f64,
+    alpha: f64,
+    fit_scale: FitScale,
+    scatter: ScatterModel,
+    x_min: f64,
+    x_max: f64,
+    x_ref: f64,
+    upper_slope: f64,
+}
+
+#[inline]
+fn eval_morph_fit(fit: &MorphFit, x: f64, compute_nominal: bool, deviate: Option<f64>, rng: &mut ChaCha8Rng) -> f64 {
+    let xc = x.clamp(fit.x_min, fit.x_max);
+    let xval = xc.ln();
+    let poly = fit.coeffs[0] + fit.coeffs[1] * xval + fit.coeffs[2] * xval * xval;
+    let y = match fit.fit_scale {
+        FitScale::LogLog => poly.exp(),
+        FitScale::LogX => poly,
+    };
+    let scale = match fit.fit_scale {
+        FitScale::LogLog => {
+            if x > fit.x_max {
+                (x / xc).powf(fit.upper_slope)
+            } else {
+                x / xc
+            }
+        }
+        FitScale::LogX => 1.0,
+    };
+    if compute_nominal {
+        return y * scale;
+    }
+    let dev = deviate.unwrap_or_else(|| standard_normal(rng));
+    match fit.scatter {
+        ScatterModel::LogNormal => {
+            let sigma_ln = (fit.c + fit.alpha * (xc.ln() - fit.x_ref)).exp().sqrt();
+            y * (sigma_ln * dev).exp() * scale
+        }
+        ScatterModel::Normal => {
+            let sigma = match fit.fit_scale {
+                FitScale::LogLog => (0.5 * fit.c).exp() * y.powf(0.5 * fit.alpha),
+                FitScale::LogX => (fit.c + fit.alpha * y).max(0.0).sqrt(),
+            };
+            (y + sigma * dev) * scale
+        }
+    }
+}
+
+#[inline]
+fn smoothstep_unit(x: f64) -> f64 {
+    let t = x.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[inline]
+fn log_step(diameter: f64, lo: f64, hi: f64) -> f64 {
+    smoothstep_unit((diameter / lo).ln() / (hi / lo).ln())
+}
+
+/// Sample all baseline morphometric parameters (and solve ejecta volume balance when requested)
+/// for a `BasicMoonCrater` in a single Rust call, matching `BasicMoonCrater.maker` in `basicmoon.py`.
+#[allow(clippy::too_many_arguments)]
+pub fn sample_basicmoon_morphometry(
+    diameter: f64,
+    morphology_type: &str,
+    valid_d_min: f64,
+    valid_d_max: f64,
+    compute_nominal: bool,
+    conserve_volume: bool,
+    peak_in_profile: bool,
+    ejecta_truncation: f64,
+    seed: u64,
+) -> SampledBasicMoonMorphometry {
+    const NON_SIMPLE_X_MIN: f64 = 12060.776126394443;
+    const NON_SIMPLE_X_MAX: f64 = 136569.08247240804;
+    const NON_SIMPLE_FLOOR_COEFFS: [f64; 3] = [6.228704419081566, 0.043398512731655174, 0.009068374449593998];
+    const NON_SIMPLE_RIM_COEFFS: [f64; 3] = [5.20361715198334, -0.11453436847617142, 0.025105808138771373];
+    const RING_DATA_MAX_D: f64 = 988.6e3;
+    let non_simple_vslope = NON_SIMPLE_FLOOR_COEFFS[1] + 2.0 * NON_SIMPLE_FLOOR_COEFFS[2] * NON_SIMPLE_X_MAX.ln();
+
+    let non_simple = matches!(
+        morphology_type,
+        "complex" | "transitional" | "basin" | "multiring" | "peakring" | "ring"
+    );
+
+    let floor_fit = if non_simple {
+        MorphFit {
+            coeffs: NON_SIMPLE_FLOOR_COEFFS,
+            c: -3.896394812514182,
+            alpha: -0.5546987550121527,
+            fit_scale: FitScale::LogLog,
+            scatter: ScatterModel::LogNormal,
+            x_min: NON_SIMPLE_X_MIN,
+            x_max: NON_SIMPLE_X_MAX,
+            x_ref: 10.30162133305592,
+            upper_slope: non_simple_vslope,
+        }
+    } else {
+        MorphFit {
+            coeffs: [-3.979752385199293, 1.54381759221194, -0.03334186751664677],
+            c: -3.9931109902489275,
+            alpha: -0.26071155480588115,
+            fit_scale: FitScale::LogLog,
+            scatter: ScatterModel::LogNormal,
+            x_min: 114.29288745466218,
+            x_max: 15869.094334407944,
+            x_ref: 8.389456184881865,
+            upper_slope: 1.0,
+        }
+    };
+    let rim_h_fit = if non_simple {
+        MorphFit {
+            coeffs: NON_SIMPLE_RIM_COEFFS,
+            c: -3.0876568483154343,
+            alpha: 1.6511977607612571,
+            fit_scale: FitScale::LogLog,
+            scatter: ScatterModel::Normal,
+            x_min: NON_SIMPLE_X_MIN,
+            x_max: NON_SIMPLE_X_MAX,
+            x_ref: 0.0,
+            upper_slope: non_simple_vslope,
+        }
+    } else {
+        MorphFit {
+            coeffs: [-3.5542617608388096, 1.0093247782469095, 0.00444650891791272],
+            c: -5.699394633460731,
+            alpha: -0.19890505427968827,
+            fit_scale: FitScale::LogLog,
+            scatter: ScatterModel::LogNormal,
+            x_min: 114.29288745466218,
+            x_max: 12863.21277570362,
+            x_ref: 7.950114248785894,
+            upper_slope: 1.0,
+        }
+    };
+    let rim_w_fit = if non_simple {
+        MorphFit {
+            coeffs: [19.09819682376756, -3.0444968967088917, 0.18658559498130467],
+            c: -4.019524610605341,
+            alpha: 2.1406629022085246,
+            fit_scale: FitScale::LogLog,
+            scatter: ScatterModel::Normal,
+            x_min: NON_SIMPLE_X_MIN,
+            x_max: NON_SIMPLE_X_MAX,
+            x_ref: 0.0,
+            upper_slope: 1.0,
+        }
+    } else {
+        MorphFit {
+            coeffs: [-3.1580381994811417, 1.4800170697740265, -0.03936837662995788],
+            c: -3.1229375645622865,
+            alpha: 1.9553060602140493,
+            fit_scale: FitScale::LogLog,
+            scatter: ScatterModel::Normal,
+            x_min: 114.29288745466218,
+            x_max: 15869.094334407944,
+            x_ref: 0.0,
+            upper_slope: 1.0,
+        }
+    };
+    let floor_r_fit = if non_simple {
+        MorphFit {
+            coeffs: [-15.93569252908765, 3.5759345794649127, -0.11275862232298753],
+            c: -4.112698583745451,
+            alpha: -1.1089376740320276,
+            fit_scale: FitScale::LogLog,
+            scatter: ScatterModel::LogNormal,
+            x_min: NON_SIMPLE_X_MIN,
+            x_max: NON_SIMPLE_X_MAX,
+            x_ref: 10.30162133305592,
+            upper_slope: 1.0,
+        }
+    } else {
+        MorphFit {
+            coeffs: [-1.977448632884101, 0.7739798351891516, 0.023992241532671363],
+            c: -2.917365314699089,
+            alpha: -0.46252594459213675,
+            fit_scale: FitScale::LogLog,
+            scatter: ScatterModel::LogNormal,
+            x_min: 114.29288745466218,
+            x_max: 15869.094334407944,
+            x_ref: 8.389456184881865,
+            upper_slope: 1.0,
+        }
+    };
+    let wall_c_fit = if non_simple {
+        MorphFit {
+            coeffs: [8.487150118544074, -1.6751371267568027, 0.08324044638098378],
+            c: -5.749831239704206,
+            alpha: 0.0,
+            fit_scale: FitScale::LogX,
+            scatter: ScatterModel::Normal,
+            x_min: NON_SIMPLE_X_MIN,
+            x_max: NON_SIMPLE_X_MAX,
+            x_ref: 0.0,
+            upper_slope: 1.0,
+        }
+    } else {
+        MorphFit {
+            coeffs: [0.04276154426076039, 0.08274120819561653, -0.008220292162235484],
+            c: -4.9704008369860535,
+            alpha: 0.0,
+            fit_scale: FitScale::LogX,
+            scatter: ScatterModel::Normal,
+            x_min: 114.29288745466218,
+            x_max: 15869.094334407944,
+            x_ref: 0.0,
+            upper_slope: 1.0,
+        }
+    };
+    let floor_b_fit = if non_simple {
+        MorphFit {
+            coeffs: [-8.446081548018446, 1.791107986657214, -0.08645564637214528],
+            c: -3.7768924080345405,
+            alpha: 0.0,
+            fit_scale: FitScale::LogX,
+            scatter: ScatterModel::Normal,
+            x_min: NON_SIMPLE_X_MIN,
+            x_max: NON_SIMPLE_X_MAX,
+            x_ref: 0.0,
+            upper_slope: 1.0,
+        }
+    } else {
+        MorphFit {
+            coeffs: [1.0970431931049336, -0.12376285402087304, 0.007579980711761793],
+            c: -3.3198599210894835,
+            alpha: 0.0,
+            fit_scale: FitScale::LogX,
+            scatter: ScatterModel::Normal,
+            x_min: 114.29288745466218,
+            x_max: 15869.094334407944,
+            x_ref: 0.0,
+            upper_slope: 1.0,
+        }
+    };
+    let peak_h_fit = MorphFit {
+        coeffs: [3446.114633388009, -888.9879125470408, 58.43540553673689],
+        c: 49177.29323139237,
+        alpha: 108.72351648253827,
+        fit_scale: FitScale::LogX,
+        scatter: ScatterModel::Normal,
+        x_min: 0.0,
+        x_max: NON_SIMPLE_X_MAX,
+        x_ref: 0.0,
+        upper_slope: 1.0,
+    };
+    let peak_w_fit = MorphFit {
+        coeffs: [370074.37674616196, -73224.92406382009, 3630.2460325568773],
+        c: 3843578.4915611,
+        alpha: 252.2461102371035,
+        fit_scale: FitScale::LogX,
+        scatter: ScatterModel::Normal,
+        x_min: 0.0,
+        x_max: NON_SIMPLE_X_MAX,
+        x_ref: 0.0,
+        upper_slope: 1.0,
+    };
+
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let radius = 0.5 * diameter;
+    let diameter_m = diameter.clamp(valid_d_min, valid_d_max);
+    let fcorrection = diameter / diameter_m;
+
+    let (rim_dev, floor_dev) = if !compute_nominal {
+        let rho = if non_simple { 0.821 } else { -0.496 };
+        let z0 = standard_normal(&mut rng);
+        let z1 = standard_normal(&mut rng);
+        (Some(z0), Some(rho * z0 + (1.0 - rho * rho).sqrt() * z1))
+    } else {
+        (None, None)
+    };
+
+    let min_rim_frac = if non_simple { 0.0041 } else { 0.0291 };
+    let (min_rim, rim_fcorr) = if non_simple && diameter > NON_SIMPLE_X_MAX {
+        (
+            min_rim_frac * 0.5 * NON_SIMPLE_X_MAX * (diameter / NON_SIMPLE_X_MAX).powf(non_simple_vslope),
+            fcorrection.powf(non_simple_vslope),
+        )
+    } else {
+        (min_rim_frac * radius, fcorrection)
+    };
+    let rim_height = (eval_morph_fit(&rim_h_fit, diameter_m, compute_nominal, rim_dev, &mut rng) * rim_fcorr).max(min_rim);
+
+    let min_rw_frac = if non_simple { 0.0520 } else { 0.1489 };
+    let rim_width = (eval_morph_fit(&rim_w_fit, diameter_m, compute_nominal, None, &mut rng) * fcorrection).max(min_rw_frac * radius);
+
+    let (mut frac_ejrim, mut ejprofile) = if morphology_type == "multiring" {
+        (MULTIRING_FRAC_EJRIM, MULTIRING_EJPROFILE)
+    } else {
+        (if rim_height > 0.0 { 0.3 } else { 0.0 }, -3.0)
+    };
+    frac_ejrim = frac_ejrim.clamp(0.0, 1.0);
+
+    let floor_fcorr = if non_simple && diameter > NON_SIMPLE_X_MAX {
+        fcorrection.powf(non_simple_vslope)
+    } else {
+        fcorrection
+    };
+    let floor_elevation = (-eval_morph_fit(&floor_fit, diameter_m, compute_nominal, floor_dev, &mut rng) * floor_fcorr).min(0.0);
+
+    let min_fr_frac = if non_simple { 0.2850 } else { 0.0119 };
+    let floor_radius = (eval_morph_fit(&floor_r_fit, diameter_m, compute_nominal, None, &mut rng) * fcorrection)
+        .max(min_fr_frac * radius)
+        .min(0.8 * radius);
+
+    let peaked = matches!(morphology_type, "complex" | "multiring");
+    let ring_fraction = log_step(diameter, 200e3, 300e3);
+    let peak_height = if peaked {
+        let central_h = eval_morph_fit(&peak_h_fit, diameter_m, compute_nominal, None, &mut rng).max(0.0);
+        if ring_fraction > 0.0 {
+            let mut ring_h = 0.22 * (rim_height - floor_elevation).max(0.0);
+            if !compute_nominal {
+                ring_h *= (0.18 * standard_normal(&mut rng)).exp();
+            }
+            (1.0 - ring_fraction) * central_h + ring_fraction * ring_h
+        } else {
+            central_h
+        }
+    } else {
+        0.0
+    };
+    let peak_width = if peaked {
+        let central_w = eval_morph_fit(&peak_w_fit, diameter_m, compute_nominal, None, &mut rng).max(0.0);
+        (1.0 - ring_fraction) * central_w + ring_fraction * 0.084 * radius
+    } else {
+        0.0
+    };
+    let peak_ring_radius = if peak_height > 0.0 && ring_fraction > 0.0 {
+        let mut ratio = 0.460 * (diameter.min(RING_DATA_MAX_D) / 340.2e3).powf(0.107);
+        if !compute_nominal {
+            ratio *= (0.086 * (RING_DATA_MAX_D / diameter).min(1.0) * standard_normal(&mut rng)).exp();
+        }
+        ring_fraction * ratio * radius
+    } else {
+        0.0
+    };
+
+    let (floor_tilt, floor_tilt_bearing) = if compute_nominal || morphology_type == "simple" {
+        (0.0, 0.0)
+    } else {
+        let sigma = 0.366 * (diameter / 50e3).powf(-0.380);
+        let east = sigma * standard_normal(&mut rng);
+        let north = sigma * standard_normal(&mut rng);
+        (east.hypot(north), east.atan2(north).to_degrees().rem_euclid(360.0))
+    };
+
+    let wall_curvature = eval_morph_fit(&wall_c_fit, diameter_m, compute_nominal, None, &mut rng).clamp(0.0, 1.0);
+    let floor_blend = eval_morph_fit(&floor_b_fit, diameter_m, compute_nominal, None, &mut rng).clamp(0.0, 1.0);
+
+    let (scarp_radius, scarp_height, scarp_width) = if morphology_type == "multiring" {
+        let mut ratio = 0.682;
+        if !compute_nominal {
+            ratio *= (0.04 * (RING_DATA_MAX_D / diameter).min(1.0) * standard_normal(&mut rng)).exp();
+        }
+        let h = 0.30 * (rim_height - floor_elevation).max(0.0) * log_step(diameter, 500e3, 650e3);
+        (ratio * radius, h, 0.074 * radius)
+    } else {
+        (0.0, 0.0, 0.0)
+    };
+
+    let has_scarp = scarp_radius > 0.0;
+    let rebound = if has_scarp { 1.0 } else { log_step(diameter, 250e3, 500e3) };
+    if conserve_volume && rebound < 1.0 {
+        let crater_for_solve = BasicMoonCrater {
+            diameter,
+            radius,
+            transient_radius: None,
+            floor_elevation,
+            floor_radius,
+            wall_curvature,
+            floor_blend,
+            rim_width,
+            rim_height,
+            frac_ejrim,
+            ejprofile,
+            peak_height: if peak_in_profile { peak_height } else { 0.0 },
+            peak_width,
+            peak_ring_radius,
+            peak_center_distance: 0.0,
+            peak_center_bearing: 0.0,
+            peak_elongation: 1.0,
+            peak_elongation_bearing: 0.0,
+            peak_seed: 0,
+            floor_tilt,
+            floor_tilt_bearing,
+            level_floor: morphology_type != "simple",
+            scarp_radius,
+            scarp_height,
+            scarp_width,
+        };
+        let (sf, se) = solve_ejecta_volume_balance(&crater_for_solve, ejecta_truncation, rebound);
+        frac_ejrim = sf;
+        ejprofile = se;
+    }
+
+    SampledBasicMoonMorphometry {
+        rim_height,
+        rim_width,
+        floor_elevation,
+        floor_radius,
+        wall_curvature,
+        floor_blend,
+        frac_ejrim,
+        ejprofile,
+        peak_height,
+        peak_width,
+        peak_ring_radius,
+        floor_tilt,
+        floor_tilt_bearing,
+        scarp_radius,
+        scarp_height,
+        scarp_width,
+    }
 }
 
 #[cfg(test)]

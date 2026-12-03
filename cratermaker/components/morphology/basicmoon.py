@@ -673,11 +673,90 @@ class BasicMoonCrater(MorphologyCrater):
 
         if morphology is None and isinstance(crater, MorphologyCrater):
             morphology = crater.morphology
-        morphology = Morphology.maker(morphology, **kwargs)
+        if not isinstance(morphology, Morphology):
+            morphology = Morphology.maker(morphology, **kwargs)
         crater = super().maker(crater=crater, morphology=morphology, monte_carlo=monte_carlo, **kwargs)
         monte_carlo = monte_carlo if monte_carlo is not None else morphology.scaling.monte_carlo
         compute_nominal = not monte_carlo
         rng = morphology.rng
+
+        # Fast path: when no explicit morphometry overrides are passed and the standard BasicMoon volume solver is used,
+        # sample all morphometric parameters and solve ejecta volume balance in a single Rust call.
+        if (
+            floor_elevation is None
+            and floor_radius is None
+            and wall_curvature is None
+            and floor_blend is None
+            and rim_width is None
+            and rim_height is None
+            and frac_ejrim is None
+            and ejprofile is None
+            and peak_height is None
+            and peak_width is None
+            and peak_ring_radius is None
+            and floor_tilt is None
+            and floor_tilt_bearing is None
+            and scarp_radius is None
+            and scarp_height is None
+            and scarp_width is None
+            and type(morphology).estimate_volume is BasicMoonMorphology.estimate_volume
+        ):
+            ej_trunc = 20.0 if morphology.ejecta_truncation is None else float(morphology.ejecta_truncation)
+            seed = 0 if compute_nominal else int(rng.integers(0, 2**63))
+            (
+                rim_height,
+                rim_width,
+                floor_elevation,
+                floor_radius,
+                wall_curvature,
+                floor_blend,
+                frac_ejrim,
+                ejprofile,
+                peak_height,
+                peak_width,
+                peak_ring_radius,
+                floor_tilt,
+                floor_tilt_bearing,
+                scarp_radius,
+                scarp_height,
+                scarp_width,
+            ) = basicmoon_bindings.sample_basicmoon_morphometry(
+                float(crater.diameter),
+                str(crater.morphology_type),
+                float(morphology.valid_diameter_range[0]),
+                float(morphology.valid_diameter_range[1]),
+                bool(compute_nominal),
+                bool(conserve_volume),
+                bool(type(morphology).peak_in_profile),
+                ej_trunc,
+                seed,
+            )
+            kwargs.update(
+                rim_height=rim_height,
+                rim_width=rim_width,
+                floor_elevation=floor_elevation,
+                floor_radius=floor_radius,
+                wall_curvature=wall_curvature,
+                floor_blend=floor_blend,
+                frac_ejrim=frac_ejrim,
+                ejprofile=ejprofile,
+                peak_height=peak_height,
+                peak_width=peak_width,
+                peak_ring_radius=peak_ring_radius,
+                peak_center_distance=0.0 if peak_center_distance is None else peak_center_distance,
+                peak_center_bearing=0.0 if peak_center_bearing is None else peak_center_bearing,
+                peak_elongation=1.0 if peak_elongation is None else peak_elongation,
+                peak_elongation_bearing=0.0 if peak_elongation_bearing is None else peak_elongation_bearing,
+                peak_seed=0 if peak_seed is None else int(peak_seed),
+                hfield_seed=None if hfield_seed is None else int(hfield_seed),
+                ray_seed=None if ray_seed is None else int(ray_seed),
+                floor_tilt=floor_tilt,
+                floor_tilt_bearing=floor_tilt_bearing,
+                scarp_radius=scarp_radius,
+                scarp_height=scarp_height,
+                scarp_width=scarp_width,
+            )
+            return cls(crater=crater, morphology=morphology, **kwargs)
 
         # The following are derived based on fitting profiles to fresh craters (Minton et al. 2026 in prep). The floor elevation,
         # rim height, rim width, floor radius, wall curvature and floor blend relations are the fits of the ringless baseline
@@ -1349,6 +1428,7 @@ class BasicMoonMorphology(Morphology):
         self._finalize_prepared_craters(formed)
 
         surface = regions[0].surface
+        surface._prepare_regions_batch(regions)
         if "regolith_thickness" not in surface.uxds.data_vars:
             if "ejecta_thickness" in surface.uxds.data_vars:
                 surface._uxds = surface._uxds.rename({"ejecta_thickness": "regolith_thickness"})

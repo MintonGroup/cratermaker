@@ -286,6 +286,50 @@ pub fn subpixel_degradation_quadrature<'py>(
 ///
 /// * A length-`n_face` float64 NumPy array of per-face `Kdiff` values.
 #[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn sample_basicmoon_morphometry(
+    diameter: f64,
+    morphology_type: &str,
+    valid_d_min: f64,
+    valid_d_max: f64,
+    compute_nominal: bool,
+    conserve_volume: bool,
+    peak_in_profile: bool,
+    ejecta_truncation: f64,
+    seed: u64,
+) -> [f64; 16] {
+    let m = cratermaker_components::morphology::basicmoon::sample_basicmoon_morphometry(
+        diameter,
+        morphology_type,
+        valid_d_min,
+        valid_d_max,
+        compute_nominal,
+        conserve_volume,
+        peak_in_profile,
+        ejecta_truncation,
+        seed,
+    );
+    [
+        m.rim_height,
+        m.rim_width,
+        m.floor_elevation,
+        m.floor_radius,
+        m.wall_curvature,
+        m.floor_blend,
+        m.frac_ejrim,
+        m.ejprofile,
+        m.peak_height,
+        m.peak_width,
+        m.peak_ring_radius,
+        m.floor_tilt,
+        m.floor_tilt_bearing,
+        m.scarp_radius,
+        m.scarp_height,
+        m.scarp_width,
+    ]
+}
+
+#[pyfunction]
 pub fn expand_bin_kdiff<'py>(
     py: Python<'py>,
     n_face: usize,

@@ -887,3 +887,203 @@ pub fn reference_surface<'py>(
     .map_err(|msg| PyErr::new::<PyValueError, _>(msg))?;
     Ok(PyArray1::from_owned_array(py, result))
 }
+
+/// Builds region `(face_indices, node_indices, edge_indices)` for a batch of seed-face lists in parallel via Rayon.
+#[pyfunction]
+#[pyo3(signature = (
+    seed_faces_list, face_edge_connectivity, face_node_connectivity, face_face_connectivity, node_face_connectivity,
+    edge_face_connectivity, edge_node_connectivity, n_face, n_node, n_edge, fill_value
+))]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn build_region_indices_batch<'py>(
+    py: Python<'py>,
+    seed_faces_list: Vec<PyReadonlyArray1<'py, i64>>,
+    face_edge_connectivity: PyReadonlyArray2<'py, i64>,
+    face_node_connectivity: PyReadonlyArray2<'py, i64>,
+    face_face_connectivity: PyReadonlyArray2<'py, i64>,
+    node_face_connectivity: PyReadonlyArray2<'py, i64>,
+    edge_face_connectivity: PyReadonlyArray2<'py, i64>,
+    edge_node_connectivity: PyReadonlyArray2<'py, i64>,
+    n_face: usize,
+    n_node: usize,
+    n_edge: usize,
+    fill_value: i64,
+) -> PyResult<Vec<(Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>)>> {
+    use rayon::prelude::*;
+
+    let global = global_connectivity(
+        &face_edge_connectivity,
+        &face_node_connectivity,
+        &face_face_connectivity,
+        &node_face_connectivity,
+        &edge_face_connectivity,
+        &edge_node_connectivity,
+        n_face,
+        n_node,
+        n_edge,
+        fill_value,
+    );
+    let seed_views: Vec<_> = seed_faces_list.iter().map(|a| a.as_array()).collect();
+    let results: Vec<(Vec<i64>, Vec<i64>, Vec<i64>)> = py
+        .detach(|| {
+            seed_views
+                .par_iter()
+                .map(|sf| cratermaker_components::surface::build_region_indices(*sf, &global))
+                .collect::<Result<Vec<_>, String>>()
+        })
+        .map_err(|msg| PyErr::new::<PyValueError, _>(msg))?;
+
+    Ok(results
+        .into_iter()
+        .map(|(f, n, e)| (PyArray1::from_vec(py, f), PyArray1::from_vec(py, n), PyArray1::from_vec(py, e)))
+        .collect())
+}
+
+/// Builds local connectivity and face/node distances, bearings, and projections for a batch of regions in parallel via Rayon.
+#[pyfunction]
+#[pyo3(signature = (
+    face_indices_list, node_indices_list, edge_indices_list, origins,
+    face_lon, face_lat, node_lon, node_lat, radius,
+    face_edge_connectivity, face_node_connectivity, face_face_connectivity, node_face_connectivity,
+    edge_face_connectivity, edge_node_connectivity, n_face, n_node, n_edge, fill_value
+))]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn prepare_regions_batch<'py>(
+    py: Python<'py>,
+    face_indices_list: Vec<PyReadonlyArray1<'py, i64>>,
+    node_indices_list: Vec<PyReadonlyArray1<'py, i64>>,
+    edge_indices_list: Vec<PyReadonlyArray1<'py, i64>>,
+    origins: Vec<(f64, f64)>,
+    face_lon: PyReadonlyArray1<'py, f64>,
+    face_lat: PyReadonlyArray1<'py, f64>,
+    node_lon: PyReadonlyArray1<'py, f64>,
+    node_lat: PyReadonlyArray1<'py, f64>,
+    radius: f64,
+    face_edge_connectivity: PyReadonlyArray2<'py, i64>,
+    face_node_connectivity: PyReadonlyArray2<'py, i64>,
+    face_face_connectivity: PyReadonlyArray2<'py, i64>,
+    node_face_connectivity: PyReadonlyArray2<'py, i64>,
+    edge_face_connectivity: PyReadonlyArray2<'py, i64>,
+    edge_node_connectivity: PyReadonlyArray2<'py, i64>,
+    n_face: usize,
+    n_node: usize,
+    n_edge: usize,
+    fill_value: i64,
+) -> PyResult<
+    Vec<(
+        (
+            Bound<'py, PyArray2<i64>>,
+            Bound<'py, PyArray2<i64>>,
+            Bound<'py, PyArray2<i64>>,
+            Bound<'py, PyArray2<i64>>,
+            Bound<'py, PyArray2<i64>>,
+            Bound<'py, PyArray2<i64>>,
+        ),
+        (
+            Bound<'py, PyArray1<f64>>,
+            Bound<'py, PyArray1<f64>>,
+            Bound<'py, PyArray1<f64>>,
+            Bound<'py, PyArray1<f64>>,
+        ),
+        (
+            Bound<'py, PyArray1<f64>>,
+            Bound<'py, PyArray1<f64>>,
+            Bound<'py, PyArray1<f64>>,
+            Bound<'py, PyArray1<f64>>,
+        ),
+    )>,
+> {
+    use rayon::prelude::*;
+
+    let n = face_indices_list.len();
+    if node_indices_list.len() != n || edge_indices_list.len() != n || origins.len() != n {
+        return Err(PyValueError::new_err("prepare_regions_batch input list length mismatch"));
+    }
+    let global = global_connectivity(
+        &face_edge_connectivity,
+        &face_node_connectivity,
+        &face_face_connectivity,
+        &node_face_connectivity,
+        &edge_face_connectivity,
+        &edge_node_connectivity,
+        n_face,
+        n_node,
+        n_edge,
+        fill_value,
+    );
+    let flon = face_lon.as_array();
+    let flat = face_lat.as_array();
+    let nlon = node_lon.as_array();
+    let nlat = node_lat.as_array();
+    let fi_views: Vec<_> = face_indices_list.iter().map(|a| a.as_array()).collect();
+    let ni_views: Vec<_> = node_indices_list.iter().map(|a| a.as_array()).collect();
+    let ei_views: Vec<_> = edge_indices_list.iter().map(|a| a.as_array()).collect();
+
+    let results = py
+        .detach(|| {
+            (0..n)
+                .into_par_iter()
+                .map(|k| {
+                    let local = cratermaker_components::surface::build_local_connectivity(
+                        fi_views[k],
+                        ni_views[k],
+                        ei_views[k],
+                        &global,
+                    )?;
+                    let orig = origins[k];
+                    let (fd, fb, fx, fy) = cratermaker_components::surface::compute_distances_and_bearings(
+                        flon,
+                        flat,
+                        Some(fi_views[k]),
+                        Some(orig),
+                        Some(orig),
+                        radius,
+                        true,
+                    )?;
+                    let (nd, nb, nx, ny) = cratermaker_components::surface::compute_distances_and_bearings(
+                        nlon,
+                        nlat,
+                        Some(ni_views[k]),
+                        Some(orig),
+                        Some(orig),
+                        radius,
+                        true,
+                    )?;
+                    Ok((
+                        local,
+                        (fd.unwrap(), fb.unwrap(), fx.unwrap(), fy.unwrap()),
+                        (nd.unwrap(), nb.unwrap(), nx.unwrap(), ny.unwrap()),
+                    ))
+                })
+                .collect::<Result<Vec<_>, String>>()
+        })
+        .map_err(|msg| PyErr::new::<PyValueError, _>(msg))?;
+
+    Ok(results
+        .into_iter()
+        .map(|(local, (fd, fb, fx, fy), (nd, nb, nx, ny))| {
+            (
+                (
+                    PyArray2::from_owned_array(py, local.face_edge),
+                    PyArray2::from_owned_array(py, local.face_node),
+                    PyArray2::from_owned_array(py, local.face_face),
+                    PyArray2::from_owned_array(py, local.node_face),
+                    PyArray2::from_owned_array(py, local.edge_face),
+                    PyArray2::from_owned_array(py, local.edge_node),
+                ),
+                (
+                    PyArray1::from_owned_array(py, fd),
+                    PyArray1::from_owned_array(py, fb),
+                    PyArray1::from_owned_array(py, fx),
+                    PyArray1::from_owned_array(py, fy),
+                ),
+                (
+                    PyArray1::from_owned_array(py, nd),
+                    PyArray1::from_owned_array(py, nb),
+                    PyArray1::from_owned_array(py, nx),
+                    PyArray1::from_owned_array(py, ny),
+                ),
+            )
+        })
+        .collect())
+}

@@ -647,7 +647,8 @@ def sample_logfit_heteroskedastic(
     if compute_nominal:
         return np.atleast_1d(y * scale)
     if deviate is None:
-        rng, _ = _rng_init(rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
+        if rng is None:
+            rng, _ = _rng_init(rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
         deviate = rng.standard_normal(size=np.size(x))
     if scatter_model == "lognormal":
         sigma_ln = np.sqrt(np.exp(c + alpha * (np.log(xc) - x_ref)))

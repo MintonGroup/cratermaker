@@ -29,6 +29,7 @@ use rand_chacha::ChaCha8Rng;
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
@@ -452,6 +453,179 @@ fn floor_roughness(rng: &mut ChaCha8Rng, field: &mut Array2<f64>, rho: ArrayView
                 field[[i, j]] += spec.floor_amplitude * noise[[i, c]] / rms;
             }
         }
+    }
+}
+
+/// Preloaded H-field empirical orthogonal function model for fast Rust-side drawing of rim outlines and fields.
+pub struct HfieldModel {
+    /// `(n_nodes, n_k_nodes, n_elem_total, n_modes)`
+    pub eigenvector: Array4<f32>,
+    /// `(n_nodes, kmax_model + 1, n_modes)`
+    pub scale: Array3<f64>,
+    /// Nearest wavenumber-node index for each `k = 1..=kmax_model` (`nearest[k - 1]`).
+    pub nearest: Vec<usize>,
+    /// Per morphology type: sorted `(node_indices, log_diameters)`.
+    pub nodes_by_type: HashMap<String, (Vec<usize>, Vec<f64>)>,
+    pub kmax_rim: usize,
+    pub basin_scale_max_diameter: f64,
+    pub rim_lobe_sigma_ln: f64,
+}
+
+impl HfieldModel {
+    /// Bracketing model nodes and linear-in-ln(D) interpolation weights for `(morphology_type, diameter)`.
+    pub fn bracketing_nodes(&self, morphology_type: &str, diameter: f64) -> [(usize, f64); 2] {
+        let key = match morphology_type {
+            "basin" | "peakring" | "ring" | "multiring" => "complex",
+            other => other,
+        };
+        let (nodes, log_d) = self
+            .nodes_by_type
+            .get(key)
+            .or_else(|| self.nodes_by_type.get("complex"))
+            .expect("HfieldModel must contain 'complex' morphology type");
+        let x = diameter.max(1e-12).ln();
+        if nodes.len() == 1 || x <= log_d[0] {
+            return [(nodes[0], 1.0), (nodes[0], 0.0)];
+        }
+        let last = nodes.len() - 1;
+        if x >= log_d[last] {
+            return [(nodes[last], 1.0), (nodes[last], 0.0)];
+        }
+        let j = log_d.partition_point(|&v| v < x).saturating_sub(1);
+        let a = (x - log_d[j]) / (log_d[j + 1] - log_d[j]);
+        [(nodes[j], 1.0 - a), (nodes[j + 1], a)]
+    }
+
+    /// Draw a rim outline `(n_theta,)` and model field `(n_theta, elements.len() - 1)` in Rust.
+    ///
+    /// Mirrors `RealMoonMorphology._draw_hfield` using thread-local cached `rustfft` inverse FFTs.
+    pub fn draw_hfield(
+        &self,
+        morphology_type: &str,
+        diameter: f64,
+        kmax: usize,
+        n_theta: usize,
+        elements: &[usize],
+        seed: u64,
+    ) -> (Array1<f64>, Array2<f64>) {
+        let n_elem = elements.len();
+        if n_theta == 0 || n_elem == 0 {
+            return (Array1::zeros(n_theta), Array2::zeros((n_theta, n_elem.saturating_sub(1))));
+        }
+        let n_modes = self.scale.dim().2;
+        let n_half = n_theta / 2 + 1;
+        let kmax = kmax.min(self.nearest.len()).min(n_half.saturating_sub(1));
+        let mut f_mat = vec![Complex::new(0.0_f64, 0.0_f64); n_half * n_elem];
+
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let inv_sqrt2 = std::f64::consts::FRAC_1_SQRT_2;
+
+        let bracket = self.bracketing_nodes(morphology_type, diameter);
+        let eig = self.eigenvector.view();
+        let sc = self.scale.view();
+        let mut w_row = vec![Complex::new(0.0_f64, 0.0_f64); n_modes];
+
+        for &(node, weight) in &bracket {
+            if !(weight > 0.0) {
+                continue;
+            }
+            let sqrt_w = weight.sqrt() * inv_sqrt2;
+            for k in 1..=kmax {
+                let kn = self.nearest[k - 1];
+                for m in 0..n_modes {
+                    let s = sc[[node, k, m]] * sqrt_w;
+                    let zr = standard_normal(&mut rng);
+                    let zi = standard_normal(&mut rng);
+                    w_row[m] = Complex::new(s * zr, s * zi);
+                }
+                let row_off = k * n_elem;
+                for (ei, &elem) in elements.iter().enumerate() {
+                    let mut sum_re = 0.0_f64;
+                    let mut sum_im = 0.0_f64;
+                    for m in 0..n_modes {
+                        let v = eig[[node, kn, elem, m]] as f64;
+                        sum_re += w_row[m].re * v;
+                        sum_im += w_row[m].im * v;
+                    }
+                    f_mat[row_off + ei].re += sum_re;
+                    f_mat[row_off + ei].im += sum_im;
+                }
+            }
+        }
+
+        let ifft = plan(n_theta, true);
+        let mut buf = vec![Complex::new(0.0_f64, 0.0_f64); n_theta];
+
+        // Rim outline: exp(irfft(F[1..=k_rim, 0] * n_theta * lobe_scale))
+        // Note: rustfft inverse DFT is unnormalized (= numpy irfft * n_theta).
+        let k_rim = self.kmax_rim.min(kmax);
+        let lobe_cap = (self.basin_scale_max_diameter / diameter.max(1.0)).min(1.0);
+        let lobe_scale = lobe_cap
+            * (self.rim_lobe_sigma_ln * standard_normal(&mut rng)
+                - self.rim_lobe_sigma_ln * self.rim_lobe_sigma_ln)
+                .exp();
+        buf.fill(Complex::new(0.0, 0.0));
+        for k in 1..=k_rim {
+            let c = f_mat[k * n_elem] * lobe_scale;
+            buf[k] = c;
+            buf[n_theta - k] = c.conj();
+        }
+        ifft.process(&mut buf);
+        let rim = Array1::from_iter(buf.iter().map(|c| c.re.exp()));
+
+        // Field columns: elements[1..]
+        let n_cols = n_elem - 1;
+        let mut x_field = Array2::<f64>::zeros((n_theta, n_cols));
+        for col in 0..n_cols {
+            let ei = col + 1;
+            buf.fill(Complex::new(0.0, 0.0));
+            buf[0] = f_mat[ei];
+            for k in 1..=kmax {
+                let c = f_mat[k * n_elem + ei];
+                buf[k] = c;
+                buf[n_theta - k] = c.conj();
+            }
+            if n_theta % 2 == 0 && kmax == n_theta / 2 {
+                buf[n_theta / 2] = f_mat[(n_theta / 2) * n_elem + ei];
+            }
+            ifft.process(&mut buf);
+            for t in 0..n_theta {
+                x_field[[t, col]] = buf[t].re;
+            }
+        }
+        (rim, x_field)
+    }
+
+    /// Draw and finish a single non-wall crater's `(rim, finished_field)` end-to-end in Rust.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_and_finish_one(
+        &self,
+        morphology_type: &str,
+        diameter: f64,
+        kmax: usize,
+        n_theta: usize,
+        elements: &[usize],
+        draw_seed: u64,
+        rho: ArrayView1<'_, f64>,
+        spec: &TextureSpec<'_>,
+        tex_seed: u64,
+        relief: f64,
+    ) -> (Array1<f64>, Array2<f64>) {
+        let (rim, x_model) = self.draw_hfield(morphology_type, diameter, kmax, n_theta, elements, draw_seed);
+        let n_rho = rho.len();
+        let n_model_cols = x_model.ncols();
+        let x_full = if n_rho > n_model_cols {
+            let mut pad = Array2::<f64>::zeros((n_theta, n_rho));
+            pad.slice_mut(s![.., ..n_model_cols]).assign(&x_model);
+            pad
+        } else {
+            x_model
+        };
+        let mut out = finish_texture(x_full.view(), rho, spec, tex_seed);
+        if relief != 1.0 {
+            out.mapv_inplace(|v| v * relief);
+        }
+        (rim, out)
     }
 }
 
