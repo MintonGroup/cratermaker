@@ -23,7 +23,7 @@
 use crate::morphology::realmoon::{WALL_TURBULENCE_OCTAVES, raw_turbulence, turbulence_moments};
 use crate::morphology::{cosine_step, standard_normal};
 use noise::SuperSimplex;
-use numpy::ndarray::prelude::*;
+use ndarray::prelude::*;
 use rand::prelude::*;
 use rand_chacha::ChaCha8Rng;
 use rustfft::num_complex::Complex;
@@ -471,9 +471,134 @@ pub struct HfieldModel {
     pub rim_lobe_sigma_ln: f64,
 }
 
+/// Owned job specification for finishing a single RealMoon texture field in a parallel batch.
+pub struct TextureFinishJob {
+    pub x: Array2<f64>,
+    pub rho: Array1<f64>,
+    pub seed: u64,
+    pub kmin: usize,
+    pub texture_kmin: usize,
+    pub texture_slope: f64,
+    pub floor_blend: Option<Array1<f64>>,
+    pub floor_slope: f64,
+    pub ejecta_blend: Array1<f64>,
+    pub ejecta_rms: Array1<f64>,
+    pub ejecta_kappa_min: f64,
+    pub ejecta_slope: f64,
+    pub envelope_sigma: Array1<f64>,
+    pub envelope_wavelength: f64,
+    pub floor_rho: f64,
+    pub floor_amplitude: f64,
+    pub island_kappa_min: f64,
+    pub island_slope: f64,
+    pub island_threshold: f64,
+    pub island_edge: f64,
+    pub noise_kappa_min: f64,
+    pub noise_slope: f64,
+    pub noise_fade: f64,
+    pub relief: f64,
+}
+
+/// Owned job specification for drawing and finishing a single RealMoon H-field in a parallel batch.
+pub struct HfieldDrawJob {
+    pub morphology_type: String,
+    pub diameter: f64,
+    pub kmax: usize,
+    pub n_theta: usize,
+    pub elements: Vec<usize>,
+    pub draw_seed: u64,
+    pub rho: Array1<f64>,
+    pub tex_seed: u64,
+    pub kmin: usize,
+    pub texture_kmin: usize,
+    pub texture_slope: f64,
+    pub floor_slope: f64,
+    pub ejecta_blend: Array1<f64>,
+    pub ejecta_rms: Array1<f64>,
+    pub ejecta_kappa_min: f64,
+    pub ejecta_slope: f64,
+    pub envelope_sigma: Array1<f64>,
+    pub envelope_wavelength: f64,
+    pub floor_rho: f64,
+    pub floor_amplitude: f64,
+    pub island_kappa_min: f64,
+    pub island_slope: f64,
+    pub island_threshold: f64,
+    pub island_edge: f64,
+    pub noise_kappa_min: f64,
+    pub noise_slope: f64,
+    pub noise_fade: f64,
+    pub relief: f64,
+}
+
+/// Finish a batch of RealMoon texture fields in parallel via Rayon and scale each by its relief.
+pub fn finish_textures_batch(jobs: &[TextureFinishJob]) -> Result<Vec<Array2<f64>>, String> {
+    use rayon::prelude::*;
+    for (idx, job) in jobs.iter().enumerate() {
+        let n_rho = job.x.ncols();
+        if job.rho.len() != n_rho
+            || job.ejecta_blend.len() != n_rho
+            || job.ejecta_rms.len() != n_rho
+            || job.envelope_sigma.len() != n_rho
+        {
+            return Err(format!(
+                "finish_textures_batch job {idx}: rho/ejecta_blend/ejecta_rms/envelope_sigma must match x columns ({n_rho})"
+            ));
+        }
+        if let Some(ref fb) = job.floor_blend
+            && fb.len() != n_rho
+        {
+            return Err(format!(
+                "finish_textures_batch job {idx}: floor_blend length ({}) must match x columns ({n_rho})",
+                fb.len()
+            ));
+        }
+    }
+    Ok(jobs
+        .par_iter()
+        .map(|job| {
+            let spec = TextureSpec {
+                kmin: job.kmin,
+                texture_kmin: job.texture_kmin,
+                texture_slope: job.texture_slope,
+                floor_blend: job.floor_blend.as_ref().map(|a| a.view()),
+                floor_slope: job.floor_slope,
+                ejecta_blend: job.ejecta_blend.view(),
+                ejecta_rms: job.ejecta_rms.view(),
+                ejecta_kappa_min: job.ejecta_kappa_min,
+                ejecta_slope: job.ejecta_slope,
+                envelope_sigma: job.envelope_sigma.view(),
+                envelope_wavelength: job.envelope_wavelength,
+                floor_rho: job.floor_rho,
+                floor_amplitude: job.floor_amplitude,
+                island_kappa_min: job.island_kappa_min,
+                island_slope: job.island_slope,
+                island_threshold: job.island_threshold,
+                island_edge: job.island_edge,
+                noise_kappa_min: job.noise_kappa_min,
+                noise_slope: job.noise_slope,
+                noise_fade: job.noise_fade,
+            };
+            let mut out = finish_texture(job.x.view(), job.rho.view(), &spec, job.seed);
+            if job.relief != 1.0 {
+                out.mapv_inplace(|v| v * job.relief);
+            }
+            out
+        })
+        .collect())
+}
+
 impl HfieldModel {
+    /// Validate that the model contains the required `"complex"` fallback morphology type.
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.nodes_by_type.contains_key("complex") {
+            return Err("HfieldModel nodes_by_type must contain 'complex' morphology type".to_string());
+        }
+        Ok(())
+    }
+
     /// Bracketing model nodes and linear-in-ln(D) interpolation weights for `(morphology_type, diameter)`.
-    pub fn bracketing_nodes(&self, morphology_type: &str, diameter: f64) -> [(usize, f64); 2] {
+    pub fn bracketing_nodes(&self, morphology_type: &str, diameter: f64) -> Result<[(usize, f64); 2], String> {
         let key = match morphology_type {
             "basin" | "peakring" | "ring" | "multiring" => "complex",
             other => other,
@@ -482,23 +607,26 @@ impl HfieldModel {
             .nodes_by_type
             .get(key)
             .or_else(|| self.nodes_by_type.get("complex"))
-            .expect("HfieldModel must contain 'complex' morphology type");
+            .ok_or_else(|| "HfieldModel must contain 'complex' morphology type".to_string())?;
+        if nodes.is_empty() || nodes.len() != log_d.len() {
+            return Err("HfieldModel nodes_by_type entry is empty or mismatched".to_string());
+        }
         let x = diameter.max(1e-12).ln();
         if nodes.len() == 1 || x <= log_d[0] {
-            return [(nodes[0], 1.0), (nodes[0], 0.0)];
+            return Ok([(nodes[0], 1.0), (nodes[0], 0.0)]);
         }
         let last = nodes.len() - 1;
         if x >= log_d[last] {
-            return [(nodes[last], 1.0), (nodes[last], 0.0)];
+            return Ok([(nodes[last], 1.0), (nodes[last], 0.0)]);
         }
         let j = log_d.partition_point(|&v| v < x).saturating_sub(1);
         let a = (x - log_d[j]) / (log_d[j + 1] - log_d[j]);
-        [(nodes[j], 1.0 - a), (nodes[j + 1], a)]
+        Ok([(nodes[j], 1.0 - a), (nodes[j + 1], a)])
     }
 
     /// Draw a rim outline `(n_theta,)` and model field `(n_theta, elements.len() - 1)` in Rust.
     ///
-    /// Mirrors `RealMoonMorphology._draw_hfield` using thread-local cached `rustfft` inverse FFTs.
+    /// Uses thread-local cached `rustfft` inverse FFTs.
     pub fn draw_hfield(
         &self,
         morphology_type: &str,
@@ -507,10 +635,14 @@ impl HfieldModel {
         n_theta: usize,
         elements: &[usize],
         seed: u64,
-    ) -> (Array1<f64>, Array2<f64>) {
+    ) -> Result<(Array1<f64>, Array2<f64>), String> {
         let n_elem = elements.len();
         if n_theta == 0 || n_elem == 0 {
-            return (Array1::zeros(n_theta), Array2::zeros((n_theta, n_elem.saturating_sub(1))));
+            return Ok((Array1::zeros(n_theta), Array2::zeros((n_theta, n_elem.saturating_sub(1)))));
+        }
+        let n_elem_total = self.eigenvector.dim().2;
+        if let Some(&bad) = elements.iter().find(|&&e| e >= n_elem_total) {
+            return Err(format!("H-field element index {bad} out of range [0, {n_elem_total})"));
         }
         let n_modes = self.scale.dim().2;
         let n_half = n_theta / 2 + 1;
@@ -520,7 +652,7 @@ impl HfieldModel {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
         let inv_sqrt2 = std::f64::consts::FRAC_1_SQRT_2;
 
-        let bracket = self.bracketing_nodes(morphology_type, diameter);
+        let bracket = self.bracketing_nodes(morphology_type, diameter)?;
         let eig = self.eigenvector.view();
         let sc = self.scale.view();
         let mut w_row = vec![Complex::new(0.0_f64, 0.0_f64); n_modes];
@@ -593,7 +725,7 @@ impl HfieldModel {
                 x_field[[t, col]] = buf[t].re;
             }
         }
-        (rim, x_field)
+        Ok((rim, x_field))
     }
 
     /// Draw and finish a single non-wall crater's `(rim, finished_field)` end-to-end in Rust.
@@ -610,10 +742,23 @@ impl HfieldModel {
         spec: &TextureSpec<'_>,
         tex_seed: u64,
         relief: f64,
-    ) -> (Array1<f64>, Array2<f64>) {
-        let (rim, x_model) = self.draw_hfield(morphology_type, diameter, kmax, n_theta, elements, draw_seed);
+    ) -> Result<(Array1<f64>, Array2<f64>), String> {
         let n_rho = rho.len();
+        if spec.ejecta_blend.len() != n_rho
+            || spec.ejecta_rms.len() != n_rho
+            || spec.envelope_sigma.len() != n_rho
+        {
+            return Err(format!(
+                "ejecta_blend, ejecta_rms, and envelope_sigma must match rho length ({n_rho})"
+            ));
+        }
+        let (rim, x_model) = self.draw_hfield(morphology_type, diameter, kmax, n_theta, elements, draw_seed)?;
         let n_model_cols = x_model.ncols();
+        if n_rho < n_model_cols {
+            return Err(format!(
+                "rho length ({n_rho}) cannot be smaller than model field columns ({n_model_cols})"
+            ));
+        }
         let x_full = if n_rho > n_model_cols {
             let mut pad = Array2::<f64>::zeros((n_theta, n_rho));
             pad.slice_mut(s![.., ..n_model_cols]).assign(&x_model);
@@ -625,7 +770,50 @@ impl HfieldModel {
         if relief != 1.0 {
             out.mapv_inplace(|v| v * relief);
         }
-        (rim, out)
+        Ok((rim, out))
+    }
+
+    /// Draw and finish a batch of non-wall craters in parallel via Rayon.
+    pub fn draw_and_finish_batch(&self, jobs: &[HfieldDrawJob]) -> Result<Vec<(Array1<f64>, Array2<f64>)>, String> {
+        use rayon::prelude::*;
+        jobs.par_iter()
+            .map(|job| {
+                let spec = TextureSpec {
+                    kmin: job.kmin,
+                    texture_kmin: job.texture_kmin,
+                    texture_slope: job.texture_slope,
+                    floor_blend: None,
+                    floor_slope: job.floor_slope,
+                    ejecta_blend: job.ejecta_blend.view(),
+                    ejecta_rms: job.ejecta_rms.view(),
+                    ejecta_kappa_min: job.ejecta_kappa_min,
+                    ejecta_slope: job.ejecta_slope,
+                    envelope_sigma: job.envelope_sigma.view(),
+                    envelope_wavelength: job.envelope_wavelength,
+                    floor_rho: job.floor_rho,
+                    floor_amplitude: job.floor_amplitude,
+                    island_kappa_min: job.island_kappa_min,
+                    island_slope: job.island_slope,
+                    island_threshold: job.island_threshold,
+                    island_edge: job.island_edge,
+                    noise_kappa_min: job.noise_kappa_min,
+                    noise_slope: job.noise_slope,
+                    noise_fade: job.noise_fade,
+                };
+                self.draw_and_finish_one(
+                    &job.morphology_type,
+                    job.diameter,
+                    job.kmax,
+                    job.n_theta,
+                    &job.elements,
+                    job.draw_seed,
+                    job.rho.view(),
+                    &spec,
+                    job.tex_seed,
+                    job.relief,
+                )
+            })
+            .collect()
     }
 }
 

@@ -9,10 +9,10 @@ from cratermaker.utils.general_utils import _create_catalogue
 class TestProjectile(unittest.TestCase):
     def test_sample_false_requires_velocity(self):
         with self.assertRaises(ValueError):
-            Projectile.maker("generic", monte_carlo=False)
+            Projectile("generic", monte_carlo=False)
 
     def test_sample_false_defaults(self):
-        projectile = Projectile.maker("generic", monte_carlo=False, projectile_velocity=15e3)
+        projectile = Projectile("generic", monte_carlo=False, projectile_velocity=15e3)
         self.assertEqual(projectile.velocity, 15e3)
         self.assertEqual(projectile.angle, 90.0)
         self.assertEqual(projectile.direction, 0.0)
@@ -26,7 +26,7 @@ class TestProjectile(unittest.TestCase):
         self.assertEqual(projectile.location, (0.0, 0.0))
 
     def test_sample_false_custom_angle_direction(self):
-        projectile = Projectile.maker(
+        projectile = Projectile(
             "generic",
             monte_carlo=False,
             projectile_velocity=15e3,
@@ -46,9 +46,9 @@ class TestProjectile(unittest.TestCase):
         self.assertEqual(projectile.location, (120.0, -50.0))
 
     def test_density_default_and_override(self):
-        default = Projectile.maker("generic", monte_carlo=False, projectile_velocity=10e3)
+        default = Projectile("generic", monte_carlo=False, projectile_velocity=10e3)
         self.assertEqual(default.density, 1000.0)
-        projectile = Projectile.maker("generic", monte_carlo=False, projectile_velocity=10e3, projectile_density=3000.0)
+        projectile = Projectile("generic", monte_carlo=False, projectile_velocity=10e3, projectile_density=3000.0)
         self.assertEqual(projectile.density, 3000.0)
 
         projectile = projectile.new_projectile()
@@ -60,7 +60,7 @@ class TestProjectile(unittest.TestCase):
     def test_sampled_vals(self):
         popnames = ["generic", "asteroids", "comets"]
         for popname in popnames:
-            projectile = Projectile.maker(popname, monte_carlo=True, projectile_mean_velocity=20e3)
+            projectile = Projectile(popname, monte_carlo=True, projectile_mean_velocity=20e3)
 
             velocities = []
             angles = []
@@ -107,18 +107,38 @@ class TestProjectile(unittest.TestCase):
         catalogue = _create_catalogue(body_properties, body_values)
 
         for target in inner:
-            projectile = Projectile.maker(target=target)
+            projectile = Projectile(target=target)
             self.assertEqual(projectile.target.name, target)
             self.assertEqual(projectile.population, "asteroids")
         for target in outer:
-            projectile = Projectile.maker(target=target)
+            projectile = Projectile(target=target)
             self.assertEqual(projectile.target.name, target)
             self.assertEqual(projectile.population, "comets")
         for planet in unknown:
-            target = Target.maker(target=planet, catalogue=catalogue)
-            projectile = Projectile.maker(target=target)
+            target = Target(name=planet, catalogue=catalogue)
+            projectile = Projectile(target=target)
             self.assertEqual(projectile.target.name, planet)
             self.assertEqual(projectile.population, "generic")
+
+    def test_deterministic_mode_and_small_body_velocities(self):
+        # monte_carlo=False must work without crashing for both asteroids and comets
+        p_ast = Projectile("asteroids", target="Moon", monte_carlo=False)
+        self.assertAlmostEqual(p_ast.velocity, p_ast.mean_velocity)
+        p_com = Projectile("comets", target="Europa", monte_carlo=False)
+        self.assertAlmostEqual(p_com.velocity, p_com.mean_velocity)
+
+        # Phobos & Deimos Mars-system asteroid velocities with gravitational focusing
+        p_phobos = Projectile(target="Phobos", monte_carlo=False)
+        self.assertEqual(p_phobos.population, "asteroids")
+        self.assertAlmostEqual(p_phobos.mean_velocity, 10150.0)
+        p_deimos = Projectile(target="Deimos", monte_carlo=False)
+        self.assertEqual(p_deimos.population, "asteroids")
+        self.assertAlmostEqual(p_deimos.mean_velocity, 9730.0)
+
+        # Arrokoth comet velocity
+        p_arr = Projectile(target="Arrokoth", monte_carlo=False)
+        self.assertEqual(p_arr.population, "comets")
+        self.assertAlmostEqual(p_arr.mean_velocity, 500.0)
 
 
 if __name__ == "__main__":

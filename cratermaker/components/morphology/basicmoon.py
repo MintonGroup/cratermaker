@@ -1026,26 +1026,13 @@ class BasicMoonCrater(MorphologyCrater):
             ej_ref = min(max(params.ejprofile, _EJPROFILE_LIMIT), _EJPROFILE_MAX)
             ln_p0 = math.log(-ej_ref - 2.0)
 
-            # The quadrature points of the volume of the crater part do not depend on the rim thickness, so they are set up once
-            # (with the default volume estimate; a morphology that overrides it is called for each rim thickness)
-            quadrature = None
-            if type(morphology).estimate_volume is BasicMoonMorphology.estimate_volume:
-                rmax = (20 if morphology.ejecta_truncation is None else morphology.ejecta_truncation) * params.radius
-                edges = BasicMoonMorphology._volume_quadrature_edges(params, True, False, rmax)
-                if edges is not None:
-                    quadrature = _gauss_legendre_points(edges)
-
             def crater_volumes(fracs: NDArray[np.float64]) -> list[float]:
-                """The volume of the crater part (negative where it excavates) for each rim thickness, in one call."""
-                if quadrature is None:
-                    volumes = []
-                    for f in fracs:
-                        params.frac_ejrim = f
-                        volumes.append(morphology.estimate_volume(params, include_crater=True, include_ejecta=False))
-                    return volumes
-                r, w = quadrature
-                integrands = basicmoon_bindings.volume_integrand_fracs(r, params, np.asarray(fracs, dtype=np.float64), True, False)
-                return [float(2 * np.pi * np.sum(w * row)) for row in integrands]
+                """The volume of the crater part (negative where it excavates) for each rim thickness."""
+                volumes = []
+                for f in fracs:
+                    params.frac_ejrim = f
+                    volumes.append(morphology.estimate_volume(params, include_crater=True, include_ejecta=False))
+                return volumes
 
             def candidate(frac_ejrim, excavated):
                 """
@@ -1279,7 +1266,8 @@ class BasicMoonMorphology(Morphology):
         self,
         surface: Surface | str | None = None,
         ejecta_truncation: FloatLike | None = None,
-        dorays: bool = False,
+        dorays: bool | None = None,
+        do_rays: bool | None = None,
         rng: Generator | None = None,
         rng_seed: int | None = None,
         rng_state: dict | None = None,
@@ -1295,8 +1283,8 @@ class BasicMoonMorphology(Morphology):
         ejecta_truncation : float, optional
             The relative distance from the rim of the crater to truncate the ejecta blanket, default is None, which will compute a
             truncation distance based on where the ejecta thickness reaches a small value.
-        dorays : bool, optional
-            A flag to determine if the ray pattern should be used instead of the homogeneous ejecta blanket, default is False.
+        do_rays : bool, optional
+            A flag to determine if the ray pattern should be used instead of the homogeneous ejecta blanket (alias: ``dorays``). Default is False.
         rng : numpy.random.Generator | None
             |rng|
         rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
@@ -1306,13 +1294,29 @@ class BasicMoonMorphology(Morphology):
         **kwargs : Any
             |kwargs|
         """
+        if do_rays is not None and dorays is not None and do_rays != dorays:
+            raise ValueError("Specify only one of 'do_rays' or 'dorays', not both.")
+        elif dorays is not None and do_rays is None:
+            from cratermaker.utils.general_utils import _warn_deprecated
+
+            _warn_deprecated("dorays", "do_rays", external_only=True)
+        rays_val = do_rays if do_rays is not None else (dorays if dorays is not None else False)
         object.__setattr__(self, "_ejecta_truncation", None)
         object.__setattr__(self, "_node", None)
         self.ejecta_truncation = ejecta_truncation
-        self.dorays = dorays
+        self.dorays = rays_val
 
         super().__init__(surface=surface, rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
         return
+
+    @property
+    def do_rays(self) -> bool:
+        """Alias for :py:attr:`dorays`."""
+        return self.dorays
+
+    @do_rays.setter
+    def do_rays(self, value: bool) -> None:
+        self.dorays = value
 
     def __str__(self) -> str:
         str_repr = super().__str__()
@@ -1581,7 +1585,7 @@ class BasicMoonMorphology(Morphology):
         crater_cls : type[Crater], optional
             The class of the crater type used. If the crater object doesn't match, then it is cast as this type. Default is BasicMoonCrater.
         profile_func: Callable, optional
-            The backend function used to draw the crater profile. Default is bhe basicmoon_profile from the basicmoon_bindings Rust library.
+            The backend function used to draw the crater profile. Default is the basicmoon_profile from the basicmoon_bindings Rust library.
         include_crater : bool, optional
             Draws the crater profile without the ejecta. Default is True.
         include_ejecta : bool, optional
@@ -1653,7 +1657,7 @@ class BasicMoonMorphology(Morphology):
         crater_cls : type[Crater], optional
             The class of the crater type used. If the crater object doesn't match, then it is cast as this type. Default is BasicMoonCrater.
         profile_func: Callable, optional
-            The backend function used to draw the crater profile. Default is bhe basicmoon_profile from the basicmoon_bindings Rust library.
+            The backend function used to draw the crater profile. Default is the basicmoon_profile from the basicmoon_bindings Rust library.
         kwargs : Any
             |kwargs|
 
@@ -1931,7 +1935,7 @@ class BasicMoonMorphology(Morphology):
         upper_limit = self.ejecta_truncation * crater.radius if self.ejecta_truncation else np.pi * self.surface.target.radius
 
         # The profile crossing is found with a compiled port of scipy.optimize.brentq
-        return float(
+        r_ext = float(
             basicmoon_bindings.rmax(
                 crater=crater,
                 minimum_thickness=float(minimum_thickness),
@@ -1940,6 +1944,24 @@ class BasicMoonMorphology(Morphology):
                 upper_limit=float(upper_limit),
             )
         )
+        if feature == "ejecta" and self.surface is not None:
+            # Distal secondary-crater degradation (Minton et al., 2019) extends to DEGRADATION_FE = 100 R.
+            # Extend the extracted region to 100 R (capped by upper_limit) whenever the crater's degradation
+            # diffusivity is non-negligible compared to the mesh's minimum face area, so distal rays are
+            # not clipped short by the r^-3 ejecta thickness cutoff while keeping tiny near-pixel craters fast.
+            min_face_area = getattr(self, "_min_face_area", None)
+            if min_face_area is None:
+                fa = getattr(self.surface, "face_area", None)
+                if fa is not None and len(fa) > 0:
+                    min_face_area = float(np.min(fa))
+                    object.__setattr__(self, "_min_face_area", min_face_area)
+            if min_face_area is not None:
+                kd = basicmoon_bindings.degradation_function(float(crater.diameter), 100.0)
+                if kd >= 5e-6 * min_face_area:
+                    r_deg = min(100.0 * float(crater.radius), float(upper_limit))
+                    if r_deg > r_ext:
+                        r_ext = r_deg
+        return r_ext
 
     def estimate_volume(
         self,

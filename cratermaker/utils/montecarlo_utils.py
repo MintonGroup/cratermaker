@@ -175,7 +175,7 @@ def get_random_impact_angle(
     """
     Sample impact angles from a distribution centered on 45deg.
 
-    For the theory, see Shoemaker (1962) "Interpretation of lunar craters."
+    For the theory, see Shoemaker (1962) [#]_ "Interpretation of lunar craters."
 
     Parameters
     ----------
@@ -194,6 +194,10 @@ def get_random_impact_angle(
     -------
     ndarray of np.float64
         An array of impact angles (in degrees).
+
+    References
+    ----------
+    .. [#] Shoemaker, E.M., 1962. Interpretation of lunar craters, in: Kopal, Z. (Ed.), Physics and Astronomy of the Moon. Academic Press, New York, pp. 283-359.
     """
     rng, _ = _rng_init(rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
 
@@ -528,7 +532,7 @@ def sample_pikefit(
 
     References
     ----------
-    .. [#] Pike, R.J., 1977. Size-dependence in the shape of fresh impact craters on the moon. Presented at the In: Impact and explosion cratering: Planetary and terrestrial implications; Proceedings of the Symposium on Planetary Cratering Mechanics, pp. 489-509.
+    .. [#] Pike, R.J., 1977. Size-dependence in the shape of fresh impact craters on the moon, in: Roddy, D.J., Pepin, R.O., Merrill, R.B. (Eds.), Impact and Explosion Cratering: Planetary and Terrestrial Implications. Pergamon Press, New York, pp. 489-509. `ADS <https://ui.adsabs.harvard.edu/abs/1977iecp.symp..489P/abstract>`_
     """
     log_y = np.log(b) + a * np.log(x)
 

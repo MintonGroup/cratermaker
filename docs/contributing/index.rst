@@ -6,23 +6,71 @@
     :width: 300px
     :class: dark-light
 
-
 ***************************
 Contributing to Cratermaker
 ***************************
 
-There are many ways to contribute to Cratermaker. You can contribute by reporting bugs, suggesting new features, improving the documentation, or contributing code. We welcome contributions of all kinds, and we will do our best to review and merge your contributions in a timely manner. To submit an issue or pull request, please visit our  `Code Repository <https://github.com/MintonGroup/cratermaker>`__. 
+Contributions of all kinds—bug reports, feature requests, documentation improvements, and code pull requests—are welcome via our `GitHub repository <https://github.com/MintonGroup/cratermaker>`__ and `Issues <https://github.com/MintonGroup/cratermaker/issues>`__ tracker.
 
-You can browse our `Issues <https://github.com/MintonGroup/cratermaker/issues>`__ page for a list of open issues and feature requests. If you find a bug or have a suggestion for a new feature, please submit an issue. If you would like to contribute code, please submit a pull request with your changes. We will review your pull request and provide feedback as needed.
+Architecture Overview
+=====================
 
+Cratermaker is a hybrid Rust/Python project with a strict separation of concerns across three layers:
 
-Install from source
-===================
+- ``crates/cratermaker-components``: Pure, Python-agnostic Rust library containing all performance-critical algorithms (geodesic mesh generation, spherical KD-trees, crater morphology and parallel emplacement, diffusive degradation, slope collapse, crater counting, subsurface stratigraphy, and Zarr v3 / Parquet storage). This crate has **no** dependency on ``pyo3`` or ``numpy``.
+- ``crates/cratermaker-py``: Thin PyO3/NumPy FFI binding layer that marshals Python/NumPy arrays to and from ``cratermaker-components`` and releases the GIL (``py.detach``) around parallel Rust kernels.
+- ``cratermaker/``: High-level Python package providing the user-facing component API, ``Simulation`` driver, scientific catalogues, visualization, and CLI.
 
-For developers, you wwill likely want to install Cratermaker from source. This will allow you to make changes to the code and test them out without having to wait for a new release. You can find instructions on how to install Cratermaker from source in the :ref:`Installation from source <ug-installation-from-source>` section of the documentation.
+Development Setup
+=================
 
-.. note:: 
-    
-    Stay tuned for more detailed information coming soon!
+1. Install a **nightly Rust toolchain** (automatically selected by ``rust-toolchain.toml`` when using ``rustup``) and **Python 3.12+**. See :ref:`ug-installation-from-source` for system prerequisites.
+2. Create a virtual environment and install Cratermaker with test and documentation dependencies:
 
+   .. code-block:: console
 
+       pip install -e ".[tests,docs]"
+
+3. Rebuild the optimized Rust extension after Rust changes:
+
+   .. code-block:: console
+
+       maturin develop --release
+
+Running Tests and Linters
+=========================
+
+Run the Rust unit test suite:
+
+.. code-block:: console
+
+    cargo test -p cratermaker-components
+
+Run the Python unit test suite:
+
+.. code-block:: console
+
+    python -m unittest discover -s tests
+
+Run Ruff to check Python formatting and linting:
+
+.. code-block:: console
+
+    ruff check cratermaker tests
+
+Documentation
+=============
+
+To build the Sphinx HTML documentation locally:
+
+.. code-block:: console
+
+    cd docs
+    make clean
+    make rtdhtml
+
+If you edit gallery examples, install the repository Git ``pre-commit`` hook so pre-rendered gallery caches stay synchronized:
+
+.. code-block:: console
+
+    python buildscripts/install_hooks.py

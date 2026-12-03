@@ -39,7 +39,7 @@ If you plan to contribute to Cratermaker, or want to try out the latest unreleas
 System prerequisites
 --------------------
 
-Building Cratermaker from source requires a recent **Rust toolchain** (Rust 1.85+ for Rust 2024 edition). Installation instructions can be found in `the Rust documentation <https://www.rust-lang.org/tools/install>`__.
+Building Cratermaker from source requires a **nightly Rust toolchain** (Rust 2024 edition; automatically selected via ``rust-toolchain.toml`` when using ``rustup``). Installation instructions can be found in `the Rust documentation <https://www.rust-lang.org/tools/install>`__.
 
 On Linux and macOS, ``pkg-config`` and OpenSSL development headers may also be required when compiling Rust crates from source:
 

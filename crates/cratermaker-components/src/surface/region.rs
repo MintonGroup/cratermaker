@@ -1,0 +1,500 @@
+//! Local surface region indexing, connectivity remapping, and parallel batch preparation.
+
+use crate::surface::geodesy::compute_distances_and_bearings;
+use ndarray::prelude::*;
+use rayon::prelude::*;
+
+/// Prepared local region connectivity and projected face/node coordinates for one crater region.
+pub struct PreparedRegion {
+    pub connectivity: LocalConnectivity,
+    pub face_distance: Array1<f64>,
+    pub face_bearing: Array1<f64>,
+    pub face_proj_x: Array1<f64>,
+    pub face_proj_y: Array1<f64>,
+    pub node_distance: Array1<f64>,
+    pub node_bearing: Array1<f64>,
+    pub node_proj_x: Array1<f64>,
+    pub node_proj_y: Array1<f64>,
+}
+
+/// Build global `(face, node, edge)` index lists for a batch of seed-face slices in parallel via Rayon.
+pub fn build_region_indices_batch(
+    seed_faces_list: &[ArrayView1<'_, i64>],
+    global: &GlobalConnectivity<'_>,
+) -> Result<Vec<(Vec<i64>, Vec<i64>, Vec<i64>)>, String> {
+    seed_faces_list
+        .par_iter()
+        .map(|sf| build_region_indices(*sf, global))
+        .collect()
+}
+
+/// Build local connectivity and face/node distances, bearings, and projections for a batch of regions in parallel via Rayon.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_regions_batch(
+    face_indices_list: &[ArrayView1<'_, i64>],
+    node_indices_list: &[ArrayView1<'_, i64>],
+    edge_indices_list: &[ArrayView1<'_, i64>],
+    origins: &[(f64, f64)],
+    face_lon: ArrayView1<'_, f64>,
+    face_lat: ArrayView1<'_, f64>,
+    node_lon: ArrayView1<'_, f64>,
+    node_lat: ArrayView1<'_, f64>,
+    radius: f64,
+    global: &GlobalConnectivity<'_>,
+) -> Result<Vec<PreparedRegion>, String> {
+    let n = face_indices_list.len();
+    if node_indices_list.len() != n || edge_indices_list.len() != n || origins.len() != n {
+        return Err("prepare_regions_batch input list length mismatch".to_string());
+    }
+    (0..n)
+        .into_par_iter()
+        .map(|k| {
+            let connectivity = build_local_connectivity(
+                face_indices_list[k],
+                node_indices_list[k],
+                edge_indices_list[k],
+                global,
+            )?;
+            let orig = origins[k];
+            let (fd, fb, fx, fy) = compute_distances_and_bearings(
+                face_lon,
+                face_lat,
+                Some(face_indices_list[k]),
+                Some(orig),
+                Some(orig),
+                radius,
+                true,
+            )?;
+            let (nd, nb, nx, ny) = compute_distances_and_bearings(
+                node_lon,
+                node_lat,
+                Some(node_indices_list[k]),
+                Some(orig),
+                Some(orig),
+                radius,
+                true,
+            )?;
+            Ok(PreparedRegion {
+                connectivity,
+                face_distance: fd.ok_or_else(|| "missing face distances".to_string())?,
+                face_bearing: fb.ok_or_else(|| "missing face bearings".to_string())?,
+                face_proj_x: fx.ok_or_else(|| "missing face proj_x".to_string())?,
+                face_proj_y: fy.ok_or_else(|| "missing face proj_y".to_string())?,
+                node_distance: nd.ok_or_else(|| "missing node distances".to_string())?,
+                node_bearing: nb.ok_or_else(|| "missing node bearings".to_string())?,
+                node_proj_x: nx.ok_or_else(|| "missing node proj_x".to_string())?,
+                node_proj_y: ny.ok_or_else(|| "missing node proj_y".to_string())?,
+            })
+        })
+        .collect()
+}
+
+thread_local! {
+    // Reusable global-to-local index map for `remap_connectivity_to_local` and `build_local_connectivity`.
+    // Sized to the largest global index domain seen so far and kept at -1 between calls, so each call costs
+    // O(number of entries touched) rather than O(mesh size).
+    static REMAP_SCRATCH: std::cell::RefCell<Vec<i64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// RAII guard that temporarily moves a thread-local `Vec<T>` out of its `RefCell` and returns it on drop.
+///
+/// Releasing the `RefCell` borrow immediately before returning makes the scratch buffer re-entrant under
+/// Rayon work-stealing (e.g. when `build_local_connectivity` runs inside a parallel batch and invokes
+/// `remap_rows`, which itself uses `par_chunks_mut`).
+struct ScratchVecGuard<T: 'static> {
+    slot: &'static std::thread::LocalKey<std::cell::RefCell<Vec<T>>>,
+    buf: Vec<T>,
+}
+
+impl<T: 'static> ScratchVecGuard<T> {
+    fn take(slot: &'static std::thread::LocalKey<std::cell::RefCell<Vec<T>>>) -> Self {
+        let buf = slot.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
+        Self { slot, buf }
+    }
+}
+
+impl<T: 'static> std::ops::Deref for ScratchVecGuard<T> {
+    type Target = Vec<T>;
+    fn deref(&self) -> &Self::Target {
+        &self.buf
+    }
+}
+
+impl<T: 'static> std::ops::DerefMut for ScratchVecGuard<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.buf
+    }
+}
+
+impl<T: 'static> Drop for ScratchVecGuard<T> {
+    fn drop(&mut self) {
+        let buf = std::mem::take(&mut self.buf);
+        let _ = self.slot.try_with(|cell| {
+            let mut cur = cell.borrow_mut();
+            if buf.capacity() >= cur.capacity() {
+                *cur = buf;
+            }
+        });
+    }
+}
+
+/// Extracts rows of a global connectivity array and remaps their values from global to local indices.
+///
+/// Row `i` of the output is row `row_indices[i]` of `connectivity`, with each value `v` replaced by the position of `v` in
+/// `value_indices` (if `v` appears more than once, its last position is used). Values equal to `fill_value`, values outside the
+/// range `[0, total_value_size)`, and values not present in `value_indices` are set to `fill_value`.
+///
+/// # Arguments
+///
+/// * `connectivity` - The global 2D connectivity array of shape (N, K).
+/// * `row_indices` - Global indices of the rows to retain.
+/// * `value_indices` - Global indices of the value domain, whose positions become the local indices (e.g., the face indices).
+/// * `total_value_size` - Total number of items in the global value domain (e.g., the total number of faces).
+/// * `fill_value` - Fill value marking invalid entries.
+///
+/// # Returns
+///
+/// * A 2D array of shape (len(row_indices), K) of local indices, or an error if a row index is out of range.
+pub fn remap_connectivity_to_local(
+    connectivity: ArrayView2<'_, i64>,
+    row_indices: ArrayView1<'_, i64>,
+    value_indices: ArrayView1<'_, i64>,
+    total_value_size: usize,
+    fill_value: i64,
+) -> Result<Array2<i64>, String> {
+    let rows = to_row_indices(row_indices, connectivity.nrows())?;
+    let mut map = ScratchVecGuard::take(&REMAP_SCRATCH);
+    Ok(with_value_map(&mut map, value_indices, total_value_size, |map| {
+        remap_rows(connectivity, &rows, map, total_value_size, fill_value)
+    }))
+}
+
+/// Converts row indices to `usize`, accepting negative indices that count from the end as in NumPy.
+fn to_row_indices(row_indices: ArrayView1<'_, i64>, n_rows: usize) -> Result<Vec<usize>, String> {
+    row_indices
+        .iter()
+        .map(|&r| {
+            if r >= 0 && (r as usize) < n_rows {
+                Ok(r as usize)
+            } else if r < 0 && ((-r) as usize) <= n_rows {
+                Ok((n_rows as i64 + r) as usize) // Negative indices count from the end, as in NumPy
+            } else {
+                Err(format!("row index {r} is out of bounds for connectivity with {n_rows} rows"))
+            }
+        })
+        .collect()
+}
+
+/// Fills the global-to-local map for `value_indices`, runs `f` with it, and restores the map to all -1 afterwards.
+///
+/// The map must be all -1 on entry. Each value `v` in `[0, total_value_size)` maps to its position in `value_indices` (the last
+/// position, if it appears more than once).
+fn with_value_map<T>(
+    map: &mut Vec<i64>,
+    value_indices: ArrayView1<'_, i64>,
+    total_value_size: usize,
+    f: impl FnOnce(&[i64]) -> T,
+) -> T {
+    if map.len() < total_value_size {
+        map.resize(total_value_size, -1);
+    }
+    let in_domain = |v: i64| v >= 0 && (v as usize) < total_value_size;
+    for (local, &v) in value_indices.iter().enumerate() {
+        if in_domain(v) {
+            map[v as usize] = local as i64;
+        }
+    }
+    let result = f(map);
+    for &v in value_indices.iter() {
+        if in_domain(v) {
+            map[v as usize] = -1;
+        }
+    }
+    result
+}
+
+/// Extracts `rows` of `connectivity`, mapping each value through `map` (global to local index, -1 if absent). Values equal to
+/// `fill_value`, outside `[0, total_value_size)`, or absent from the map become `fill_value`.
+fn remap_rows(
+    connectivity: ArrayView2<'_, i64>,
+    rows: &[usize],
+    map: &[i64],
+    total_value_size: usize,
+    fill_value: i64,
+) -> Array2<i64> {
+    let in_domain = |v: i64| v >= 0 && (v as usize) < total_value_size;
+    let ncols = connectivity.ncols();
+    let mut data = vec![fill_value; rows.len() * ncols];
+    if ncols > 0 {
+        // Each output row depends only on its own input row, so rows are filled in parallel. The minimum chunk length keeps
+        // small regions on a single thread.
+        data.par_chunks_mut(ncols)
+            .zip(rows.par_iter())
+            .with_min_len(REMAP_MIN_PAR_ROWS)
+            .for_each(|(out_row, &r)| {
+                for (o, &v) in out_row.iter_mut().zip(connectivity.row(r).iter()) {
+                    if v != fill_value && in_domain(v) {
+                        let local = map[v as usize];
+                        if local >= 0 {
+                            *o = local;
+                        }
+                    }
+                }
+            });
+    }
+    Array2::from_shape_vec((rows.len(), ncols), data).expect("the shape matches the data length")
+}
+
+/// Minimum number of rows per rayon task in `remap_rows`.
+const REMAP_MIN_PAR_ROWS: usize = 4096;
+
+/// The global connectivity arrays of a surface mesh.
+pub struct GlobalConnectivity<'a> {
+    pub face_edge: ArrayView2<'a, i64>,
+    pub face_node: ArrayView2<'a, i64>,
+    pub face_face: ArrayView2<'a, i64>,
+    pub node_face: ArrayView2<'a, i64>,
+    pub edge_face: ArrayView2<'a, i64>,
+    pub edge_node: ArrayView2<'a, i64>,
+    pub n_face: usize,
+    pub n_node: usize,
+    pub n_edge: usize,
+    pub fill_value: i64,
+}
+
+/// The six connectivity arrays of a local region, in local indices.
+pub struct LocalConnectivity {
+    pub face_edge: Array2<i64>,
+    pub face_node: Array2<i64>,
+    pub face_face: Array2<i64>,
+    pub node_face: Array2<i64>,
+    pub edge_face: Array2<i64>,
+    pub edge_node: Array2<i64>,
+}
+
+/// Builds all six local connectivity arrays of a region in one pass.
+///
+/// Each output is identical to calling `remap_connectivity_to_local` with the corresponding rows and value domain (for example,
+/// `face_edge` uses the face indices as rows and the edge indices as values). Doing them together means the global-to-local map
+/// of each value domain (faces, nodes, edges) is built once rather than once per array.
+pub fn build_local_connectivity(
+    face_indices: ArrayView1<'_, i64>,
+    node_indices: ArrayView1<'_, i64>,
+    edge_indices: ArrayView1<'_, i64>,
+    global: &GlobalConnectivity<'_>,
+) -> Result<LocalConnectivity, String> {
+    let fill = global.fill_value;
+    let face_rows = to_row_indices(face_indices, global.n_face)?;
+    let node_rows = to_row_indices(node_indices, global.n_node)?;
+    let edge_rows = to_row_indices(edge_indices, global.n_edge)?;
+    for (name, conn, n) in [
+        ("face_edge", &global.face_edge, global.n_face),
+        ("face_node", &global.face_node, global.n_face),
+        ("face_face", &global.face_face, global.n_face),
+        ("node_face", &global.node_face, global.n_node),
+        ("edge_face", &global.edge_face, global.n_edge),
+        ("edge_node", &global.edge_node, global.n_edge),
+    ] {
+        if conn.nrows() != n {
+            return Err(format!("{name} connectivity has {} rows, expected {n}", conn.nrows()));
+        }
+    }
+
+    let mut map = ScratchVecGuard::take(&REMAP_SCRATCH);
+    // Values that are faces
+    let (face_face, node_face, edge_face) = with_value_map(&mut map, face_indices, global.n_face, |map| {
+        (
+            remap_rows(global.face_face, &face_rows, map, global.n_face, fill),
+            remap_rows(global.node_face, &node_rows, map, global.n_face, fill),
+            remap_rows(global.edge_face, &edge_rows, map, global.n_face, fill),
+        )
+    });
+    // Values that are nodes
+    let (face_node, edge_node) = with_value_map(&mut map, node_indices, global.n_node, |map| {
+        (
+            remap_rows(global.face_node, &face_rows, map, global.n_node, fill),
+            remap_rows(global.edge_node, &edge_rows, map, global.n_node, fill),
+        )
+    });
+    // Values that are edges
+    let face_edge = with_value_map(&mut map, edge_indices, global.n_edge, |map| {
+        remap_rows(global.face_edge, &face_rows, map, global.n_edge, fill)
+    });
+    Ok(LocalConnectivity {
+        face_edge,
+        face_node,
+        face_face,
+        node_face,
+        edge_face,
+        edge_node,
+    })
+}
+
+/// A [`UniqueCollector`] that has collected at least `1 / DENSE_COLLECTION_DIVISOR` of its index domain produces its sorted
+/// output by scanning the marks rather than sorting. Around this point the two cost about the same.
+const DENSE_COLLECTION_DIVISOR: usize = 32;
+
+thread_local! {
+    // Reusable membership marks for `build_region_indices`. Sized to the largest index domain seen so far and kept all-false
+    // between uses, so each use costs O(number of entries touched) rather than O(mesh size).
+    static UNIQUE_MARKS: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Accumulates the sorted, unique values of a set of global indices, equivalent to `np.unique` with the fill value removed.
+///
+/// Membership is tracked in a reusable mark array (all-false on entry, restored to all-false by `finish`), so the cost is
+/// proportional to the number of values added, not to the size of the mesh.
+struct UniqueCollector<'m> {
+    marks: &'m mut Vec<bool>,
+    out: Vec<i64>,
+    n_total: usize,
+    fill_value: i64,
+    error: Option<String>,
+    what: &'static str,
+}
+
+impl<'m> UniqueCollector<'m> {
+    fn new(marks: &'m mut Vec<bool>, n_total: usize, fill_value: i64, what: &'static str) -> Self {
+        if marks.len() < n_total {
+            marks.resize(n_total, false);
+        }
+        Self {
+            marks,
+            out: Vec::new(),
+            n_total,
+            fill_value,
+            error: None,
+            what,
+        }
+    }
+
+    #[inline]
+    fn add(&mut self, v: i64) {
+        if v == self.fill_value {
+            return;
+        }
+        if v < 0 || v as usize >= self.n_total {
+            if self.error.is_none() {
+                self.error = Some(format!("{} index {v} is out of range [0, {})", self.what, self.n_total));
+            }
+            return;
+        }
+        let m = &mut self.marks[v as usize];
+        if !*m {
+            *m = true;
+            self.out.push(v);
+        }
+    }
+
+    /// Adds every value in the given rows of a row-major connectivity array with `ncols` columns.
+    fn add_rows(&mut self, conn: &[i64], ncols: usize, rows: &[i64]) {
+        for &r in rows {
+            let start = r as usize * ncols;
+            for &v in &conn[start..start + ncols] {
+                self.add(v);
+            }
+        }
+    }
+
+    /// Returns the unique values in the order they were first added, and clears the marks.
+    fn finish_unsorted(mut self) -> Result<Vec<i64>, String> {
+        let out = std::mem::take(&mut self.out);
+        for &v in &out {
+            self.marks[v as usize] = false;
+        }
+        match self.error.take() {
+            Some(e) => Err(e),
+            None => Ok(out),
+        }
+    }
+
+    fn finish(mut self) -> Result<Vec<i64>, String> {
+        let mut out = std::mem::take(&mut self.out);
+        if out.len() >= self.n_total / DENSE_COLLECTION_DIVISOR {
+            // A large fraction of the domain was collected (as for regions that cover much of the globe), so reading the marks
+            // in index order is cheaper than sorting. It gives the same sorted, unique list, and clears the marks as it goes.
+            out.clear();
+            for (i, m) in self.marks[..self.n_total].iter_mut().enumerate() {
+                if *m {
+                    *m = false;
+                    out.push(i as i64);
+                }
+            }
+        } else {
+            for &v in &out {
+                self.marks[v as usize] = false;
+            }
+            out.sort_unstable();
+        }
+        if let Some(e) = self.error.take() {
+            return Err(e);
+        }
+        Ok(out)
+    }
+}
+
+/// Determines the global face, node, and edge indices of a local region from its seed faces.
+///
+/// This is the region construction used by `Surface.extract_region` and `LocalSurface.extract_subregion`:
+/// 1. `edges` are the edges of the seed faces.
+/// 2. `faces` are the seed faces plus a buffer of every face that shares a node with them. (Faces that share an edge with a
+///    seed face also share that edge's nodes, so this includes every face that shares a face, node, or edge with them.)
+/// 3. `nodes` are the nodes of all of `faces`, including the buffer.
+///
+/// Each list is sorted and unique, with fill values removed, exactly as `np.unique` would produce.
+///
+/// # Returns
+///
+/// * `(faces, nodes, edges)`, or an error if any index is out of range.
+pub fn build_region_indices(
+    seed_faces: ArrayView1<'_, i64>,
+    global: &GlobalConnectivity<'_>,
+) -> Result<(Vec<i64>, Vec<i64>, Vec<i64>), String> {
+    let fill = global.fill_value;
+    let seeds: Vec<i64> = seed_faces.iter().copied().collect();
+    if let Some(&bad) = seeds.iter().find(|&&f| f < 0 || f as usize >= global.n_face) {
+        return Err(format!("seed face index {bad} is out of range [0, {})", global.n_face));
+    }
+    let check_rows = |name: &str, conn: &ArrayView2<'_, i64>, n: usize| {
+        if conn.nrows() == n {
+            Ok(())
+        } else {
+            Err(format!("{name} connectivity has {} rows, expected {n}", conn.nrows()))
+        }
+    };
+    check_rows("face_edge", &global.face_edge, global.n_face)?;
+    check_rows("face_node", &global.face_node, global.n_face)?;
+    check_rows("node_face", &global.node_face, global.n_node)?;
+
+    // Row-major views (no copy when the arrays are already C-contiguous, as they are coming from uxarray)
+    let face_edge = global.face_edge.as_standard_layout();
+    let face_node = global.face_node.as_standard_layout();
+    let node_face = global.node_face.as_standard_layout();
+    let fe = face_edge.as_slice().expect("standard layout");
+    let fnn = face_node.as_slice().expect("standard layout");
+    let nf = node_face.as_slice().expect("standard layout");
+
+    let mut marks = ScratchVecGuard::take(&UNIQUE_MARKS);
+
+    let mut c = UniqueCollector::new(&mut marks, global.n_edge, fill, "edge");
+    c.add_rows(fe, face_edge.ncols(), &seeds);
+    let edges = c.finish()?;
+
+    // The seed nodes are only used to find the faces around them, so they do not need to be sorted
+    let mut c = UniqueCollector::new(&mut marks, global.n_node, fill, "node");
+    c.add_rows(fnn, face_node.ncols(), &seeds);
+    let seed_nodes = c.finish_unsorted()?;
+
+    let mut c = UniqueCollector::new(&mut marks, global.n_face, fill, "face");
+    for &f in &seeds {
+        c.add(f);
+    }
+    c.add_rows(nf, node_face.ncols(), &seed_nodes);
+    let faces = c.finish()?;
+
+    let mut c = UniqueCollector::new(&mut marks, global.n_node, fill, "node");
+    c.add_rows(fnn, face_node.ncols(), &faces);
+    let nodes = c.finish()?;
+    Ok((faces, nodes, edges))
+}
+

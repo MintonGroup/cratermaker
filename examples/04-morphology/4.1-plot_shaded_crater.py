@@ -28,8 +28,8 @@ radial_distances = np.sqrt(xx**2 + yy**2)
 bearings = np.degrees(np.arctan2(xx, yy)) % 360.0
 
 # Because we are not going to be using the Surface object, we will initialize it with a minimum icosphere surface so that we aren't generating a lot of output data we don't need.
-sim = Simulation(simdir="simdata-4_1", gridlevel=0, morphology="basicmoon", ask_overwrite=False, reset=True)
-crater = sim.Crater.maker(radius=1.0e3)
+sim = Simulation(sim_dir="simdata-4_1", grid_level=0, morphology="basicmoon", overwrite=True)
+crater = sim.crater(radius=1.0e3)
 
 # Compute crater and ejecta profiles
 dem = sim.morphology.crater_profile(

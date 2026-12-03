@@ -348,15 +348,23 @@ impl PyCompositionStack {
         face_indices: Option<PyReadonlyArray1<'py, i64>>,
     ) -> PyResult<Bound<'py, PyArray1<f64>>> {
         let idx_vec: Option<Vec<usize>> = match face_indices {
-            Some(arr) => Some(arr.as_slice()?.iter().map(|&i| i as usize).collect()),
+            Some(arr) => Some(
+                arr.as_slice()?
+                    .iter()
+                    .map(|&i| {
+                        usize::try_from(i)
+                            .map_err(|_| PyValueError::new_err(format!("negative face index {i}")))
+                    })
+                    .collect::<PyResult<Vec<usize>>>()?,
+            ),
             None => None,
         };
-        let vols = self.inner.material_volumes_above_datum(
-            face_area.as_array(),
-            face_elevation.as_array(),
-            datum,
-            idx_vec.as_deref(),
-        );
+        let fa = face_area.as_array();
+        let fe = face_elevation.as_array();
+        let vols = py.detach(|| {
+            self.inner
+                .material_volumes_above_datum(fa, fe, datum, idx_vec.as_deref())
+        });
         Ok(PyArray1::from_vec(py, vols))
     }
 
@@ -368,12 +376,22 @@ impl PyCompositionStack {
         face_indices: Option<PyReadonlyArray1<'py, i64>>,
     ) -> PyResult<Bound<'py, PyArray1<f64>>> {
         let idx_vec: Option<Vec<usize>> = match face_indices {
-            Some(arr) => Some(arr.as_slice()?.iter().map(|&i| i as usize).collect()),
+            Some(arr) => Some(
+                arr.as_slice()?
+                    .iter()
+                    .map(|&i| {
+                        usize::try_from(i)
+                            .map_err(|_| PyValueError::new_err(format!("negative face index {i}")))
+                    })
+                    .collect::<PyResult<Vec<usize>>>()?,
+            ),
             None => None,
         };
-        let vols = self
-            .inner
-            .explicit_material_volumes(face_area.as_array(), idx_vec.as_deref());
+        let fa = face_area.as_array();
+        let vols = py.detach(|| {
+            self.inner
+                .explicit_material_volumes(fa, idx_vec.as_deref())
+        });
         Ok(PyArray1::from_vec(py, vols))
     }
 

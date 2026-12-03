@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 from typing import Any
 from warnings import warn
@@ -502,3 +503,95 @@ def convert_deg2m_res(inres: FloatLike, radius: FloatLike) -> float:
     float : The converted value of either m/px or px/deg, depending on which one was input
     """
     return float(np.pi / 180.0 * radius / inres)
+
+
+def _coerce_quantity(value: Any, unit: str) -> Any:
+    """Convert an ``astropy.units.Quantity`` to ``unit``; pass plain values through unchanged."""
+    if value is None or not hasattr(value, "to_value"):
+        return value
+    converted = value.to_value(unit)
+    if getattr(value, "isscalar", False):
+        return float(converted)
+    return np.asarray(converted, dtype=np.float64)
+
+
+def coerce_length(value: Any) -> Any:
+    """Convert a length ``Quantity`` to meters, or return plain numeric/None values unchanged."""
+    return _coerce_quantity(value, "m")
+
+
+def coerce_time(value: Any) -> Any:
+    """Convert a time ``Quantity`` to Myr, or return plain numeric/None values unchanged."""
+    return _coerce_quantity(value, "Myr")
+
+
+def coerce_velocity(value: Any) -> Any:
+    """Convert a velocity ``Quantity`` to m/s, or return plain numeric/None values unchanged."""
+    return _coerce_quantity(value, "m/s")
+
+
+def coerce_mass(value: Any) -> Any:
+    """Convert a mass ``Quantity`` to kg, or return plain numeric/None values unchanged."""
+    return _coerce_quantity(value, "kg")
+
+
+def coerce_density(value: Any) -> Any:
+    """Convert a density ``Quantity`` to kg/m³, or return plain numeric/None values unchanged."""
+    return _coerce_quantity(value, "kg/m3")
+
+
+def _warn_deprecated(old: str, new: str, *, stacklevel: int = 3, external_only: bool = False) -> None:
+    """Emit a ``DeprecationWarning`` guiding callers from ``old`` to ``new``."""
+    if external_only:
+        caller = sys._getframe(1)
+        target_self = caller.f_locals.get("self")
+        target_cls = type(target_self) if target_self is not None else caller.f_locals.get("cls")
+        frame = caller.f_back
+        while (
+            frame is not None
+            and frame.f_globals.get("__name__", "").startswith("cratermaker.")
+            and (
+                (
+                    frame.f_code.co_name == "__call__"
+                    and frame.f_globals.get("__name__") == "cratermaker.core.base"
+                )
+                or (
+                    frame.f_code.co_name == "maker"
+                    and target_cls is not None
+                    and isinstance(frame.f_locals.get("cls"), type)
+                    and issubclass(target_cls, frame.f_locals.get("cls"))
+                )
+                or (
+                    frame.f_code.co_name == "__init__"
+                    and target_self is not None
+                    and frame.f_locals.get("self") is target_self
+                )
+            )
+        ):
+            frame = frame.f_back
+        if frame is not None and frame.f_globals.get("__name__", "").startswith("cratermaker."):
+            return
+    warn(
+        f"'{old}' is deprecated and will be removed in a future release; use '{new}' instead.",
+        DeprecationWarning,
+        stacklevel=stacklevel,
+    )
+
+
+def _warn_deprecated_maker(cls: type, *, stacklevel: int = 3) -> None:
+    """Emit a ``DeprecationWarning`` for ``Component.maker(...)`` only when called externally."""
+    frame = sys._getframe(1).f_back
+    while (
+        frame is not None
+        and frame.f_code.co_name == "maker"
+        and frame.f_globals.get("__name__", "").startswith("cratermaker.")
+        and frame.f_locals.get("cls") is cls
+    ):
+        frame = frame.f_back
+    if frame is not None and frame.f_globals.get("__name__", "").startswith("cratermaker."):
+        return
+    warn(
+        f"'{cls.__name__}.maker(...)' is deprecated and will be removed in a future release; use '{cls.__name__}(...)' instead.",
+        DeprecationWarning,
+        stacklevel=stacklevel,
+    )

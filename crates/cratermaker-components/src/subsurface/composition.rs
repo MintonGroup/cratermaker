@@ -6,7 +6,7 @@
 //! transport, conserving material volumes to machine precision.
 
 use crate::surface::ragged::{RaggedCol, RaggedDtype, RaggedFaceData};
-use numpy::ndarray::{Array1, ArrayView1};
+use ndarray::{Array1, ArrayView1};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -3570,7 +3570,7 @@ pub fn apply_lateral_transport(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use numpy::ndarray::array;
+    use ndarray::array;
 
     #[test]
     fn test_column_push_pop_and_surface_fraction() {

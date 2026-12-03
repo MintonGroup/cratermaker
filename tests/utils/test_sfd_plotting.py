@@ -134,7 +134,7 @@ class TestSFDUtils:
         assert "Minton" in lbl
         assert np.allclose(eq_r, 0.0218 * 3.08)
 
-        prod = Production.maker("neukum")
+        prod = Production("neukum")
         p_cum = evaluate_production_sfd(prod, d, "cumulative", elapsed_n1=1000.0)
         p_dif = evaluate_production_sfd(prod, d, "differential", elapsed_n1=1000.0)
         p_rel = evaluate_production_sfd(prod, d, "relative", elapsed_n1=1000.0)
@@ -159,7 +159,7 @@ class TestPlottingUtils:
     def test_sfd_plot_default_and_chaining(self, tmp_path):
         ds = _synthetic_powerlaw_diameters(n=500, d_min=100.0, alpha=2.2)
         area = 3.14e8
-        prod = Production.maker("neukum")
+        prod = Production("neukum")
 
         # Default Bell & Robbins step + natural ticks
         p = SFDPlot()

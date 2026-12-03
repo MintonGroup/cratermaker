@@ -25,7 +25,7 @@ Mare/Highlands Impact Mixing Animation (Huang et al., 2017)
 
 This example uses Cratermaker's |Subsurface| component to model lateral and vertical impact mixing across a lunar mare/highlands contact over 3.5 Ga, inspired by Huang et al. (2017) [#]_.
 
-We initialize a |HiResLocalSurface| centered on a sharp N–S mare/highlands contact with a semi-infinite bright highland anorthosite basement everywhere and a 3 km thick, Grimaldi-scale (~200 km across) mare basalt deposit extending westward into the superdomain. Craters are emplaced with the CTEM/Blevins ray model enabled (``dorays=True``), native lateral transport from diffusive degradation and slope collapse, and stochastic Gault (1974) / Costello et al. (2018) + Minton et al. (2019) vertical gardening.
+We initialize a |HiResLocalSurface| centered on a sharp N–S mare/highlands contact with a semi-infinite bright highland anorthosite basement everywhere and a 3 km thick, Grimaldi-scale (~200 km across) mare basalt deposit extending westward into the superdomain. Craters are emplaced with the CTEM/Blevins ray model enabled (``do_rays=True``), native lateral transport from diffusive degradation and slope collapse, and stochastic Gault (1974) / Costello et al. (2018) + Minton et al. (2019) vertical gardening.
 
 A ``save_action`` captures each interval's hillshaded basalt-fraction map alongside its mean compositional gradient profile (compared with the Clementine UV/VIS Grimaldi profile of Li & Mustard, 2000 [#]_), assembling the frames directly into a looping Matplotlib animation.
 
@@ -35,7 +35,7 @@ References
 .. [#] Huang, Y.-H., Minton, D. A., Hirabayashi, M., Elliott, J. R., Richardson, J. E., Fassett, C. I., & Zellner, N. E. B. (2017). Heterogeneous impact transport on the Moon. *Journal of Geophysical Research: Planets*, 122, 1158–1180. `doi:10.1002/2016JE005160 <https://doi.org/10.1002/2016JE005160>`_
 .. [#] Li, L., & Mustard, J. F. (2000). Compositional gradients across mare-highland contacts: Importance and geological implication of lateral transport. *Journal of Geophysical Research: Planets*, 105(E8), 20431–20450. `doi:10.1029/1999JE001168 <https://doi.org/10.1029/1999JE001168>`_
 
-.. GENERATED FROM PYTHON SOURCE LINES 19-270
+.. GENERATED FROM PYTHON SOURCE LINES 19-247
 
 
 
@@ -169,16 +169,15 @@ References
     simdir = "simdata-6_1"
 
     sim = cm.Simulation(
-        simdir=simdir,
+        sim_dir=simdir,
         surface="hireslocal",
         local_location=(0.0, 0.0),
         local_radius=20e3,
-        pix=100.0,
-        dorays=True,
+        resolution=100.0,
+        do_rays=True,
         subsurface=["composition"],
-        rng_seed=23235112,
-        ask_overwrite=False,
-        reset=True,
+        seed=23235112,
+        overwrite=True,
         save_actions=[],
         quiet=True,
     )
@@ -196,7 +195,7 @@ References
     y_global = sim.surface.radius * lat_rad
     mare_mask = (x_global < 0.0) & (x_global >= -grimaldi_mare_diameter) & (np.abs(y_global) <= 0.5 * grimaldi_mare_diameter)
     comp.add_initial_layer("basalt", thickness=np.where(mare_mask, 3000.0, 0.0))
-    comp.set_mixing("poisson", excavation_ratio=0.1, secondary_factor=0.1)
+    comp.set_mixing("hybrid", excavation_ratio=0.1, secondary_factor=0.1)
 
     huang_cmap = LinearSegmentedColormap.from_list("huang2017_mare", ["#d8d8d8", "#121212"])
     rendered_frames: list[np.ndarray] = []
@@ -207,19 +206,6 @@ References
         basalt_pct = np.asarray(comp.surface_fraction("basalt", depth=1.0), dtype=np.float32) * 100.0
         local = sim.surface.local
         r_km = local.region_radius / 1e3
-        x_km = np.radians(np.asarray(local.face_lon)) * sim.surface.radius / 1e3
-
-        bin_width_km = 0.5
-        bin_edges = np.arange(-r_km, r_km + 0.5 * bin_width_km, bin_width_km)
-        bin_centers = 0.5 * (bin_edges[:-1] + bin_edges[1:])
-        mean_ama = np.full(len(bin_centers), np.nan)
-        std_ama = np.full(len(bin_centers), np.nan)
-        for i in range(len(bin_centers)):
-            mask = (x_km >= bin_edges[i]) & (x_km < bin_edges[i + 1])
-            if np.count_nonzero(mask) >= 20:
-                vals = basalt_pct[mask]
-                mean_ama[i] = np.mean(vals)
-                std_ama[i] = np.std(vals)
 
         fig, (ax_map, ax_prof) = plt.subplots(
             1,
@@ -247,39 +233,30 @@ References
         )
         ax_map.set_title("Surface Mare Fraction")
 
-        valid_bins = np.isfinite(mean_ama)
-        ax_prof.errorbar(
-            bin_centers[valid_bins],
-            mean_ama[valid_bins],
-            yerr=std_ama[valid_bins],
-            fmt="s",
-            color="0.30",
-            ecolor="0.55",
-            markersize=2.8,
-            elinewidth=0.9,
-            capsize=0,
-            zorder=3,
-            label="Mean ± 1σ",
+        tp = comp.plot_transect(
+            "basalt",
+            depth=1.0,
+            bin_width=500.0,
+            min_count=20,
+            xlim=(-r_km, r_km),
+            ylim=(0.0, 100.0),
+            xlabel="Distance, km",
+            ylabel="AMA, %",
+            title="Mean Compositional Profile",
+            contact_x=0.0,
+            left_label="Mare",
+            right_label="Highland",
+            ax=ax_prof,
+            show=False,
+            save=False,
+            return_plot=True,
         )
-        ax_prof.plot(bin_centers[valid_bins], mean_ama[valid_bins], color="0.15", linewidth=1.2, zorder=4)
         in_range = (-r_km <= LI_MUSTARD_2000_GRIMALDI_X_KM) & (r_km >= LI_MUSTARD_2000_GRIMALDI_X_KM)
-        ax_prof.plot(
+        tp.add_reference(
             LI_MUSTARD_2000_GRIMALDI_X_KM[in_range],
             LI_MUSTARD_2000_GRIMALDI_AMA_PCT[in_range],
-            color="#d95f02",
-            linewidth=1.6,
-            zorder=5,
             label="Li & Mustard (2000) Grimaldi",
         )
-        ax_prof.axvline(0.0, color="0.5", linestyle=":", linewidth=0.9, zorder=1)
-        ax_prof.set_xlim(-r_km, r_km)
-        ax_prof.set_ylim(0.0, 100.0)
-        ax_prof.set_xlabel("Distance, km")
-        ax_prof.set_ylabel("AMA, %")
-        ax_prof.set_title("Mean Compositional Profile")
-        ax_prof.tick_params(direction="in", top=True, right=True)
-        ax_prof.text(0.04, 0.05, "Mare", transform=ax_prof.transAxes, fontsize=9, color="0.3")
-        ax_prof.text(0.96, 0.05, "Highland", transform=ax_prof.transAxes, ha="right", fontsize=9, color="0.3")
         ax_prof.legend(frameon=False, loc="upper right", fontsize=9)
 
         fig.canvas.draw()
@@ -308,7 +285,7 @@ References
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (5 minutes 12.319 seconds)
+   **Total running time of the script:** (6 minutes 7.033 seconds)
 
 
 .. _sphx_glr_download_auto_examples_06-subsurface_6.1-huang2017_mare_highland_mixing.py:

@@ -8,19 +8,18 @@ from cratermaker import Simulation
 
 class TestSubsurfaceComposition(unittest.TestCase):
     def test_mare_highlands_contact_transport_with_rays_and_persistence(self):
-        """Two-material (anorthosite/basalt) hireslocal run with dorays=True transports material across contact and persists in Zarr."""
+        """Two-material (anorthosite/basalt) hireslocal run with do_rays=True transports material across contact and persists in Zarr."""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             sim = Simulation(
-                simdir=simdir,
+                sim_dir=simdir,
                 surface="hireslocal",
                 local_location=(0.0, 0.0),
                 local_radius=10e3,
-                pix=200.0,
-                dorays=True,
+                resolution=200.0,
+                do_rays=True,
                 subsurface=["composition"],
-                rng_seed=42,
-                ask_overwrite=False,
-                reset=True,
+                seed=42,
+                overwrite=True,
                 save_actions=[],
                 quiet=True,
             )
@@ -69,7 +68,7 @@ class TestSubsurfaceComposition(unittest.TestCase):
 
             # Save and reload from Zarr v3 ragged_shards (preserving both composition and fragmented regolith state)
             sim.save(skip_actions=True)
-            reloaded = Simulation(simdir=simdir, reset=False, ask_overwrite=False, quiet=True)
+            reloaded = Simulation.load(simdir, quiet=True)
             self.assertIsNotNone(reloaded.subsurface)
             reloaded_basalt = reloaded.subsurface.composition.surface_fraction("basalt", depth=1.0)
             np.testing.assert_allclose(reloaded_basalt, after_basalt, atol=1e-5)
@@ -92,16 +91,15 @@ class TestSubsurfaceComposition(unittest.TestCase):
         """Diffusive degradation and slope collapse transport material laterally while conserving every material's volume."""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             sim = Simulation(
-                simdir=simdir,
+                sim_dir=simdir,
                 surface="hireslocal",
                 local_location=(0.0, 0.0),
                 local_radius=5e3,
-                pix=250.0,
-                dorays=True,
+                resolution=250.0,
+                do_rays=True,
                 subsurface=["composition"],
-                rng_seed=123,
-                ask_overwrite=False,
-                reset=True,
+                seed=123,
+                overwrite=True,
                 save_actions=[],
                 quiet=True,
             )
@@ -171,16 +169,15 @@ class TestSubsurfaceComposition(unittest.TestCase):
         """Impact glass production with 50 Ma age bins, onset-distance cutoff, and Zarr round-trip."""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             sim = Simulation(
-                simdir=simdir,
+                sim_dir=simdir,
                 surface="hireslocal",
                 local_location=(0.0, 0.0),
                 local_radius=5e3,
-                pix=250.0,
-                dorays=True,
+                resolution=250.0,
+                do_rays=True,
                 subsurface=["composition"],
-                rng_seed=7,
-                ask_overwrite=False,
-                reset=True,
+                seed=7,
+                overwrite=True,
                 save_actions=[],
                 quiet=True,
             )
@@ -196,7 +193,7 @@ class TestSubsurfaceComposition(unittest.TestCase):
                 onset_radius_ratio=10.0,
             )
             sim.largest_crater = 15e3
-            sim.run(time_start=3000.0, time_end=0.0, ninterval=2)
+            sim.run(time_start=3000.0, time_end=0.0, n_intervals=2)
 
             dist_10cm = comp.age_distribution("impact glass", depth=0.10, sigma=50.0)
             dist_3m = comp.age_distribution("impact glass", depth=3.0, sigma=50.0)
@@ -211,7 +208,7 @@ class TestSubsurfaceComposition(unittest.TestCase):
 
             # Save and reload from Zarr and verify age distribution is preserved AND continued runs still form glass
             sim.save(skip_actions=True)
-            reloaded = Simulation(simdir=simdir, reset=False, ask_overwrite=False, quiet=True)
+            reloaded = Simulation.load(simdir, quiet=True)
             dist_reloaded = reloaded.subsurface.composition.age_distribution("impact glass", depth=0.10, sigma=50.0)
             np.testing.assert_allclose(dist_reloaded["abundances"], dist_10cm["abundances"], rtol=1e-4, atol=1e-7)
 
@@ -235,16 +232,15 @@ class TestSubsurfaceComposition(unittest.TestCase):
         """Regression tests for zero tracer loss, complex crater conservation, Oberbeck mixing, and 100% subpixel time."""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             sim = Simulation(
-                simdir=simdir,
+                sim_dir=simdir,
                 surface="hireslocal",
                 local_location=(0.0, 0.0),
                 local_radius=15e3,
-                pix=300.0,
-                dorays=True,
+                resolution=300.0,
+                do_rays=True,
                 subsurface=["composition"],
-                rng_seed=99,
-                ask_overwrite=False,
-                reset=True,
+                seed=99,
+                overwrite=True,
                 save_actions=[],
                 quiet=True,
             )
@@ -312,16 +308,15 @@ class TestSubsurfaceComposition(unittest.TestCase):
         for mode in ("primary_only", "hybrid"):
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
                 sim = Simulation(
-                    simdir=simdir,
+                    sim_dir=simdir,
                     surface="hireslocal",
                     local_location=(0.0, 0.0),
                     local_radius=5e3,
-                    pix=250.0,
-                    dorays=True,
+                    resolution=250.0,
+                    do_rays=True,
                     subsurface=["composition"],
-                    rng_seed=1234,
-                    ask_overwrite=False,
-                    reset=True,
+                    seed=1234,
+                    overwrite=True,
                     save_actions=[],
                     quiet=True,
                 )
@@ -359,16 +354,15 @@ class TestSubsurfaceComposition(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             sim = Simulation(
-                simdir=simdir,
+                sim_dir=simdir,
                 surface="hireslocal",
                 local_location=apollo12,
                 local_radius=20e3,
-                pix=1000.0,
-                dorays=True,
+                resolution=1000.0,
+                do_rays=True,
                 subsurface=["composition"],
-                rng_seed=77,
-                ask_overwrite=False,
-                reset=True,
+                seed=77,
+                overwrite=True,
                 save_actions=[],
                 quiet=True,
             )
@@ -424,16 +418,15 @@ class TestSubsurfaceComposition(unittest.TestCase):
         """Verify model='impact_melt' emplaces a coherent floor melt sheet in the lowest floor contours and tags ejecta."""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             sim = Simulation(
-                simdir=simdir,
+                sim_dir=simdir,
                 surface="hireslocal",
                 local_location=(0.0, 0.0),
                 local_radius=35e3,
-                pix=700.0,
-                dorays=True,
+                resolution=700.0,
+                do_rays=True,
                 subsurface=["composition"],
-                rng_seed=314,
-                ask_overwrite=False,
-                reset=True,
+                seed=314,
+                overwrite=True,
                 save_actions=[],
                 quiet=True,
             )
@@ -483,7 +476,7 @@ class TestSubsurfaceComposition(unittest.TestCase):
 
             # 4. Verify persistence roundtrip preserves the melt sheet & emplace_interior_melt rule
             sim.save()
-            reloaded = Simulation(simdir=simdir, ask_overwrite=False, quiet=True)
+            reloaded = Simulation.load(simdir, quiet=True)
             np.testing.assert_allclose(
                 reloaded.subsurface.composition.surface_fraction("impact melt", depth=0.5),
                 melt_surf,
@@ -494,16 +487,15 @@ class TestSubsurfaceComposition(unittest.TestCase):
         """Verify Maxwell Z-model streamtube transport enriches distal ejecta in impact melt relative to proximal rim ejecta."""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             sim = Simulation(
-                simdir=simdir,
+                sim_dir=simdir,
                 surface="hireslocal",
                 local_location=(0.0, 0.0),
                 local_radius=120e3,
-                pix=2000.0,
-                dorays=False,
+                resolution=2000.0,
+                do_rays=False,
                 subsurface=["composition"],
-                rng_seed=777,
-                ask_overwrite=False,
-                reset=True,
+                seed=777,
+                overwrite=True,
                 save_actions=[],
                 quiet=True,
             )

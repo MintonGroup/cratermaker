@@ -37,7 +37,7 @@ _N_SCARP = 72  # bearings of the variation of the ring scarp of multiring basins
 # (Langrenus), scaled to their post-relaxation relief, with the ring scarp of basicmoon._SCARP and physical wavelengths of wall
 # terraces and floor/ejecta textures capped above _BASIN_SCALE_MAX_DIAMETER so megabasins (South Pole-Aitken) do not get ~100 km
 # terrace steps or basin-wide noise hills.
-_TYPE_ALIASES = {"basin": "complex", "peakring": "complex", "ring": "complex", "multiring": "complex"}
+# Peak-ring and multiring basins use complex-crater model nodes inside Rust `HfieldModel::bracketing_nodes`.
 _BASIN_SCALE_MAX_DIAMETER = 500e3
 # The strength of the lobes of rim outlines varies from crater to crater more than the Gaussian draws of the model give: most
 # fresh complex craters are nearly round, a few are strongly lobate. The drawn outline (k <= _KMAX_RIM) is scaled by a lognormal
@@ -136,7 +136,6 @@ def _cosine_step(x: ArrayLike, x0: float, x1: float) -> NDArray[np.float64]:
     return 0.5 * (1.0 - np.cos(np.pi * t))
 
 # The size of a field (wavenumbers x radii) below which its modes are gathered for every wavenumber at once (see _draw_hfield)
-_GATHER_ALL_LIMIT = 5000
 
 # The texture of the field (its azimuthal wavenumbers k >= _TEXTURE_KMIN) is modulated by a turbulence envelope (see
 # `_finish_texture`). The field drawn from the model is a Gaussian random field, and its texture is evenly spread and
@@ -250,10 +249,7 @@ def _peak_height(diameter: float, relief: float, rng: np.random.Generator | None
 
 
 def _crater_rng(crater: Crater, stream: int, fallback: np.random.Generator) -> np.random.Generator:
-    """
-    The generator of one of the random draws of a crater's shape, seeded by its `hfield_seed` (and the stream: 0 for the rim
-    outline, field and wall levels, 1 for the variation of the ring scarp), or the fallback generator if the crater has no seed.
-    """
+    """The generator of one of the random draws of a crater's shape, seeded by its `hfield_seed` (and the stream: 0 for the rim outline, field and wall levels, 1 for the variation of the ring scarp), or the fallback generator if the crater has no seed."""
     seed = getattr(crater, "hfield_seed", None)
     return fallback if seed is None else np.random.default_rng([int(seed), stream])
 
@@ -454,9 +450,17 @@ class RealMoonMorphology(BasicMoonMorphology):
         self,
         hfield_model_file: str | Path | None = None,
         hfield_pix: float | None = None,
-        dorays: bool = True,
+        dorays: bool | None = None,
+        do_rays: bool | None = None,
         **kwargs: Any,
     ):
+        if do_rays is not None and dorays is not None and do_rays != dorays:
+            raise ValueError("Specify only one of 'do_rays' or 'dorays', not both.")
+        elif dorays is not None and do_rays is None:
+            from cratermaker.utils.general_utils import _warn_deprecated
+
+            _warn_deprecated("dorays", "do_rays", external_only=True)
+        dorays = do_rays if do_rays is not None else (dorays if dorays is not None else True)
         if hfield_model_file is None:
             hfield_model_file = _HFIELD_MODEL_FILE
         hfield_model_file = Path(hfield_model_file)
@@ -473,7 +477,6 @@ class RealMoonMorphology(BasicMoonMorphology):
                 "eigenvector": ds["eigenvector"].values.astype(np.float32),
                 "variance": ds["variance"].values.astype(np.float64),
             }
-            object.__setattr__(self, "_hfield_model", model)
         # Precompute static lookup tables from hfield_model so per-crater draws avoid repeated log/argmin/sqrt work
         nodes_by_type: dict[str, tuple[NDArray[np.int64], NDArray[np.float64]]] = {}
         for mtype in np.unique(model["type"]):
@@ -493,9 +496,6 @@ class RealMoonMorphology(BasicMoonMorphology):
             scale_all[node, 1:, :] = np.sqrt(share) * np.sqrt(np.maximum(model["variance"][node][ks_all], 0.0))[:, None]
         n_intervals = int(round(_RHO_MAX / _DRHO))
         interval_divisors = tuple(d for d in range(1, n_intervals + 1) if n_intervals % d == 0)
-        object.__setattr__(self, "_hfield_nodes_by_type", nodes_by_type)
-        object.__setattr__(self, "_hfield_nearest", nearest_all)
-        object.__setattr__(self, "_hfield_scale", scale_all)
         object.__setattr__(self, "_n_intervals", n_intervals)
         object.__setattr__(self, "_interval_divisors", interval_divisors)
         object.__setattr__(
@@ -513,7 +513,7 @@ class RealMoonMorphology(BasicMoonMorphology):
         )
         object.__setattr__(self, "_hfield_model_file", hfield_model_file)
         object.__setattr__(self, "_hfield_pix", hfield_pix)
-        super().__init__(dorays=dorays, **kwargs)
+        super().__init__(do_rays=dorays, **kwargs)
 
     @property
     def _CraterType(self) -> type[RealMoonCrater]:
@@ -524,20 +524,6 @@ class RealMoonMorphology(BasicMoonMorphology):
     def hfield_model_file(self) -> Path:
         """The H-field model file."""
         return self._hfield_model_file
-
-    def _nodes(self, morphology_type: str, diameter: float) -> list[tuple[int, float]]:
-        """The model nodes of the type that bracket the diameter, with their weights (linear in ln D)."""
-        mtype = _TYPE_ALIASES.get(morphology_type, morphology_type)
-        entry = self._hfield_nodes_by_type.get(mtype) or self._hfield_nodes_by_type["complex"]
-        nodes, log_d = entry
-        x = math.log(diameter)
-        if len(nodes) == 1 or x <= log_d[0]:
-            return [(int(nodes[0]), 1.0)]
-        if x >= log_d[-1]:
-            return [(int(nodes[-1]), 1.0)]
-        j = int(np.searchsorted(log_d, x)) - 1
-        a = (x - float(log_d[j])) / (float(log_d[j + 1]) - float(log_d[j]))
-        return [(int(nodes[j]), 1.0 - a), (int(nodes[j + 1]), a)]
 
     def _build_hfield_job(self, crater: RealMoonCrater) -> tuple[NDArray[np.float64], float, tuple[Any, ...]]:
         """Draw the H-field and wall levels for ``crater`` and return ``(rim, rho_max, finish_texture_job)``."""
@@ -758,10 +744,7 @@ class RealMoonMorphology(BasicMoonMorphology):
 
     @staticmethod
     def _ejecta_thickness_fade(crater: RealMoonCrater, rho: NDArray[np.float64]) -> NDArray[np.float64]:
-        """
-        The fading of the ejecta texture with the ejecta thickness beyond the last radius of _EJECTA_TEXTURE (1 inside it; see
-        _EJECTA_TEXTURE_FADE) at the radii rho (rim radii).
-        """
+        """The fading of the ejecta texture with the ejecta thickness beyond the last radius of _EJECTA_TEXTURE (1 inside it; see _EJECTA_TEXTURE_FADE) at the radii rho (rim radii)."""
         nodes, _ = _EJECTA_TEXTURE.get(crater.morphology_type, _EJECTA_TEXTURE["complex"])
         rho_last = nodes[-1]
         fade = np.ones(len(rho), dtype=np.float64)
@@ -808,61 +791,6 @@ class RealMoonMorphology(BasicMoonMorphology):
         rho = np.arange(_RHO_MAX, _EJECTA_TEXTURE_MAX_RHO + 0.05, 0.05)
         faded = np.flatnonzero(RealMoonMorphology._ejecta_thickness_fade(crater, rho) <= 0.0)
         return float(rho[faded[0]]) if len(faded) else _EJECTA_TEXTURE_MAX_RHO
-
-    def _finish_texture(
-        self,
-        rng: np.random.Generator,
-        X: NDArray[np.float64],
-        rho: NDArray[np.float64],
-        crater: RealMoonCrater,
-        kmin: int,
-        floor_blend: NDArray[np.float64] | None,
-        floor_rho: float,
-    ) -> NDArray[np.float64]:
-        """
-        Finish the texture of a drawn field (in Rust: realmoon_texture.rs, `realmoon_bindings.finish_texture`).
-
-        The field X (n_theta x len(rho), units of the relief) has its texture (azimuthal wavenumbers k >= kmin) made isotropic in
-        the plane (see _TEXTURE_SPECTRAL_SLOPE; where `floor_blend` is given, for craters with wall levels, the floor's texture
-        is drawn as that of a crater without them, with the slope _FLOOR_SPECTRAL_SLOPE, and blended in with that weight),
-        blends beyond the rim into the texture of the proximal ejecta (see _EJECTA_TEXTURE), is made patchy by a turbulence
-        envelope (see _TEXTURE_ENVELOPE), and its floor (rho < floor_rho) is made flat with islands of roughness (see
-        _FLOOR_NOISE). The random draws are seeded from `rng`.
-        """
-        mtype = crater.morphology_type
-        nodes, rms = _EJECTA_TEXTURE.get(mtype, _EJECTA_TEXTURE["complex"])
-        ejecta_rms = np.interp(rho, nodes, rms) * self._ejecta_thickness_fade(crater, rho)
-        ejecta_blend = _cosine_step(rho, *_EJECTA_BLEND)
-        kind = mtype if mtype in _FLOOR_NOISE else "complex"
-        size = min(crater.diameter, _FLOOR_NOISE_MAX_DIAMETER) / _FLOOR_NOISE_REFERENCE_DIAMETER
-        amplitude = _FLOOR_NOISE[kind] * size ** _FLOOR_NOISE_SIZE_SLOPE[kind]
-        amplitude *= float(np.exp(_FLOOR_NOISE_SCATTER * rng.standard_normal()))
-        scale_cap = min(1.0, _BASIN_SCALE_MAX_DIAMETER / max(crater.diameter, 1.0))
-        return realmoon_bindings.finish_texture(
-            field=np.ascontiguousarray(X, dtype=np.float64),
-            rho=np.ascontiguousarray(rho, dtype=np.float64),
-            seed=int(rng.integers(2**63)),
-            kmin=int(kmin),
-            texture_kmin=_TEXTURE_KMIN,
-            texture_slope=_TEXTURE_SPECTRAL_SLOPE,
-            floor_blend=None if floor_blend is None else np.ascontiguousarray(floor_blend, dtype=np.float64),
-            floor_slope=_FLOOR_SPECTRAL_SLOPE,
-            ejecta_blend=ejecta_blend,
-            ejecta_rms=ejecta_rms,
-            ejecta_kappa_min=1.0 / (_EJECTA_TEXTURE_MAX_WAVELENGTH * scale_cap),
-            ejecta_slope=_EJECTA_SPECTRAL_SLOPE,
-            envelope_sigma=np.interp(rho, *_TEXTURE_ENVELOPE),
-            envelope_wavelength=_TEXTURE_ENVELOPE_WAVELENGTH * scale_cap,
-            floor_rho=float(floor_rho),
-            floor_amplitude=amplitude,
-            island_kappa_min=1.0 / (_FLOOR_ISLAND_WAVELENGTH[kind] * scale_cap),
-            island_slope=_TEXTURE_SPECTRAL_SLOPE,
-            island_threshold=_FLOOR_ISLAND_THRESHOLD[kind],
-            island_edge=_FLOOR_ISLAND_EDGE[kind],
-            noise_kappa_min=1.0 / (_FLOOR_NOISE_WAVELENGTH * scale_cap),
-            noise_slope=_FLOOR_NOISE_SLOPE,
-            noise_fade=_FLOOR_NOISE_FADE,
-        )
 
     @staticmethod
     def _periodic_turbulence(rng: np.random.Generator, n: int, rms: float, k0: float) -> NDArray[np.float64]:

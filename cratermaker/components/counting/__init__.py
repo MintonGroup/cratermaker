@@ -135,13 +135,17 @@ class Counting(ComponentBase):
         """
         from cratermaker.components.surface import Surface
 
+        if "sim_dir" not in kwargs and "simdir" not in kwargs and hasattr(surface, "simdir"):
+            kwargs["sim_dir"] = surface.simdir
+
         super().__init__(reset=reset, **kwargs)
 
         object.__setattr__(self, "_emplaced", [])
         object.__setattr__(self, "_observed", {})
         object.__setattr__(self, "_tagged_faces", {})
         object.__setattr__(self, "_has_superdomain_tags", False)
-        object.__setattr__(self, "_output_dir_name", "counting")
+        object.__setattr__(self, "_output_dir_name", "data")
+        object.__setattr__(self, "_legacy_output_dir_name", "counting")
         object.__setattr__(self, "_output_file_prefix", "craters")
         object.__setattr__(self, "_output_file_extension", "nc")
         object.__setattr__(self, "_shard_size", kwargs.pop("shard_size", 50))
@@ -594,45 +598,6 @@ class Counting(ComponentBase):
         # TODO: Replace with new version that doesn't use OpenBLAS
         return crater
 
-    def score_rim(
-        self,
-        crater: Crater,
-        quantile: float = 0.95,
-        gradmult: float = 1.0,
-        curvmult: float = 1.0,
-        heightmult: float = 1.0,
-        **kwargs: Any,
-    ) -> None:
-        """
-        Score the rim region of a crater on the surface.
-
-        Parameters
-        ----------
-        crater : Crater
-            The crater for which to score the rim region.
-        quantile : float, optional
-            The quantile of rim scores to consider. Default is 0.95.
-        gradmult : float, optional
-            Gradient multiplier for scoring. Default is 1.0.
-        curvmult : float, optional
-            Curvature multiplier for scoring. Default is 1.0.
-        heightmult : float, optional
-            Height multiplier for scoring. Default is 1.0.
-        **kwargs : Any
-            |kwargs|
-
-        Returns
-        -------
-        Updates the attached surface object with the rim score for this crater.
-        """
-        if not isinstance(crater, Crater):
-            raise TypeError("crater must be an instance of Crater")
-
-        region = crater.crater_region
-        region.compute_desloped_face_elevation()
-        region = counting_bindings.score_rim(region, crater, quantile, gradmult, curvmult, heightmult)
-        return region
-
     def tally(self, region: LocalSurface | None = None, quiet: bool = False, **kwargs: Any) -> None:
         """
         Tally the craters on the surface using the method of Minton et al. (2019) [#]_.
@@ -648,7 +613,7 @@ class Counting(ComponentBase):
 
         References
         ----------
-        .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., (2019). The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi: 10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
+        .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., (2019). The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
 
         """
         from cratermaker.components.surface import LocalSurface, Surface
@@ -1205,6 +1170,7 @@ class Counting(ComponentBase):
         ax.set_ylim(ylim)
 
         if save:
+            Path(filename).parent.mkdir(parents=True, exist_ok=True)
             plt.savefig(filename, dpi=ax.figure.get_dpi())
         if show:
             plt.show()
@@ -1533,7 +1499,7 @@ class Counting(ComponentBase):
         """
         Generate a single-panel crater Size-Frequency Distribution (SFD) plot.
 
-        Defaults to the Bell & Robbins (2026) cumulative step function with exact Gamma 1-sigma
+        Defaults to the Bell & Robbins (2026) [#]_ cumulative step function with exact Gamma 1-sigma
         log-error band and natural length ticks (``100 m``, ``1 km``). Pass a list of methods to
         ``observed`` or ``emplaced`` (e.g. ``observed=["sash", "binned", "kde"]``) to compare
         multiple estimators on the same axes.
@@ -1559,7 +1525,7 @@ class Counting(ComponentBase):
         equilibrium : bool, str, or float, default=True
             Plot an equilibrium reference curve (``True`` -> ``"minton2019"``, or ``"trask1966"``, ``"hartmann1984"``, or float ``f_geom``).
         saturation : bool, default=True
-            Plot Melosh (1989) geometric saturation (automatically skipped on R-plots unless explicitly customized).
+            Plot Melosh (1989) [#]_ geometric saturation (automatically skipped on R-plots unless explicitly customized).
         completeness : bool or float, default=False
             Plot a vertical completeness line (``True`` uses ``self.completeness_diameter``, or pass a diameter in meters).
         isochrons : array-like of float, optional
@@ -1573,6 +1539,11 @@ class Counting(ComponentBase):
         Returns
         -------
         matplotlib.axes.Axes or SFDPlot
+
+        References
+        ----------
+        .. [#] Bell, S.W., Robbins, S.J., 2026. The theory of cratering statistics: Significant improvements to existing methods for ages, slopes, and plots. ESS Open Archive. `doi:10.22541/essoar.15003583/v1 <https://doi.org/10.22541/essoar.15003583/v1>`_
+        .. [#] Melosh, H.J., 1989. Impact Cratering: A Geologic Process. Oxford University Press, New York. `ADS <https://ui.adsabs.harvard.edu/abs/1989icgp.book.....M/abstract>`_
         """
         if close_when_done is None:
             close_when_done = save and not show and not return_plot and ax is None
@@ -2272,6 +2243,7 @@ class Counting(ComponentBase):
         if not format_has_layers and not self._overwrite_check(out_path):
             return
 
+        out_path.parent.mkdir(parents=True, exist_ok=True)
         print(f"Saving {crater_type} layer to vector file: '{out_path}'...")
         if driver.upper() == "ESRI SHAPEFILE" and hasattr(self.surface, "local") and self.surface.local is not None:
             self.surface.local.export_region_polygon(driver=driver)
@@ -2475,6 +2447,7 @@ class Counting(ComponentBase):
             output_file = Path(output_file)
         if not self._overwrite_check(output_file):
             return
+        output_file.parent.mkdir(parents=True, exist_ok=True)
         print(f"Saving crater data to VTK file: '{output_file}'...")
         poly_data = self.to_vtk_mesh(
             craters=craters,
@@ -2529,6 +2502,7 @@ class Counting(ComponentBase):
             output_file = Path(output_file)
         if not self._overwrite_check(output_file):
             return
+        output_file.parent.mkdir(parents=True, exist_ok=True)
         print(f"Saving crater data to CSV file: '{output_file}'...")
 
         # Fast columnar path for xarray Dataset (avoids materializing Python Crater objects)
@@ -2668,6 +2642,7 @@ class Counting(ComponentBase):
             output_file = Path(output_file)
         if not self._overwrite_check(output_file):
             return
+        output_file.parent.mkdir(parents=True, exist_ok=True)
         print(f"Saving crater data to {output_file}")
         with output_file.open(mode="w") as f:
             f.write(f"# Spatial crater count Cratermaker version {cratermaker_version}\n")
@@ -2906,7 +2881,7 @@ def csfd_geometric_saturation(diameter: FloatLike | ArrayLike) -> FloatLike | Ar
 
     References
     ----------
-    .. [#] Melosh, H.J., 1989. Impact cratering: A geologic process. Oxford University Press, New York, New York.
+    .. [#] Melosh, H.J., 1989. Impact Cratering: A Geologic Process. Oxford University Press, New York. `ADS <https://ui.adsabs.harvard.edu/abs/1989icgp.book.....M/abstract>`_
 
     """
     return 1.54 * diameter ** (-2)
@@ -2931,7 +2906,7 @@ def csfd_equilibrium(diameter: FloatLike | ArrayLike, f_geometric=0.0218) -> Flo
 
     References
     ----------
-    .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., (2019). The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi: 10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
+    .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., (2019). The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
 
     """
     return f_geometric * csfd_geometric_saturation(diameter)

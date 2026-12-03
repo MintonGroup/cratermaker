@@ -17,7 +17,7 @@ from scipy.stats import maxwell
 from cratermaker import Projectile, Target
 
 # Use Moon as target
-target = Target.maker("Moon")
+target = Target("Moon")
 vescape = target.escape_velocity
 size = 10000
 
@@ -29,7 +29,7 @@ fig, axs = plt.subplots(2, 1, figsize=(8, 8), layout="constrained")
 
 for row, vmean in enumerate(vmean_values):
     # Initialize a generic projectile population with a fixed mean velocity. New projectiles always account for the target's escape velocity.
-    proj = Projectile.maker("generic", projectile_mean_velocity=vmean, projectile_density=3000, target=target)
+    proj = Projectile("generic", projectile_mean_velocity=vmean, projectile_density=3000, target=target)
 
     velocities = np.array([proj.new_projectile().velocity for _ in range(size)])
 

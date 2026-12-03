@@ -32,7 +32,7 @@ pub struct SphericalKDTree {
 }
 
 #[inline]
-fn lonlat_deg_to_unit_xyz(lon_deg: f64, lat_deg: f64) -> [f64; 3] {
+pub(crate) fn lonlat_deg_to_unit_xyz(lon_deg: f64, lat_deg: f64) -> [f64; 3] {
     let lon = lon_deg.to_radians();
     let lat = lat_deg.to_radians();
     let clat = lat.cos();

@@ -34,9 +34,9 @@ use crate::surface::{
     LocalSurfaceView, apply_diffusion, apply_diffusion_with_transfers, fit_reference_plane,
     interpolate_node_elevation_from_faces, slope_collapse, slope_collapse_with_transfers,
 };
-use numpy::ndarray::concatenate;
-use numpy::ndarray::prelude::*;
-use numpy::ndarray::Zip;
+use ndarray::Zip;
+use ndarray::concatenate;
+use ndarray::prelude::*;
 
 /// Scaling factor of the ejecta burial degradation, `k = EJECTA_SOFTEN_FACTOR * thickness^2`.
 const EJECTA_SOFTEN_FACTOR: f64 = 1.50;
@@ -911,4 +911,212 @@ fn apply_face_change(
 /// Volume of a face elevation change: the sum of each face's elevation change times its area.
 fn face_volume(elevation: ArrayView1<'_, f64>, face_area: ArrayView1<'_, f64>) -> f64 {
     elevation.dot(&face_area)
+}
+
+/// Converts global `i64` indices to `usize`, checking that each is within `[0, n_total)`.
+fn checked_indices(indices: ArrayView1<'_, i64>, n_total: usize, what: &str) -> Result<Vec<usize>, String> {
+    indices
+        .iter()
+        .map(|&i| {
+            if i >= 0 && (i as usize) < n_total {
+                Ok(i as usize)
+            } else {
+                Err(format!("{what} index {i} is out of range [0, {n_total})"))
+            }
+        })
+        .collect()
+}
+
+thread_local! {
+    /// Reusable marks over global face or node indices for the overlap check. Always left all-false between uses.
+    static OVERLAP_MARKS: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Checks that no index appears in more than one of the lists.
+fn check_disjoint(lists: &[Vec<usize>], n_total: usize, what: &str) -> Result<(), String> {
+    if lists.len() < 2 {
+        return Ok(());
+    }
+    OVERLAP_MARKS.with(|cell| {
+        let mut marks = cell.borrow_mut();
+        if marks.len() < n_total {
+            marks.resize(n_total, false);
+        }
+        let mut overlap = None;
+        'outer: for (k, list) in lists.iter().enumerate() {
+            for &i in list {
+                if marks[i] {
+                    overlap = Some((k, i));
+                    break 'outer;
+                }
+                marks[i] = true;
+            }
+        }
+        for list in lists {
+            for &i in list {
+                marks[i] = false;
+            }
+        }
+        match overlap {
+            Some((k, i)) => Err(format!(
+                "the regions of the craters in a batch must not overlap, but {what} {i} of crater {k} belongs to an earlier crater"
+            )),
+            None => Ok(()),
+        }
+    })
+}
+
+/// Parses an optional map of regolith source flags into [`RegolithSources`].
+pub fn parse_regolith_sources(
+    sources: Option<&std::collections::HashMap<String, bool>>,
+) -> Result<RegolithSources, String> {
+    let mut out = RegolithSources::default();
+    if let Some(map) = sources {
+        for (key, &value) in map {
+            match key.as_str() {
+                "ejecta" => out.ejecta = value,
+                "breccia_lens" => out.breccia_lens = value,
+                "diffusion" => out.diffusion = value,
+                "slope_collapse" => out.slope_collapse = value,
+                other => {
+                    return Err(format!(
+                        "Unknown regolith source '{other}'. Valid sources are: ejecta, breccia_lens, diffusion, slope_collapse"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Forms a batch of craters with non-overlapping regions in parallel via Rayon, updating the global
+/// surface arrays and optional subsurface [`crate::subsurface::CompositionStack`] in place.
+#[allow(clippy::too_many_arguments)]
+pub fn form_craters_batch<P: CraterProfile>(
+    models: &[P],
+    views: &[CraterRegionView<'_>],
+    face_indices: &[ArrayView1<'_, i64>],
+    node_indices: &[ArrayView1<'_, i64>],
+    ray_seeds: &[Option<u64>],
+    ray_rotations: Option<&[f64]>,
+    face_global: &mut [f64],
+    node_global: &mut [f64],
+    regolith_global: &mut [f64],
+    conserve_volume: bool,
+    critical_slope: Option<f64>,
+    regolith_sources: RegolithSources,
+    mut composition: Option<&mut crate::subsurface::CompositionStack>,
+    crater_events: Option<&[CraterEventInfo]>,
+) -> Result<Vec<(f64, Option<f64>)>, String> {
+    use rayon::prelude::*;
+
+    let n = models.len();
+    if views.len() != n
+        || face_indices.len() != n
+        || node_indices.len() != n
+        || ray_seeds.len() != n
+    {
+        return Err(
+            "craters, regions, face_indices, node_indices, and ray_seeds must all have the same length"
+                .to_string(),
+        );
+    }
+    if regolith_global.len() != face_global.len() {
+        return Err("regolith_thickness must have one value per face".to_string());
+    }
+
+    let faces: Vec<Vec<usize>> = face_indices
+        .iter()
+        .map(|&idx| checked_indices(idx, face_global.len(), "face"))
+        .collect::<Result<_, _>>()?;
+    let nodes: Vec<Vec<usize>> = node_indices
+        .iter()
+        .map(|&idx| checked_indices(idx, node_global.len(), "node"))
+        .collect::<Result<_, _>>()?;
+    check_disjoint(&faces, face_global.len(), "face")?;
+    check_disjoint(&nodes, node_global.len(), "node")?;
+
+    let comp_cfg = if let Some(ref comp) = composition {
+        if comp.n_face != face_global.len() {
+            return Err(format!(
+                "CompositionStack n_face ({}) does not match surface n_face ({})",
+                comp.n_face,
+                face_global.len()
+            ));
+        }
+        Some(CraterTransportConfig {
+            n_materials: comp.n_materials(),
+            merge_tolerance: comp.merge_tolerance,
+            min_layer_thickness: comp.min_layer_thickness,
+            max_layers_per_face: comp.max_layers_per_face,
+            transport_mode: comp.transport_mode,
+            secondary_mixing_factor: comp.secondary_mixing_factor,
+            age_bin_config: comp.age_bin_config,
+            glass_productions: comp.glass_productions.clone(),
+        })
+    } else {
+        None
+    };
+
+    let mut states: Vec<CraterSurfaceState> = faces
+        .iter()
+        .zip(nodes.iter())
+        .map(|(f, nd)| {
+            let local_cols = composition.as_deref_mut().map(|comp| {
+                f.iter()
+                    .map(|&g| std::mem::replace(&mut comp.columns[g], FaceColumn::new(0)))
+                    .collect::<Vec<FaceColumn>>()
+            });
+            CraterSurfaceState {
+                face_elevation: Array1::from_iter(f.iter().map(|&i| face_global[i])),
+                node_elevation: Array1::from_iter(nd.iter().map(|&i| node_global[i])),
+                regolith_thickness: Array1::from_iter(f.iter().map(|&i| regolith_global[i])),
+                composition: local_cols,
+            }
+        })
+        .collect();
+
+    let options: Vec<FormCraterOptions> = ray_seeds
+        .iter()
+        .enumerate()
+        .map(|(k, &ray_seed)| FormCraterOptions {
+            conserve_volume,
+            ray_seed,
+            ray_rotation: ray_rotations
+                .and_then(|v| v.get(k).copied())
+                .unwrap_or(0.0),
+            critical_slope,
+            regolith_sources,
+            composition_config: comp_cfg.clone(),
+            crater_event: crater_events.and_then(|evs| evs.get(k).copied()),
+        })
+        .collect();
+
+    let outcomes = states
+        .par_iter_mut()
+        .enumerate()
+        .map(|(k, state)| form_crater(&models[k], &views[k], state, &options[k]))
+        .collect::<Result<Vec<_>, String>>()?;
+
+    for ((state, f), nd) in states.iter_mut().zip(faces.iter()).zip(nodes.iter()) {
+        for (i, &g) in f.iter().enumerate() {
+            face_global[g] = state.face_elevation[i];
+            regolith_global[g] = state.regolith_thickness[i];
+        }
+        if let (Some(comp), Some(mut local_cols)) =
+            (composition.as_deref_mut(), state.composition.take())
+        {
+            for (g, col) in f.iter().copied().zip(local_cols.drain(..)) {
+                comp.columns[g] = col;
+            }
+        }
+        for (i, &g) in nd.iter().enumerate() {
+            node_global[g] = state.node_elevation[i];
+        }
+    }
+
+    Ok(outcomes
+        .iter()
+        .map(|o| (o.excavated_volume, o.conservation_factor))
+        .collect())
 }

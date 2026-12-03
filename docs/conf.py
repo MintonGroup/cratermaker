@@ -182,6 +182,9 @@ rst_prolog = """
 .. |sim.quasimc_merge| replace:: :py:meth:`sim.quasimc_merge() <cratermaker.core.simulation.Simulation.quasimc_merge>`
 .. |Production| replace:: :py:class:`~cratermaker.components.production.Production`
 .. |NPF| replace:: :py:class:`~cratermaker.components.production.neukum.NeukumProduction`
+.. |RobbinsProduction| replace:: :py:class:`~cratermaker.components.production.robbins.RobbinsProduction`
+.. |ZahnleProduction| replace:: :py:class:`~cratermaker.components.production.zahnle.ZahnleProduction`
+.. |KuiperBeltProduction| replace:: :py:class:`~cratermaker.components.production.kuiperbelt.KuiperBeltProduction`
 .. |PowerLawProduction| replace:: :py:class:`~cratermaker.components.production.powerlaw.PowerLawProduction`
 .. |production.function| replace:: :py:meth:`Production.function() <cratermaker.components.production.Production.function>`
 .. |production.sample| replace:: :py:meth:`Production.sample() <cratermaker.components.production.Production.sample>`

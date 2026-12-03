@@ -73,7 +73,7 @@ class CompositionModel:
         albedo: float = 0.15,
         flow: bool = False,
         track_age: bool = False,
-    ) -> int:
+    ) -> CompositionModel:
         """
         Register a material in the composition stack.
 
@@ -94,21 +94,20 @@ class CompositionModel:
 
         Returns
         -------
-        int
-            Integer index assigned to the material.
+        CompositionModel
+            ``self``, enabling fluent method chaining.
         """
-        return int(
-            self._stack.add_material(
-                name=str(name),
-                bulk_density=float(bulk_density),
-                conductivity=float(conductivity),
-                albedo=float(albedo),
-                flow=bool(flow),
-                track_age=bool(track_age),
-            )
+        self._stack.add_material(
+            name=str(name),
+            bulk_density=float(bulk_density),
+            conductivity=float(conductivity),
+            albedo=float(albedo),
+            flow=bool(flow),
+            track_age=bool(track_age),
         )
+        return self
 
-    def set_basement(self, material: str | ArrayLike, *, fragmented: bool | float = False) -> None:
+    def set_basement(self, material: str | ArrayLike, *, fragmented: bool | float = False) -> CompositionModel:
         """
         Set the semi-infinite basement material uniformly or per face.
 
@@ -125,7 +124,7 @@ class CompositionModel:
         frag = float(fragmented)
         if isinstance(material, str):
             self._stack.set_basement(material, frag)
-            return
+            return self
 
         arr = np.asarray(material)
         name_to_id = {n: i for i, n in enumerate(self.material_names)}
@@ -136,6 +135,7 @@ class CompositionModel:
 
         full_ids = self._expand_to_global(ids, fill_value=0, dtype=np.int64)
         self._stack.set_basement_per_face(full_ids, frag)
+        return self
 
     def add_initial_layer(
         self,
@@ -143,7 +143,7 @@ class CompositionModel:
         thickness: float | ArrayLike,
         *,
         fragmented: bool | float = False,
-    ) -> None:
+    ) -> CompositionModel:
         """
         Push a pure initial layer of ``material`` onto the surface.
 
@@ -165,6 +165,7 @@ class CompositionModel:
             arr = np.ascontiguousarray(np.asarray(thickness, dtype=np.float64).ravel())
             full_t = self._expand_to_global(arr, fill_value=0.0, dtype=np.float64)
         self._stack.add_initial_layer(str(material), full_t, float(fragmented))
+        return self
 
     def set_age_bins(
         self,
@@ -172,9 +173,15 @@ class CompositionModel:
         time_start: float = 3000.0,
         time_end: float = 0.0,
         bin_width: float = 50.0,
-    ) -> None:
-        """Configure age bins (Ma) for age-tracked materials (e.g. Huang et al., 2018: 50 Ma bins over 3 Ga)."""
+    ) -> CompositionModel:
+        """Configure age bins (Ma) for age-tracked materials (e.g. Huang et al., 2018 [#]_: 50 Ma bins over 3 Ga).
+
+        References
+        ----------
+        .. [#] Huang, Y.-H., Minton, D.A., Zellner, N.E.B., Hirabayashi, M., Richardson, J.E., Huang, C., 2018. No Change in the Recent Lunar Impact Flux Required Based on Modeling of Impact Glass Spherule Age Distributions. Geophysical Research Letters 45, 6805-6813. `doi:10.1029/2018GL077254 <https://doi.org/10.1029/2018GL077254>`_
+        """
         self._stack.set_age_bins(float(time_start), float(time_end), float(bin_width))
+        return self
 
     def set_production(
         self,
@@ -205,7 +212,8 @@ class CompositionModel:
             Registered target glass or impact melt material name.
         model : {"huang2018_glass", "cintala_grieve_glass", "impact_melt"}, optional
             Built-in impact melt / glass production & Zone I/II/III shock-destruction model
-            using Abramov et al. (2012) & Cintala & Grieve (1998) melt scaling:
+            using Abramov et al. (2012) [#sub_prod_a12]_ & Cintala & Grieve (1998) [#sub_prod_cg98]_ melt scaling:
+
             - ``"huang2018_glass"`` / ``"cintala_grieve_glass"``: distal impact glass spherules
               only (defaults: ``glass_fraction=0.05``, ``onset_radius_ratio=10.0``; no interior
               melt sheet).
@@ -224,7 +232,7 @@ class CompositionModel:
             Shock-destruction zone radius as a multiple of the melt-zone radius (Zone III > 5 GPa).
             Default is 1.5.
         melt_energy : float, optional
-            Specific melting energy ``E_m`` (J/kg) in Abramov et al. (2012). Default is ``3.4e6``.
+            Specific melting energy ``E_m`` (J/kg) in Abramov et al. (2012) [#sub_prod_a12]_. Default is ``3.4e6``.
         source_material : str | None, optional
             Optional registered parent lithology name (e.g. ``"basalt"`` or ``"anorthosite"``).
             If provided, melt/glass is produced in proportion to that material's volume.
@@ -238,6 +246,11 @@ class CompositionModel:
         crater_name : str | None, optional
             Optional case-insensitive crater name filter (e.g. ``"Copernicus"``). When matched,
             generic rules with ``crater_name=None`` do not fire for that crater.
+
+        References
+        ----------
+        .. [#sub_prod_a12] Abramov, O., Wong, S.M., Kring, D.A., 2012. Differential melt scaling for oblique impacts on terrestrial planets. Icarus 218, 906-916. `doi:10.1016/j.icarus.2011.12.022 <https://doi.org/10.1016/j.icarus.2011.12.022>`_
+        .. [#sub_prod_cg98] Cintala, M.J., Grieve, R.A.F., 1998. Scaling impact-melt and crater dimensions: Implications for the lunar cratering record. Meteoritics and Planetary Science 33, 889-912. `doi:10.1111/j.1945-5100.1998.tb01695.x <https://doi.org/10.1111/j.1945-5100.1998.tb01695.x>`_
         """
         model_norm = str(model).lower()
         if model_norm == "impact_melt":
@@ -265,6 +278,7 @@ class CompositionModel:
             emplace_interior_melt,
         )
         self._glass_melt_energy = float(melt_energy)
+        return self
 
     def age_distribution(
         self,
@@ -283,9 +297,9 @@ class CompositionModel:
             Registered age-tracked material name. Default is ``"impact glass"``.
         depth : float, optional
             Sampling/scoop depth from the surface downward in meters (e.g. ``0.10`` m for Apollo
-            regolith scoops, vs. ``1.0`` m or ``3.0`` m in Huang et al., 2018). Default is 0.10.
+            regolith scoops, vs. ``1.0`` m or ``3.0`` m in Huang et al., 2018 [#sub_age_h18]_). Default is 0.10.
         sigma : float, optional
-            Gaussian smoothing width (Ma) for the relative probability curve (Huang et al., 2018
+            Gaussian smoothing width (Ma) for the relative probability curve (Huang et al., 2018 [#sub_age_h18]_
             uses ``sigma = 50.0`` Ma). Default is 50.0.
         region : LocalSurface, optional
             Specific region to sample. Defaults to ``surface.local`` on ``HiResLocalSurface``.
@@ -297,7 +311,11 @@ class CompositionModel:
         dict[str, NDArray[np.float64]]
             Dictionary with ``"bin_centers"`` (Ma), ``"abundances"`` (mean volume fraction per bin),
             ``"ages"`` (dense Ma grid for smooth PDF), and ``"relative_probability"`` (Gaussian-smoothed
-            relative probability normalized to unit area, matching Huang et al., 2018 Fig. 4).
+            relative probability normalized to unit area, matching Huang et al., 2018 [#sub_age_h18]_ Fig. 4).
+
+        References
+        ----------
+        .. [#sub_age_h18] Huang, Y.-H., Minton, D.A., Zellner, N.E.B., Hirabayashi, M., Richardson, J.E., Huang, C., 2018. No Change in the Recent Lunar Impact Flux Required Based on Modeling of Impact Glass Spherule Age Distributions. Geophysical Research Letters 45, 6805-6813. `doi:10.1029/2018GL077254 <https://doi.org/10.1029/2018GL077254>`_
         """
         face_indices = None
         if region is not None:
@@ -329,7 +347,7 @@ class CompositionModel:
             "relative_probability": rel_prob,
         }
 
-    def set_transport(self, mode: str = "maxwell_z") -> None:
+    def set_transport(self, mode: str = "maxwell_z") -> CompositionModel:
         """
         Set the crater ejecta transport mode.
 
@@ -341,6 +359,7 @@ class CompositionModel:
             ``"well_mixed"`` homogenizes all excavated cavity material.
         """
         self._stack.set_transport_mode(mode)
+        return self
 
     def set_compression(
         self,
@@ -348,13 +367,14 @@ class CompositionModel:
         merge_tolerance: float | None = None,
         min_layer_thickness: float | None = None,
         max_layers_per_face: int | None = None,
-    ) -> None:
+    ) -> CompositionModel:
         """Configure layer merging and compression bounds."""
         self._stack.set_compression(
             merge_tolerance=merge_tolerance,
             min_layer_thickness=min_layer_thickness,
             max_layers_per_face=max_layers_per_face,
         )
+        return self
 
     def set_mixing(
         self,
@@ -370,10 +390,10 @@ class CompositionModel:
         ----------
         mode : {"hybrid", "poisson", "primary_only", "none", None}, optional
             - ``"hybrid"`` / ``"poisson"`` / ``"costello"`` (default): Full hybrid model combining
-              Gault (1974) / Costello et al. (2018) subpixel primary Poisson overturning with an
-              equivalent ``D^-4`` secondary population derived from Minton et al. (2019)'s
+              Gault et al. (1974) [#]_ / Costello et al. (2018) [#]_ subpixel primary Poisson overturning with an
+              equivalent ``D^-4`` secondary population derived from Minton et al. (2019)'s [#]_
               degradation function ``K_d(D)`` (both unresolved background secondaries and resolved
-              distal ray secondaries) plus Oberbeck (1975) syn-depositional ballistic sedimentation.
+              distal ray secondaries) plus Oberbeck (1975) [#]_ syn-depositional ballistic sedimentation.
             - ``"primary_only"`` / ``"gault"``: Subpixel primary SFD Poisson overturning only.
             - ``"none"`` or ``None``: Disables both subpixel and secondary vertical mixing.
         excavation_ratio : float, optional
@@ -384,6 +404,13 @@ class CompositionModel:
             Minton-Costello secondary rate; `0.0` disables syn-emplacement mixing). Defaults to
             ``0.1`` when ``mode`` is ``"hybrid"``/``"poisson"`` and ``0.0`` when ``"primary_only"``
             or ``"none"``.
+
+        References
+        ----------
+        .. [#] Gault, D.E., Hörz, F., Brownlee, D.E., Hartung, J.B., 1974. Mixing of the lunar regolith, in: Proceedings of the 5th Lunar Science Conference. pp. 2365-2386. `ADS <https://ui.adsabs.harvard.edu/abs/1974LPSC....5.2365G/abstract>`_
+        .. [#] Costello, E.S., Ghent, R.R., Lucey, P.G., 2018. The mixing of lunar regolith: Vital updates to a canonical model. Icarus 314, 327-344. `doi:10.1016/j.icarus.2018.05.023 <https://doi.org/10.1016/j.icarus.2018.05.023>`_
+        .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
+        .. [#] Oberbeck, V.R., 1975. The role of ballistic erosion and sedimentation in lunar stratigraphy. Reviews of Geophysics and Space Physics 13, 337-362. `doi:10.1029/RG013i002p00337 <https://doi.org/10.1029/RG013i002p00337>`_
         """
         if mode is None or str(mode).lower() == "none":
             self._mixing_mode = "none"
@@ -403,6 +430,7 @@ class CompositionModel:
         self._excavation_ratio = float(excavation_ratio)
         self._secondary_mixing_factor = sec
         self._stack.set_secondary_mixing_factor(sec)
+        return self
 
     def apply_vertical_mixing(self, mixing_depths: float | ArrayLike) -> None:
         """Vertically homogenize the top ``mixing_depths`` (m) of each face column."""
@@ -572,9 +600,12 @@ class CompositionModel:
         degradation_function: Any | None = None,
     ) -> None:
         """
-        Apply stochastic Poisson overturning for subpixel primaries and (when ``mode="hybrid"``)
-        the equivalent ``D^-4`` secondary population constrained by Minton et al. (2019)'s
-        degradation function ``K_d(D)`` (Costello et al., 2018, 2020).
+        Apply stochastic Poisson overturning for subpixel primaries and (when ``mode="hybrid"``) the equivalent ``D^-4`` secondary population constrained by Minton et al. (2019)'s [#]_ degradation function ``K_d(D)`` (Costello et al., 2018 [#]_).
+
+        References
+        ----------
+        .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
+        .. [#] Costello, E.S., Ghent, R.R., Lucey, P.G., 2018. The mixing of lunar regolith: Vital updates to a canonical model. Icarus 314, 327-344. `doi:10.1016/j.icarus.2018.05.023 <https://doi.org/10.1016/j.icarus.2018.05.023>`_
         """
         if self._mixing_mode == "none" or self.n_materials == 0 or time_end >= time_start:
             return
@@ -783,6 +814,190 @@ class CompositionModel:
                 vols = np.asarray(self._stack.explicit_material_volumes(area, None))
         return {name: float(vols[i]) for i, name in enumerate(self.material_names)}
 
+    def plot_core(
+        self,
+        location: tuple[float, float] | None = None,
+        *,
+        face_index: int | None = None,
+        max_depth: float = 10.0,
+        materials: list[str] | None = None,
+        colors: dict[str, str] | None = None,
+        show_fragmented: bool = True,
+        depth_units: str = "auto",
+        percent: bool = True,
+        title: str | None = None,
+        filename: str | Path | None = None,
+        show: bool = False,
+        save: bool = False,
+        ax: Any | None = None,
+        close_when_done: bool | None = None,
+        figsize: tuple[float, float] = (4.6, 5.6),
+        dpi: int = 150,
+        return_plot: bool = False,
+    ):
+        """
+        Plot a depth-downward virtual drill core at ``location`` (or ``face_index``).
+
+        Defaults to ``surface.local_location`` on a ``HiResLocalSurface`` (or ``(0.0, 0.0)`` otherwise).
+        """
+        from cratermaker.utils.plotting_utils import CorePlot
+
+        if close_when_done is None:
+            close_when_done = save and not show and not return_plot and ax is None
+        if location is None and face_index is None:
+            location = getattr(self._surface, "local_location", (0.0, 0.0))
+
+        core = self.sample_core(location=location, face_index=face_index, max_depth=max_depth)
+        p = CorePlot(depth_units=depth_units, percent=percent, ax=ax, figsize=figsize, dpi=dpi)
+        p.plot_core(core, materials=materials, colors=colors, show_fragmented=show_fragmented)
+        if title is None and location is not None:
+            title = f"Virtual Drill Core ({location[0]:.2f}°, {location[1]:.2f}°)"
+        p.finalize(title=title)
+        if save and filename is not None:
+            p.save(filename, dpi=dpi)
+        if show:
+            p.show()
+        if close_when_done:
+            p.close()
+        return p if return_plot else p.ax
+
+    def plot_age_distribution(
+        self,
+        material: str = "impact glass",
+        *,
+        depths: float | Sequence[float] = (0.10,),
+        sigma: float = 50.0,
+        region: LocalSurface | None = None,
+        superdomain: bool = False,
+        age_units: str = "Ma",
+        prob_scale: float = 1e3,
+        show_histogram: bool = False,
+        reference_ages: Sequence[float] | None = None,
+        xlim: tuple[float, float] | None = None,
+        ylim: tuple[float, float] | None = None,
+        title: str | None = None,
+        filename: str | Path | None = None,
+        show: bool = False,
+        save: bool = False,
+        ax: Any | None = None,
+        close_when_done: bool | None = None,
+        figsize: tuple[float, float] = (6.2, 4.6),
+        dpi: int = 150,
+        return_plot: bool = False,
+    ):
+        """
+        Plot Gaussian-smoothed age distribution PDF(s) for an age-tracked material across one or more sampling depths.
+        """
+        from cratermaker.utils.plotting_utils import AgeDistributionPlot, format_natural_length
+
+        if close_when_done is None:
+            close_when_done = save and not show and not return_plot and ax is None
+        depth_list = [float(depths)] if np.isscalar(depths) else [float(d) for d in depths]
+
+        p = AgeDistributionPlot(age_units=age_units, prob_scale=prob_scale, ax=ax, figsize=figsize, dpi=dpi)
+        for d in depth_list:
+            res = self.age_distribution(
+                material=material,
+                depth=d,
+                sigma=sigma,
+                region=region,
+                superdomain=superdomain,
+            )
+            p.add_distribution(res, label=f"Depth = {format_natural_length(d)}", show_histogram=show_histogram)
+        if reference_ages is not None:
+            for ra in reference_ages:
+                p.add_reference_age(float(ra))
+        p.finalize(xlim=xlim, ylim=ylim, title=title)
+        if save and filename is not None:
+            p.save(filename, dpi=dpi)
+        if show:
+            p.show()
+        if close_when_done:
+            p.close()
+        return p if return_plot else p.ax
+
+    def plot_transect(
+        self,
+        material: str,
+        *,
+        depth: float = 1.0,
+        axis: str = "x",
+        bin_width: float | None = None,
+        n_bins: int = 40,
+        min_count: int = 10,
+        region: LocalSurface | None = None,
+        x_units: str = "km",
+        percent: bool = True,
+        label: str | None = "Mean ± 1σ",
+        show_errorbars: bool = True,
+        show_band: bool = False,
+        contact_x: float | None = 0.0,
+        left_label: str | None = None,
+        right_label: str | None = None,
+        xlim: tuple[float, float] | None = None,
+        ylim: tuple[float, float] | None = None,
+        xlabel: str | None = None,
+        ylabel: str | None = None,
+        title: str | None = None,
+        filename: str | Path | None = None,
+        show: bool = False,
+        save: bool = False,
+        ax: Any | None = None,
+        close_when_done: bool | None = None,
+        figsize: tuple[float, float] = (6.0, 4.6),
+        dpi: int = 150,
+        return_plot: bool = False,
+    ):
+        """
+        Plot a binned 1D compositional transect (``axis='x'`` E–W or ``axis='y'`` N–S) across the local surface.
+        """
+        from cratermaker.utils.plotting_utils import TransectPlot
+
+        if close_when_done is None:
+            close_when_done = save and not show and not return_plot and ax is None
+        target_reg = region if region is not None else getattr(self._surface, "local", None)
+        vals = np.asarray(self.surface_fraction(material, depth=depth, region=target_reg), dtype=np.float64)
+
+        if target_reg is not None:
+            lon_deg = np.asarray(target_reg.face_lon, dtype=np.float64)
+            lat_deg = np.asarray(target_reg.face_lat, dtype=np.float64)
+            center_lon, center_lat = getattr(self._surface, "local_location", (0.0, 0.0))
+        else:
+            lon_deg = np.asarray(self._surface.face_lon, dtype=np.float64)
+            lat_deg = np.asarray(self._surface.face_lat, dtype=np.float64)
+            center_lon, center_lat = (0.0, 0.0)
+
+        dlon = ((lon_deg - center_lon + 180.0) % 360.0) - 180.0
+        dlat = lat_deg - center_lat
+        if str(axis).lower() == "y":
+            pos_m = np.radians(dlat) * self._surface.radius
+        else:
+            pos_m = np.radians(dlon) * self._surface.radius * np.cos(np.radians(center_lat))
+
+        p = TransectPlot(x_units=x_units, percent=percent, ax=ax, figsize=figsize, dpi=dpi)
+        p.add_transect(
+            pos_m,
+            vals,
+            bin_width_m=bin_width,
+            n_bins=n_bins,
+            min_count=min_count,
+            label=label,
+            show_errorbars=show_errorbars,
+            show_band=show_band,
+        )
+        if contact_x is not None:
+            p.add_contact_line(contact_x, left_label=left_label, right_label=right_label)
+        if ylabel is None:
+            ylabel = f"{material.capitalize()} Fraction (%)" if percent else f"{material.capitalize()} Fraction"
+        p.finalize(xlim=xlim, ylim=ylim, xlabel=xlabel, ylabel=ylabel, title=title)
+        if save and filename is not None:
+            p.save(filename, dpi=dpi)
+        if show:
+            p.show()
+        if close_when_done:
+            p.close()
+        return p if return_plot else p.ax
+
     def sync_regolith_to_surface(self, *, threshold: float = 0.5) -> None:
         """Mirror contiguous fragmented regolith thickness onto ``surface.uxds['regolith_thickness']``."""
         if self.n_materials > 0:
@@ -865,7 +1080,7 @@ class Subsurface(ComponentBase):
         if isinstance(models, bool):
             enabled = ["composition"] if models else []
         elif isinstance(models, str):
-            enabled = [models]
+            enabled = [models.lower()]
         else:
             enabled = [str(m).lower() for m in models]
 

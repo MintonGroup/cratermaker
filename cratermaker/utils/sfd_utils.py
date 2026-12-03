@@ -125,10 +125,11 @@ def compute_count_errors(
         Observed crater counts N (non-negative).
     method : {"gamma_log", "gamma_linear", "sqrt"}, default="gamma_log"
         Uncertainty estimator:
-        - ``"gamma_log"``: Exact central 68.27% credible bounds from Gamma(N+1, 1) (Bell & Robbins 2026),
+
+        - ``"gamma_log"``: Exact central 68.27% credible bounds from Gamma(N+1, 1) (Bell & Robbins, 2026 [#]_),
           strictly positive even at N=1.
         - ``"gamma_linear"``: Same Gamma(N+1, 1) central quantiles (with N=0 returning lower=0).
-        - ``"sqrt"``: Classic CATWG (1979) symmetric ``N +/- sqrt(N)`` clamped above 0.
+        - ``"sqrt"``: Classic CATWG (1979) [#]_ symmetric ``N +/- sqrt(N)`` clamped above 0.
 
     Returns
     -------
@@ -136,6 +137,11 @@ def compute_count_errors(
         Lower 1-sigma bound in count units (same shape as counts).
     hi_val : ndarray
         Upper 1-sigma bound in count units (same shape as counts).
+
+    References
+    ----------
+    .. [#] Bell, S.W., Robbins, S.J., 2026. The theory of cratering statistics: Significant improvements to existing methods for ages, slopes, and plots. ESS Open Archive. `doi:10.22541/essoar.15003583/v1 <https://doi.org/10.22541/essoar.15003583/v1>`_
+    .. [#] Crater Analysis Techniques Working Group, Arvidson, R.E., Boyce, J.M., Chapman, C., Cintala, M., Fulchignoni, M., Moore, H., Neukum, G., Schultz, P., Soderblom, L.A., Strom, R.G., Woronow, A., Young, R., 1979. Standard techniques for presentation and analysis of crater size-frequency data. Icarus 37, 467-474. `doi:10.1016/0019-1035(79)90009-5 <https://doi.org/10.1016/0019-1035(79)90009-5>`_
     """
     n = np.asarray(counts, dtype=np.float64)
     if method == "sqrt":
@@ -253,9 +259,9 @@ def compute_cumulative(
     area : float
         Counting area (in the square of the diameter unit).
     method : {"step", "points", "binned"}, default="step"
-        - ``"step"``: Bell & Robbins (2026) empirical cumulative step function with exact Gamma error band.
-        - ``"points"``: Minton et al. (2019) unbinned sorted points ``(D_i, i / area)``.
-        - ``"binned"``: CATWG (1979) / Craterstats binned cumulative points at bin lower edges.
+        - ``"step"``: Bell & Robbins (2026) [#sfd_cum_br26]_ empirical cumulative step function with exact Gamma error band.
+        - ``"points"``: Minton et al. (2019) [#sfd_cum_m19]_ unbinned sorted points ``(D_i, i / area)``.
+        - ``"binned"``: CATWG (1979) [#sfd_cum_c79]_ / Craterstats binned cumulative points at bin lower edges.
     binning : BinningType, default="pseudo-log"
         Binning scheme used when ``method="binned"``.
     error_method : {"gamma_log", "gamma_linear", "sqrt"} or None, default="gamma_log"
@@ -264,11 +270,17 @@ def compute_cumulative(
         Optional lower and upper diameter filter bounds.
     step_midpoints : bool, default=False
         When ``method="points"``, plot points at geometric step-midpoints ``sqrt(D_i * D_{i+1})``
-        (Bell & Robbins 2026) to eliminate right-edge visual bias.
+        (Bell & Robbins, 2026 [#sfd_cum_br26]_) to eliminate right-edge visual bias.
 
     Returns
     -------
     SFDResult
+
+    References
+    ----------
+    .. [#sfd_cum_br26] Bell, S.W., Robbins, S.J., 2026. The theory of cratering statistics: Significant improvements to existing methods for ages, slopes, and plots. ESS Open Archive. `doi:10.22541/essoar.15003583/v1 <https://doi.org/10.22541/essoar.15003583/v1>`_
+    .. [#sfd_cum_m19] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
+    .. [#sfd_cum_c79] Crater Analysis Techniques Working Group, Arvidson, R.E., Boyce, J.M., Chapman, C., Cintala, M., Fulchignoni, M., Moore, H., Neukum, G., Schultz, P., Soderblom, L.A., Strom, R.G., Woronow, A., Young, R., 1979. Standard techniques for presentation and analysis of crater size-frequency data. Icarus 37, 467-474. `doi:10.1016/0019-1035(79)90009-5 <https://doi.org/10.1016/0019-1035(79)90009-5>`_
     """
     if area <= 0:
         raise ValueError(f"Counting area must be positive, got {area}.")
@@ -493,9 +505,9 @@ def compute_differential(
     area : float
         Counting area in matching squared length units.
     method : {"sash", "binned", "kde"}, default="sash"
-        - ``"sash"``: Bell & Robbins (2026) Shifted Adaptive Smooth Histogram.
-        - ``"binned"``: CATWG (1979) / Craterstats binned histogram with optional Michael (2013) bias correction.
-        - ``"kde"``: Robbins et al. (2018) log-space Gaussian Kernel Density Estimate.
+        - ``"sash"``: Bell & Robbins (2026) [#sfd_dif_br26]_ Shifted Adaptive Smooth Histogram.
+        - ``"binned"``: CATWG (1979) [#sfd_dif_c79]_ / Craterstats binned histogram with optional Michael (2013) [#sfd_dif_m13]_ bias correction.
+        - ``"kde"``: Robbins et al. (2018) [#sfd_dif_r18]_ log-space Gaussian Kernel Density Estimate.
     binning : BinningType, default="root-2"
         Binning scheme when ``method="binned"``.
     error_method : {"gamma_log", "gamma_linear", "sqrt"} or None, default="gamma_log"
@@ -503,7 +515,7 @@ def compute_differential(
     d_min, d_max : float, optional
         Optional lower and upper diameter filter bounds.
     bin_bias_correction : bool, default=True
-        Apply Michael (2013) exponential binning bias correction when ``method="binned"``.
+        Apply Michael (2013) [#sfd_dif_m13]_ exponential binning bias correction when ``method="binned"``.
     kde_bandwidth : float or str, default="silverman"
         Bandwidth passed to ``scipy.stats.gaussian_kde`` in log10(D) space.
     n_points : int, default=500
@@ -514,6 +526,13 @@ def compute_differential(
     Returns
     -------
     SFDResult
+
+    References
+    ----------
+    .. [#sfd_dif_br26] Bell, S.W., Robbins, S.J., 2026. The theory of cratering statistics: Significant improvements to existing methods for ages, slopes, and plots. ESS Open Archive. `doi:10.22541/essoar.15003583/v1 <https://doi.org/10.22541/essoar.15003583/v1>`_
+    .. [#sfd_dif_c79] Crater Analysis Techniques Working Group, Arvidson, R.E., Boyce, J.M., Chapman, C., Cintala, M., Fulchignoni, M., Moore, H., Neukum, G., Schultz, P., Soderblom, L.A., Strom, R.G., Woronow, A., Young, R., 1979. Standard techniques for presentation and analysis of crater size-frequency data. Icarus 37, 467-474. `doi:10.1016/0019-1035(79)90009-5 <https://doi.org/10.1016/0019-1035(79)90009-5>`_
+    .. [#sfd_dif_m13] Michael, G.G., 2013. Planetary surface dating from crater size-frequency distribution measurements: Multiple resurfacing episodes and differential isochron fitting. Icarus 226, 885-890. `doi:10.1016/j.icarus.2013.07.004 <https://doi.org/10.1016/j.icarus.2013.07.004>`_
+    .. [#sfd_dif_r18] Robbins, S.J., Riggs, J.D., Weaver, B.P., Bierhaus, E.B., Chapman, C.R., Kirchoff, M.R., Singer, K.N., Gaddis, L.R., 2018. Revised recommended methods for analyzing crater size-frequency distributions. Meteoritics & Planetary Science 53, 891-931. `doi:10.1111/maps.12990 <https://doi.org/10.1111/maps.12990>`_
     """
     if area <= 0:
         raise ValueError(f"Counting area must be positive, got {area}.")
@@ -583,8 +602,12 @@ def compute_relative(
     """
     Compute a relative crater size-frequency distribution (R-plot): ``R(D) = D^3 * (-dN/dD)``.
 
-    For ``method="binned"``, uses the CATWG (1979) definition ``R = D_mean^3 * N / (A * dD)``
+    For ``method="binned"``, uses the CATWG (1979) [#]_ definition ``R = D_mean^3 * N / (A * dD)``
     without the differential bin-bias factor (since R is defined directly on bin counts).
+
+    References
+    ----------
+    .. [#] Crater Analysis Techniques Working Group, Arvidson, R.E., Boyce, J.M., Chapman, C., Cintala, M., Fulchignoni, M., Moore, H., Neukum, G., Schultz, P., Soderblom, L.A., Strom, R.G., Woronow, A., Young, R., 1979. Standard techniques for presentation and analysis of crater size-frequency data. Icarus 37, 467-474. `doi:10.1016/0019-1035(79)90009-5 <https://doi.org/10.1016/0019-1035(79)90009-5>`_
     """
     res = compute_differential(
         diameters=diameters,
@@ -721,7 +744,13 @@ def geometric_saturation_sfd(
     presentation: PresentationType = "cumulative",
 ) -> NDArray[np.float64]:
     """
-    Evaluate Melosh (1989) geometric saturation (``N_>D = 1.54 D^-2``) in any SFD presentation (SI units).
+    Evaluate geometric saturation in any SFD presentation (SI units).
+
+    Implements Melosh (1989) [#]_ geometric saturation (``N_>D = 1.54 D^-2``).
+
+    References
+    ----------
+    .. [#] Melosh, H.J., 1989. Impact Cratering: A Geologic Process. Oxford University Press, New York. `ADS <https://ui.adsabs.harvard.edu/abs/1989icgp.book.....M/abstract>`__
     """
     pres = normalize_presentation(presentation)
     d = np.asarray(diameters_m, dtype=np.float64)

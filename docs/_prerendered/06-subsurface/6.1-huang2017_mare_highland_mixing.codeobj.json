@@ -437,6 +437,29 @@
    "name": "CompositionModel.add_material"
   }
  ],
+ "comp.plot_transect": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components.subsurface",
+   "module_short": "cratermaker.components.subsurface",
+   "name": "CompositionModel.plot_transect"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components",
+   "module_short": "cratermaker.components",
+   "name": "CompositionModel.plot_transect"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "CompositionModel.plot_transect"
+  }
+ ],
  "comp.set_basement": [
   {
    "is_class": false,
@@ -647,22 +670,6 @@
    "name": "cos"
   }
  ],
- "np.count_nonzero": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "_ArrayFunctionDispatcher"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "count_nonzero"
-  }
- ],
  "np.float32": [
   {
    "is_class": true,
@@ -758,70 +765,6 @@
    "name": "float64"
   }
  ],
- "np.full": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "function"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "full"
-  }
- ],
- "np.isfinite": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "ufunc"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "isfinite"
-  }
- ],
- "np.mean": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "_ArrayFunctionDispatcher"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "mean"
-  }
- ],
- "np.nan": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "float"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "nan"
-  }
- ],
  "np.ndarray": [
   {
    "is_class": true,
@@ -852,22 +795,6 @@
    "module": "numpy",
    "module_short": "numpy",
    "name": "radians"
-  }
- ],
- "np.std": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "_ArrayFunctionDispatcher"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "std"
   }
  ],
  "np.where": [

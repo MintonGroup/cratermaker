@@ -13,7 +13,7 @@ class CTEMScaling(MonteCarloScaling):
     An operations class for computing the scaling relationships between projectiles and craters.
 
     This class encapsulates the logic for converting between projectile properties and crater properties,
-    as well as determining crater morphology based on size and target properties. Implements the scaling laws described in Richardson (2009) that were implemented in CTEM.
+    as well as determining crater morphology based on size and target properties. Implements the scaling laws described in Richardson (2009) [#ctem_r09]_ that were implemented in CTEM.
 
     Parameters
     ----------
@@ -24,9 +24,9 @@ class CTEMScaling(MonteCarloScaling):
     material : str or None
         Name of the target material composition of the target body to look up from the built-in catalogue. Options include "water", "sand", "dry soil", "wet soil", "soft rock", "hard rock", and "ice".
     K1 : FloatLike, optional
-        Variable used in crater scaling (see Richardson 2009)
+        Variable used in crater scaling (see Richardson, 2009 [#ctem_r09]_)
     mu : FloatLike, optional
-        Variable used in crater scaling (see Richardson 2009)
+        Variable used in crater scaling (see Richardson, 2009 [#ctem_r09]_)
     Ybar : FloatLike, optional
         The strength of the target material, (Pa)
     density : FloatLike, optional
@@ -39,17 +39,17 @@ class CTEMScaling(MonteCarloScaling):
     - The `target` parameter is required and must be an instance of the `Target` class.
     - The `material` parameter is optional. If not provided, it will be retrieved from `target`. Setting it explicitly will override the value in `target`.
     - The `K1`, `mu`, `Ybar`, and `density` parameters are optional. If not provided, they will be retrieved from the material catalogue based on the `material`. Setting them explicitly will override the values in the catalogue.
-    - The built-in material property values are from Holsapple (1993) and Kraus et al. (2011).
-    - Complex crater scaling parameters are a synthesis of Pike (1980), Croft (1985), and Schenk et al. (2004).
+    - The built-in material property values are from Holsapple (1993) [#ctem_h93]_ and Kraus et al. (2011) [#ctem_k11]_.
+    - Complex crater scaling parameters are a synthesis of Pike (1980) [#ctem_p80]_, Croft (1985) [#ctem_c85]_, and Schenk et al. (2004) [#ctem_s04]_.
 
     References
     ----------
-    - Richardson, J.E., 2009. Cratering saturation and equilibrium: A new model looks at an old problem. Icarus 204, 697-715. `doi:10.1016/j.icarus.2009.07.029 <https://doi.org/10.1016/j.icarus.2009.07.029>`_
-    - Holsapple, K.A., 1993. The scaling of impact processes in planetary sciences 21, 333-373. `doi:10.1146/annurev.ea.21.050193.002001 <https://doi.org/10.1146/annurev.ea.21.050193.002001>`_
-    - Kraus, R.G., Senft, L.E., Stewart, S.T., 2011. Impacts onto H2O ice: Scaling laws for melting, vaporization, excavation, and final crater size. Icarus 214, 724-738. `doi:10.1016/j.icarus.2011.05.016 <https://doi.org/10.1016/j.icarus.2011.05.016>`_
-    - Pike, R.J., 1980. Control of crater morphology by gravity and target type - Mars, earth, moon. In: Lunar and Planetary Science Conference 11, 2159-2189.
-    - Croft, S.K., 1985. The scaling of complex craters. Proceedings of the Fifteenth Lunar and Planetary Science Conference, Part 2 Journal of Geophysical Research 90, Supplement, C828-C842.
-    - Schenk, P.M., Chapman, C.R., Zahnle, K., Moore, J.M., 2004. Ages and interiors: the cratering record of the Galilean satellites, Cambridge University Press. Cambridge University Press, Cambridge, UK.
+    .. [#ctem_r09] Richardson, J.E., 2009. Cratering saturation and equilibrium: A new model looks at an old problem. Icarus 204, 697-715. `doi:10.1016/j.icarus.2009.07.029 <https://doi.org/10.1016/j.icarus.2009.07.029>`_
+    .. [#ctem_h93] Holsapple, K.A., 1993. The Scaling of Impact Processes in Planetary Sciences. Annual Review of Earth and Planetary Sciences 21, 333-373. `doi:10.1146/annurev.ea.21.050193.002001 <https://doi.org/10.1146/annurev.ea.21.050193.002001>`_
+    .. [#ctem_k11] Kraus, R.G., Senft, L.E., Stewart, S.T., 2011. Impacts onto H2O ice: Scaling laws for melting, vaporization, excavation, and final crater size. Icarus 214, 724-738. `doi:10.1016/j.icarus.2011.05.016 <https://doi.org/10.1016/j.icarus.2011.05.016>`_
+    .. [#ctem_p80] Pike, R.J., 1980. Control of crater morphology by gravity and target type - Mars, earth, moon, in: Proceedings of the 11th Lunar and Planetary Science Conference. pp. 2159-2189. `ADS <https://ui.adsabs.harvard.edu/abs/1980LPSC...11.2159P/abstract>`__
+    .. [#ctem_c85] Croft, S.K., 1985. The scaling of complex craters. Journal of Geophysical Research: Solid Earth 90, C828-C842. `doi:10.1029/JB090iS02p0C828 <https://doi.org/10.1029/JB090iS02p0C828>`_
+    .. [#ctem_s04] Schenk, P.M., Chapman, C.R., Zahnle, K., Moore, J.M., 2004. Ages and interiors: the cratering record of the Galilean satellites, in: Jupiter: The Planet, Satellites and Magnetosphere. Cambridge University Press, Cambridge, UK, pp. 427-456. `ADS <https://ui.adsabs.harvard.edu/abs/2004jpsm.book..427S/abstract>`__
     """
 
     def __init__(

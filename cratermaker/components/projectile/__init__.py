@@ -1,26 +1,7 @@
 from __future__ import annotations
 
-import sys
-from typing import (
-    TYPE_CHECKING,
-    Any,
-)
-
-try:
-    if sys.version_info >= (3, 11):
-        from typing import Self, TypeAlias
-    else:
-        from typing import TypeAlias
-
-        from typing_extensions import Self
-except ImportError:
-    if TYPE_CHECKING:
-        raise
-    else:
-        Self: Any = None
-
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Self, TypeAlias
 
 import numpy as np
 from numpy.random import Generator

@@ -15,7 +15,7 @@ def _cmd_show3d(args: argparse.Namespace) -> int:
 
     from cratermaker import Simulation
 
-    sim = Simulation(simdir=simdir, reset=False, ask_overwrite=False)
+    sim = Simulation.load(simdir)
 
     show_kwargs: dict = {
         "interval": args.interval,
@@ -45,7 +45,7 @@ def _cmd_plot(args: argparse.Namespace) -> int:
 
     from cratermaker import Simulation
 
-    sim = Simulation(simdir=simdir, reset=False, ask_overwrite=False)
+    sim = Simulation.load(simdir)
 
     plot_kwargs: dict = {
         "interval": args.interval,

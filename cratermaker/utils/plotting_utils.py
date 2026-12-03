@@ -42,6 +42,17 @@ if TYPE_CHECKING:
 
 UnitsType = Literal["auto", "m", "km"]
 
+
+def _merge_line_kwargs(defaults: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
+    """Merge default Matplotlib Line2D kwargs with caller overrides, normalizing aliases (e.g. ``lw``/``linewidth``)."""
+    from matplotlib import cbook
+    from matplotlib.lines import Line2D
+
+    merged = cbook.normalize_kwargs(defaults, Line2D)
+    merged.update(cbook.normalize_kwargs(overrides, Line2D))
+    return merged
+
+
 # Colorblind-safe default palette (grounded in Minton et al. 2019 + modern Bell & Robbins 2026 styling)
 DEFAULT_PALETTE: dict[str, str] = {
     "observed": "#6a5acd",  # mediumslateblue (step / SASH)
@@ -82,6 +93,106 @@ def format_natural_length(val_m: float, _pos: Any = None) -> str:
     return f"{val_m * 100.0:.3g} cm"
 
 
+def format_age_label(age_my: float) -> str:
+    """Format an age in My using natural geological units (e.g. '10 Ma', '1 Ga', '3.5 Ga')."""
+    age = float(age_my)
+    if age >= 1000.0:
+        return f"{age / 1000.0:.3g} Ga"
+    if age >= 1.0:
+        return f"{age:.3g} Ma"
+    return f"{age * 1000.0:.3g} ka"
+
+
+def resolve_isochron_ages(
+    ages_my: ArrayLike | None = None,
+    *,
+    time_start: float | None = None,
+    time_end: float | None = None,
+    n_isochrons: int | None = None,
+    step: float | None = None,
+    spacing: Literal["log", "linear"] = "log",
+    production: Production | None = None,
+) -> list[float]:
+    """
+    Resolve a sorted list of positive isochron ages (in My) from explicit ages or timespan/spacing options.
+
+    Parameters
+    ----------
+    ages_my : array-like of float, optional
+        Explicit ages in My. If supplied, all other timespan/spacing parameters are ignored.
+    time_start, time_end : float, optional
+        Timespan endpoints in My (order-independent). Defaults to the production model's valid time range
+        clamped to ``[10.0, 4000.0]`` My when available, or ``[10.0, 4000.0]`` My otherwise.
+    n_isochrons : int, optional
+        Number of isochrons to generate across ``[t_min, t_max]``.
+    step : float, optional
+        Uniform age spacing in My (overrides ``spacing`` and ``n_isochrons``).
+    spacing : {"log", "linear"}, default="log"
+        Spacing mode when generating isochrons without ``step``.
+    production : Production, optional
+        Production model used to infer default valid time bounds when ``time_start``/``time_end`` are omitted.
+
+    Returns
+    -------
+    list of float
+        Sorted list of positive isochron ages in My.
+    """
+    if ages_my is not None:
+        ages = sorted({float(a) for a in np.atleast_1d(ages_my) if float(a) > 0.0})
+        if not ages:
+            raise ValueError("ages_my must contain at least one positive age.")
+        return ages
+
+    default_lo, default_hi = 10.0, 4000.0
+    if production is not None and hasattr(production, "valid_time") and production.valid_time is not None:
+        vt_lo, vt_hi = production.valid_time
+        if vt_lo is not None and np.isfinite(vt_lo) and float(vt_lo) > 0.0:
+            default_lo = max(float(vt_lo), 1.0)
+        if vt_hi is not None and np.isfinite(vt_hi) and float(vt_hi) > default_lo:
+            default_hi = min(float(vt_hi), 4300.0)
+
+    if time_start is None and time_end is None:
+        t_lo, t_hi = default_lo, default_hi
+    elif time_start is not None and time_end is None:
+        t_lo, t_hi = min(default_lo, float(time_start) * 0.01), float(time_start)
+        t_lo = max(t_lo, 1.0)
+    elif time_start is None and time_end is not None:
+        t_lo, t_hi = max(float(time_end), 1.0), default_hi
+    else:
+        a, b = float(time_start), float(time_end)
+        t_lo, t_hi = (min(a, b), max(a, b))
+
+    if t_hi <= 0.0:
+        raise ValueError("Isochron timespan must have a positive upper age.")
+    if t_lo <= 0.0:
+        t_lo = max(min(10.0, t_hi * 0.01), 1e-3)
+    if np.isclose(t_lo, t_hi):
+        return [t_hi]
+
+    if step is not None:
+        step_f = float(step)
+        if step_f <= 0.0:
+            raise ValueError("step must be positive.")
+        vals = np.arange(t_lo, t_hi + 0.5 * step_f, step_f)
+        vals = vals[vals <= t_hi * (1.0 + 1e-9)]
+        return [float(v) for v in vals if v > 0.0]
+
+    sp = str(spacing).strip().lower()
+    if sp == "linear":
+        n = int(n_isochrons) if n_isochrons is not None else 5
+        return [float(v) for v in np.linspace(t_lo, t_hi, max(n, 2))]
+    if sp == "log":
+        if n_isochrons is not None:
+            return [float(v) for v in np.geomspace(t_lo, t_hi, max(int(n_isochrons), 2))]
+        # Nice geological defaults within [t_lo, t_hi]
+        candidates = [1.0, 10.0, 100.0, 1000.0, 3000.0, 3500.0, 4000.0]
+        picked = [c for c in candidates if t_lo <= c <= t_hi]
+        if len(picked) >= 2:
+            return picked
+        return [float(v) for v in np.geomspace(t_lo, t_hi, 5)]
+    raise ValueError(f"Unsupported spacing {spacing!r}; expected 'log' or 'linear'.")
+
+
 def add_tilted_line_label(
     ax: Axes,
     x_val: float,
@@ -89,8 +200,8 @@ def add_tilted_line_label(
     slope_loglog: float,
     text: str,
     color: str,
-    fontsize: float = 9.0,
-    offset_pts: tuple[float, float] = (0.0, 5.0),
+    fontsize: float = 7.5,
+    offset_pts: tuple[float, float] = (0.0, 1.0),
     ha: str = "right",
 ) -> Any:
     """Place an inline label rotated parallel to a power-law reference line in display coordinates."""
@@ -110,7 +221,7 @@ def add_tilted_line_label(
         fontsize=fontsize,
         ha=ha,
         va="bottom",
-        bbox={"boxstyle": "square,pad=0.1", "fc": "white", "ec": "none", "alpha": 0.78},
+        bbox={"boxstyle": "square,pad=0.05", "fc": "white", "ec": "none", "alpha": 0.78},
     )
 
 
@@ -188,7 +299,7 @@ class SFDPlot(AnalysisPlot):
     and all data series and reference curves (expected production, equilibrium, geometric saturation,
     isochrons, completeness) transform cleanly into the same units and presentation.
 
-    Default style follows Bell & Robbins (2026): cumulative step function with exact Gamma 1-sigma
+    Default style follows Bell & Robbins (2026) [#]_: cumulative step function with exact Gamma 1-sigma
     log-error band and Craterstats-style natural length ticks (``100 m``, ``1 km``).
 
     Examples
@@ -199,6 +310,10 @@ class SFDPlot(AnalysisPlot):
     >>> p.add_equilibrium("minton2019")
     >>> p.finalize()
     >>> p.ax.set_title("My custom R-plot")
+
+    References
+    ----------
+    .. [#] Bell, S.W., Robbins, S.J., 2026. The theory of cratering statistics: Significant improvements to existing methods for ages, slopes, and plots. ESS Open Archive. `doi:10.22541/essoar.15003583/v1 <https://doi.org/10.22541/essoar.15003583/v1>`_
     """
 
     def __init__(
@@ -611,7 +726,15 @@ class SFDPlot(AnalysisPlot):
         inline_label: bool = False,
         **style_kwargs: Any,
     ) -> SFDPlot:
-        """Queue the Melosh (1989) geometric saturation reference line."""
+        """
+        Queue the geometric saturation reference line.
+
+        Uses the Melosh (1989) [#]_ definition of geometric saturation.
+
+        References
+        ----------
+        .. [#] Melosh, H.J., 1989. Impact Cratering: A Geologic Process. Oxford University Press, New York. `ADS <https://ui.adsabs.harvard.edu/abs/1989icgp.book.....M/abstract>`__
+        """
         self._pending_refs.append(
             {
                 "kind": "saturation",
@@ -624,20 +747,72 @@ class SFDPlot(AnalysisPlot):
 
     def add_isochrons(
         self,
-        ages_my: ArrayLike,
+        ages_my: ArrayLike | None = None,
         *,
+        time_start: float | None = None,
+        time_end: float | None = None,
+        n_isochrons: int | None = None,
+        step: float | None = None,
+        spacing: Literal["log", "linear"] = "log",
         production: Production | None = None,
+        label_ages: bool | Literal["inline", "legend"] = False,
+        label_position: float = 0.25,
+        show_extrapolation: bool = False,
+        extrapolation_kwargs: dict[str, Any] | None = None,
         **style_kwargs: Any,
     ) -> SFDPlot:
-        """Queue a family of production function isochrons at the specified ages (in My)."""
+        """
+        Queue a family of production function isochrons using the expected value of the production model.
+
+        Parameters
+        ----------
+        ages_my : array-like of float, optional
+            Explicit isochron ages in My. If omitted, ages are generated from ``time_start``,
+            ``time_end``, ``n_isochrons``, ``step``, and ``spacing``.
+        time_start, time_end : float, optional
+            Timespan endpoints in My (order-independent).
+        n_isochrons : int, optional
+            Number of isochrons across the timespan.
+        step : float, optional
+            Uniform spacing in My between isochrons.
+        spacing : {"log", "linear"}, default="log"
+            Spacing mode when generating isochrons without ``step``.
+        production : Production, optional
+            Production model to evaluate. Defaults to the bound ``Production`` instance.
+        label_ages : bool or {"inline", "legend"}, default=False
+            If ``True`` or ``"inline"``, place age annotations along each curve; if ``"legend"``,
+            add each isochron to the legend.
+        label_position : float, default=0.25
+            Fractional log-x position along the curve (in ``[0.05, 0.95]``) for inline age labels.
+        show_extrapolation : bool, default=False
+            If True and ``production.sfd_range`` is defined, draw extrapolated segments outside
+            ``sfd_range`` with a distinct dash-dot style.
+        extrapolation_kwargs : dict, optional
+            Matplotlib keyword overrides for extrapolated segments when ``show_extrapolation=True``.
+        **style_kwargs : Any
+            Matplotlib line styling forwarded to ``ax.plot``.
+        """
         prod = production if production is not None else self._production
         if prod is None:
             raise ValueError("production must be provided when SFDPlot is not bound to a Production model.")
+        resolved_ages = resolve_isochron_ages(
+            ages_my,
+            time_start=time_start,
+            time_end=time_end,
+            n_isochrons=n_isochrons,
+            step=step,
+            spacing=spacing,
+            production=prod,
+        )
         self._pending_refs.append(
             {
                 "kind": "isochrons",
                 "production": prod,
-                "ages_my": [float(a) for a in np.atleast_1d(ages_my)],
+                "ages_my": resolved_ages,
+                "label_ages": label_ages,
+                "label_position": float(np.clip(label_position, 0.05, 0.95)),
+                "show_extrapolation": bool(show_extrapolation),
+                "extrapolation_kwargs": dict(extrapolation_kwargs or {}),
                 "style": style_kwargs,
             }
         )
@@ -751,16 +926,105 @@ class SFDPlot(AnalysisPlot):
                 self.layers.append({"kind": "saturation", "label": lbl})
 
             elif kind == "isochrons":
-                kw = {"color": self.palette["isochron"], "ls": "-", "lw": 0.7, "alpha": 0.55, "zorder": 1, **style}
+                prod = ref["production"]
+                label_ages = ref.get("label_ages", False)
+                label_pos = ref.get("label_position", 0.25)
+                show_extrap = ref.get("show_extrapolation", False)
+                extrap_kw = {
+                    "color": "#d95f02",
+                    "ls": "-.",
+                    "lw": 1.3,
+                    "alpha": 0.85,
+                    "zorder": 2,
+                    **ref.get("extrapolation_kwargs", {}),
+                }
+                default_color = "#222222" if label_ages else self.palette["isochron"]
+                default_alpha = 0.85 if label_ages else 0.55
+                default_lw = 1.0 if label_ages else 0.7
+                kw = {"color": default_color, "ls": "-", "lw": default_lw, "alpha": default_alpha, "zorder": 1, **style}
+                sfd_range = getattr(prod, "sfd_range", None) if show_extrap else None
                 for age in ref["ages_my"]:
                     y_p = (
                         evaluate_production_sfd(
-                            ref["production"], d_grid_m, presentation=self.y_axis, time_start=age, time_end=0.0
+                            prod, d_grid_m, presentation=self.y_axis, time_start=age, time_end=0.0
                         )
                         * yfac
                     )
-                    self.ax.plot(x_grid_p, y_p, **kw)
+                    age_txt = format_age_label(age)
+                    leg_lbl = age_txt if label_ages == "legend" else None
+                    if sfd_range is not None and len(sfd_range) == 2:
+                        d_sfd_lo, d_sfd_hi = float(sfd_range[0]), float(sfd_range[1])
+                        in_r = (d_grid_m >= d_sfd_lo) & (d_grid_m <= d_sfd_hi)
+                        lo_r = d_grid_m < d_sfd_lo
+                        hi_r = d_grid_m > d_sfd_hi
+                        if np.any(in_r):
+                            self.ax.plot(x_grid_p[in_r], y_p[in_r], label=leg_lbl, **kw)
+                        if np.any(lo_r):
+                            self.ax.plot(x_grid_p[lo_r], y_p[lo_r], **extrap_kw)
+                        if np.any(hi_r):
+                            self.ax.plot(x_grid_p[hi_r], y_p[hi_r], **extrap_kw)
+                    else:
+                        self.ax.plot(x_grid_p, y_p, label=leg_lbl, **kw)
+                    if label_ages is True or label_ages == "inline":
+                        idx = int(np.clip(round(label_pos * (len(x_grid_p) - 1)), 1, len(x_grid_p) - 2))
+                        if np.isfinite(y_p[idx]) and y_p[idx] > 0.0:
+                            # Estimate local log-log slope for tilted label alignment
+                            y_prev = y_p[max(idx - 1, 0)]
+                            y_next = y_p[min(idx + 1, len(y_p) - 1)]
+                            if y_prev > 0.0 and y_next > 0.0:
+                                local_slope = float(
+                                    np.log(y_next / y_prev) / np.log(x_grid_p[min(idx + 1, len(x_grid_p) - 1)] / x_grid_p[max(idx - 1, 0)])
+                                )
+                            else:
+                                local_slope = ref_slope
+                            self._inline_labels.append(
+                                {
+                                    "x_grid": x_grid_p,
+                                    "y_grid": y_p,
+                                    "slope": local_slope,
+                                    "text": age_txt,
+                                    "color": kw["color"],
+                                    "frac": label_pos,
+                                }
+                            )
                 self.layers.append({"kind": "isochrons", "ages_my": ref["ages_my"]})
+
+    def _default_counting_limits(self) -> tuple[tuple[float, float], tuple[float, float]] | None:
+        """Compute stable, simulation-aware (xlim, ylim) in plot units when bound to a Counting model."""
+        cnt = self._counting
+        if cnt is None:
+            return None
+        area_m2 = float(getattr(cnt, "counting_area", 0.0) or 0.0)
+        d_comp = float(getattr(cnt, "completeness_diameter", 0.0) or 0.0)
+        if area_m2 <= 0.0:
+            return None
+
+        xfac = self._x_to_plot_factor
+        yfac = self._y_from_si_factor
+        d_region_m = 2.0 * float(np.sqrt(area_m2 / np.pi))
+
+        d_min_attr = getattr(self, "d_min", None)
+        d_max_attr = getattr(self, "d_max", None)
+        d_lo_m = float(d_min_attr) if d_min_attr is not None else max(d_comp * 0.5, d_region_m * 1e-3, 1.0)
+        d_hi_m = float(d_max_attr) if d_max_attr is not None else max(d_region_m, d_lo_m * 50.0)
+        if d_hi_m <= d_lo_m:
+            d_hi_m = d_lo_m * 50.0
+
+        x_lo = d_lo_m * xfac
+        x_hi = d_hi_m * xfac
+
+        if self.y_axis == "relative":
+            y_lo, y_hi = 1e-3, 1.0
+        elif self.y_axis == "differential":
+            y_lo = (0.15 / (area_m2 * d_hi_m)) * yfac
+            y_hi = float(geometric_saturation_sfd(np.array([d_lo_m]), presentation="differential")[0]) * yfac * 2.0
+        else:
+            # cumulative or hartmann: 0.15 / area covers the 1-sigma exact Gamma lower error bound for N=1 (~0.173 / area)
+            y_lo = (0.15 / area_m2) * yfac
+            y_sat = float(geometric_saturation_sfd(np.array([d_lo_m]), presentation=self.y_axis)[0]) * yfac
+            y_hi = max(y_sat * 1.5, y_lo * 1e3)
+
+        return (x_lo, x_hi), (y_lo, y_hi)
 
     def finalize(
         self,
@@ -779,9 +1043,13 @@ class SFDPlot(AnalysisPlot):
         self.ax.set_xscale("log")
         self.ax.set_yscale("log")
 
-        # Determine x-limits (auto-padded around data if not supplied)
+        cnt_limits = self._default_counting_limits()
+
+        # Determine x-limits (stable counting bounds when bound, else auto-padded around data)
         if xlim is not None:
             x_lo, x_hi = float(xlim[0]), float(xlim[1])
+        elif cnt_limits is not None:
+            x_lo, x_hi = cnt_limits[0]
         elif self._data_x_min is not None and self._data_x_max is not None:
             x_lo = self._data_x_min * 0.75
             x_hi = self._data_x_max * 1.6
@@ -793,6 +1061,8 @@ class SFDPlot(AnalysisPlot):
         # Determine y-limits
         if ylim is not None:
             y_lo, y_hi = float(ylim[0]), float(ylim[1])
+        elif cnt_limits is not None:
+            y_lo, y_hi = cnt_limits[1]
         elif self._data_y_min is not None and self._data_y_max is not None:
             if self.y_axis == "relative":
                 y_lo = self._data_y_min * 0.45
@@ -801,7 +1071,18 @@ class SFDPlot(AnalysisPlot):
                 y_lo = self._data_y_min * 0.35
                 y_hi = self._data_y_max * 3.5
         else:
-            y_lo, y_hi = (1e-4, 1e2)
+            ys = [
+                np.asarray(line.get_ydata(), dtype=np.float64)
+                for line in self.ax.get_lines()
+            ]
+            pos_ys = [y[(y > 0.0) & np.isfinite(y)] for y in ys]
+            pos_ys = [y for y in pos_ys if y.size > 0]
+            if pos_ys:
+                all_y = np.concatenate(pos_ys)
+                y_lo = float(np.min(all_y)) * 0.5
+                y_hi = float(np.max(all_y)) * 2.5
+            else:
+                y_lo, y_hi = (1e-4, 1e2)
 
         self.ax.set_xlim(x_lo, x_hi)
         self.ax.set_ylim(y_lo, y_hi)
@@ -830,15 +1111,23 @@ class SFDPlot(AnalysisPlot):
             xg, yg = il["x_grid"], il["y_grid"]
             in_box = (xg >= x_lo) & (xg <= x_hi) & (yg >= y_lo * 1.2) & (yg <= y_hi * 0.85)
             if np.any(in_box):
-                x_anchor = float(xg[in_box][-1]) * 0.92
+                pts_x = xg[in_box]
+                frac = il.get("frac")
+                if frac is not None:
+                    idx = int(np.clip(round(float(frac) * (pts_x.size - 1)), 0, pts_x.size - 1))
+                    x_anchor = float(pts_x[idx])
+                    ha = "center"
+                else:
+                    x_anchor = float(pts_x[-1]) * 0.92
+                    ha = "right"
                 y_anchor = float(np.interp(x_anchor, xg, yg))
-                add_tilted_line_label(self.ax, x_anchor, y_anchor, il["slope"], il["text"], il["color"])
+                add_tilted_line_label(self.ax, x_anchor, y_anchor, il["slope"], il["text"], il["color"], ha=ha)
         self._inline_labels.clear()
 
         if legend:
             handles, labels = self.ax.get_legend_handles_labels()
             if handles:
-                lkw = {"fontsize": 8.5, "loc": "lower left", "framealpha": 0.92, **(legend_kwargs or {})}
+                lkw = {"fontsize": 8.5, "loc": "upper right", "framealpha": 0.92, **(legend_kwargs or {})}
                 self.ax.legend(**lkw)
 
         self._finalized = True
@@ -847,7 +1136,13 @@ class SFDPlot(AnalysisPlot):
 
 class TimeSeriesPlot(AnalysisPlot):
     """
-    Composable crater density vs. time evolution plot builder (e.g. Minton et al. 2019 Fig. 17).
+    Composable crater density vs. time evolution plot builder.
+
+    Reproduces time-evolution plots such as Minton et al. (2019) [#]_ Fig. 17.
+
+    References
+    ----------
+    .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
     """
 
     def __init__(
@@ -886,8 +1181,8 @@ class TimeSeriesPlot(AnalysisPlot):
             self.palette["observed_points"] if self._series_idx == 0 else SERIES_COLOR_CYCLE[self._series_idx % len(SERIES_COLOR_CYCLE)],
         )
         self._series_idx += 1
-        kw = {"lw": 1.4, **style_kwargs}
-        self.ax.plot(x_arr, y_arr, color=color, label=label, **kw)
+        kw = _merge_line_kwargs({"color": color, "linewidth": 1.4}, style_kwargs)
+        self.ax.plot(x_arr, y_arr, label=label, **kw)
         self.layers.append({"kind": "series", "label": label})
         return self
 
@@ -898,7 +1193,7 @@ class TimeSeriesPlot(AnalysisPlot):
         label: str = "Equilibrium (Minton et al. 2019)",
         **style_kwargs: Any,
     ) -> TimeSeriesPlot:
-        kw = {"color": self.palette["equilibrium"], "ls": "--", "lw": 1.35, **style_kwargs}
+        kw = _merge_line_kwargs({"color": self.palette["equilibrium"], "linestyle": "--", "linewidth": 1.35}, style_kwargs)
         self.ax.axhline(float(y_value), label=label, **kw)
         self.layers.append({"kind": "equilibrium", "y": float(y_value), "label": label})
         return self
@@ -958,6 +1253,598 @@ class TimeSeriesPlot(AnalysisPlot):
             handles, _ = self.ax.get_legend_handles_labels()
             if handles:
                 lkw = {"fontsize": 8.5, "loc": "best", "framealpha": 0.92, **(legend_kwargs or {})}
+                self.ax.legend(**lkw)
+        self._finalized = True
+        return self
+
+
+def plot_isochrons(
+    production: Production,
+    *,
+    ages_my: ArrayLike | None = None,
+    time_start: float | None = None,
+    time_end: float | None = None,
+    n_isochrons: int | None = None,
+    step: float | None = None,
+    spacing: Literal["log", "linear"] = "log",
+    y_axis: str = "cumulative",
+    x_axis: XAxisType = "diameter",
+    units: UnitsType = "auto",
+    diameter_range: tuple[float, float] | None = None,
+    label_ages: bool | Literal["inline", "legend"] = True,
+    label_position: float = 0.25,
+    show_extrapolation: bool = False,
+    equilibrium: bool | str | float = False,
+    saturation: bool = False,
+    xlim: tuple[float, float] | None = None,
+    ylim: tuple[float, float] | None = None,
+    title: str | None = None,
+    filename: str | Path | None = None,
+    show: bool = False,
+    save: bool = False,
+    ax: Axes | None = None,
+    close_when_done: bool | None = None,
+    figsize: tuple[float, float] = (6.2, 5.4),
+    dpi: int = 150,
+    return_plot: bool = False,
+    **style_kwargs: Any,
+) -> Axes | SFDPlot:
+    r"""
+    Plot a family of expected-value isochrons for a ``Production`` model.
+
+    Defaults to cumulative SFD axes (``y_axis="cumulative"``); pass ``y_axis="hartmann"`` for
+    Hartmann-style :math:`\sqrt{2}`-binned differential axes, or ``"differential"`` / ``"relative"``.
+
+    Parameters
+    ----------
+    production : Production
+        Production function model whose expected values are evaluated.
+    ages_my : array-like of float, optional
+        Explicit isochron ages in My. If omitted, ages are generated from ``time_start``,
+        ``time_end``, ``n_isochrons``, ``step``, and ``spacing``.
+    time_start, time_end : float, optional
+        Timespan endpoints in My (order-independent).
+    n_isochrons : int, optional
+        Number of isochrons across the timespan.
+    step : float, optional
+        Uniform age spacing in My between isochrons.
+    spacing : {"log", "linear"}, default="log"
+        Spacing mode when generating isochrons without ``step``.
+    y_axis : {"cumulative", "hartmann", "differential", "relative"}, default="cumulative"
+        SFD y-axis presentation.
+    x_axis : {"diameter", "radius"}, default="diameter"
+        X-axis size variable.
+    units : {"auto", "m", "km"}, default="auto"
+        Length/area unit system.
+    diameter_range : tuple of (float, float), optional
+        Diameter range in meters. Defaults to ``production.sfd_range`` if available, else ``(10.0, 1e5)``.
+    label_ages : bool or {"inline", "legend"}, default=True
+        Annotate each isochron with its age inline (default) or in the legend.
+    label_position : float, default=0.25
+        Fractional log-x position along each curve for inline age labels.
+    show_extrapolation : bool, default=False
+        Style segments outside ``production.sfd_range`` with an orange dash-dot line.
+    equilibrium : bool, str, or float, default=False
+        Overlay an equilibrium reference line.
+    saturation : bool, default=False
+        Overlay the Melosh (1989) geometric saturation line.
+    xlim, ylim : tuple of (float, float), optional
+        Explicit axis limits in plot units.
+    title : str, optional
+        Plot title.
+    filename : str or Path, optional
+        Output path when ``save=True``.
+    show : bool, default=False
+        Display the figure interactively.
+    save : bool, default=False
+        Save the figure to ``filename``.
+    ax : matplotlib.axes.Axes, optional
+        Existing axes to draw onto.
+    close_when_done : bool, optional
+        Close the figure after saving/showing.
+    figsize : tuple of (float, float), default=(6.2, 5.4)
+        Figure size in inches when creating a new figure.
+    dpi : int, default=150
+        Figure DPI.
+    return_plot : bool, default=False
+        If True, return the :py:class:`SFDPlot` object instead of ``Axes``.
+    **style_kwargs : Any
+        Additional Matplotlib line styling passed to :py:meth:`SFDPlot.add_isochrons`.
+
+    Returns
+    -------
+    matplotlib.axes.Axes or SFDPlot
+    """
+    if close_when_done is None:
+        close_when_done = save and not show and not return_plot and ax is None
+
+    p = SFDPlot(
+        y_axis=y_axis,
+        x_axis=x_axis,
+        units=units,
+        ax=ax,
+        figsize=figsize,
+        dpi=dpi,
+        production=production,
+    )
+    p.add_isochrons(
+        ages_my=ages_my,
+        time_start=time_start,
+        time_end=time_end,
+        n_isochrons=n_isochrons,
+        step=step,
+        spacing=spacing,
+        label_ages=label_ages,
+        label_position=label_position,
+        show_extrapolation=show_extrapolation,
+        **style_kwargs,
+    )
+    if equilibrium:
+        eq_model = "minton2019" if equilibrium is True else equilibrium
+        p.add_equilibrium(model=eq_model)
+    if saturation:
+        p.add_saturation()
+
+    if xlim is None:
+        if diameter_range is not None:
+            d_lo_m, d_hi_m = float(diameter_range[0]), float(diameter_range[1])
+        else:
+            sfd_r = getattr(production, "sfd_range", None)
+            if sfd_r is not None and len(sfd_r) == 2 and np.all(np.isfinite(sfd_r)) and sfd_r[0] > 0:
+                d_lo_m, d_hi_m = float(sfd_r[0]), float(sfd_r[1])
+            else:
+                d_lo_m, d_hi_m = 10.0, 1e5
+        xlim = (d_lo_m * p._x_to_plot_factor, d_hi_m * p._x_to_plot_factor)
+
+    p.finalize(xlim=xlim, ylim=ylim, legend=(label_ages == "legend" or bool(equilibrium) or bool(saturation)), title=title)
+    if save and filename is not None:
+        p.save(filename, dpi=dpi)
+    if show:
+        p.show()
+    if close_when_done:
+        p.close()
+    return p if return_plot else p.ax
+
+
+class CorePlot(AnalysisPlot):
+    """
+    Composable virtual drill-core / vertical stratigraphy column plot builder for ``Subsurface``.
+
+    Draws a depth-downward stacked compositional column from the dictionary returned by
+    :py:meth:`~cratermaker.components.subsurface.CompositionModel.sample_core`.
+    """
+
+    def __init__(
+        self,
+        *,
+        depth_units: Literal["auto", "cm", "m", "km"] = "auto",
+        percent: bool = True,
+        ax: Axes | None = None,
+        figsize: tuple[float, float] = (4.6, 5.6),
+        dpi: int = 150,
+        palette: dict[str, str] | None = None,
+    ):
+        super().__init__(ax=ax, figsize=figsize, dpi=dpi, palette=palette)
+        self.depth_units = depth_units
+        self.percent = percent
+        self._resolved_depth_units: str = "m"
+        self._depth_scale: float = 1.0
+        self._max_depth_plot: float = 0.0
+
+    def plot_core(
+        self,
+        core: dict[str, Any],
+        *,
+        materials: list[str] | None = None,
+        colors: dict[str, str] | None = None,
+        show_fragmented: bool = True,
+        fragmented_color: str = "#111111",
+    ) -> CorePlot:
+        """
+        Render a sampled virtual drill core onto the axes.
+
+        Parameters
+        ----------
+        core : dict
+            Dictionary returned by ``CompositionModel.sample_core()`` containing ``"depths"``
+            (layer midpoints in m), ``"thicknesses"`` (m), ``"fractions"`` (dict of material -> array),
+            and ``"fragmented"`` (array in ``[0, 1]``).
+        materials : list of str, optional
+            Subset and ordering of materials to draw. Defaults to all materials in ``core["fractions"]``.
+        colors : dict of str -> str, optional
+            Explicit material color mapping. Missing materials receive colors from ``SERIES_COLOR_CYCLE``.
+        show_fragmented : bool, default=True
+            Overlay the fragmented (regolith) fraction profile as a dashed line across the column.
+        fragmented_color : str, default="#111111"
+            Color for the fragmented-fraction profile overlay.
+        """
+        depths_m = np.asarray(core["depths"], dtype=np.float64)
+        thicknesses_m = np.asarray(core["thicknesses"], dtype=np.float64)
+        fractions: dict[str, NDArray[np.float64]] = core["fractions"]
+        fragmented = np.asarray(core.get("fragmented", np.zeros_like(depths_m)), dtype=np.float64)
+
+        if depths_m.size == 0:
+            return self
+
+        top_m = depths_m - 0.5 * thicknesses_m
+        bot_m = depths_m + 0.5 * thicknesses_m
+        max_d_m = float(np.max(bot_m))
+
+        if self.depth_units == "auto":
+            if max_d_m >= 1000.0:
+                self._resolved_depth_units, self._depth_scale = "km", 1e-3
+            elif max_d_m < 1.0:
+                self._resolved_depth_units, self._depth_scale = "cm", 1e2
+            else:
+                self._resolved_depth_units, self._depth_scale = "m", 1.0
+        elif self.depth_units == "km":
+            self._resolved_depth_units, self._depth_scale = "km", 1e-3
+        elif self.depth_units == "cm":
+            self._resolved_depth_units, self._depth_scale = "cm", 1e2
+        else:
+            self._resolved_depth_units, self._depth_scale = "m", 1.0
+
+        top_u = top_m * self._depth_scale
+        thick_u = thicknesses_m * self._depth_scale
+        self._max_depth_plot = max_d_m * self._depth_scale
+
+        mat_names = list(materials) if materials is not None else list(fractions.keys())
+        color_map = dict(colors or {})
+        x_scale = 100.0 if self.percent else 1.0
+        left = np.zeros(depths_m.size, dtype=np.float64)
+
+        for idx, mat in enumerate(mat_names):
+            if mat not in fractions:
+                continue
+            vals = np.asarray(fractions[mat], dtype=np.float64) * x_scale
+            color = color_map.get(mat, SERIES_COLOR_CYCLE[idx % len(SERIES_COLOR_CYCLE)])
+            self.ax.barh(
+                top_u,
+                vals,
+                height=thick_u,
+                left=left,
+                align="edge",
+                color=color,
+                edgecolor="none",
+                label=mat,
+                zorder=2,
+            )
+            left = left + vals
+            self.layers.append({"kind": "core_material", "material": mat})
+
+        if show_fragmented and fragmented.size == depths_m.size:
+            # Step-like profile at layer centers
+            self.ax.plot(
+                fragmented * x_scale,
+                depths_m * self._depth_scale,
+                color=fragmented_color,
+                ls="--",
+                lw=1.3,
+                label="Fragmented",
+                zorder=4,
+            )
+            self.layers.append({"kind": "core_fragmented"})
+        return self
+
+    def finalize(
+        self,
+        xlim: tuple[float, float] | None = None,
+        ylim: tuple[float, float] | None = None,
+        legend: bool = True,
+        legend_kwargs: dict[str, Any] | None = None,
+        title: str | None = None,
+    ) -> CorePlot:
+        x_hi = 100.0 if self.percent else 1.0
+        self.ax.set_xlim(*(xlim if xlim is not None else (0.0, x_hi)))
+        if ylim is not None:
+            self.ax.set_ylim(*ylim)
+        else:
+            self.ax.set_ylim(self._max_depth_plot if self._max_depth_plot > 0 else 1.0, 0.0)
+        self.ax.set_xlabel("Volume Fraction (%)" if self.percent else "Volume Fraction")
+        self.ax.set_ylabel(f"Depth ({self._resolved_depth_units})")
+        self.ax.tick_params(direction="in", top=True, right=True)
+        if title is not None:
+            self.set_title(title)
+        if legend:
+            handles, _ = self.ax.get_legend_handles_labels()
+            if handles:
+                lkw = {"fontsize": 8.5, "loc": "best", "framealpha": 0.92, **(legend_kwargs or {})}
+                self.ax.legend(**lkw)
+        self._finalized = True
+        return self
+
+
+class AgeDistributionPlot(AnalysisPlot):
+    """
+    Composable age-distribution PDF plot builder for age-tracked ``Subsurface`` materials.
+    """
+
+    def __init__(
+        self,
+        *,
+        age_units: Literal["Ma", "Ga"] = "Ma",
+        prob_scale: float = 1e3,
+        ax: Axes | None = None,
+        figsize: tuple[float, float] = (6.2, 4.6),
+        dpi: int = 150,
+        palette: dict[str, str] | None = None,
+    ):
+        super().__init__(ax=ax, figsize=figsize, dpi=dpi, palette=palette)
+        self.age_units = age_units
+        self.prob_scale = float(prob_scale)
+        self._series_idx = 0
+        self._max_age_plot: float = 0.0
+
+    @property
+    def _age_factor(self) -> float:
+        return 1e-3 if self.age_units == "Ga" else 1.0
+
+    def add_distribution(
+        self,
+        result: dict[str, NDArray[np.float64]],
+        *,
+        label: str | None = None,
+        show_histogram: bool = False,
+        **style_kwargs: Any,
+    ) -> AgeDistributionPlot:
+        """
+        Add a Gaussian-smoothed age distribution curve from ``CompositionModel.age_distribution()``.
+        """
+        ages = np.asarray(result["ages"], dtype=np.float64) * self._age_factor
+        rel_prob = np.asarray(result["relative_probability"], dtype=np.float64) * self.prob_scale
+        color = style_kwargs.pop("color", SERIES_COLOR_CYCLE[self._series_idx % len(SERIES_COLOR_CYCLE)])
+        self._series_idx += 1
+        kw = _merge_line_kwargs({"color": color, "linewidth": 1.6, "zorder": 3}, style_kwargs)
+        self.ax.plot(ages, rel_prob, label=label, **kw)
+        if ages.size > 0:
+            self._max_age_plot = max(self._max_age_plot, float(np.nanmax(ages)))
+
+        if show_histogram and "bin_centers" in result and "abundances" in result:
+            centers = np.asarray(result["bin_centers"], dtype=np.float64) * self._age_factor
+            abund = np.asarray(result["abundances"], dtype=np.float64)
+            total = float(np.sum(abund))
+            if centers.size > 1 and total > 0.0:
+                width = float(np.median(np.diff(centers)))
+                hist_y = (abund / (total * (width / self._age_factor))) * self.prob_scale
+                self.ax.bar(centers, hist_y, width=width * 0.9, color=color, alpha=0.2, edgecolor="none", zorder=2)
+
+        self.layers.append({"kind": "age_distribution", "label": label})
+        return self
+
+    def add_reference_age(
+        self,
+        age_my: float,
+        *,
+        label: str | None = None,
+        **style_kwargs: Any,
+    ) -> AgeDistributionPlot:
+        """Add a vertical reference line at ``age_my`` (in Ma)."""
+        kw = _merge_line_kwargs({"color": "0.5", "linestyle": ":", "linewidth": 0.9, "zorder": 1}, style_kwargs)
+        self.ax.axvline(float(age_my) * self._age_factor, label=label, **kw)
+        return self
+
+    def add_uniform_reference(
+        self,
+        time_start: float,
+        time_end: float = 0.0,
+        *,
+        label: str | None = "Uniform flux",
+        **style_kwargs: Any,
+    ) -> AgeDistributionPlot:
+        """Add a horizontal line at the uniform probability density ``1 / (time_start - time_end)``."""
+        span = abs(float(time_start) - float(time_end))
+        if span > 0.0:
+            y_val = (1.0 / span) * self.prob_scale
+            kw = _merge_line_kwargs({"color": "0.45", "linestyle": "--", "linewidth": 1.0, "zorder": 1}, style_kwargs)
+            self.ax.axhline(y_val, label=label, **kw)
+        return self
+
+    def finalize(
+        self,
+        xlim: tuple[float, float] | None = None,
+        ylim: tuple[float, float] | None = None,
+        legend: bool = True,
+        legend_kwargs: dict[str, Any] | None = None,
+        title: str | None = None,
+    ) -> AgeDistributionPlot:
+        if xlim is not None:
+            self.ax.set_xlim(*xlim)
+        elif self._max_age_plot > 0.0:
+            self.ax.set_xlim(0.0, self._max_age_plot)
+        if ylim is not None:
+            self.ax.set_ylim(*ylim)
+        else:
+            self.ax.set_ylim(bottom=0.0)
+        self.ax.set_xlabel(f"Age ({self.age_units})")
+        if np.isclose(self.prob_scale, 1e3):
+            y_lbl = "Relative Probability ($\\times 10^{-3}$ Ma$^{-1}$)"
+        elif np.isclose(self.prob_scale, 1.0):
+            y_lbl = "Relative Probability (Ma$^{-1}$)"
+        else:
+            y_lbl = f"Relative Probability ($\\times${self.prob_scale:g} Ma$^{{-1}}$)"
+        self.ax.set_ylabel(y_lbl)
+        self.ax.tick_params(direction="in", top=True, right=True)
+        if title is not None:
+            self.set_title(title)
+        if legend:
+            handles, _ = self.ax.get_legend_handles_labels()
+            if handles:
+                lkw = {"frameon": False, "loc": "upper right", "fontsize": 9.0, **(legend_kwargs or {})}
+                self.ax.legend(**lkw)
+        self._finalized = True
+        return self
+
+
+class TransectPlot(AnalysisPlot):
+    """
+    Composable 1D compositional transect plot builder (e.g. mare/highland mixing profiles).
+    """
+
+    def __init__(
+        self,
+        *,
+        x_units: Literal["km", "m"] = "km",
+        percent: bool = True,
+        ax: Axes | None = None,
+        figsize: tuple[float, float] = (6.0, 4.6),
+        dpi: int = 150,
+        palette: dict[str, str] | None = None,
+    ):
+        super().__init__(ax=ax, figsize=figsize, dpi=dpi, palette=palette)
+        self.x_units = x_units
+        self.percent = percent
+        self._series_idx = 0
+        self._x_min: float | None = None
+        self._x_max: float | None = None
+
+    @property
+    def _x_factor(self) -> float:
+        return 1e-3 if self.x_units == "km" else 1.0
+
+    def add_transect(
+        self,
+        positions_m: ArrayLike,
+        values: ArrayLike,
+        *,
+        bin_width_m: float | None = None,
+        n_bins: int = 40,
+        min_count: int = 10,
+        label: str | None = "Mean ± 1σ",
+        show_errorbars: bool = True,
+        show_band: bool = False,
+        **style_kwargs: Any,
+    ) -> TransectPlot:
+        """
+        Bin ``values`` along ``positions_m`` and plot the mean ± 1σ compositional profile.
+        """
+        pos = np.asarray(positions_m, dtype=np.float64) * self._x_factor
+        vals = np.asarray(values, dtype=np.float64) * (100.0 if self.percent else 1.0)
+        finite = np.isfinite(pos) & np.isfinite(vals)
+        pos, vals = pos[finite], vals[finite]
+        if pos.size == 0:
+            return self
+
+        x_lo, x_hi = float(np.min(pos)), float(np.max(pos))
+        if bin_width_m is not None:
+            bw = float(bin_width_m) * self._x_factor
+            edges = np.arange(x_lo, x_hi + 0.5 * bw, bw)
+        else:
+            edges = np.linspace(x_lo, x_hi, max(int(n_bins), 2) + 1)
+
+        centers = 0.5 * (edges[:-1] + edges[1:])
+        mean_y = np.full(centers.size, np.nan)
+        std_y = np.full(centers.size, np.nan)
+        for i in range(centers.size):
+            m = (pos >= edges[i]) & (pos < edges[i + 1])
+            if np.count_nonzero(m) >= min_count:
+                v = vals[m]
+                mean_y[i] = float(np.mean(v))
+                std_y[i] = float(np.std(v))
+
+        valid = np.isfinite(mean_y)
+        if not np.any(valid):
+            return self
+
+        color = style_kwargs.pop("color", "0.25" if self._series_idx == 0 else SERIES_COLOR_CYCLE[self._series_idx % len(SERIES_COLOR_CYCLE)])
+        self._series_idx += 1
+
+        if show_errorbars:
+            self.ax.errorbar(
+                centers[valid],
+                mean_y[valid],
+                yerr=std_y[valid],
+                fmt="s",
+                color=color,
+                ecolor="0.55",
+                markersize=2.8,
+                elinewidth=0.9,
+                capsize=0,
+                zorder=3,
+                label=label,
+            )
+            kw = _merge_line_kwargs({"color": color, "linewidth": 1.2, "zorder": 4}, style_kwargs)
+            self.ax.plot(centers[valid], mean_y[valid], **kw)
+        else:
+            kw = _merge_line_kwargs({"color": color, "linewidth": 1.5, "zorder": 4}, style_kwargs)
+            self.ax.plot(centers[valid], mean_y[valid], label=label, **kw)
+            if show_band:
+                self.ax.fill_between(
+                    centers[valid],
+                    mean_y[valid] - std_y[valid],
+                    mean_y[valid] + std_y[valid],
+                    color=color,
+                    alpha=0.2,
+                    edgecolor="none",
+                    zorder=2,
+                )
+
+        self._x_min = x_lo if self._x_min is None else min(self._x_min, x_lo)
+        self._x_max = x_hi if self._x_max is None else max(self._x_max, x_hi)
+        self.layers.append({"kind": "transect", "label": label})
+        return self
+
+    def add_reference(
+        self,
+        x_values: ArrayLike,
+        y_values: ArrayLike,
+        *,
+        label: str | None = None,
+        **style_kwargs: Any,
+    ) -> TransectPlot:
+        """Overlay an observational or analytical reference profile (in plot units)."""
+        xv = np.asarray(x_values, dtype=np.float64)
+        yv = np.asarray(y_values, dtype=np.float64)
+        kw = _merge_line_kwargs({"color": "#d95f02", "linewidth": 1.6, "zorder": 5}, style_kwargs)
+        self.ax.plot(xv, yv, label=label, **kw)
+        self.layers.append({"kind": "reference", "label": label})
+        return self
+
+    def add_contact_line(
+        self,
+        x_val: float = 0.0,
+        *,
+        left_label: str | None = None,
+        right_label: str | None = None,
+        **style_kwargs: Any,
+    ) -> TransectPlot:
+        """Add a vertical contact marker and optional left/right terrain annotations."""
+        kw = _merge_line_kwargs({"color": "0.5", "linestyle": ":", "linewidth": 0.9, "zorder": 1}, style_kwargs)
+        self.ax.axvline(float(x_val), **kw)
+        if left_label:
+            self.ax.text(0.04, 0.05, left_label, transform=self.ax.transAxes, fontsize=9, color="0.3")
+        if right_label:
+            self.ax.text(0.96, 0.05, right_label, transform=self.ax.transAxes, ha="right", fontsize=9, color="0.3")
+        return self
+
+    def finalize(
+        self,
+        xlim: tuple[float, float] | None = None,
+        ylim: tuple[float, float] | None = None,
+        xlabel: str | None = None,
+        ylabel: str | None = None,
+        legend: bool = True,
+        legend_kwargs: dict[str, Any] | None = None,
+        title: str | None = None,
+    ) -> TransectPlot:
+        if xlim is not None:
+            self.ax.set_xlim(*xlim)
+        elif self._x_min is not None and self._x_max is not None:
+            self.ax.set_xlim(self._x_min, self._x_max)
+        if ylim is not None:
+            self.ax.set_ylim(*ylim)
+        elif self.percent:
+            self.ax.set_ylim(0.0, 100.0)
+        else:
+            self.ax.set_ylim(0.0, 1.0)
+        self.ax.set_xlabel(xlabel if xlabel is not None else f"Distance ({self.x_units})")
+        self.ax.set_ylabel(ylabel if ylabel is not None else ("Material Fraction (%)" if self.percent else "Material Fraction"))
+        self.ax.tick_params(direction="in", top=True, right=True)
+        if title is not None:
+            self.set_title(title)
+        if legend:
+            handles, _ = self.ax.get_legend_handles_labels()
+            if handles:
+                lkw = {"frameon": False, "loc": "upper right", "fontsize": 9.0, **(legend_kwargs or {})}
                 self.ax.legend(**lkw)
         self._finalized = True
         return self

@@ -1,3 +1,10 @@
+//! PyO3/NumPy Python extension bindings for Cratermaker.
+//!
+//! This crate is a thin FFI layer that marshals Python and NumPy objects to and from
+//! the pure-Rust `cratermaker-components` library, releasing the GIL around heavy
+//! parallel kernels via `py.detach`.
+
+pub mod convert;
 pub mod counting;
 pub mod morphology;
 pub mod scaling;

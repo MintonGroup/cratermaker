@@ -14,7 +14,7 @@ import numpy as np
 from cratermaker import Projectile
 
 # Create a projectile
-proj = Projectile.maker(projectile_density=3000)
+proj = Projectile(projectile_density=3000)
 
 # Using projectile for sampling data
 size = 10000

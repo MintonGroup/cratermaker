@@ -179,7 +179,7 @@ class TestBase(unittest.TestCase):
             self.assertEqual(args.rng_state, rng_state)
 
             # Test CratermakerBase initialization
-            base = CratermakerBase(simdir=simdir, rng=rng, rng_seed=123, rng_state=rng_state)
+            base = CratermakerBase(sim_dir=simdir, rng=rng, seed=123)
 
             # Attributes
             self.assertEqual(base.simdir, simdir)

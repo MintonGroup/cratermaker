@@ -428,6 +428,7 @@ def _dataclass_fields(cls: type) -> tuple[Field, ...]:
 
 class Crater(ComponentBase):
     _registry: dict[str, Crater] = {}
+    _dispatch_via_maker: bool = False
 
     def __init__(
         self,
@@ -1010,7 +1011,8 @@ class Crater(ComponentBase):
             if simdir is None and isinstance(scaling, Scaling):
                 # Inherit the scaling model's (already resolved) simulation directory rather than defaulting to the cwd
                 simdir = scaling.simdir
-            argproc = CratermakerBase(simdir=simdir, rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
+            sim_dir_val = kwargs.pop("sim_dir", simdir)
+            argproc = CratermakerBase(sim_dir=sim_dir_val, rng=rng, seed=rng_seed, rng_state=rng_state, **kwargs)
             if scaling is not None and isinstance(scaling, Scaling):
                 if projectile is None:
                     projectile = scaling.projectile

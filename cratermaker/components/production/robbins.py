@@ -14,11 +14,12 @@ from cratermaker.utils.general_utils import parameter
 @Production.register("robbins")
 class RobbinsProduction(NeukumProduction):
     r"""
-    Lunar crater production and chronology function from Robbins (2014).
+    Lunar crater production and chronology function from Robbins (2014) [#rob_r14]_.
 
     Uses the lunar Neukum Production Function (NPF) size-frequency distribution shape
-    coupled to the Robbins (2014) lunar chronology function, which exhibits a steeper
-    decline in impactor flux during the Late Imbrian (~3.0-3.9 Ga) than Neukum et al. (2001).
+    coupled to the Robbins (2014) [#rob_r14]_ lunar chronology function, which exhibits a steeper
+    decline in impactor flux during the Late Imbrian (~3.0-3.9 Ga) than Neukum et al. (2001) [#rob_n01]_
+    (see also Blevins et al., 2025 [#rob_b25]_).
 
     Notes
     -----
@@ -30,7 +31,7 @@ class RobbinsProduction(NeukumProduction):
         N(1) = \\alpha (\\exp(\\beta T) - 1) + \\gamma T + \\delta T^2
 
     where the recommended ``"quadratic"`` fit to the raw counts ("Original Data" in
-    Table 2 of Robbins, 2014) uses:
+    Table 2 of Robbins, 2014 [#rob_r14]_) uses:
 
     - :math:`\\alpha = 7.26 \\times 10^{-41}`
     - :math:`\\beta = 22.6`
@@ -43,12 +44,9 @@ class RobbinsProduction(NeukumProduction):
 
     References
     ----------
-    - Robbins, S. J. (2014). New crater calibrations for the lunar crater-age chronology.
-      *Earth and Planetary Science Letters*, 403, 188-198.
-      `doi:10.1016/j.epsl.2014.06.038 <https://doi.org/10.1016/j.epsl.2014.06.038>`_
-    - Blevins, A. M., Minton, D. A., Huang, Y. H., Du, J., Tremblay, M. M., & Fassett, C. I.
-      (2025). Apollo impact melts record a rapidly declining impact rate in the Late Imbrian.
-      *Journal of Geophysical Research: Planets*, 130, e2024JE008722.
+    .. [#rob_r14] Robbins, S.J., 2014. New crater calibrations for the lunar crater-age chronology. Earth and Planetary Science Letters 403, 188-198. `doi:10.1016/j.epsl.2014.06.038 <https://doi.org/10.1016/j.epsl.2014.06.038>`_
+    .. [#rob_n01] Neukum, G., Ivanov, B.A., Hartmann, W.K., 2001. Cratering Records in the Inner Solar System in Relation to the Lunar Reference System. Space Science Reviews 96, 55-86. `doi:10.1023/A:1011989004263 <https://doi.org/10.1023/A:1011989004263>`_
+    .. [#rob_b25] Blevins, A.M., Minton, D.A., Huang, Y.H., Du, J., Tremblay, M.M., Fassett, C.I., 2025. Apollo Impact Melts Record a Rapidly Declining Impact Rate in the Late Imbrian. Journal of Geophysical Research: Planets 130, e2024JE008722. `doi:10.1029/2024JE008722 <https://doi.org/10.1029/2024JE008722>`_
     """
 
     _FIT_COEFFICIENTS: dict[str, tuple[float, float, float, float]] = {
@@ -161,10 +159,7 @@ class RobbinsProduction(NeukumProduction):
         time_end: FloatLike | ArrayLike,
         **kwargs: Any,
     ) -> FloatLike | ArrayLike:
-        """
-        Return the relative number of craters produced between ``time_start`` and ``time_end`` (Ma),
-        normalized to the number produced in the last 1 Ma.
-        """
+        """Return the relative number of craters produced between ``time_start`` and ``time_end`` (Ma), normalized to the number produced in the last 1 Ma."""
         n1_norm = self._N1km(1.0)
         return (self._N1km(time_start) - self._N1km(time_end)) / n1_norm
 
@@ -173,10 +168,7 @@ class RobbinsProduction(NeukumProduction):
         diameter: FloatLike | ArrayLike,
         **kwargs: Any,
     ) -> FloatLike | ArrayLike:
-        """
-        Return the cumulative size-frequency distribution (craters per m² with ``D >= diameter``
-        in the last 1 Ma), using the lunar NPF shape normalized to Robbins (2014) ``N(1)`` at 1 Ma.
-        """
+        """Return the cumulative size-frequency distribution (craters per m² with ``D >= diameter`` in the last 1 Ma), using the lunar NPF shape normalized to Robbins (2014) ``N(1)`` at 1 Ma."""
         neukum_csfd = super()._csfd(diameter, **kwargs)
         neukum_n1 = super()._csfd(1000.0, **kwargs)
         return neukum_csfd * (self._N1km(1.0) * 1e-6 / neukum_n1)

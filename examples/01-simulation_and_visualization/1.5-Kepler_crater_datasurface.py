@@ -12,16 +12,13 @@ from cratermaker import Surface
 
 simdir = "simdata-1_5"
 
-# Note, that for these examples we pass ask_overwrite=False and reset=True to the Surface.maker constructor. This will suppress
-# prompts that ask the user if they want to overwrite existing files, which would prevent these examples from running on their
-# own when building the documentation pages. Alternatively, calling cm.cleanup(simdir) will remove all pre-existing output files.
-surface = Surface.maker(
+# We pass reset=True so re-running the example cleanly rebuilds the surface.
+surface = Surface(
     "datasurface",
     local_location=(321.9913, 8.121),
     local_radius=50.0e3,
-    pix=200.0,
-    simdir=simdir,
-    ask_overwrite=False,
+    resolution=200.0,
+    sim_dir=simdir,
     reset=True,
 )
 surface.show3d(superdomain=False)

@@ -66,6 +66,7 @@ cratermaker/_version.py
 !docs/_static/
 !docs/_images/
 !docs/_images/logos/
+!docs/_images/cards/
 !docs/_templates/
 !docs/_templates/autosummary/
 !docs/_exts/

@@ -110,7 +110,7 @@ class TestCrater(unittest.TestCase):
         # craters made with the same scaling model drew random or explicit values.
         from cratermaker.components.scaling import Scaling
 
-        scaling = Scaling.maker("montecarlo", target="Moon", rng_seed=5)
+        scaling = Scaling("montecarlo", target="Moon", seed=5)
         Crater.maker(scaling=scaling, diameter=1000.0, location=(0.0, 0.0), projectile_angle=30.0, orientation=45.0)
         Crater.maker(scaling=scaling, diameter=1000.0, location=(0.0, 0.0))
 

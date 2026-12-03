@@ -49,8 +49,7 @@ def _nominal_simple_d_over_D(diameter: float) -> float:
 @Counting.register("depthcount")
 class DepthCount(Counting):
     """
-    A crater counting model that uses crater depth-to-diameter ratios as a proxy for diffusive degradation state
-    and evaluates crater visibility following Minton et al. (2019).
+    A crater counting model that uses crater depth-to-diameter ratios as a proxy for diffusive degradation state and evaluates crater visibility following Minton et al. (2019) [#]_.
 
     Parameters
     ----------
@@ -58,6 +57,10 @@ class DepthCount(Counting):
         The surface or local surface view to be counted.
     **kwargs : Any
         |kwargs|
+
+    References
+    ----------
+    .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
     """
 
     def __init__(self, surface, **kwargs: Any):
@@ -94,8 +97,7 @@ class DepthCount(Counting):
 
     def measure_degradation_state(self, crater: Crater, **kwargs: Any) -> float:
         """
-        Measure the degradation state of a crater using the calibrated ratio of measured depth-to-diameter
-        to initial depth-to-diameter following Minton et al. (2019) [#]_ and Riedel et al. (2020) [#]_.
+        Measure the degradation state of a crater using the calibrated ratio of measured depth-to-diameter to initial depth-to-diameter following Minton et al. (2019) [#]_ and Riedel et al. (2020) [#]_.
 
         Parameters
         ----------
@@ -140,14 +142,13 @@ class DepthCount(Counting):
         **kwargs: Any,
     ) -> float:
         """
-        Calculate the visibility function $K_v$ (degradation state threshold at which a crater is no longer observable)
-        following Minton et al. (2019) [#]_.
+        Calculate the visibility function $K_v$ (degradation state threshold at which a crater is no longer observable) following Minton et al. (2019) [#dc_vis_m19]_.
 
         When ``Kv1`` is None (default), $K_v$ is evaluated from the calibrated depth-decay curve at the recognition
         threshold: simple craters become unrecognizable when their depth-to-diameter reaches ``d_over_D_cutoff`` (0.050),
         accounting for both small-crater initial shallowing and per-crater Monte Carlo depth scatter, while non-simple
         craters and basins transition continuously at $D_{tr} = 14.4\\text{ km}$ to a fractional relief retention threshold.
-        If ``Kv1`` is explicitly supplied, the power-law form $K_v = K_{v,1} r^\\gamma$ (eq. 7 of Minton et al. 2019) is used.
+        If ``Kv1`` is explicitly supplied, the power-law form $K_v = K_{v,1} r^\\gamma$ (eq. 7 of Minton et al., 2019 [#dc_vis_m19]_) is used.
 
         Parameters
         ----------
@@ -159,7 +160,7 @@ class DepthCount(Counting):
         gamma : float, optional
             Power-law exponent $\\gamma$ used when ``Kv1`` is explicitly provided. Default is 2.0.
         d_over_D_cutoff : float, optional
-            Recognition depth-to-diameter threshold $(d/D)_{cutoff}$ for simple craters from Minton et al. (2019).
+            Recognition depth-to-diameter threshold $(d/D)_{cutoff}$ for simple craters from Minton et al. (2019) [#dc_vis_m19]_.
             Default is 0.050.
         **kwargs : Any
             |kwargs|
@@ -171,7 +172,7 @@ class DepthCount(Counting):
 
         References
         ----------
-        .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., (2019). The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi: 10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
+        .. [#dc_vis_m19] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
         """
         if Kv1 is not None:
             return float(Kv1 * crater.measured_radius**gamma)

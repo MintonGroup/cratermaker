@@ -20,7 +20,7 @@ location = (90.7652, -5.3949)
 diameter = 1000.0
 
 sim = Simulation(
-    simdir=simdir, surface="datasurface", local_location=location, local_radius=20 * diameter, ask_overwrite=False, reset=True
+    sim_dir=simdir, surface="datasurface", local_location=location, local_radius=20 * diameter, overwrite=True
 )
 
 # Add data only to the local surface to avoid downloading data to the low resolution superdomain.

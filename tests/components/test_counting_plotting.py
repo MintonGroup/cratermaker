@@ -17,16 +17,15 @@ def small_sim(tmp_path_factory):
     """Create a small fast local simulation with saved intervals for plotting tests."""
     simdir = tmp_path_factory.mktemp("sim_plot_test")
     sim = Simulation(
-        simdir=simdir,
+        sim_dir=simdir,
         surface="hireslocal",
         local_radius=2000.0,
-        pix=40.0,
+        resolution=40.0,
         local_location=(0.0, 0.0),
         morphology="basicmoon",
-        reset=True,
-        ask_overwrite=False,
+        overwrite=True,
         save_actions=None,
-        rng_seed=42,
+        seed=42,
     )
     sim.run(age=3000.0, n_interval=2)
     return sim

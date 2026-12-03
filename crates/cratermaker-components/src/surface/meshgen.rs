@@ -1,6 +1,70 @@
+//! Spherical mesh generation: analytical icosphere Voronoi dual, convex-hull spherical Voronoi dual,
+//! Deserno (2004) equidistributed sphere sampling, and parallel coincident-node merging.
+
+use crate::surface::kdtree::lonlat_deg_to_unit_xyz;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
+
+/// Convert a unit-sphere Cartesian vector `[x, y, z]` to `(lon_deg, lat_deg)`.
+#[inline]
+fn unit_xyz_to_lonlat_deg(p: [f64; 3]) -> (f64, f64) {
+    (
+        p[1].atan2(p[0]).to_degrees(),
+        p[2].clamp(-1.0, 1.0).asin().to_degrees(),
+    )
+}
+
+/// Compute the outward-oriented unit-sphere circumcenter of a spherical triangle `(a, b, c)`.
+#[inline]
+fn triangle_outward_circumcenter(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 3] {
+    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    let mut nx = ab[1] * ac[2] - ab[2] * ac[1];
+    let mut ny = ab[2] * ac[0] - ab[0] * ac[2];
+    let mut nz = ab[0] * ac[1] - ab[1] * ac[0];
+    let norm2 = nx * nx + ny * ny + nz * nz;
+    if norm2 > 1e-30 {
+        if nx * a[0] + ny * a[1] + nz * a[2] < 0.0 {
+            nx = -nx;
+            ny = -ny;
+            nz = -nz;
+        }
+        let inv = 1.0 / norm2.sqrt();
+        [nx * inv, ny * inv, nz * inv]
+    } else {
+        let mx = a[0] + b[0] + c[0];
+        let my = a[1] + b[1] + c[1];
+        let mz = a[2] + b[2] + c[2];
+        let inv = 1.0 / (mx * mx + my * my + mz * mz).sqrt().max(1e-30);
+        [mx * inv, my * inv, mz * inv]
+    }
+}
+
+/// Construct a right-handed tangent basis `(e1, e2)` at unit normal `v` such that `e1 x e2 = v`.
+#[inline]
+fn tangent_basis_ccw(v: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+    let ref_ax = if v[2].abs() < 0.9 {
+        [0.0, 0.0, 1.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    let mut e1 = [
+        ref_ax[1] * v[2] - ref_ax[2] * v[1],
+        ref_ax[2] * v[0] - ref_ax[0] * v[2],
+        ref_ax[0] * v[1] - ref_ax[1] * v[0],
+    ];
+    let inv1 = 1.0 / (e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2]).sqrt();
+    e1[0] *= inv1;
+    e1[1] *= inv1;
+    e1[2] *= inv1;
+    let e2 = [
+        v[1] * e1[2] - v[2] * e1[1],
+        v[2] * e1[0] - v[0] * e1[2],
+        v[0] * e1[1] - v[1] * e1[0],
+    ];
+    (e1, e2)
+}
 
 /// Result of analytical icosphere Voronoi dual mesh construction.
 pub struct IcosphereVoronoiMesh {
@@ -117,27 +181,15 @@ pub fn build_icosphere_voronoi(gridlevel: usize, fill_value: i64) -> IcosphereVo
         .enumerate()
         .for_each(|(ti, ((xyz, lon), lat))| {
             let [ia, ib, ic] = tris[ti];
-            let a = verts[ia as usize];
-            let b = verts[ib as usize];
-            let c = verts[ic as usize];
-            let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-            let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-            let mut nx = ab[1] * ac[2] - ab[2] * ac[1];
-            let mut ny = ab[2] * ac[0] - ab[0] * ac[2];
-            let mut nz = ab[0] * ac[1] - ab[1] * ac[0];
-            // Orient outward
-            if nx * a[0] + ny * a[1] + nz * a[2] < 0.0 {
-                nx = -nx;
-                ny = -ny;
-                nz = -nz;
-            }
-            let inv = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
-            let cx = nx * inv;
-            let cy = ny * inv;
-            let cz = nz * inv;
-            *xyz = [cx, cy, cz];
-            *lon = cy.atan2(cx).to_degrees();
-            *lat = cz.clamp(-1.0, 1.0).asin().to_degrees();
+            let c = triangle_outward_circumcenter(
+                verts[ia as usize],
+                verts[ib as usize],
+                verts[ic as usize],
+            );
+            *xyz = c;
+            let (l, la) = unit_xyz_to_lonlat_deg(c);
+            *lon = l;
+            *lat = la;
         });
 
     // 4. Collect incident triangles per vertex (5 for the 12 original vertices, 6 for all others)
@@ -159,28 +211,7 @@ pub fn build_icosphere_voronoi(gridlevel: usize, fill_value: i64) -> IcosphereVo
         .for_each(|(fi, row)| {
             let v = verts[fi];
             let k = inc_cnt[fi] as usize;
-            // Construct right-handed tangent basis (e1, e2) with e1 x e2 = v
-            let ref_ax = if v[2].abs() < 0.9 {
-                [0.0, 0.0, 1.0]
-            } else {
-                [1.0, 0.0, 0.0]
-            };
-            // e1 = normalize(ref_ax x v)
-            let mut e1 = [
-                ref_ax[1] * v[2] - ref_ax[2] * v[1],
-                ref_ax[2] * v[0] - ref_ax[0] * v[2],
-                ref_ax[0] * v[1] - ref_ax[1] * v[0],
-            ];
-            let inv1 = 1.0 / (e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2]).sqrt();
-            e1[0] *= inv1;
-            e1[1] *= inv1;
-            e1[2] *= inv1;
-            // e2 = v x e1 (so e1 x e2 = v)
-            let e2 = [
-                v[1] * e1[2] - v[2] * e1[1],
-                v[2] * e1[0] - v[0] * e1[2],
-                v[0] * e1[1] - v[1] * e1[0],
-            ];
+            let (e1, e2) = tangent_basis_ccw(v);
 
             let mut pairs: [(f64, u32); 6] = [(0.0, 0); 6];
             for j in 0..k {
@@ -437,31 +468,11 @@ pub fn build_spherical_voronoi_from_hull(
     let tri_xyz: Vec<[f64; 3]> = simplices
         .par_iter()
         .map(|&[ia, ib, ic]| {
-            let a = points[ia as usize];
-            let b = points[ib as usize];
-            let c = points[ic as usize];
-            let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-            let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-            let mut nx = ab[1] * ac[2] - ab[2] * ac[1];
-            let mut ny = ab[2] * ac[0] - ab[0] * ac[2];
-            let mut nz = ab[0] * ac[1] - ab[1] * ac[0];
-            let norm2 = nx * nx + ny * ny + nz * nz;
-            if norm2 > 1e-30 {
-                if nx * a[0] + ny * a[1] + nz * a[2] < 0.0 {
-                    nx = -nx;
-                    ny = -ny;
-                    nz = -nz;
-                }
-                let inv = 1.0 / norm2.sqrt();
-                [nx * inv, ny * inv, nz * inv]
-            } else {
-                // Degenerate sliver fallback: normalized centroid
-                let mx = a[0] + b[0] + c[0];
-                let my = a[1] + b[1] + c[1];
-                let mz = a[2] + b[2] + c[2];
-                let inv = 1.0 / (mx * mx + my * my + mz * mz).sqrt().max(1e-30);
-                [mx * inv, my * inv, mz * inv]
-            }
+            triangle_outward_circumcenter(
+                points[ia as usize],
+                points[ib as usize],
+                points[ic as usize],
+            )
         })
         .collect();
 
@@ -496,9 +507,9 @@ pub fn build_spherical_voronoi_from_hull(
         .zip(node_lat.par_iter_mut())
         .enumerate()
         .for_each(|(i, (lon, lat))| {
-            let p = kept_xyz[i];
-            *lon = p[1].atan2(p[0]).to_degrees();
-            *lat = p[2].clamp(-1.0, 1.0).asin().to_degrees();
+            let (l, la) = unit_xyz_to_lonlat_deg(kept_xyz[i]);
+            *lon = l;
+            *lat = la;
         });
 
     // 4. Build CSR incidence list mapping each site (face) -> incident Voronoi node IDs
@@ -540,25 +551,7 @@ pub fn build_spherical_voronoi_from_hull(
             let v = points[fi];
             let v_inv = 1.0 / (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-30);
             let vn = [v[0] * v_inv, v[1] * v_inv, v[2] * v_inv];
-            let ref_ax = if vn[2].abs() < 0.9 {
-                [0.0, 0.0, 1.0]
-            } else {
-                [1.0, 0.0, 0.0]
-            };
-            let mut e1 = [
-                ref_ax[1] * vn[2] - ref_ax[2] * vn[1],
-                ref_ax[2] * vn[0] - ref_ax[0] * vn[2],
-                ref_ax[0] * vn[1] - ref_ax[1] * vn[0],
-            ];
-            let inv1 = 1.0 / (e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2]).sqrt();
-            e1[0] *= inv1;
-            e1[1] *= inv1;
-            e1[2] *= inv1;
-            let e2 = [
-                vn[1] * e1[2] - vn[2] * e1[1],
-                vn[2] * e1[0] - vn[0] * e1[2],
-                vn[0] * e1[1] - vn[1] * e1[0],
-            ];
+            let (e1, e2) = tangent_basis_ccw(vn);
             let mut pairs: Vec<(f64, i64)> = uniq
                 .into_iter()
                 .map(|nid| {
@@ -617,12 +610,7 @@ pub fn merge_coincident_nodes(
     let xyz: Vec<[f64; 3]> = node_lon
         .par_iter()
         .zip(node_lat.par_iter())
-        .map(|(&lon_d, &lat_d)| {
-            let lon = lon_d.to_radians();
-            let lat = lat_d.to_radians();
-            let clat = lat.cos();
-            [clat * lon.cos(), clat * lon.sin(), lat.sin()]
-        })
+        .map(|(&lon_d, &lat_d)| lonlat_deg_to_unit_xyz(lon_d, lat_d))
         .collect();
 
     let parent = cluster_coincident_xyz(&xyz, tolerance)?;

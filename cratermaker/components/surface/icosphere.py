@@ -49,16 +49,33 @@ class IcosphereSurface(Surface):
 
     def __init__(
         self,
-        gridlevel: int = 8,
+        gridlevel: int | None = None,
+        grid_level: int | None = None,
         target: Target | str | None = None,
         reset: bool = True,
         regrid: bool = False,
         simdir: str | Path | None = None,
         **kwargs: Any,
     ):
+        if grid_level is not None and gridlevel is not None and grid_level != gridlevel:
+            raise ValueError("Specify only one of 'grid_level' or 'gridlevel', not both.")
+        elif gridlevel is not None and grid_level is None:
+            from cratermaker.utils.general_utils import _warn_deprecated
+
+            _warn_deprecated("gridlevel", "grid_level", external_only=True)
+        level = grid_level if grid_level is not None else (gridlevel if gridlevel is not None else 8)
         super().__init__(target=target, simdir=simdir, **kwargs)
-        self.gridlevel = gridlevel
+        self.gridlevel = level
         self._load_from_files(reset=reset, regrid=regrid, **kwargs)
+
+    @property
+    def grid_level(self) -> int:
+        """Alias for :py:attr:`gridlevel`."""
+        return self.gridlevel
+
+    @grid_level.setter
+    def grid_level(self, value: int) -> None:
+        self.gridlevel = value
 
     def __str__(self) -> str:
         str_repr = super().__str__()
@@ -102,22 +119,6 @@ class IcosphereSurface(Surface):
             raise ValueError("Grid file does not match the expected parameters.")
         self._compute_face_size(uxgrid)
         np.seterr(**orig_settings)
-
-    def _generate_face_distribution(self, **kwargs: Any) -> NDArray:
-        """
-        Creates the points that define the mesh centers.
-
-        Returns
-        -------
-        (3,n) ndarray of np.float64
-            Array of points on a unit sphere.
-        """
-        from trimesh.creation import icosphere
-
-        print(f"Generating a mesh with icosphere level {self.gridlevel}.")
-        mesh = icosphere(self.gridlevel)
-        points = mesh.vertices.T
-        return points
 
     @parameter
     def gridlevel(self) -> int:

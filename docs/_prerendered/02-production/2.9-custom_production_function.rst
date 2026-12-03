@@ -62,19 +62,8 @@ References
    :class: sphx-glr-single-img
 
 
-.. rst-class:: sphx-glr-script-out
-
- .. code-block:: none
-
-    Creating a new grid
-    Generating a mesh with icosphere level 6.
 
 
-
-
-
-
-|
 
 .. code-block:: Python
 
@@ -260,7 +249,7 @@ References
         simdir = "simdata-2.9"
 
         sim = Simulation(
-            simdir=simdir, gridlevel=6, target="Juliet", production="zahnle_case_a", rng_seed=788563223, ask_overwrite=False, reset=True
+            sim_dir=simdir, grid_level=6, target="Juliet", production="zahnle_case_a", seed=788563223, overwrite=True
         )
         target = sim.target
         area = target.surface_area
@@ -301,7 +290,7 @@ References
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 20.132 seconds)
+   **Total running time of the script:** (0 minutes 1.367 seconds)
 
 
 .. _sphx_glr_download_auto_examples_02-production_2.9-custom_production_function.py:

@@ -102,6 +102,13 @@
   {
    "is_class": false,
    "is_explicit": false,
+   "module": "cratermaker.components.surface.local",
+   "module_short": "cratermaker.components.surface",
+   "name": "LocalSurface"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
    "module": "cratermaker.components.surface",
    "module_short": "cratermaker.components.surface",
    "name": "LocalSurface"
@@ -122,6 +129,13 @@
   }
  ],
  "local.export": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components.surface.local",
+   "module_short": "cratermaker.components.surface",
+   "name": "LocalSurface.export"
+  },
   {
    "is_class": false,
    "is_explicit": false,

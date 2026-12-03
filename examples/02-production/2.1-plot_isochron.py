@@ -36,7 +36,7 @@ y_max = 1e6
 nD = 1000
 Dvals = np.logspace(np.log10(x_min), np.log10(x_max), num=nD)
 for version, ax in axes.items():
-    production = Production.maker("neukum", version=version)
+    production = Production("neukum", version=version)
     ax.title.set_text(version)
     ax.set_xscale("log")
     ax.set_yscale("log")

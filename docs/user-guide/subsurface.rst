@@ -6,7 +6,7 @@ Subsurface
 
 The |Subsurface| component adds per-face vertical stratigraphy tracking to a Cratermaker |Simulation|. Each mesh face maintains a dynamic bottom-to-top column of compositional layers sitting above a semi-infinite basement, backed by a parallel Rust engine and persisted inside ``surface.zarr/ragged_shards/``.
 
-See the :ref:`gal-subsurface` gallery for full pre-rendered examples reproducing Huang et al. (2017) and Huang et al. (2018), and :ref:`api-subsurface` for the full API reference.
+See the :ref:`gal-subsurface` gallery for full pre-rendered examples reproducing Huang et al. (2017) [#huang2017]_ and Huang et al. (2018) [#huang2018]_, and :ref:`api-subsurface` for the full API reference.
 
 Enabling Subsurface in a Simulation
 ===================================
@@ -21,16 +21,15 @@ Enable subsurface composition tracking by passing ``subsurface=["composition"]``
 
     tmpdir = tempfile.TemporaryDirectory()
     sim = cm.Simulation(
-        simdir=tmpdir.name,
+        sim_dir=tmpdir.name,
         surface="hireslocal",
         local_location=(0.0, 0.0),
         local_radius=5e3,
-        pix=250.0,
-        dorays=True,
+        resolution=250.0,
+        do_rays=True,
         subsurface=["composition"],
-        rng_seed=42,
-        ask_overwrite=False,
-        reset=True,
+        seed=42,
+                overwrite=True,
         save_actions=[],
         quiet=True,
     )
@@ -52,7 +51,7 @@ When craters are emplaced, |Subsurface| automatically couples to Cratermaker's m
 
 - **Excavation, floor breccia, and ejecta transport**: Excavates cavity columns, homogenizes the floor breccia lens in place, and deposits ejecta using either volume-matched inverted stratigraphy (``"maxwell_z"`` / ``"inverted_stratigraphy"``, default, mapping deeper inner-cavity material to distal ejecta and rays) or bulk homogenization (``"well_mixed"``).
 - **Native lateral transport**: Diffusive degradation (crater burial, distal ejecta degradation, and subpixel diffusion) and slope collapse record exact net directed edge volume fluxes and transport surface layers laterally between neighboring faces, conserving every material's volume to machine precision.
-- **Vertical impact gardening**: Enabled by default via ``comp.set_mixing("poisson", excavation_ratio=0.1, secondary_factor=0.1)``, combining stochastic Gault (1974) / Costello et al. (2018) Poisson overturning over the subpixel primary crater SFD with Minton et al. (2019) ejecta/ray secondary-crater mixing ($z_{\text{sec}} = \beta_{\text{sec}}\sqrt{2 K_c}$). Set ``comp.set_mixing("none")`` to disable vertical gardening.
+- **Vertical impact gardening**: Enabled by default via ``comp.set_mixing("poisson", excavation_ratio=0.1, secondary_factor=0.1)``, combining stochastic Gault et al. (1974) [#gault1974]_ / Costello et al. (2018) [#costello2018]_ Poisson overturning over the subpixel primary crater SFD with a hybrid model combining Costello et al. (2018) [#costello2018]_ with a degradation function spatial intensity based on Minton et al. (2019) [#minton2019]_ for ejecta/ray secondary-crater mixing (:math:`z_{\text{sec}} = \beta_{\text{sec}}\sqrt{2 K_c}`). Set ``comp.set_mixing("none")`` to disable vertical gardening.
 
 Competent vs. Fragmented Regolith
 =================================
@@ -81,7 +80,7 @@ Whenever ``subsurface.composition`` is active, ``surface.regolith_thickness`` is
 Age-Binned Impact Products (Impact Glass Spherules)
 ===================================================
 
-Materials registered with ``track_age=True`` store compact sparse age histograms per layer (for example, 50 Ma age bins over 3 Ga as in Huang et al., 2018). Built-in production and shock/melt destruction models can be attached with ``set_production()``:
+Materials registered with ``track_age=True`` store compact sparse age histograms per layer (for example, 50 Ma age bins over 3 Ga as in Huang et al., 2018 [#huang2018]_). Built-in production and shock/melt destruction models can be attached with ``set_production()``:
 
 .. code-block:: python
 
@@ -97,13 +96,13 @@ Materials registered with ``track_age=True`` store compact sparse age histograms
         shock_radius_ratio=1.5,
     )
 
-    sim.run(time_start=3000.0, time_end=0.0, ninterval=6)
+    sim.run(time_start=3000.0, time_end=0.0, n_intervals=6)
     dist_10cm = comp.age_distribution("impact glass", depth=0.10, sigma=50.0)
 
 Memory and Performance Tips for Large Age-Tracked Runs
 ======================================================
 
-Multi-Ga simulations on high-resolution meshes (500k–1M+ faces with 60–85 age bins, such as Blevins et al., 2025a,b basin melt age-distribution runs) can accumulate tens of millions of stratigraphic layers. A few configuration choices keep peak RAM and runtime well bounded:
+Multi-Ga simulations on high-resolution meshes (500k–1M+ faces with 60–85 age bins, such as Blevins et al., 2025a [#blevins2025a]_, b [#blevins2025b]_ basin melt age-distribution runs) can accumulate tens of millions of stratigraphic layers. A few configuration choices keep peak RAM and runtime well bounded:
 
 - **Only enable ``track_age=True`` where needed**: Set ``track_age=True`` only on materials whose age histogram you actually need (e.g., generic ``"impact_melt"`` or ``"impact_glass"``). Leave ``track_age=False`` (the default) on named basin melts (e.g., ``"Imbrium_melt"``, ``"Serenitatis_melt"``), since their formation age is already known from the material name and they will incur zero age-bin memory or CPU overhead.
 - **Tune layer compression on large meshes**: The default layer cap is ``max_layers_per_face=64`` with ``merge_tolerance=1e-3``. On 500k–1M+ face meshes, tightening compression via ``comp.set_compression(max_layers_per_face=32, merge_tolerance=5e-3)`` caps worst-case RAM while keeping the surface layer intact and preserving upper stratigraphic resolution.
@@ -115,3 +114,14 @@ Volume Conservation and Persistence
 - **Volume auditing**: Call ``comp.material_volumes(datum=-5000.0, superdomain=True)`` to integrate each column from the current surface elevation down to a fixed datum below the deepest excavation.
 - **Visualization**: ``sim.show3d()`` automatically renders ``comp.surface_albedo()`` in grayscale when composition is active, and 2D hillshade overlays accept any surface array directly via ``sim.surface.local.plot(plot_style="hillshade", variable=basalt_frac, variable_name="Basalt Fraction")``.
 - **Zarr v3 storage**: On ``sim.save()``, composition stacks (material metadata, thicknesses, material fractions, fragmented fractions, and populated age bins) are packed into ``surface.zarr/ragged_shards/subsurface_composition/`` and restored automatically when reloading a simulation with ``reset=False``.
+
+References
+==========
+
+.. [#huang2017] Huang, Y.-H., Minton, D.A., Hirabayashi, M., Elliott, J.R., Richardson, J.E., Fassett, C.I., Zellner, N.E.B., 2017. Heterogeneous impact transport on the Moon. Journal of Geophysical Research: Planets 122, 1158-1180. `doi:10.1002/2016JE005160 <https://doi.org/10.1002/2016JE005160>`_
+.. [#huang2018] Huang, Y.-H., Minton, D.A., Zellner, N.E.B., Hirabayashi, M., Richardson, J.E., Huang, C., 2018. No Change in the Recent Lunar Impact Flux Required Based on Modeling of Impact Glass Spherule Age Distributions. Geophysical Research Letters 45, 6805-6813. `doi:10.1029/2018GL077254 <https://doi.org/10.1029/2018GL077254>`_
+.. [#gault1974] Gault, D.E., Hörz, F., Brownlee, D.E., Hartung, J.B., 1974. Mixing of the lunar regolith, in: Proceedings of the 5th Lunar Science Conference. pp. 2365-2386. `ADS <https://ui.adsabs.harvard.edu/abs/1974LPSC....5.2365G/abstract>`_
+.. [#costello2018] Costello, E.S., Ghent, R.R., Lucey, P.G., 2018. The mixing of lunar regolith: Vital updates to a canonical model. Icarus 314, 327-344. `doi:10.1016/j.icarus.2018.05.023 <https://doi.org/10.1016/j.icarus.2018.05.023>`_
+.. [#minton2019] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
+.. [#blevins2025a] Blevins, A.M., Minton, D.A., Huang, Y.H., Du, J., Tremblay, M.M., Fassett, C.I., 2025. Apollo Impact Melts Record a Rapidly Declining Impact Rate in the Late Imbrian. Journal of Geophysical Research: Planets 130, e2024JE008722. `doi:10.1029/2024JE008722 <https://doi.org/10.1029/2024JE008722>`_
+.. [#blevins2025b] Blevins, A.M., Minton, D.A., Huang, Y.H., Du, J., Tremblay, M.M., Fassett, C.I., 2025. Constraining the Source Craters of Apollo Impact Melts. Journal of Geophysical Research: Planets 130, e2025JE009137. `doi:10.1029/2025JE009137 <https://doi.org/10.1029/2025JE009137>`_

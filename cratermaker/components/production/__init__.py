@@ -141,7 +141,7 @@ class Production(ComponentBase):
         str_repr += f"Diameter range: {format_large_units(self.diameter_range[0], quantity='length')} to {format_large_units(self.diameter_range[1], quantity='length')}\n"
         str_repr += f"N(D) units: {self.N_D_units}\n"
         if self.quasimc_file is not None:
-            str_repr += "Quasi-Monte Carlo file: {self.quasimc_file}\n"
+            str_repr += f"Quasi-Monte Carlo file: {self.quasimc_file}\n"
         if self.quasimc_craters is not None:
             str_repr += f"Number of quasi-Monte Carlo craters: {len(self.quasimc_craters)}\n"
         return str_repr
@@ -206,6 +206,7 @@ class Production(ComponentBase):
 
         """
         set_version = False
+        explicit_neukum = False
         version = None
         if production is None:
             set_version = True
@@ -213,6 +214,7 @@ class Production(ComponentBase):
             production = production.lower()
             if production == "neukum":
                 set_version = True
+                explicit_neukum = True
         else:
             version = kwargs.pop("version", None)
 
@@ -221,15 +223,24 @@ class Production(ComponentBase):
             if target is None and version is not None and version in ["Moon", "Mars"]:
                 target = version
             target = Target.maker(target, **kwargs)
-            if target.name in ["Mercury", "Venus", "Earth", "Moon", "Mars"]:
+            if explicit_neukum or target.name in ["Mercury", "Venus", "Earth", "Moon", "Mars"]:
                 production = "neukum"
-                if version is None or version != "projectile":
+                if version is None or (isinstance(version, str) and version.lower() != "projectile"):
                     if target.name in ["Moon", "Mars"]:
                         version = target.name
                     else:
                         version = "projectile"
+                elif isinstance(version, str) and version.lower() == "projectile":
+                    version = "projectile"
             else:
-                production = "powerlaw"
+                from cratermaker.components.production.zahnle import ZahnleProduction
+
+                if target.name in ZahnleProduction._PEC_CATALOGUE:
+                    production = "zahnle"
+                    version = target.name
+                else:
+                    production = "powerlaw"
+        version = kwargs.pop("version", version)
         return super().maker(
             component=production,
             version=version,
@@ -1743,6 +1754,77 @@ class Production(ComponentBase):
         The Target class associated with this Production moddel.
         """
         return self._target
+
+    def plot_isochrons(
+        self,
+        *,
+        ages_my: ArrayLike | None = None,
+        time_start: float | None = None,
+        time_end: float | None = None,
+        n_isochrons: int | None = None,
+        step: float | None = None,
+        spacing: Literal["log", "linear"] = "log",
+        y_axis: str = "cumulative",
+        x_axis: Literal["diameter", "radius"] = "diameter",
+        units: Literal["auto", "m", "km"] = "auto",
+        diameter_range: tuple[float, float] | None = None,
+        label_ages: bool | Literal["inline", "legend"] = True,
+        label_position: float = 0.25,
+        show_extrapolation: bool = False,
+        equilibrium: bool | str | float = False,
+        saturation: bool = False,
+        xlim: tuple[float, float] | None = None,
+        ylim: tuple[float, float] | None = None,
+        title: str | None = None,
+        filename: str | Path | None = None,
+        show: bool = False,
+        save: bool = False,
+        ax: Any | None = None,
+        close_when_done: bool | None = None,
+        figsize: tuple[float, float] = (6.2, 5.4),
+        dpi: int = 150,
+        return_plot: bool = False,
+        **style_kwargs: Any,
+    ):
+        """
+        Plot expected-value isochrons for this production function.
+
+        Defaults to cumulative SFD axes (``y_axis="cumulative"``); pass ``y_axis="hartmann"``
+        for Hartmann-style :math:`\\sqrt{2}`-binned axes. See
+        :py:func:`~cratermaker.utils.plotting_utils.plot_isochrons` for full parameter details.
+        """
+        from cratermaker.utils.plotting_utils import plot_isochrons as _plot_isochrons
+
+        return _plot_isochrons(
+            self,
+            ages_my=ages_my,
+            time_start=time_start,
+            time_end=time_end,
+            n_isochrons=n_isochrons,
+            step=step,
+            spacing=spacing,
+            y_axis=y_axis,
+            x_axis=x_axis,
+            units=units,
+            diameter_range=diameter_range,
+            label_ages=label_ages,
+            label_position=label_position,
+            show_extrapolation=show_extrapolation,
+            equilibrium=equilibrium,
+            saturation=saturation,
+            xlim=xlim,
+            ylim=ylim,
+            title=title,
+            filename=filename,
+            show=show,
+            save=save,
+            ax=ax,
+            close_when_done=close_when_done,
+            figsize=figsize,
+            dpi=dpi,
+            return_plot=return_plot,
+            **style_kwargs,
+        )
 
 
 import_components(__name__, __path__)

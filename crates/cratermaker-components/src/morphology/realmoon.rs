@@ -31,7 +31,7 @@ use crate::ArrayResult;
 use crate::morphology::basicmoon::{BasicMoonCrater, basicmoon_parts, basicmoon_profile, combine_profile, scarp_function};
 use crate::morphology::smootherstep;
 use noise::{NoiseFn, SuperSimplex};
-use numpy::ndarray::prelude::*;
+use ndarray::prelude::*;
 use rayon::prelude::*;
 use std::sync::OnceLock;
 

@@ -12,8 +12,8 @@ import numpy as np
 
 from cratermaker import Production
 
-moon = Production.maker("neukum", version="Moon")
-mars = Production.maker("neukum", version="Mars")
+moon = Production("neukum", version="Moon")
+mars = Production("neukum", version="Mars")
 age_vals = np.linspace(4.5e3, 0.0, num=1000)
 
 N1_moon = moon.function(age=age_vals, diameter=1000.0)

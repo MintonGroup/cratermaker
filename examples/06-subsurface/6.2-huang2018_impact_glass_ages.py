@@ -11,7 +11,7 @@ Each simulation tracks impact glass spherules in 50 Ma age bins (0–3000 Ma), c
 - Abramov et al. (2012) melt-zone production (``model="huang2018_glass"``),
 - Zone I (melt) and Zone III (shock > 5 GPa) destruction of preexisting glass vs. Zone II survival,
 - Distal onset-distance cutoff (``onset_radius_ratio`` = 0, 3, 10, and 20 crater radii), and
-- CTEM/Blevins crater rays (``dorays=True``), lateral diffusion/slope collapse, and Costello et al. (2018) / Gault (1974) vertical gardening.
+- CTEM/Blevins crater rays (``do_rays=True``), lateral diffusion/slope collapse, and Costello et al. (2018) / Gault (1974) vertical gardening.
 
 References
 ----------
@@ -49,16 +49,15 @@ def run_glass_ensemble(
     for i in range(n_runs):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             sim = cm.Simulation(
-                simdir=simdir,
+                sim_dir=simdir,
                 surface="hireslocal",
                 local_location=(0.0, 0.0),
                 local_radius=local_radius,
-                pix=pix,
-                dorays=True,
+                resolution=pix,
+                do_rays=True,
                 subsurface=["composition"],
-                rng_seed=base_seed + i,
-                ask_overwrite=False,
-                reset=True,
+                seed=base_seed + i,
+                overwrite=True,
                 save_actions=[],
                 quiet=True,
             )
@@ -76,7 +75,7 @@ def run_glass_ensemble(
             comp.set_mixing("poisson", excavation_ratio=0.1, secondary_factor=0.1)
 
             sim.largest_crater = largest_crater
-            sim.run(time_start=time_start, time_end=0.0, ninterval=6)
+            sim.run(time_start=time_start, time_end=0.0, n_intervals=6)
 
             for d in depths:
                 res = comp.age_distribution("impact glass", depth=d, sigma=sigma)
@@ -125,8 +124,11 @@ for onset in onset_values:
             onset_radius_ratio=onset, n_runs=4, depths=(0.10,)
         )[0.10]
 
+from cratermaker.utils.plotting_utils import AgeDistributionPlot
+
 fig, (ax_depth, ax_onset) = plt.subplots(1, 2, figsize=(11.5, 4.6), constrained_layout=True)
 
+p_depth = AgeDistributionPlot(ax=ax_depth)
 depth_styles = [
     (0.10, "10 cm (Apollo scoop)", "#111111", 2.0),
     (1.0, "1 m", "#1b9e77", 1.5),
@@ -134,19 +136,12 @@ depth_styles = [
 ]
 for d, label, color, lw in depth_styles:
     r = depth_results[d]
-    ax_depth.plot(r["ages"], r["relative_probability"] * 1e3, color=color, linewidth=lw, label=label)
+    p_depth.add_distribution(r, label=label, color=color, linewidth=lw)
     young_frac = float(r["abundances"][r["bin_centers"] < 500.0].sum() / max(r["abundances"].sum(), 1e-30))
     print(f"onset=10R, depth={d:4.2f} m -> fraction < 500 Ma: {100.0 * young_frac:5.1f}% (uniform = 16.7%)")
+p_depth.add_reference_age(500.0).finalize(xlim=(0.0, 3000.0), title="Effect of Sampling Depth (Onset = 10 R)")
 
-ax_depth.axvline(500.0, color="0.5", linestyle=":", linewidth=0.9)
-ax_depth.set_xlim(0.0, 3000.0)
-ax_depth.set_ylim(bottom=0.0)
-ax_depth.set_xlabel("Age, Ma")
-ax_depth.set_ylabel("Relative Probability (×10⁻³ Ma⁻¹)")
-ax_depth.set_title("Effect of Sampling Depth (Onset = 10 R)")
-ax_depth.tick_params(direction="in", top=True, right=True)
-ax_depth.legend(frameon=False, loc="upper right", fontsize=9)
-
+p_onset = AgeDistributionPlot(ax=ax_onset)
 onset_styles = [
     (0.0, "Onset = 0 R (all ejecta)", "#7570b3", 1.4),
     (3.0, "Onset = 3 R (continuous ejecta)", "#1b9e77", 1.4),
@@ -155,17 +150,9 @@ onset_styles = [
 ]
 for onset, label, color, lw in onset_styles:
     r = onset_results[onset]
-    ax_onset.plot(r["ages"], r["relative_probability"] * 1e3, color=color, linewidth=lw, label=label)
+    p_onset.add_distribution(r, label=label, color=color, linewidth=lw)
     young_frac = float(r["abundances"][r["bin_centers"] < 500.0].sum() / max(r["abundances"].sum(), 1e-30))
     print(f"depth=0.10 m, onset={onset:4.1f} R -> fraction < 500 Ma: {100.0 * young_frac:5.1f}% (uniform = 16.7%)")
-
-ax_onset.axvline(500.0, color="0.5", linestyle=":", linewidth=0.9)
-ax_onset.set_xlim(0.0, 3000.0)
-ax_onset.set_ylim(bottom=0.0)
-ax_onset.set_xlabel("Age, Ma")
-ax_onset.set_ylabel("Relative Probability (×10⁻³ Ma⁻¹)")
-ax_onset.set_title("Effect of Glass Onset Distance (Depth = 10 cm)")
-ax_onset.tick_params(direction="in", top=True, right=True)
-ax_onset.legend(frameon=False, loc="upper right", fontsize=9)
+p_onset.add_reference_age(500.0).finalize(xlim=(0.0, 3000.0), title="Effect of Glass Onset Distance (Depth = 10 cm)")
 
 plt.show()

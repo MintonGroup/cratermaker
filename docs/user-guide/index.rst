@@ -2,227 +2,186 @@
 
 .. _user-guide:
 
-###########
+##########
 User Guide
-###########
+##########
 
-This section provides an overview of the components of the Cratermaker package, with several examples to demonstrate how each component works.
+Cratermaker is organized around a central :ref:`Simulation <ug-simulation>` driver that coordinates modular planetary cratering components. Every component can be configured through ``Simulation(...)`` or instantiated standalone directly (e.g., ``Target("Mars")``, ``Surface("hireslocal", ...)``).
 
+.. warning::
 
-Components of Cratermaker
-=========================
+    Many of Cratermaker's default model parameters—including crater morphology, ejecta blanket scaling, diffusive degradation, and crater counting—are calibrated with **lunar data** and may not be accurate on other planetary bodies without body-specific adjustments.
 
+Getting Started
+===============
 
-.. grid:: 1 
+.. grid:: 1 1 2 2
     :gutter: 2
 
     .. grid-item-card:: Simulation
-        :columns: 12 6 6 6
         :img-top: ../_images/full_simulation.png
         :class-img-top: dark-light
         :link: simulation
         :link-type: doc
 
-        This is the main class that can be used to run a comprehensive cratered landscape evolution model. 
+        Run cratered landscape evolution simulations, manage intervals, save actions, and Quasi Monte Carlo runs.
 
-
-    .. grid-item-card::  Example gallery
-        :columns: 12 6 6 6
-        :img-top: ../_images/gallery_icon.png
-        :class-img-top: dark-light
-        :link: ../auto_examples/index
+    .. grid-item-card:: Default Behavior
+        :link: defaults
         :link-type: doc
 
-        See full working examples of how to use Cratermaker.
+        Summary of default models and target-dependent selections across all Cratermaker components.
 
-
-    .. grid-item-card::  Exporting and Visualization
-        :columns: 12 6 6 6
+    .. grid-item-card:: Exporting & Visualization
         :img-top: ../_images/visualizing_icon.svg
         :class-img-top: dark-light
         :link: visualizing
         :link-type: doc
 
-        Visualizing data and exporting it to different formats for use with other tools.
+        Interactive 3D viewing (``show3d``), 2D hillshade plotting, and exporting to VTK, GeoTIFF, SCC, and GeoPackage.
 
-
-    .. grid-item-card::  Command-Line Interface
-        :columns: 12 6 6 6
+    .. grid-item-card:: Command-Line Interface
         :link: cli
         :link-type: doc
 
-        Use the ``cratermaker`` CLI to inspect simulations, launch interactive 3D/2D viewers, and migrate legacy NetCDF runs.
+        Inspect simulations, launch 3D/2D viewers, and migrate legacy NetCDF runs with the ``cratermaker`` CLI.
 
+Core Modeling Components
+========================
 
-    .. grid-item-card::  API reference
-        :columns: 12 6 6 6
-        :img-top: ../_images/api_icon_dark.svg
-        :class-img-top: only-dark
-        :class-item: only-dark
-        :link: ../api/index
-        :link-type: doc
+.. grid:: 1 1 2 3
+    :gutter: 2
 
-
-        The API guide contains a detailed description of the Cratermaker API.  The reference describes how the methods work and which parameters can be used. It assumes that you have an understanding of the key concepts.
-
-
-    .. grid-item-card::  API reference
-        :columns: 12 6 6 6
-        :img-top: ../_images/api_icon_light.svg
-        :class-img-top: only-light
-        :class-item: only-light
-        :link: ../api/index
-        :link-type: doc
-
-
-        The API guide contains a detailed description of the Cratermaker API.  The reference describes how the methods work and which parameters can be used. It assumes that you have an understanding of the key concepts.
-
-
-    .. grid-item-card::  Surface
-        :columns: 12 6 4 3
+    .. grid-item-card:: Surface
         :img-top: ../_images/surface_icon_light.svg
         :class-img-top: only-light
         :class-item: only-light
         :link: surface
         :link-type: doc
 
-        Represents the surface of the target body, including its resolution, topography, material properties. 
+        Spherical and high-resolution local meshes, topography, and Zarr v3 storage.
 
-    .. grid-item-card::  Surface
-        :columns: 12 6 4 3
+    .. grid-item-card:: Surface
         :img-top: ../_images/surface_icon_dark.svg
         :class-img-top: only-dark
         :class-item: only-dark
         :link: surface
         :link-type: doc
 
-        Represents the surface of the target body, including its resolution, topography, material properties.
+        Spherical and high-resolution local meshes, topography, and Zarr v3 storage.
 
-
-    .. grid-item-card::  Morphology
-        :columns: 12 6 4 3
+    .. grid-item-card:: Morphology
         :img-top: ../_images/morphology_icon_light.svg
         :class-img-top: only-light
         :class-item: only-light
         :link: morphology
         :link-type: doc
 
-        Used to construct the three-dimensional representation of a crater onto the surface. 
+        3D crater geometry, ejecta blankets, rays, diffusive degradation, and slope collapse.
 
-    .. grid-item-card::  Morphology
-        :columns: 12 6 4 3
+    .. grid-item-card:: Morphology
         :img-top: ../_images/morphology_icon_dark.svg
         :class-img-top: only-dark
         :class-item: only-dark
         :link: morphology
         :link-type: doc
 
-        Used to construct the three-dimensional representation of a crater onto the surface. 
+        3D crater geometry, ejecta blankets, rays, diffusive degradation, and slope collapse.
 
-
-    .. grid-item-card::  Production
-        :columns: 12 6 4 3
+    .. grid-item-card:: Production & Chronology
         :img-top: ../_images/production_icon.svg
         :class-img-top: dark-light
         :link: production
         :link-type: doc
 
-        Manages the production function, which determines the number of craters/projectiles produced over time and surface area.
+        Inner and outer solar system production functions, chronologies, and Quasi Monte Carlo sampling.
+
+    .. grid-item-card:: Subsurface
+        :link: subsurface
+        :link-type: doc
+
+        Per-face vertical stratigraphy, lithological mixing, regolith fragmentation, and age-binned impact products.
 
     .. grid-item-card:: Counting
-        :columns: 12 6 4 3
         :img-top: ../_images/counting_icon_light.svg
         :class-img-top: only-light
         :class-item: only-light
         :link: counting
         :link-type: doc
 
-        Contains methods for counting craters on the surface.
+        Simulated crater counting, degradation visibility cutoffs, and Parquet / SCC output.
 
     .. grid-item-card:: Counting
-        :columns: 12 6 4 3
         :img-top: ../_images/counting_icon_dark.svg
         :class-img-top: only-dark
         :class-item: only-dark
         :link: counting
         :link-type: doc
 
-        Contains methods for counting craters on the surface.
+        Simulated crater counting, degradation visibility cutoffs, and Parquet / SCC output.
 
-    .. grid-item-card::  Target
-        :columns: 12 6 4 3
+Physical & Data Components
+==========================
+
+.. grid:: 1 1 2 4
+    :gutter: 2
+
+    .. grid-item-card:: Target
         :img-top: ../_images/target_icon.svg
         :class-img-top: dark-light
         :link: target
         :link-type: doc
 
-        Models the properties of the target body, including its size, material properties, and surface gravity.  
+        Target body radius, mass, gravity, and material catalogue.
 
-
-    .. grid-item-card::  Projectile
-        :columns: 12 6 4 3
+    .. grid-item-card:: Projectile
         :img-top: ../_images/projectile_icon.svg
         :class-img-top: dark-light
         :link: projectile
         :link-type: doc
 
-        Models the properties of projectiles, including their size, velocity, and density. 
+        Asteroid, comet, and generic impactor velocity and density models.
 
-
-    .. grid-item-card::  Scaling
-        :columns: 12 6 4 3
+    .. grid-item-card:: Scaling
         :img-top: ../_images/scaling_icon_light.svg
         :class-img-top: only-light
         :class-item: only-light
         :link: scaling
         :link-type: doc
 
-        Contains the model for relating projectile size and crater size. 
+        Projectile-to-transient and transient-to-final crater scaling laws.
 
-    .. grid-item-card::  Scaling
-        :columns: 12 6 4 3
+    .. grid-item-card:: Scaling
         :img-top: ../_images/scaling_icon_dark.svg
         :class-img-top: only-dark
         :class-item: only-dark
         :link: scaling
         :link-type: doc
 
-        Contains the model for relating projectile size and crater size. 
+        Projectile-to-transient and transient-to-final crater scaling laws.
 
-
-    .. grid-item-card::  Crater
-        :columns: 12 6 4 3
+    .. grid-item-card:: Crater
         :img-top: ../_images/crater_icon.svg
         :class-img-top: dark-light
         :link: crater
         :link-type: doc
 
-        Represents a single crater: its size, location, and morphology type, along with the projectile and transient crater that made it. 
-
-    .. grid-item-card::  Subsurface
-        :columns: 12 6 4 3
-        :link: subsurface
-        :link-type: doc
-
-        Tracks per-face vertical stratigraphy, lithological mixing, competent/fragmented regolith, and age-binned impact products.
-
+        Data model for individual craters, projectiles, and QMC constraints.
 
 .. toctree::
-   :maxdepth: 4
+   :maxdepth: 2
    :hidden:
 
    simulation
-   morphology
-   production
-   counting
-   subsurface
-   projectile
-   scaling
-   surface
-   target
-   crater
    defaults
    visualizing
    cli
-
-
+   surface
+   morphology
+   production
+   subsurface
+   counting
+   target
+   projectile
+   scaling
+   crater

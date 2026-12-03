@@ -54,9 +54,10 @@ class HiResLocalSurface(Surface):
 
     def __init__(
         self,
-        pix: FloatLike,
-        local_radius: FloatLike,
+        pix: FloatLike | None = None,
+        local_radius: FloatLike = None,
         local_location: PairOfFloats | None = None,
+        resolution: FloatLike | None = None,
         superdomain_scale_factor: FloatLike | None = None,
         superdomain_function_slope: FloatLike | None = None,
         superdomain_function_exponent: FloatLike | None = None,
@@ -66,6 +67,16 @@ class HiResLocalSurface(Surface):
         simdir: str | Path | None = None,
         **kwargs: Any,
     ):
+        from cratermaker.utils.general_utils import _warn_deprecated, coerce_length
+
+        if resolution is not None and pix is not None and resolution != pix:
+            raise ValueError("Specify only one of 'resolution' or 'pix', not both.")
+        elif pix is not None and resolution is None:
+            _warn_deprecated("pix", "resolution", external_only=True)
+        if resolution is not None:
+            pix = resolution
+        pix = coerce_length(pix)
+        local_radius = coerce_length(local_radius)
         object.__setattr__(self, "_local", None)
         object.__setattr__(self, "_superdomain_scale_factor", None)
         object.__setattr__(self, "_superdomain_function_slope", None)
@@ -689,13 +700,16 @@ class HiResLocalSurface(Surface):
                     face_indices = grid_data["face_indices"]
                     node_indices = grid_data["node_indices"]
                     edge_indices = grid_data["edge_indices"]
-                    meta_ok = True
-                    if "grid_id" in grid_data and str(grid_data["grid_id"].item()) != self._id:
-                        meta_ok = False
-                    if "n_face" in grid_data and int(grid_data["n_face"].item()) != self.n_face:
-                        meta_ok = False
-                    if "n_node" in grid_data and int(grid_data["n_node"].item()) != self.n_node:
-                        meta_ok = False
+                    meta_ok = (
+                        "grid_id" in grid_data
+                        and "n_face" in grid_data
+                        and "n_node" in grid_data
+                        and "n_edge" in grid_data
+                        and str(grid_data["grid_id"].item()) == self._id
+                        and int(grid_data["n_face"].item()) == self.n_face
+                        and int(grid_data["n_node"].item()) == self.n_node
+                        and int(grid_data["n_edge"].item()) == self.n_edge
+                    )
                     bounds_ok = (
                         face_indices.size > 0
                         and node_indices.size > 0
@@ -705,6 +719,7 @@ class HiResLocalSurface(Surface):
                         and int(node_indices.min()) >= 0
                         and int(node_indices.max()) < self.n_node
                         and int(edge_indices.min()) >= 0
+                        and int(edge_indices.max()) < self.n_edge
                     )
                     if meta_ok and bounds_ok:
                         self._local = LocalHiResLocalSurface(
@@ -774,6 +789,7 @@ class HiResLocalSurface(Surface):
         if self._local is None:
             self._local = self.extract_region(location=self.local_location, region_radius=self.local_radius)
             self.local.grid_file.unlink(missing_ok=True)
+            self.local_grid_indices_file.parent.mkdir(parents=True, exist_ok=True)
             self.local_grid_indices_file.unlink(missing_ok=True)
             np.savez_compressed(
                 file=self.local_grid_indices_file,
@@ -783,6 +799,7 @@ class HiResLocalSurface(Surface):
                 grid_id=np.array(self._id),
                 n_face=np.int64(self.n_face),
                 n_node=np.int64(self.n_node),
+                n_edge=np.int64(self.n_edge),
                 allow_pickle=False,
             )
             self._set_local_identifiers()

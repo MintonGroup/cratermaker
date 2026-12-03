@@ -50,7 +50,34 @@
    "name": "Simulation"
   }
  ],
- "np.arange": [
+ "cratermaker.core.simulation.Simulation.plot_panels": [
+  {
+   "is_class": false,
+   "is_explicit": true,
+   "module": "cratermaker.core.simulation.Simulation",
+   "module_short": "cratermaker.core.simulation.Simulation",
+   "name": "plot_panels"
+  }
+ ],
+ "history": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "list"
+  }
+ ],
+ "history.append": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "builtin_function_or_method"
+  }
+ ],
+ "np.asarray": [
   {
    "is_class": false,
    "is_explicit": false,
@@ -63,64 +90,124 @@
    "is_explicit": false,
    "module": "numpy",
    "module_short": "numpy",
-   "name": "arange"
+   "name": "asarray"
   }
  ],
- "np.sqrt": [
+ "np.float64": [
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "float64"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "floating"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "float"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "inexact"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "number"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "generic"
+  },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "numpy",
    "module_short": "numpy",
-   "name": "ufunc"
+   "name": "float64"
+  }
+ ],
+ "np.mean": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "_ArrayFunctionDispatcher"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "numpy",
    "module_short": "numpy",
-   "name": "sqrt"
+   "name": "mean"
   }
  ],
- "plot_sfd": [
+ "np.std": [
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "function"
-  }
- ],
- "plt.show": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "function"
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "_ArrayFunctionDispatcher"
   },
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "matplotlib.pyplot",
-   "module_short": "matplotlib.pyplot",
-   "name": "show"
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "std"
   }
  ],
- "plt.subplots": [
+ "np.zeros_like": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "_ArrayFunctionDispatcher"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "zeros_like"
+  }
+ ],
+ "plot_telemetry": [
   {
    "is_class": false,
    "is_explicit": false,
    "module": "builtins",
    "module_short": "builtins",
    "name": "function"
-  },
+  }
+ ],
+ "record_surface_telemetry": [
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "matplotlib.pyplot",
-   "module_short": "matplotlib.pyplot",
-   "name": "subplots"
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "function"
   }
  ],
  "sim": [
@@ -190,48 +277,92 @@
    "name": "CratermakerBase.add_save_action"
   }
  ],
- "sim.counting.to_xarray": [
+ "sim.elapsed_time": [
   {
    "is_class": false,
    "is_explicit": false,
    "module": "cratermaker.core.simulation",
    "module_short": "cratermaker.core.simulation",
-   "name": "Simulation.counting"
+   "name": "Simulation.elapsed_time"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "cratermaker.core",
    "module_short": "cratermaker.core",
-   "name": "Simulation.counting"
+   "name": "Simulation.elapsed_time"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "cratermaker",
    "module_short": "cratermaker",
-   "name": "Simulation.counting"
+   "name": "Simulation.elapsed_time"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "cratermaker.core.base",
    "module_short": "cratermaker.core.base",
-   "name": "CratermakerBase.counting"
+   "name": "CratermakerBase.elapsed_time"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "cratermaker.core",
    "module_short": "cratermaker.core",
-   "name": "CratermakerBase.counting"
+   "name": "CratermakerBase.elapsed_time"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "cratermaker",
    "module_short": "cratermaker",
-   "name": "CratermakerBase.counting"
+   "name": "CratermakerBase.elapsed_time"
+  }
+ ],
+ "sim.interval": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core.simulation",
+   "module_short": "cratermaker.core.simulation",
+   "name": "Simulation.interval"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "Simulation.interval"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "Simulation.interval"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core.base",
+   "module_short": "cratermaker.core.base",
+   "name": "CratermakerBase.interval"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "CratermakerBase.interval"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "CratermakerBase.interval"
   }
  ],
  "sim.n_observed": [
@@ -278,48 +409,48 @@
    "name": "CratermakerBase.n_observed"
   }
  ],
- "sim.observed": [
+ "sim.plot_panels": [
   {
    "is_class": false,
    "is_explicit": false,
    "module": "cratermaker.core.simulation",
    "module_short": "cratermaker.core.simulation",
-   "name": "Simulation.observed"
+   "name": "Simulation.plot_panels"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "cratermaker.core",
    "module_short": "cratermaker.core",
-   "name": "Simulation.observed"
+   "name": "Simulation.plot_panels"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "cratermaker",
    "module_short": "cratermaker",
-   "name": "Simulation.observed"
+   "name": "Simulation.plot_panels"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "cratermaker.core.base",
    "module_short": "cratermaker.core.base",
-   "name": "CratermakerBase.observed"
+   "name": "CratermakerBase.plot_panels"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "cratermaker.core",
    "module_short": "cratermaker.core",
-   "name": "CratermakerBase.observed"
+   "name": "CratermakerBase.plot_panels"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "cratermaker",
    "module_short": "cratermaker",
-   "name": "CratermakerBase.observed"
+   "name": "CratermakerBase.plot_panels"
   }
  ],
  "sim.run": [
@@ -366,48 +497,48 @@
    "name": "CratermakerBase.run"
   }
  ],
- "sim.time": [
+ "sim.surface.local": [
   {
    "is_class": false,
    "is_explicit": false,
    "module": "cratermaker.core.simulation",
    "module_short": "cratermaker.core.simulation",
-   "name": "Simulation.time"
+   "name": "Simulation.surface"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "cratermaker.core",
    "module_short": "cratermaker.core",
-   "name": "Simulation.time"
+   "name": "Simulation.surface"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "cratermaker",
    "module_short": "cratermaker",
-   "name": "Simulation.time"
+   "name": "Simulation.surface"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "cratermaker.core.base",
    "module_short": "cratermaker.core.base",
-   "name": "CratermakerBase.time"
+   "name": "CratermakerBase.surface"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "cratermaker.core",
    "module_short": "cratermaker.core",
-   "name": "CratermakerBase.time"
+   "name": "CratermakerBase.surface"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "cratermaker",
    "module_short": "cratermaker",
-   "name": "CratermakerBase.time"
+   "name": "CratermakerBase.surface"
   }
  ],
  "simdir": [
