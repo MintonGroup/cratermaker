@@ -27,7 +27,8 @@ use crate::morphology::central_peak::{CentralPeak, central_peak, PeakModel};
 use crate::morphology::realmoon::{RealMoonField, realmoon_profile};
 use crate::subsurface::composition::{
     CraterEventInfo, CraterTransportConfig, FaceColumn, apply_crater_transport,
-    apply_lateral_transport,
+    apply_interior_melt_sheet, apply_lateral_transport, apply_structural_deformation,
+    oberbeck_mixing_ratio, sample_secondary_poisson_depth,
 };
 use crate::surface::{
     LocalSurfaceView, apply_diffusion, apply_diffusion_with_transfers, fit_reference_plane,
@@ -487,6 +488,8 @@ pub struct FormCraterOptions {
     pub conserve_volume: bool,
     /// Seed of the ray pattern. If `None`, the ejecta has no rays and a uniform intensity of 1.
     pub ray_seed: Option<u64>,
+    /// Clockwise rotation offset (radians) applied to the crater's ray pattern (0.0 for unrotated).
+    pub ray_rotation: f64,
     /// Critical slope (rise over run) for slope collapse. If `None`, slopes are not collapsed.
     pub critical_slope: Option<f64>,
     /// Which processes contribute to `regolith_thickness`.
@@ -660,8 +663,13 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
         model.profile(distance.view(), bearing.view(), zeros.view(), false, true)?;
     let degradation_intensity = match options.ray_seed {
         Some(seed) => {
+            let ray_bearing = if options.ray_rotation != 0.0 {
+                bearing.mapv(|b| (b - options.ray_rotation).rem_euclid(std::f64::consts::TAU))
+            } else {
+                bearing.clone()
+            };
             let (ej_intensity, diff_intensity) =
-                model.ray_patterns(distance.view(), bearing.view(), seed)?;
+                model.ray_patterns(distance.view(), ray_bearing.view(), seed)?;
             thickness *= &ej_intensity;
             diff_intensity
         }
@@ -686,10 +694,22 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
         state.regolith_thickness += &thickness.slice(s![..nf]);
     }
 
-    // 4b. Subsurface composition transport (excavate cavity, deposit breccia + ray-modulated ejecta)
+    // 5a. Pre-crater burial and distal degradation diffusion on pre-impact topography & columns
+    let burial: Array1<f64> = thickness
+        .slice(s![..nf])
+        .mapv(|t| model.burial_degradation(t));
+    diffuse(region, state, &burial, reg.diffusion, options.composition_config.as_ref())?;
+
+    let k_degradation = model.degradation();
+    let degradation: Array1<f64> = degradation_intensity
+        .slice(s![..nf])
+        .mapv(|i| k_degradation * i);
+    diffuse(region, state, &degradation, reg.diffusion, options.composition_config.as_ref())?;
+
+    // 5b. Subsurface composition transport (excavate cavity, uplift structural rim, deposit breccia + ejecta)
     if let (Some(cols), Some(cfg)) = (
         state.composition.as_deref_mut(),
-        options.composition_config,
+        options.composition_config.as_ref(),
     ) {
         apply_crater_transport(
             cols,
@@ -701,33 +721,47 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
             cfg,
             options.crater_event,
         );
-    }
 
-    let burial: Array1<f64> = thickness
-        .slice(s![..nf])
-        .mapv(|t| model.burial_degradation(t));
-    diffuse(region, state, &burial, reg.diffusion, options.composition_config)?;
-
-    let k_degradation = model.degradation();
-    let degradation: Array1<f64> = degradation_intensity
-        .slice(s![..nf])
-        .mapv(|i| k_degradation * i);
-    diffuse(region, state, &degradation, reg.diffusion, options.composition_config)?;
-
-    // 5b. Secondary-crater / ballistic-sedimentation vertical mixing in the ejecta blanket & rays.
-    // Uses the Minton et al. (2019) distal degradation field K_c(r, phi) as a proxy for secondary
-    // cratering intensity (Costello et al., 2018, 2021): z_sec = factor * sqrt(2 * K_c).
-    if let (Some(cols), Some(cfg)) = (
-        state.composition.as_deref_mut(),
-        options.composition_config,
-    ) {
+        // 5c. Syn-depositional ballistic sedimentation (Oberbeck, 1975; Morrison & Oberbeck, 1975;
+        // Petro & Pieters, 2006) & stochastic Minton et al. (2019) -> Costello et al. (2018, 2020)
+        // secondary-crater Poisson overturning beneath newly deposited ejecta and rays.
         if cfg.secondary_mixing_factor > 0.0 {
+            let g_eff = options
+                .crater_event
+                .map(|ev| ev.effective_gravity())
+                .unwrap_or(1.62);
+            // Default `secondary_mixing_factor = 0.1` corresponds to 1.0x nominal Minton-Costello secondary rate
+            let sec_scale = (cfg.secondary_mixing_factor / 0.1).max(0.0);
+            let primary_diam = 2.0 * radius;
+            let seed_base = options.ray_seed.unwrap_or(0) ^ radius.to_bits();
             for f in 0..nf {
+                let dist = region.face_distance[f];
+                if dist <= radius {
+                    continue;
+                }
+                let et = thickness[f];
                 let kd = degradation[f];
-                if kd > 0.0 {
-                    let z_sec = cfg.secondary_mixing_factor * (2.0 * kd).sqrt();
+                let z_bs = if et > 0.0 {
+                    oberbeck_mixing_ratio(dist, g_eff) * et
+                } else {
+                    0.0
+                };
+                let z_sec = if kd > 0.0 {
+                    sample_secondary_poisson_depth(
+                        kd,
+                        primary_diam,
+                        sec_scale,
+                        cfg.min_layer_thickness,
+                        seed_base,
+                        f,
+                    )
+                } else {
+                    0.0
+                };
+                let z_sub = z_bs.max(z_sec);
+                if z_sub > 0.0 {
                     cols[f].mix_top(
-                        z_sec,
+                        et + z_sub,
                         cfg.n_materials,
                         cfg.merge_tolerance,
                         cfg.min_layer_thickness,
@@ -748,6 +782,12 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
     // 7. Central peak or peak ring.
     if let Some(peak) = model.central_peak() {
         let change = central_peak(region, &peak, &PeakModel::default())?;
+        if let (Some(cols), Some(cfg)) = (
+            state.composition.as_deref_mut(),
+            options.composition_config.as_ref(),
+        ) {
+            apply_structural_deformation(cols, region.face_area, change.view(), cfg);
+        }
         state.face_elevation += &change;
         state.node_elevation = {
             let view = region.kernel_view(state.face_elevation.view(), state.node_elevation.view());
@@ -755,11 +795,30 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
         };
     }
 
+    // 7b. Coherent interior impact melt sheet ponded in the lowest contours of the crater floor
+    // on top of the floor breccia lens (for `model="impact_melt"` rules).
+    if let (Some(cols), Some(cfg)) = (
+        state.composition.as_deref_mut(),
+        options.composition_config.as_ref(),
+    ) {
+        let melt_faces = apply_interior_melt_sheet(
+            cols,
+            region.face_distance,
+            region.face_area,
+            state.face_elevation.view(),
+            cfg,
+            options.crater_event,
+        );
+        for f in melt_faces {
+            state.regolith_thickness[f] = cols[f].regolith_thickness(0.5);
+        }
+    }
+
     // 8. Slope collapse
     if let Some(critical_slope) = options.critical_slope {
         if let (Some(cols), Some(cfg)) = (
             state.composition.as_deref_mut(),
-            options.composition_config,
+            options.composition_config.as_ref(),
         ) {
             let (delta, transfers) = {
                 let view =
@@ -791,7 +850,7 @@ fn diffuse(
     state: &mut CraterSurfaceState,
     kdiff: &Array1<f64>,
     track_regolith: bool,
-    composition_config: Option<CraterTransportConfig>,
+    composition_config: Option<&CraterTransportConfig>,
 ) -> Result<(), String> {
     if kdiff.iter().any(|&k| k < 0.0) {
         return Err("kdiff must be greater than 0.0".to_string());

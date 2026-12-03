@@ -15,8 +15,8 @@ from cratermaker.bindings import basicmoon_bindings
 from cratermaker.components.crater import Crater, CraterFixed
 from cratermaker.components.morphology import Morphology, MorphologyCrater, MorphologyCraterVariable
 from cratermaker.components.surface import Surface
-from cratermaker.constants import FloatLike
-from cratermaker.utils.general_utils import format_large_units, parameter
+from cratermaker.constants import FloatLike, PairOfFloats
+from cratermaker.utils.general_utils import format_large_units, parameter, validate_and_normalize_location
 
 _EJPROFILE = -3.0
 _FRAC_EJRIM = 0.3
@@ -1372,17 +1372,40 @@ class BasicMoonMorphology(Morphology):
 
         crater_ages = None
         crater_melt_fractions = None
+        crater_distances_from_local = None
+        crater_projectile_diameters = None
+        crater_impact_velocities = None
+        crater_names = None
+        g_target = None
         if comp_stack is not None:
             crater_ages = [float(c.time) if c.time is not None else None for c in formed]
-            g = float(getattr(getattr(surface, "target", None), "gravity", 1.62))
-            e_melt = subsurface._composition._glass_melt_energy
-            if e_melt is not None:
-                crater_melt_fractions = []
-                for c in formed:
-                    di = float(c.projectile_diameter) if c.projectile_diameter is not None else 0.05 * float(c.diameter)
-                    vi = float(c.projectile_velocity) if c.projectile_velocity is not None else 18.3e3
-                    f_melt = min(1.0, max(0.0, 2.9 * (e_melt**-0.85) * (di**0.66) * (g**0.66) * (vi**0.37)))
-                    crater_melt_fractions.append(f_melt)
+            crater_names = [str(c.name) if getattr(c, "name", None) is not None else None for c in formed]
+            g_target = float(getattr(getattr(surface, "target", None), "gravity", 1.62))
+            if comp_stack.has_glass_production:
+                crater_projectile_diameters = [
+                    float(c.projectile_diameter) if c.projectile_diameter is not None else 0.05 * float(c.diameter)
+                    for c in formed
+                ]
+                crater_impact_velocities = [
+                    float(c.projectile_velocity) if c.projectile_velocity is not None else 18.3e3
+                    for c in formed
+                ]
+                e_melt = subsurface._composition._glass_melt_energy or 3.4e6
+                crater_melt_fractions = [
+                    min(1.0, max(0.0, 2.9 * (e_melt**-0.85) * (di**0.66) * (g_target**0.66) * (vi**0.37)))
+                    for di, vi in zip(crater_projectile_diameters, crater_impact_velocities, strict=False)
+                ]
+                local_loc = getattr(surface, "local_location", None)
+                if local_loc is not None and formed:
+                    dists = surface.compute_distances(
+                        np.asarray([c.location for c in formed], dtype=np.float64),
+                        local_loc,
+                    )
+                    crater_distances_from_local = [float(d) for d in np.atleast_1d(dists)]
+
+        ray_rotations = [
+            self._resolve_ray_rotation_rad(c, rseed, surface) for c, rseed in zip(formed, ray_seeds, strict=True)
+        ]
 
         results = self._form_craters_binding(
             craters=formed,
@@ -1390,6 +1413,7 @@ class BasicMoonMorphology(Morphology):
             face_indices=[_global_indices(region.face_indices, surface.n_face) for region in regions],
             node_indices=[_global_indices(region.node_indices, surface.n_node) for region in regions],
             ray_seeds=ray_seeds,
+            ray_rotations=ray_rotations,
             face_elevation=variables["face_elevation"].data,
             node_elevation=variables["node_elevation"].data,
             regolith_thickness=variables["regolith_thickness"].data,
@@ -1399,6 +1423,11 @@ class BasicMoonMorphology(Morphology):
             composition=comp_stack,
             crater_ages=crater_ages,
             crater_melt_fractions=crater_melt_fractions,
+            crater_distances_from_local=crater_distances_from_local,
+            crater_projectile_diameters=crater_projectile_diameters,
+            crater_impact_velocities=crater_impact_velocities,
+            gravity=g_target,
+            crater_names=crater_names,
         )
         if comp_stack is not None:
             variables["regolith_thickness"].data[:] = subsurface.composition.regolith_thickness(superdomain=True)
@@ -1566,6 +1595,44 @@ class BasicMoonMorphology(Morphology):
             **kwargs,
         )
 
+    def _resolve_ray_rotation_rad(
+        self,
+        crater: BasicMoonCrater,
+        ray_seed: int | None,
+        surface: Surface | None = None,
+    ) -> float:
+        """Return clockwise ray rotation in radians from explicit `ray_rotation` or `ray_target`."""
+        if getattr(crater, "ray_rotation", None) is not None:
+            return math.radians(float(crater.ray_rotation)) % (2.0 * math.pi)
+        ray_target = getattr(crater, "ray_target", None)
+        if ray_target is None or ray_seed is None:
+            return 0.0
+        surf = surface if surface is not None else self.surface
+        if surf is None or crater.location is None:
+            return 0.0
+        target_loc = validate_and_normalize_location(ray_target)
+        target_arr = np.asarray(target_loc, dtype=np.float64)
+        r_target = float(np.atleast_1d(surf.compute_distances(target_arr, crater.location))[0])
+        b_target_deg = float(np.atleast_1d(surf.compute_bearings(target_arr, crater.location))[0])
+        r_eval = float(np.clip(r_target, 2.5 * float(crater.radius), 95.0 * float(crater.radius)))
+
+        coarse_phi = np.linspace(0.0, 2.0 * np.pi, 3600, endpoint=False, dtype=np.float64)
+        coarse_r = np.full_like(coarse_phi, r_eval)
+        coarse_int = np.asarray(
+            basicmoon_bindings.ray_intensity(coarse_r, coarse_phi, float(crater.diameter), int(ray_seed)),
+            dtype=np.float64,
+        )
+        phi0 = float(coarse_phi[int(np.argmax(coarse_int))])
+
+        fine_phi = (phi0 + np.linspace(-0.002, 0.002, 201, dtype=np.float64)) % (2.0 * np.pi)
+        fine_r = np.full_like(fine_phi, r_eval)
+        fine_int = np.asarray(
+            basicmoon_bindings.ray_intensity(fine_r, fine_phi, float(crater.diameter), int(ray_seed)),
+            dtype=np.float64,
+        )
+        phi_peak = float(fine_phi[int(np.argmax(fine_int))])
+        return (math.radians(b_target_deg) - phi_peak) % (2.0 * math.pi)
+
     def ejecta_distribution(
         self, crater, radial_distances: ArrayLike, bearings: ArrayLike
     ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
@@ -1596,12 +1663,14 @@ class BasicMoonMorphology(Morphology):
             crater = self.Crater.maker(crater=crater)
         thickness = self.ejecta_profile(crater, radial_distances, bearings=bearings)
         radial_distances = np.ravel(radial_distances)
-        bearings = np.ravel(np.radians(bearings))
+        seed = crater.ray_seed if crater.ray_seed is not None else int(self.rng.integers(0, 2**32 - 1))
+        rot_rad = self._resolve_ray_rotation_rad(crater, seed, self.surface)
+        bearings = (np.ravel(np.radians(bearings)) - rot_rad) % (2.0 * np.pi)
         intensity = basicmoon_bindings.ray_intensity(
             radial_distances=radial_distances,
             bearings=bearings,
             crater_diameter=crater.diameter,
-            seed=crater.ray_seed if crater.ray_seed is not None else self.rng.integers(0, 2**32 - 1),
+            seed=seed,
         )
         thickness = np.array(thickness, dtype=np.float64)
         intensity = np.array(intensity, dtype=np.float64)
@@ -1633,12 +1702,14 @@ class BasicMoonMorphology(Morphology):
         if not isinstance(crater, self._CraterType):
             crater = self.Crater.maker(crater=crater)
         radial_distances = np.ravel(radial_distances)
-        bearings = np.ravel(np.radians(bearings))
+        seed = crater.ray_seed if crater.ray_seed is not None else int(self.rng.integers(0, 2**32 - 1))
+        rot_rad = self._resolve_ray_rotation_rad(crater, seed, self.surface)
+        bearings = (np.ravel(np.radians(bearings)) - rot_rad) % (2.0 * np.pi)
         intensity = basicmoon_bindings.ray_intensity(
             radial_distances,
             bearings,
             crater.diameter,
-            seed=crater.ray_seed if crater.ray_seed is not None else self.rng.integers(0, 2**32 - 1),
+            seed=seed,
         )
         intensity = np.array(intensity, dtype=np.float64)
         intensity = np.reshape(intensity, radial_distances.shape)
@@ -1684,7 +1755,7 @@ class BasicMoonMorphology(Morphology):
                     validate_inputs=False,
                 )
             ).reshape(diameter.shape)
-            degradation_region_area = np.pi * (diameter / 2) ** 2 * fe
+            degradation_region_area = np.pi * (diameter / 2) ** 2 * fe**2
             return k * n * degradation_region_area
 
         for face_indices, dc_max in zip(self.surface.face_bin_indices, self.surface.face_bin_max_sizes, strict=False):
@@ -1696,7 +1767,7 @@ class BasicMoonMorphology(Morphology):
             delta_kdiff = np.sum(weights * diameters * _subpixel_degradation(diameters))
             self._Kdiff[face_indices] += delta_kdiff
 
-        # Subpixel Poisson overturning (Gault 1974 / Costello et al. 2018) on subsurface composition stacks
+        # Hybrid Minton et al. (2019) -> Costello et al. (2018, 2020) Poisson overturning on subsurface stacks
         subsurface = getattr(self.surface, "_subsurface", None)
         if subsurface is not None and getattr(subsurface, "_composition", None) is not None:
             subsurface._composition.apply_subpixel_poisson_mixing(
@@ -1704,6 +1775,7 @@ class BasicMoonMorphology(Morphology):
                 time_start=time_start,
                 time_end=time_end,
                 rng=self.rng,
+                degradation_function=self.degradation_function,
             )
 
         # If any Kdiff values reaches a threshold where a meaningful amount of diffusion will occur on the surface, then go ahead and apply it.

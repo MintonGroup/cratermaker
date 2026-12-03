@@ -207,6 +207,7 @@ pub fn run_form_craters<'py, P: CraterProfile>(
     face_indices: &[PyReadonlyArray1<'py, i64>],
     node_indices: &[PyReadonlyArray1<'py, i64>],
     ray_seeds: &[Option<u64>],
+    ray_rotations: Option<&[f64]>,
     face_elevation: &Bound<'py, PyArray1<f64>>,
     node_elevation: &Bound<'py, PyArray1<f64>>,
     regolith_thickness: &Bound<'py, PyArray1<f64>>,
@@ -273,7 +274,7 @@ pub fn run_form_craters<'py, P: CraterProfile>(
             transport_mode: comp.inner.transport_mode,
             secondary_mixing_factor: comp.inner.secondary_mixing_factor,
             age_bin_config: comp.inner.age_bin_config,
-            glass_production: comp.inner.glass_production,
+            glass_productions: comp.inner.glass_productions.clone(),
         })
     } else {
         None
@@ -302,9 +303,12 @@ pub fn run_form_craters<'py, P: CraterProfile>(
         .map(|(k, &ray_seed)| FormCraterOptions {
             conserve_volume,
             ray_seed,
+            ray_rotation: ray_rotations
+                .and_then(|v| v.get(k).copied())
+                .unwrap_or(0.0),
             critical_slope,
             regolith_sources,
-            composition_config: comp_cfg,
+            composition_config: comp_cfg.clone(),
             crater_event: crater_events.and_then(|evs| evs.get(k).copied()),
         })
         .collect();

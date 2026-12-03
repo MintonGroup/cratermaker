@@ -617,7 +617,7 @@ class HiResLocalSurface(Surface):
             theta = (n + 0.5) * delta
             return np.column_stack([cos_lat * np.sin(lon), np.sin(lat), cos_lat * np.cos(lon)]), theta
 
-        def _exterior_distribution(theta):
+        def _exterior_distribution(theta, ring_idx):
             r = self.radius
             arc_distance = r * theta
             pix_local = self.superdomain_function(arc_distance)
@@ -630,7 +630,10 @@ class HiResLocalSurface(Surface):
             cos_theta = np.cos(theta)
 
             n_phi = max(1, int(round(2 * np.pi * r * sin_theta / pix_local)))
-            phi = np.linspace(0, 2 * np.pi, n_phi, endpoint=False)
+            # Stagger alternating rings by half an azimuthal step so adjacent rings do not
+            # form cocircular rectangles that alternate between quads and triangles in the dual mesh.
+            phi_offset = (np.pi / n_phi) if (ring_idx % 2 == 1) else 0.0
+            phi = (np.linspace(0, 2 * np.pi, n_phi, endpoint=False) + phi_offset) % (2 * np.pi)
 
             x = sin_theta * np.cos(phi)
             y = sin_theta * np.sin(phi)
@@ -649,9 +652,11 @@ class HiResLocalSurface(Surface):
         print(f"Generated {len(interior_points)} points in the local region.")
 
         exterior_points = []
+        ring_idx = 0
         while theta < np.pi:
-            new_points, theta = _exterior_distribution(theta)
+            new_points, theta = _exterior_distribution(theta, ring_idx)
             exterior_points.extend(new_points)
+            ring_idx += 1
         print(f"Generated {len(exterior_points)} points in the superdomain region.")
         points = np.concatenate((interior_points, np.array(exterior_points)))
         # decimals = max(12, -int(np.floor(np.log10(self.pix / self.radius))))

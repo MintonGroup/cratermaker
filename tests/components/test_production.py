@@ -112,6 +112,106 @@ class TestProduction(unittest.TestCase):
         europa_prod = Production.maker(target="Europa")
         self.assertEqual(europa_prod.component_name, "powerlaw")
 
+    def test_quasimc_sequence_epoch_windows(self):
+        """Verify production_sequence acts as a partial-order epoch window without distorting boundary anchors."""
+        from pathlib import Path
+        from cratermaker.components.crater import Crater
+
+        prod = Production.maker(production="neukum", version="Moon", rng_seed=42)
+        craters = [
+            Crater.maker(name="Imb_Erat_Border", diameter=20e3, location=(0.0, 0.0), production_time=(3200.0, 0.0), production_sequence=100),
+            Crater.maker(name="Erat_Cop_Border", diameter=20e3, location=(5.0, 0.0), production_time=(800.0, 15.0), production_sequence=200),
+        ]
+        for k in range(40):
+            craters.append(
+                Crater.maker(name=f"Erat_{k}", diameter=5e3, location=(1.0, 1.0), production_sequence=150)
+            )
+            craters.append(
+                Crater.maker(name=f"Cop_{k}", diameter=5e3, location=(2.0, 2.0), production_sequence=250)
+            )
+
+        prod.quasimc_craters = craters
+        by_seq: dict[int, list[float]] = {}
+        for c in prod.quasimc_craters:
+            by_seq.setdefault(int(c.production_sequence), []).append(float(c.time))
+
+        t_100 = by_seq[100][0]
+        t_200 = by_seq[200][0]
+        self.assertAlmostEqual(t_100, 3200.0, places=6)
+        self.assertTrue(730.0 <= t_200 <= 870.0, f"Anchored Erat/Cop crater was distorted: {t_200}")
+        self.assertTrue(all(t_100 >= t >= t_200 for t in by_seq[150]))
+        self.assertTrue(all(t_200 >= t >= 0.0 for t in by_seq[250]))
+        # Verify unanchored epoch groups span the full windows rather than collapsing to narrow midpoints
+        self.assertLess(min(by_seq[150]), 1400.0)
+        self.assertGreater(max(by_seq[150]), 2600.0)
+        self.assertLess(min(by_seq[250]), 250.0)
+        self.assertGreater(max(by_seq[250]), 550.0)
+
+        # Also verify the built-in lunar basin quasimc CSV loads with full monotonic sequence consistency
+        qmc_csv = Path(__file__).resolve().parents[2] / "docs" / "_static" / "qmc_input.csv"
+        prod_csv = Production.maker(production="neukum", version="Moon", quasimc_file=qmc_csv, rng_seed=7)
+        seq_times: dict[int, list[float]] = {}
+        for c in prod_csv.quasimc_craters:
+            if c.production_sequence is not None:
+                seq_times.setdefault(int(c.production_sequence), []).append(float(c.time))
+        ordered = sorted(seq_times.keys())
+        for s_lo, s_hi in zip(ordered[:-1], ordered[1:], strict=True):
+            self.assertGreaterEqual(min(seq_times[s_lo]), max(seq_times[s_hi]))
+
+    def test_protected_zone_and_quasimc_coexistence(self):
+        """Verify add_protected_zone excludes large stochastic impacts (with standoff) while preserving quasimc craters."""
+        import tempfile
+        from cratermaker import Crater, Simulation
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                simdir=simdir,
+                surface="hireslocal",
+                local_location=(0.0, 0.0),
+                local_radius=25e3,
+                pix=1000.0,
+                rng_seed=2026,
+                ask_overwrite=False,
+                reset=True,
+                save_actions=[],
+                quiet=True,
+            )
+            # Place a deterministic 31 km crater (like Schubert C) right at the center of the protected zone
+            sim.quasimc_craters = [
+                Crater.maker(
+                    name="Schubert C",
+                    diameter=31e3,
+                    location=(0.0, 0.0),
+                    production_time=(3500.0, 10.0),
+                )
+            ]
+            sim.largest_crater = 150e3
+            sim.add_protected_zone(max_diameter=4e3, standoff_radii=3.0, name="LandingSite")
+
+            craters = sim.populate(time_start=3800.0, time_end=0.0, emplace=False)
+            names = [c.name for c in craters if c.name is not None]
+            self.assertIn("Schubert C", names)
+
+            # Check every stochastic (unnamed) crater with D > 4 km respects dist > 25 km + 3 * (D / 2)
+            r_moon = float(sim.surface.radius)
+            small_inside = 0
+            for c in craters:
+                lon_r = np.deg2rad(c.location[0])
+                lat_r = np.deg2rad(c.location[1])
+                a = np.sin(0.5 * lat_r) ** 2 + np.cos(lat_r) * np.sin(0.5 * lon_r) ** 2
+                dist = 2.0 * r_moon * np.arcsin(np.sqrt(np.clip(a, 0.0, 1.0)))
+                if c.name == "Schubert C":
+                    self.assertLess(dist, 1.0)
+                elif c.diameter > 4e3:
+                    self.assertGreater(
+                        dist,
+                        25e3 + 3.0 * 0.5 * c.diameter,
+                        f"Stochastic crater D={c.diameter} m violated protected zone at dist={dist} m",
+                    )
+                elif dist <= 25e3:
+                    small_inside += 1
+            self.assertGreater(small_inside, 0, "Small stochastic craters (D <= 4 km) should still populate inside the zone")
+
 
 if __name__ == "__main__":
     unittest.main()
