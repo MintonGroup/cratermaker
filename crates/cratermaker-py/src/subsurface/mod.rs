@@ -267,6 +267,10 @@ impl PyCompositionStack {
         PyArray1::from_owned_array(py, self.inner.layer_counts())
     }
 
+    pub fn memory_bytes(&self) -> usize {
+        self.inner.memory_bytes()
+    }
+
     pub fn apply_vertical_mixing(&mut self, mixing_depths: PyReadonlyArray1<'_, f64>) -> PyResult<()> {
         self.inner
             .apply_vertical_mixing(mixing_depths.as_slice()?)
@@ -299,7 +303,7 @@ impl PyCompositionStack {
         depths: PyReadonlyArray1<'_, f64>,
         probs: PyReadonlyArray1<'_, f64>,
         seed: u64,
-    ) -> PyResult<()> {
+    ) -> PyResult<usize> {
         self.inner
             .apply_poisson_mixing(
                 face_indices.as_slice()?,
@@ -307,6 +311,30 @@ impl PyCompositionStack {
                 probs.as_slice()?,
                 seed,
             )
+            .map_err(PyValueError::new_err)
+    }
+
+    pub fn apply_poisson_mixing_binned(
+        &mut self,
+        bin_indices: Vec<PyReadonlyArray1<'_, i64>>,
+        bin_depths: Vec<PyReadonlyArray1<'_, f64>>,
+        bin_probs: Vec<PyReadonlyArray1<'_, f64>>,
+        seed: u64,
+    ) -> PyResult<usize> {
+        let fi_slices: Vec<&[i64]> = bin_indices
+            .iter()
+            .map(|a| a.as_slice())
+            .collect::<Result<_, _>>()?;
+        let d_slices: Vec<&[f64]> = bin_depths
+            .iter()
+            .map(|a| a.as_slice())
+            .collect::<Result<_, _>>()?;
+        let p_slices: Vec<&[f64]> = bin_probs
+            .iter()
+            .map(|a| a.as_slice())
+            .collect::<Result<_, _>>()?;
+        self.inner
+            .apply_poisson_mixing_binned(&fi_slices, &d_slices, &p_slices, seed)
             .map_err(PyValueError::new_err)
     }
 

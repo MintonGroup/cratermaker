@@ -1431,8 +1431,6 @@ class BasicMoonMorphology(Morphology):
             gravity=g_target,
             crater_names=crater_names,
         )
-        if comp_stack is not None:
-            variables["regolith_thickness"].data[:] = subsurface.composition.regolith_thickness(superdomain=True)
 
         for crater, region, (excavated_volume, conservation_factor) in zip(formed, regions, results, strict=True):
             # A crater that removes no net volume on the mesh is not formed, and is not recorded. This is expected of a crater the

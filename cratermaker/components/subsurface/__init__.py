@@ -60,6 +60,10 @@ class CompositionModel:
         """Number of registered materials."""
         return int(self._stack.n_materials)
 
+    def memory_bytes(self) -> int:
+        """Return estimated in-memory footprint of the Rust composition stack in bytes."""
+        return int(self._stack.memory_bytes())
+
     def add_material(
         self,
         name: str,
@@ -436,21 +440,24 @@ class CompositionModel:
         self._bin_resolution_cache = (d_arr, r_arr)
         return self._bin_resolution_cache
 
-    def apply_subpixel_poisson_mixing(
+    def _get_poisson_mixing_cache(
         self,
         production: Any,
-        time_start: float,
-        time_end: float,
-        rng: Any | None = None,
-        degradation_function: Any | None = None,
-    ) -> None:
-        """
-        Apply stochastic Poisson overturning for subpixel primaries and (when ``mode="hybrid"``)
-        the equivalent ``D^-4`` secondary population constrained by Minton et al. (2019)'s
-        degradation function ``K_d(D)`` (Costello et al., 2018, 2020).
-        """
-        if self._mixing_mode == "none" or self.n_materials == 0 or time_end >= time_start:
-            return
+        degradation_function: Any | None,
+    ) -> tuple[list[NDArray[np.int64]], list[NDArray[np.float64]], list[NDArray[np.float64]]]:
+        """Precompute separable per-bin `(face_indices, depths, lam_base)` arrays for Poisson mixing."""
+        face_bin_indices = self._surface.face_bin_indices
+        cache_key = (
+            id(production),
+            id(self._surface),
+            self._mixing_mode,
+            self._excavation_ratio,
+            self._secondary_mixing_factor,
+            len(face_bin_indices),
+        )
+        cache = getattr(self, "_poisson_mixing_cache", None)
+        if cache is not None and cache[0] == cache_key:
+            return cache[1], cache[2], cache[3]
 
         alpha = self._excavation_ratio
         include_secondaries = self._mixing_mode == "hybrid" and self._secondary_mixing_factor > 0.0
@@ -481,7 +488,11 @@ class CompositionModel:
         z_min = max(min(float(self._surface.smallest_length), 1e-3), 1e-4)
         base_d_max = float(self._surface.face_bin_max_sizes[0]) if len(self._surface.face_bin_max_sizes) > 0 else 0.0
 
-        for face_indices, dc_max in zip(self._surface.face_bin_indices, self._surface.face_bin_max_sizes, strict=False):
+        cached_fi: list[NDArray[np.int64]] = []
+        cached_depths: list[NDArray[np.float64]] = []
+        cached_lam_base: list[NDArray[np.float64]] = []
+
+        for face_indices, dc_max in zip(face_bin_indices, self._surface.face_bin_max_sizes, strict=False):
             dc_max_f = float(dc_max)
             if len(face_indices) == 0 or dc_max_f <= 0.0:
                 continue
@@ -494,47 +505,29 @@ class CompositionModel:
             if z_max <= z_min:
                 continue
 
-            depths = np.geomspace(z_min, z_max, n_grid)
+            depths = np.ascontiguousarray(np.geomspace(z_min, z_max, n_grid), dtype=np.float64)
 
-            # 1. Subpixel primary overturning (`D <= dc_max`)
+            # 1. Subpixel primary overturning base rate per unit chronology (`D <= dc_max`)
             d_min_pri = z_min / alpha
             if dc_max_f > d_min_pri:
                 d_edges_pri = np.geomspace(d_min_pri, dc_max_f, n_grid + 1)
-                n_cum_pri = np.asarray(
-                    production.function(
-                        diameter=d_edges_pri,
-                        time_start=time_start,
-                        time_end=time_end,
-                        cumulative=True,
-                        validate_inputs=False,
-                    ),
-                    dtype=np.float64,
-                )
+                n_cum_pri = np.asarray(production.csfd(diameter=d_edges_pri, validate_inputs=False), dtype=np.float64)
                 dn_pri = np.maximum(n_cum_pri[:-1] - n_cum_pri[1:], 0.0)
                 d_mid_pri = np.sqrt(d_edges_pri[:-1] * d_edges_pri[1:])
                 r_mid_pri = 0.5 * d_mid_pri
                 area_mat = np.pi * (r_mid_pri[None, :] ** 2) * np.maximum(
                     0.0, 1.0 - depths[:, None] / (alpha * d_mid_pri[None, :])
                 )
-                lam = area_mat @ dn_pri
+                lam_base = area_mat @ dn_pri
             else:
-                lam = np.zeros_like(depths)
+                lam_base = np.zeros_like(depths)
 
-            # 2. Equivalent Minton et al. (2019) -> Costello et al. (2018, 2020) secondary overturning
+            # 2. Equivalent Minton et al. (2019) -> Costello et al. (2018, 2020) secondary base rate per unit chronology
             if include_secondaries and d_upper_sec > (2.0 * sec_d_min / sec_max_frac):
                 d_min_sec_p = max(2.0 * sec_d_min / sec_max_frac, z_min / (sec_h_ratio * sec_max_frac))
                 if d_upper_sec > d_min_sec_p:
                     d_edges_sec = np.geomspace(d_min_sec_p, d_upper_sec, 97)
-                    n_cum_sec = np.asarray(
-                        production.function(
-                            diameter=d_edges_sec,
-                            time_start=time_start,
-                            time_end=time_end,
-                            cumulative=True,
-                            validate_inputs=False,
-                        ),
-                        dtype=np.float64,
-                    )
+                    n_cum_sec = np.asarray(production.csfd(diameter=d_edges_sec, validate_inputs=False), dtype=np.float64)
                     dn_sec = np.maximum(n_cum_sec[:-1] - n_cum_sec[1:], 0.0)
                     d_mid_sec = np.sqrt(d_edges_sec[:-1] * d_edges_sec[1:])
 
@@ -561,16 +554,46 @@ class CompositionModel:
                     q = depths[:, None] / z_sec_max[None, :]
                     taper = np.where(q < 1.0, np.maximum(0.0, 1.0 - 3.0 * q**2 + 2.0 * q**3), 0.0)
                     lam_sec = ((pref[None, :] * taper) / (depths[:, None] ** 2)) @ dk_vec
-                    lam = lam + lam_sec
+                    lam_base = lam_base + lam_sec
 
-            probs = -np.expm1(-np.maximum(lam, 0.0))
-            if probs[0] <= 0.0:
-                continue
+            cached_fi.append(np.ascontiguousarray(face_indices, dtype=np.int64))
+            cached_depths.append(depths)
+            cached_lam_base.append(np.ascontiguousarray(np.maximum(lam_base, 0.0), dtype=np.float64))
 
-            seed = int(rng.integers(0, 2**63 - 1)) if rng is not None else 0
-            fi = np.ascontiguousarray(face_indices, dtype=np.int64)
-            self._stack.apply_poisson_mixing(fi, depths, probs, seed)
-        self.sync_regolith_to_surface()
+        self._poisson_mixing_cache = (cache_key, cached_fi, cached_depths, cached_lam_base)
+        return cached_fi, cached_depths, cached_lam_base
+
+    def apply_subpixel_poisson_mixing(
+        self,
+        production: Any,
+        time_start: float,
+        time_end: float,
+        rng: Any | None = None,
+        degradation_function: Any | None = None,
+    ) -> None:
+        """
+        Apply stochastic Poisson overturning for subpixel primaries and (when ``mode="hybrid"``)
+        the equivalent ``D^-4`` secondary population constrained by Minton et al. (2019)'s
+        degradation function ``K_d(D)`` (Costello et al., 2018, 2020).
+        """
+        if self._mixing_mode == "none" or self.n_materials == 0 or time_end >= time_start:
+            return
+
+        chron = float(
+            np.asarray(production.chronology(time_start=time_start, time_end=time_end, validate_inputs=False)).item()
+        )
+        if not (chron > 0.0):
+            return
+
+        bin_fi, bin_depths, bin_lam_base = self._get_poisson_mixing_cache(production, degradation_function)
+        if not bin_fi:
+            return
+
+        bin_probs = [np.ascontiguousarray(-np.expm1(-(lam_base * chron)), dtype=np.float64) for lam_base in bin_lam_base]
+        seed = int(rng.integers(0, 2**63 - 1)) if rng is not None else 0
+        n_mixed = self._stack.apply_poisson_mixing_binned(bin_fi, bin_depths, bin_probs, seed)
+        if n_mixed > 0:
+            self.sync_regolith_to_surface()
 
     def surface_fraction(
         self,
@@ -764,13 +787,17 @@ class CompositionModel:
         """Mirror contiguous fragmented regolith thickness onto ``surface.uxds['regolith_thickness']``."""
         if self.n_materials > 0:
             reg = self.regolith_thickness(threshold=threshold, superdomain=True)
-            self._surface.add_data(
-                data=reg,
-                name="regolith_thickness",
-                long_name="regolith thickness",
-                units="m",
-                overwrite=True,
-            )
+            uxds = getattr(self._surface, "uxds", None)
+            if uxds is not None and "regolith_thickness" in uxds:
+                uxds["regolith_thickness"].data[:] = reg
+            else:
+                self._surface.add_data(
+                    data=reg,
+                    name="regolith_thickness",
+                    long_name="regolith thickness",
+                    units="m",
+                    overwrite=True,
+                )
 
     def sync_to_surface(self) -> None:
         """Pack current composition stacks into ``surface.ragged['subsurface_composition']`` and sync ``regolith_thickness``."""

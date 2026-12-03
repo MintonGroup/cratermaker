@@ -7,13 +7,22 @@
 
 use crate::surface::ragged::{RaggedCol, RaggedDtype, RaggedFaceData};
 use numpy::ndarray::{Array1, ArrayView1};
-use rand::RngExt;
-use rand::SeedableRng;
-use rand_chacha::ChaCha12Rng;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+
+/// Fast, stateless SplitMix64 hash mapping a `u64` seed to a uniform `f64` in `[0.0, 1.0)`.
+///
+/// Replaces per-face `ChaCha12Rng::seed_from_u64` key-schedule setup for single-draw Poisson sampling.
+#[inline]
+fn splitmix64_unit_f64(seed: u64) -> f64 {
+    let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    ((z >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+}
 
 fn default_albedo() -> f64 {
     0.15
@@ -153,6 +162,14 @@ pub struct GlassProductionConfig {
     /// in the lowest elevation contours of the crater floor on top of the floor breccia lens.
     #[serde(default)]
     pub emplace_interior_melt: bool,
+    /// Whether the target material has `track_age == true`; when `false`, no age-bin entries are
+    /// stamped for this rule (avoiding unnecessary memory and CPU overhead for non-age-tracked materials).
+    #[serde(default = "default_true")]
+    pub track_age: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl GlassProductionConfig {
@@ -412,8 +429,7 @@ pub fn sample_secondary_poisson_depth(
     let face_seed = seed
         .wrapping_add(0xD1B5_4A32_D192_ED03)
         ^ (face_id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    let mut rng = ChaCha12Rng::seed_from_u64(face_seed);
-    let u: f64 = rng.random();
+    let u: f64 = splitmix64_unit_f64(face_seed);
     if !(u > 0.0 && u < 1.0) {
         return 0.0;
     }
@@ -456,109 +472,278 @@ pub fn sample_secondary_poisson_depth(
     z
 }
 
-/// Linear-time sorted merge of two sparse `(bin_id, weight)` vectors: `w_a * a + w_b * b`.
-fn merge_sparse_bins(a: &[(u16, f64)], w_a: f64, b: &[(u16, f64)], w_b: f64) -> Vec<(u16, f64)> {
+/// Minimum fractional abundance kept in a layer's sparse age histogram (0.1 ppm).
+///
+/// Pruning sub-0.1-ppm diffusion dust keeps age histograms genuinely sparse over multi-Ga
+/// simulations with 80+ age bins (e.g. Blevins et al., 2025a,b basin melt distributions).
+const AGE_ENTRY_EPS: f32 = 1e-7;
+
+/// Compact 8-byte `(material_id, bin_id, fraction)` entry for a layer's flat sorted age histogram.
+///
+/// `key` packs `((mat_id as u32) << 16) | (bin_id as u32)` so entries sort, merge, and search by a single `u32`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AgeEntry {
+    pub key: u32,
+    pub val: f32,
+}
+
+impl AgeEntry {
+    #[inline]
+    pub fn new(mat: usize, bin: u16, val: f32) -> Self {
+        Self {
+            key: ((mat as u32) << 16) | (bin as u32),
+            val,
+        }
+    }
+
+    #[inline]
+    pub fn mat(self) -> usize {
+        (self.key >> 16) as usize
+    }
+
+    #[inline]
+    pub fn bin(self) -> u16 {
+        (self.key & 0xFFFF) as u16
+    }
+}
+
+/// Linear-time sorted merge of two flat `AgeEntry` slices: `w_a * a + w_b * b`, pruning `<= AGE_ENTRY_EPS`.
+fn merge_age_entries(a: &[AgeEntry], w_a: f64, b: &[AgeEntry], w_b: f64) -> Box<[AgeEntry]> {
     let mut out = Vec::with_capacity(a.len() + b.len());
     let (mut i, mut j) = (0, 0);
     while i < a.len() && j < b.len() {
-        let (ba, va) = a[i];
-        let (bb, vb) = b[j];
-        if ba == bb {
-            let v = va * w_a + vb * w_b;
-            if v > 1e-18 {
-                out.push((ba, v));
+        let ea = a[i];
+        let eb = b[j];
+        if ea.key == eb.key {
+            let v = (ea.val as f64 * w_a + eb.val as f64 * w_b) as f32;
+            if v > AGE_ENTRY_EPS {
+                out.push(AgeEntry { key: ea.key, val: v });
             }
             i += 1;
             j += 1;
-        } else if ba < bb {
-            let v = va * w_a;
-            if v > 1e-18 {
-                out.push((ba, v));
+        } else if ea.key < eb.key {
+            let v = (ea.val as f64 * w_a) as f32;
+            if v > AGE_ENTRY_EPS {
+                out.push(AgeEntry { key: ea.key, val: v });
             }
             i += 1;
         } else {
-            let v = vb * w_b;
-            if v > 1e-18 {
-                out.push((bb, v));
+            let v = (eb.val as f64 * w_b) as f32;
+            if v > AGE_ENTRY_EPS {
+                out.push(AgeEntry { key: eb.key, val: v });
             }
             j += 1;
         }
     }
     while i < a.len() {
-        let (ba, va) = a[i];
-        let v = va * w_a;
-        if v > 1e-18 {
-            out.push((ba, v));
+        let ea = a[i];
+        let v = (ea.val as f64 * w_a) as f32;
+        if v > AGE_ENTRY_EPS {
+            out.push(AgeEntry { key: ea.key, val: v });
         }
         i += 1;
     }
     while j < b.len() {
-        let (bb, vb) = b[j];
-        let v = vb * w_b;
-        if v > 1e-18 {
-            out.push((bb, v));
+        let eb = b[j];
+        let v = (eb.val as f64 * w_b) as f32;
+        if v > AGE_ENTRY_EPS {
+            out.push(AgeEntry { key: eb.key, val: v });
         }
         j += 1;
     }
-    out
+    out.into_boxed_slice()
 }
 
-/// L1 difference between two sorted sparse `(bin_id, frac)` vectors.
-fn sparse_l1_diff(a: &[(u16, f64)], b: &[(u16, f64)]) -> f64 {
+/// L1 difference between two sorted flat `AgeEntry` slices across all materials.
+fn age_entries_l1_diff(a: &[AgeEntry], b: &[AgeEntry]) -> f64 {
     let (mut i, mut j) = (0, 0);
     let mut diff = 0.0_f64;
     while i < a.len() && j < b.len() {
-        let (ba, va) = a[i];
-        let (bb, vb) = b[j];
-        if ba == bb {
-            diff += (va - vb).abs();
+        let ea = a[i];
+        let eb = b[j];
+        if ea.key == eb.key {
+            diff += (ea.val as f64 - eb.val as f64).abs();
             i += 1;
             j += 1;
-        } else if ba < bb {
-            diff += va.abs();
+        } else if ea.key < eb.key {
+            diff += (ea.val as f64).abs();
             i += 1;
         } else {
-            diff += vb.abs();
+            diff += (eb.val as f64).abs();
             j += 1;
         }
     }
     while i < a.len() {
-        diff += a[i].1.abs();
+        diff += (a[i].val as f64).abs();
         i += 1;
     }
     while j < b.len() {
-        diff += b[j].1.abs();
+        diff += (b[j].val as f64).abs();
         j += 1;
     }
     diff
 }
 
-/// Add `scale * src` in-place into a sorted sparse `(bin_id, val)` accumulator.
-fn add_sparse_bins_in_place(acc: &mut Vec<(u16, f64)>, src: &[(u16, f64)], scale: f64) {
+/// Add `scale * src` (from `AgeEntry` fractions) in `f64` into a sorted `(key, val)` accumulator.
+fn add_age_entries_to_vol(acc: &mut Vec<(u32, f64)>, src: &[AgeEntry], scale: f64) {
     if src.is_empty() || !(scale > 0.0) {
         return;
     }
     if acc.is_empty() {
-        acc.extend(src.iter().filter_map(|&(b, v)| {
-            let sv = v * scale;
-            if sv > 1e-18 { Some((b, sv)) } else { None }
+        acc.extend(src.iter().filter_map(|e| {
+            let sv = (e.val as f64) * scale;
+            if sv > 1e-18 { Some((e.key, sv)) } else { None }
         }));
         return;
     }
-    let merged = merge_sparse_bins(acc, 1.0, src, scale);
-    *acc = merged;
+    if src.len() == 1 {
+        let e = src[0];
+        let sv = (e.val as f64) * scale;
+        if !(sv > 1e-18) {
+            return;
+        }
+        match acc.binary_search_by_key(&e.key, |&(k, _)| k) {
+            Ok(pos) => acc[pos].1 += sv,
+            Err(pos) => acc.insert(pos, (e.key, sv)),
+        }
+        return;
+    }
+    let mut out = Vec::with_capacity(acc.len() + src.len());
+    let (mut i, mut j) = (0, 0);
+    while i < acc.len() && j < src.len() {
+        let (ka, va) = acc[i];
+        let eb = src[j];
+        if ka == eb.key {
+            let v = va + (eb.val as f64) * scale;
+            if v > 1e-18 {
+                out.push((ka, v));
+            }
+            i += 1;
+            j += 1;
+        } else if ka < eb.key {
+            out.push((ka, va));
+            i += 1;
+        } else {
+            let v = (eb.val as f64) * scale;
+            if v > 1e-18 {
+                out.push((eb.key, v));
+            }
+            j += 1;
+        }
+    }
+    out.extend_from_slice(&acc[i..]);
+    while j < src.len() {
+        let eb = src[j];
+        let v = (eb.val as f64) * scale;
+        if v > 1e-18 {
+            out.push((eb.key, v));
+        }
+        j += 1;
+    }
+    *acc = out;
+}
+
+/// Add `scale * src` in-place into a sorted `(key, f64)` volume accumulator.
+fn add_vol_pairs_in_place(acc: &mut Vec<(u32, f64)>, src: &[(u32, f64)], scale: f64) {
+    if src.is_empty() || !(scale > 0.0) {
+        return;
+    }
+    if acc.is_empty() {
+        acc.extend(src.iter().filter_map(|&(k, v)| {
+            let sv = v * scale;
+            if sv > 1e-18 { Some((k, sv)) } else { None }
+        }));
+        return;
+    }
+    if src.len() == 1 {
+        let (k, v) = src[0];
+        let sv = v * scale;
+        if !(sv > 1e-18) {
+            return;
+        }
+        match acc.binary_search_by_key(&k, |&(ak, _)| ak) {
+            Ok(pos) => acc[pos].1 += sv,
+            Err(pos) => acc.insert(pos, (k, sv)),
+        }
+        return;
+    }
+    let mut out = Vec::with_capacity(acc.len() + src.len());
+    let (mut i, mut j) = (0, 0);
+    while i < acc.len() && j < src.len() {
+        let (ka, va) = acc[i];
+        let (kb, vb) = src[j];
+        if ka == kb {
+            let v = va + vb * scale;
+            if v > 1e-18 {
+                out.push((ka, v));
+            }
+            i += 1;
+            j += 1;
+        } else if ka < kb {
+            out.push((ka, va));
+            i += 1;
+        } else {
+            let v = vb * scale;
+            if v > 1e-18 {
+                out.push((kb, v));
+            }
+            j += 1;
+        }
+    }
+    out.extend_from_slice(&acc[i..]);
+    while j < src.len() {
+        let (kb, vb) = src[j];
+        let v = vb * scale;
+        if v > 1e-18 {
+            out.push((kb, v));
+        }
+        j += 1;
+    }
+    *acc = out;
+}
+
+/// Add a single `(mat, bin, frac)` into a sorted `Vec<AgeEntry>` in-place.
+#[inline]
+fn add_age_entry_in_place(acc: &mut Vec<AgeEntry>, mat: usize, bin: u16, delta: f64) {
+    let dv = delta as f32;
+    if !(dv > AGE_ENTRY_EPS) {
+        return;
+    }
+    let key = ((mat as u32) << 16) | (bin as u32);
+    match acc.binary_search_by_key(&key, |e| e.key) {
+        Ok(pos) => acc[pos].val += dv,
+        Err(pos) => acc.insert(pos, AgeEntry { key, val: dv }),
+    }
+}
+
+/// Convert sorted `(key, volume)` pairs into normalized `AgeEntry` fractions (`val / total > AGE_ENTRY_EPS`).
+#[inline]
+fn normalize_age_vols(vols: &[(u32, f64)], total: f64) -> Vec<AgeEntry> {
+    if vols.is_empty() || !(total > 0.0) {
+        return Vec::new();
+    }
+    vols.iter()
+        .filter_map(|&(key, v)| {
+            let f = (v / total) as f32;
+            if f > AGE_ENTRY_EPS {
+                Some(AgeEntry { key, val: f })
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 /// A single compositional stratum inside a [`FaceColumn`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layer {
     pub thickness: f64,
-    pub fractions: Vec<f64>,
+    pub fractions: Box<[f64]>,
     /// Fragmented (regolith/breccia) fraction in `[0.0, 1.0]` (`0.0` = competent bedrock, `1.0` = fragmented).
     pub fragmented_fraction: f64,
-    /// Optional per-material sparse age histograms: when non-empty, `age_bins[m]` holds sorted
-    /// `(bin_id, frac)` pairs summing to `fractions[m]` for materials with `track_age == true`.
-    pub age_bins: Vec<Vec<(u16, f64)>>,
+    /// Optional flat sorted sparse age histogram across all age-tracked materials.
+    /// Empty (`Box::default()`, 0 heap bytes) when no age-tracked material is present.
+    pub age_bins: Box<[AgeEntry]>,
 }
 
 /// Bottom-to-top stack of compositional layers on a single mesh face above a semi-infinite basement.
@@ -656,14 +841,14 @@ impl FaceColumn {
         );
     }
 
-    /// Push a layer with optional per-material sparse age histograms (`age_bins`).
+    /// Push a layer with optional flat sorted sparse age histogram (`age_bins: &[AgeEntry]`).
     #[allow(clippy::too_many_arguments)]
     pub fn push_with_ages(
         &mut self,
         thickness: f64,
         fractions: &[f64],
         fragmented_fraction: f64,
-        age_bins: &[Vec<(u16, f64)>],
+        age_bins: &[AgeEntry],
         merge_tolerance: f64,
         min_layer_thickness: f64,
         max_layers: usize,
@@ -678,7 +863,7 @@ impl FaceColumn {
         }
         let inv = 1.0 / sum;
         let frag = fragmented_fraction.clamp(0.0, 1.0);
-        let has_ages = age_bins.iter().any(|v| !v.is_empty());
+        let has_ages = !age_bins.is_empty();
 
         // Pure-basement deposits onto bare basement only stay implicit if composition,
         // mechanical state, and absence of age-tracked material all match the basement.
@@ -700,7 +885,6 @@ impl FaceColumn {
             }
         }
 
-        let nm = fractions.len();
         if let Some(top) = self.layers.last_mut() {
             let mut max_diff = top
                 .fractions
@@ -711,13 +895,7 @@ impl FaceColumn {
                 .max((top.fragmented_fraction - frag).abs());
 
             if has_ages || !top.age_bins.is_empty() {
-                for m in 0..nm {
-                    let a_slice: &[(u16, f64)] = top.age_bins.get(m).map(|v| v.as_slice()).unwrap_or(&[]);
-                    let b_slice: &[(u16, f64)] = age_bins.get(m).map(|v| v.as_slice()).unwrap_or(&[]);
-                    if !a_slice.is_empty() || !b_slice.is_empty() {
-                        max_diff = max_diff.max(sparse_l1_diff(a_slice, b_slice));
-                    }
-                }
+                max_diff = max_diff.max(age_entries_l1_diff(&top.age_bins, age_bins));
             }
 
             if max_diff <= merge_tolerance || thickness < min_layer_thickness {
@@ -738,42 +916,33 @@ impl FaceColumn {
                 top.fragmented_fraction =
                     (top.fragmented_fraction * w_old + frag * w_new).clamp(0.0, 1.0);
                 if has_ages || !top.age_bins.is_empty() {
-                    if top.age_bins.len() < nm {
-                        top.age_bins.resize_with(nm, Vec::new);
-                    }
-                    for m in 0..nm {
-                        let b_slice: &[(u16, f64)] =
-                            age_bins.get(m).map(|v| v.as_slice()).unwrap_or(&[]);
-                        if !top.age_bins[m].is_empty() || !b_slice.is_empty() {
-                            top.age_bins[m] =
-                                merge_sparse_bins(&top.age_bins[m], w_old, b_slice, w_new * inv);
-                        }
-                    }
+                    top.age_bins = merge_age_entries(&top.age_bins, w_old, age_bins, w_new * inv);
                 }
                 top.thickness = new_t;
                 return;
             }
         }
 
-        let norm_fracs: Vec<f64> = fractions.iter().map(|&v| v.max(0.0) * inv).collect();
-        let norm_ages: Vec<Vec<(u16, f64)>> = if has_ages {
-            (0..nm)
-                .map(|m| {
-                    let src: &[(u16, f64)] = age_bins.get(m).map(|v| v.as_slice()).unwrap_or(&[]);
-                    if src.is_empty() {
-                        Vec::new()
+        let norm_fracs: Box<[f64]> = fractions
+            .iter()
+            .map(|&v| v.max(0.0) * inv)
+            .collect::<Vec<f64>>()
+            .into_boxed_slice();
+        let norm_ages: Box<[AgeEntry]> = if has_ages {
+            age_bins
+                .iter()
+                .filter_map(|e| {
+                    let nv = (e.val as f64 * inv) as f32;
+                    if nv > AGE_ENTRY_EPS {
+                        Some(AgeEntry { key: e.key, val: nv })
                     } else {
-                        src.iter()
-                            .filter_map(|&(b, v)| {
-                                let nv = v * inv;
-                                if nv > 1e-18 { Some((b, nv)) } else { None }
-                            })
-                            .collect()
+                        None
                     }
                 })
-                .collect()
+                .collect::<Vec<AgeEntry>>()
+                .into_boxed_slice()
         } else {
-            Vec::new()
+            Box::default()
         };
         self.layers.push(Layer {
             thickness,
@@ -795,7 +964,7 @@ impl FaceColumn {
         thickness: f64,
         fractions: &[f64],
         fragmented_fraction: f64,
-        age_bins: &[Vec<(u16, f64)>],
+        age_bins: &[AgeEntry],
         merge_tolerance: f64,
         min_layer_thickness: f64,
         max_layers: usize,
@@ -809,7 +978,7 @@ impl FaceColumn {
         }
         let inv = 1.0 / sum;
         let frag = fragmented_fraction.clamp(0.0, 1.0);
-        let has_ages = age_bins.iter().any(|v| !v.is_empty());
+        let has_ages = !age_bins.is_empty();
 
         // Because the bottom of `self.layers` sits directly atop the semi-infinite `basement_id`,
         // uplifting pure matching basement from below is already represented implicitly by the
@@ -831,7 +1000,6 @@ impl FaceColumn {
             }
         }
 
-        let nm = fractions.len();
         if let Some(bot) = self.layers.first_mut() {
             let mut max_diff = bot
                 .fractions
@@ -842,15 +1010,7 @@ impl FaceColumn {
                 .max((bot.fragmented_fraction - frag).abs());
 
             if has_ages || !bot.age_bins.is_empty() {
-                for m in 0..nm {
-                    let a_slice: &[(u16, f64)] =
-                        bot.age_bins.get(m).map(|v| v.as_slice()).unwrap_or(&[]);
-                    let b_slice: &[(u16, f64)] =
-                        age_bins.get(m).map(|v| v.as_slice()).unwrap_or(&[]);
-                    if !a_slice.is_empty() || !b_slice.is_empty() {
-                        max_diff = max_diff.max(sparse_l1_diff(a_slice, b_slice));
-                    }
-                }
+                max_diff = max_diff.max(age_entries_l1_diff(&bot.age_bins, age_bins));
             }
 
             if max_diff <= merge_tolerance || thickness < min_layer_thickness {
@@ -871,42 +1031,33 @@ impl FaceColumn {
                 bot.fragmented_fraction =
                     (bot.fragmented_fraction * w_old + frag * w_new).clamp(0.0, 1.0);
                 if has_ages || !bot.age_bins.is_empty() {
-                    if bot.age_bins.len() < nm {
-                        bot.age_bins.resize_with(nm, Vec::new);
-                    }
-                    for m in 0..nm {
-                        let b_slice: &[(u16, f64)] =
-                            age_bins.get(m).map(|v| v.as_slice()).unwrap_or(&[]);
-                        if !bot.age_bins[m].is_empty() || !b_slice.is_empty() {
-                            bot.age_bins[m] =
-                                merge_sparse_bins(&bot.age_bins[m], w_old, b_slice, w_new * inv);
-                        }
-                    }
+                    bot.age_bins = merge_age_entries(&bot.age_bins, w_old, age_bins, w_new * inv);
                 }
                 bot.thickness = new_t;
                 return;
             }
         }
 
-        let norm_fracs: Vec<f64> = fractions.iter().map(|&v| v.max(0.0) * inv).collect();
-        let norm_ages: Vec<Vec<(u16, f64)>> = if has_ages {
-            (0..nm)
-                .map(|m| {
-                    let src: &[(u16, f64)] = age_bins.get(m).map(|v| v.as_slice()).unwrap_or(&[]);
-                    if src.is_empty() {
-                        Vec::new()
+        let norm_fracs: Box<[f64]> = fractions
+            .iter()
+            .map(|&v| v.max(0.0) * inv)
+            .collect::<Vec<f64>>()
+            .into_boxed_slice();
+        let norm_ages: Box<[AgeEntry]> = if has_ages {
+            age_bins
+                .iter()
+                .filter_map(|e| {
+                    let nv = (e.val as f64 * inv) as f32;
+                    if nv > AGE_ENTRY_EPS {
+                        Some(AgeEntry { key: e.key, val: nv })
                     } else {
-                        src.iter()
-                            .filter_map(|&(b, v)| {
-                                let nv = v * inv;
-                                if nv > 1e-18 { Some((b, nv)) } else { None }
-                            })
-                            .collect()
+                        None
                     }
                 })
-                .collect()
+                .collect::<Vec<AgeEntry>>()
+                .into_boxed_slice()
         } else {
-            Vec::new()
+            Box::default()
         };
         self.layers.insert(
             0,
@@ -929,9 +1080,9 @@ impl FaceColumn {
         &mut self,
         depth: f64,
         n_materials: usize,
-    ) -> (Vec<f64>, Vec<Vec<(u16, f64)>>) {
+    ) -> (Vec<f64>, Vec<(u32, f64)>) {
         let mut out = vec![0.0_f64; n_materials];
-        let mut out_ages: Vec<Vec<(u16, f64)>> = vec![Vec::new(); n_materials];
+        let mut out_ages: Vec<(u32, f64)> = Vec::new();
         if !(depth > 0.0) || !depth.is_finite() || n_materials == 0 {
             return (out, out_ages);
         }
@@ -943,11 +1094,7 @@ impl FaceColumn {
                     out[m] += take * f;
                 }
                 if !bot.age_bins.is_empty() {
-                    for (m, bins) in bot.age_bins.iter().enumerate() {
-                        if !bins.is_empty() && m < n_materials {
-                            add_sparse_bins_in_place(&mut out_ages[m], bins, take);
-                        }
-                    }
+                    add_age_entries_to_vol(&mut out_ages, &bot.age_bins, take);
                 }
                 if bot.thickness <= rem {
                     rem -= take;
@@ -987,14 +1134,7 @@ impl FaceColumn {
                 .sum::<f64>()
                 + (a.fragmented_fraction - b.fragmented_fraction).abs();
             if !a.age_bins.is_empty() || !b.age_bins.is_empty() {
-                let nm = a.fractions.len();
-                for m in 0..nm {
-                    let sa: &[(u16, f64)] = a.age_bins.get(m).map(|v| v.as_slice()).unwrap_or(&[]);
-                    let sb: &[(u16, f64)] = b.age_bins.get(m).map(|v| v.as_slice()).unwrap_or(&[]);
-                    if !sa.is_empty() || !sb.is_empty() {
-                        diff += sparse_l1_diff(sa, sb);
-                    }
-                }
+                diff += age_entries_l1_diff(&a.age_bins, &b.age_bins);
             }
             // Slightly prefer merging thinner layers when compositions are equally close
             let cost = diff * (a.thickness + b.thickness).sqrt();
@@ -1015,18 +1155,7 @@ impl FaceColumn {
             lower.fragmented_fraction =
                 (lower.fragmented_fraction * w_lo + upper.fragmented_fraction * w_hi).clamp(0.0, 1.0);
             if !lower.age_bins.is_empty() || !upper.age_bins.is_empty() {
-                let nm = lower.fractions.len();
-                if lower.age_bins.len() < nm {
-                    lower.age_bins.resize_with(nm, Vec::new);
-                }
-                for m in 0..nm {
-                    let su: &[(u16, f64)] =
-                        upper.age_bins.get(m).map(|v| v.as_slice()).unwrap_or(&[]);
-                    if !lower.age_bins[m].is_empty() || !su.is_empty() {
-                        lower.age_bins[m] =
-                            merge_sparse_bins(&lower.age_bins[m], w_lo, su, w_hi);
-                    }
-                }
+                lower.age_bins = merge_age_entries(&lower.age_bins, w_lo, &upper.age_bins, w_hi);
             }
             lower.thickness = new_t;
         }
@@ -1040,14 +1169,14 @@ impl FaceColumn {
     }
 
     /// Excavate `depth` meters from the top of the column, returning both per-material thicknesses
-    /// and per-material sparse age-bin thicknesses (`(bin_id, thickness_m)`).
+    /// and flat sorted sparse age-bin thicknesses (`(key, thickness_m)`).
     pub fn pop_with_ages(
         &mut self,
         depth: f64,
         n_materials: usize,
-    ) -> (Vec<f64>, Vec<Vec<(u16, f64)>>) {
+    ) -> (Vec<f64>, Vec<(u32, f64)>) {
         let mut out = vec![0.0_f64; n_materials];
-        let mut out_ages: Vec<Vec<(u16, f64)>> = vec![Vec::new(); n_materials];
+        let mut out_ages: Vec<(u32, f64)> = Vec::new();
         if !(depth > 0.0) || !depth.is_finite() || n_materials == 0 {
             return (out, out_ages);
         }
@@ -1059,11 +1188,7 @@ impl FaceColumn {
                     out[m] += take * f;
                 }
                 if !top.age_bins.is_empty() {
-                    for (m, bins) in top.age_bins.iter().enumerate() {
-                        if !bins.is_empty() && m < n_materials {
-                            add_sparse_bins_in_place(&mut out_ages[m], bins, take);
-                        }
-                    }
+                    add_age_entries_to_vol(&mut out_ages, &top.age_bins, take);
                 }
                 if top.thickness <= rem {
                     rem -= take;
@@ -1109,23 +1234,19 @@ impl FaceColumn {
                 return;
             }
         }
-        let (popped, mut popped_ages) = self.pop_with_ages(depth, n_materials);
+        let (popped, popped_ages) = self.pop_with_ages(depth, n_materials);
         let sum: f64 = popped.iter().sum();
         if !(sum > 0.0) {
             return;
         }
         let inv = 1.0 / sum;
         let fracs: Vec<f64> = popped.into_iter().map(|v| v * inv).collect();
-        for bins in &mut popped_ages {
-            for (_, v) in bins.iter_mut() {
-                *v *= inv;
-            }
-        }
+        let norm_ages = normalize_age_vols(&popped_ages, sum);
         self.push_with_ages(
             sum,
             &fracs,
             1.0,
-            &popped_ages,
+            &norm_ages,
             merge_tolerance,
             min_layer_thickness,
             max_layers,
@@ -1146,10 +1267,11 @@ impl FaceColumn {
         }
         if !(depth > 0.0) {
             if let Some(top) = self.layers.last() {
-                if let Some(bins) = top.age_bins.get(material_id) {
-                    for &(b, v) in bins {
-                        if (b as usize) < n_bins {
-                            hist[b as usize] += v;
+                for &e in top.age_bins.iter() {
+                    if e.mat() == material_id {
+                        let b = e.bin() as usize;
+                        if b < n_bins {
+                            hist[b] += e.val as f64;
                         }
                     }
                 }
@@ -1162,10 +1284,11 @@ impl FaceColumn {
                 break;
             }
             let take = layer.thickness.min(rem);
-            if let Some(bins) = layer.age_bins.get(material_id) {
-                for &(b, v) in bins {
-                    if (b as usize) < n_bins {
-                        hist[b as usize] += take * v;
+            for &e in layer.age_bins.iter() {
+                if e.mat() == material_id {
+                    let b = e.bin() as usize;
+                    if b < n_bins {
+                        hist[b] += take * (e.val as f64);
                     }
                 }
             }
@@ -1227,7 +1350,7 @@ impl FaceColumn {
                 break;
             }
             let take = layer.thickness.min(rem);
-            core.push((take, layer.fractions.clone(), layer.fragmented_fraction));
+            core.push((take, layer.fractions.to_vec(), layer.fragmented_fraction));
             rem -= take;
         }
         if rem > 0.0 && self.basement_id < n_materials {
@@ -1265,7 +1388,7 @@ impl CompositionStack {
             columns: (0..n_face).map(|_| FaceColumn::new(0)).collect(),
             merge_tolerance: 1e-3,
             min_layer_thickness: 1e-4,
-            max_layers_per_face: 128,
+            max_layers_per_face: 64,
             transport_mode: TransportMode::InvertedStratigraphy,
             secondary_mixing_factor: 0.1,
             age_bin_config: None,
@@ -1329,9 +1452,7 @@ impl CompositionStack {
                 return Err("max_crater_distance must be finite and non-negative".into());
             }
         }
-        if self.age_bin_config.is_some() {
-            self.materials[idx].track_age = true;
-        }
+        let track_age = self.materials[idx].track_age;
         let clean_name = crater_name
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
@@ -1346,6 +1467,7 @@ impl CompositionStack {
             max_crater_distance,
             crater_name: clean_name,
             emplace_interior_melt,
+            track_age,
         };
         if let Some(existing) = self.glass_productions.iter_mut().find(|g| g.material_id == idx) {
             *existing = cfg;
@@ -1434,10 +1556,26 @@ impl CompositionStack {
         self.materials.push(spec);
         for col in &mut self.columns {
             for layer in &mut col.layers {
-                layer.fractions.push(0.0);
+                let mut v = layer.fractions.to_vec();
+                v.push(0.0);
+                layer.fractions = v.into_boxed_slice();
             }
         }
         Ok(idx)
+    }
+
+    /// Estimate total heap + inline memory footprint of this `CompositionStack` in bytes.
+    pub fn memory_bytes(&self) -> usize {
+        let mut bytes = std::mem::size_of::<Self>()
+            + self.columns.capacity() * std::mem::size_of::<FaceColumn>();
+        for col in &self.columns {
+            bytes += col.layers.capacity() * std::mem::size_of::<Layer>();
+            for l in &col.layers {
+                bytes += l.fractions.len() * std::mem::size_of::<f64>();
+                bytes += l.age_bins.len() * std::mem::size_of::<AgeEntry>();
+            }
+        }
+        bytes
     }
 
     /// Set the semi-infinite basement material uniformly across all faces.
@@ -1702,38 +1840,152 @@ impl CompositionStack {
         depths: &[f64],
         probs: &[f64],
         seed: u64,
-    ) -> Result<(), String> {
+    ) -> Result<usize, String> {
         if depths.len() != probs.len() {
             return Err("depths and probs must have the same length".into());
         }
         let nm = self.n_materials();
         if nm == 0 || depths.is_empty() || face_indices.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
-        // Sample stochastic depth for each target face in parallel, then apply in-place
+        let p_max = probs[0];
+        if !(p_max > 0.0) {
+            return Ok(0);
+        }
         let merge_tol = self.merge_tolerance;
         let min_thick = self.min_layer_thickness;
         let max_layers = self.max_layers_per_face;
-        let p_max = probs[0];
         let n_bins = depths.len();
+        let log_depths: Vec<f64> = depths.iter().map(|&d| d.ln()).collect();
 
-        let sampled: Vec<(usize, f64)> = face_indices
-            .par_iter()
-            .filter_map(|&fi| {
-                let f = fi as usize;
-                if f >= self.n_face
-                    || (self.columns[f].layers.is_empty()
-                        && (self.columns[f].basement_fragmented - 1.0).abs() <= merge_tol)
-                {
+        let sample_face = |fi: i64| -> Option<(usize, f64)> {
+            let f = fi as usize;
+            if f >= self.n_face {
+                return None;
+            }
+            let col = &self.columns[f];
+            if col.layers.is_empty() && (col.basement_fragmented - 1.0).abs() <= merge_tol {
+                return None;
+            }
+            let face_seed = seed ^ (fi as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let u: f64 = splitmix64_unit_f64(face_seed);
+            if u >= p_max {
+                return None;
+            }
+            // `probs` is non-increasing: find largest index k where probs[k] >= u
+            let mut lo = 0usize;
+            let mut hi = n_bins;
+            while lo + 1 < hi {
+                let mid = (lo + hi) / 2;
+                if probs[mid] >= u {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let z_mix = if lo + 1 < n_bins && probs[lo] > probs[lo + 1] {
+                let frac = (probs[lo] - u) / (probs[lo] - probs[lo + 1]);
+                (log_depths[lo] + frac * (log_depths[lo + 1] - log_depths[lo])).exp()
+            } else {
+                depths[lo]
+            };
+            if !(z_mix > 0.0) {
+                return None;
+            }
+            // Skip faces whose top layer is already thicker than `z_mix` and already fragmented.
+            if let Some(top) = col.layers.last() {
+                if top.thickness >= z_mix && (top.fragmented_fraction - 1.0).abs() <= merge_tol {
                     return None;
                 }
-                let face_seed = seed ^ (fi as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-                let mut rng = ChaCha12Rng::seed_from_u64(face_seed);
-                let u: f64 = rng.random();
+            }
+            Some((f, z_mix))
+        };
+
+        let sampled: Vec<(usize, f64)> = if face_indices.len() >= 1024 {
+            face_indices.par_iter().filter_map(|&fi| sample_face(fi)).collect()
+        } else {
+            face_indices.iter().filter_map(|&fi| sample_face(fi)).collect()
+        };
+
+        let n_mixed = sampled.len();
+        if n_mixed == 0 {
+            return Ok(0);
+        }
+        if n_mixed >= 64 {
+            let mut z_mix = vec![0.0_f64; self.n_face];
+            for &(f, z) in &sampled {
+                z_mix[f] = z;
+            }
+            self.columns
+                .par_iter_mut()
+                .zip(z_mix.par_iter())
+                .for_each(|(col, &z)| {
+                    if z > 0.0 {
+                        col.mix_top(z, nm, merge_tol, min_thick, max_layers);
+                    }
+                });
+        } else {
+            for (f, z_mix) in sampled {
+                self.columns[f].mix_top(z_mix, nm, merge_tol, min_thick, max_layers);
+            }
+        }
+        Ok(n_mixed)
+    }
+
+    /// Apply stochastic Poisson vertical mixing across all face-size bins in a single call.
+    ///
+    /// Returns the total number of faces whose columns were actually mixed.
+    pub fn apply_poisson_mixing_binned(
+        &mut self,
+        bin_indices: &[&[i64]],
+        bin_depths: &[&[f64]],
+        bin_probs: &[&[f64]],
+        seed: u64,
+    ) -> Result<usize, String> {
+        if bin_indices.len() != bin_depths.len() || bin_indices.len() != bin_probs.len() {
+            return Err("bin_indices, bin_depths, and bin_probs must have the same length".into());
+        }
+        let nm = self.n_materials();
+        if nm == 0 || bin_indices.is_empty() {
+            return Ok(0);
+        }
+        let merge_tol = self.merge_tolerance;
+        let min_thick = self.min_layer_thickness;
+        let max_layers = self.max_layers_per_face;
+        let mut z_mix = vec![0.0_f64; self.n_face];
+        let mut total_sampled = 0usize;
+
+        for (b, ((fi, depths), probs)) in bin_indices
+            .iter()
+            .zip(bin_depths.iter())
+            .zip(bin_probs.iter())
+            .enumerate()
+        {
+            if depths.len() != probs.len() {
+                return Err("depths and probs must have the same length".into());
+            }
+            if depths.is_empty() || fi.is_empty() || !(probs[0] > 0.0) {
+                continue;
+            }
+            let p_max = probs[0];
+            let n_bins = depths.len();
+            let log_depths: Vec<f64> = depths.iter().map(|&d| d.ln()).collect();
+            let bin_seed = seed ^ ((b as u64).wrapping_add(1)).wrapping_mul(0xD1B5_4A32_D192_ED03);
+
+            let sample_face = |face_i: i64| -> Option<(usize, f64)> {
+                let f = face_i as usize;
+                if f >= self.n_face {
+                    return None;
+                }
+                let col = &self.columns[f];
+                if col.layers.is_empty() && (col.basement_fragmented - 1.0).abs() <= merge_tol {
+                    return None;
+                }
+                let face_seed = bin_seed ^ (face_i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                let u: f64 = splitmix64_unit_f64(face_seed);
                 if u >= p_max {
                     return None;
                 }
-                // `probs` is non-increasing: find largest index k where probs[k] >= u
                 let mut lo = 0usize;
                 let mut hi = n_bins;
                 while lo + 1 < hi {
@@ -1744,25 +1996,49 @@ impl CompositionStack {
                         hi = mid;
                     }
                 }
-                let z_mix = if lo + 1 < n_bins && probs[lo] > probs[lo + 1] {
-                    // Log-linear interpolation in depth between depths[lo] and depths[lo + 1]
+                let z = if lo + 1 < n_bins && probs[lo] > probs[lo + 1] {
                     let frac = (probs[lo] - u) / (probs[lo] - probs[lo + 1]);
-                    (depths[lo].ln() + frac * (depths[lo + 1].ln() - depths[lo].ln())).exp()
+                    (log_depths[lo] + frac * (log_depths[lo + 1] - log_depths[lo])).exp()
                 } else {
                     depths[lo]
                 };
-                if z_mix > 0.0 {
-                    Some((f, z_mix))
-                } else {
-                    None
+                if !(z > 0.0) {
+                    return None;
                 }
-            })
-            .collect();
+                if let Some(top) = col.layers.last() {
+                    if top.thickness >= z && (top.fragmented_fraction - 1.0).abs() <= merge_tol {
+                        return None;
+                    }
+                }
+                Some((f, z))
+            };
 
-        for (f, z_mix) in sampled {
-            self.columns[f].mix_top(z_mix, nm, merge_tol, min_thick, max_layers);
+            let sampled: Vec<(usize, f64)> = if fi.len() >= 1024 {
+                fi.par_iter().filter_map(|&face_i| sample_face(face_i)).collect()
+            } else {
+                fi.iter().filter_map(|&face_i| sample_face(face_i)).collect()
+            };
+            total_sampled += sampled.len();
+            for (f, z) in sampled {
+                if z > z_mix[f] {
+                    z_mix[f] = z;
+                }
+            }
         }
-        Ok(())
+
+        if total_sampled == 0 {
+            return Ok(0);
+        }
+
+        self.columns
+            .par_iter_mut()
+            .zip(z_mix.par_iter())
+            .for_each(|(col, &z)| {
+                if z > 0.0 {
+                    col.mix_top(z, nm, merge_tol, min_thick, max_layers);
+                }
+            });
+        Ok(total_sampled)
     }
 
     /// Per-face count of explicit layers.
@@ -1918,29 +2194,13 @@ impl CompositionStack {
             fields.insert(mat.name.clone(), RaggedDtype::F32);
         }
 
-        // Collect all populated (material_idx, bin_id) pairs so we only store active age-bin columns
-        let mut active_age_cols: Vec<(usize, u16, String)> = Vec::new();
-        {
-            let mut seen = std::collections::BTreeSet::<(usize, u16)>::new();
-            for col in &self.columns {
-                for l in &col.layers {
-                    for (m, bins) in l.age_bins.iter().enumerate() {
-                        for &(b, v) in bins {
-                            if v > 0.0 {
-                                seen.insert((m, b));
-                            }
-                        }
-                    }
-                }
-            }
-            for (m, b) in seen {
-                if let Some(mat) = self.materials.get(m) {
-                    let col_name = format!("{}__age_{b:04}", mat.name);
-                    fields.insert(col_name.clone(), RaggedDtype::F32);
-                    active_age_cols.push((m, b, col_name));
-                }
-            }
-        }
+        // Check if any layer across the mesh has sparse age entries; if so, emit a compact
+        // 2-level nested ragged dataset (`age_entries: [{key: u32, frac: f32}]`) rather than
+        // expanding every populated `(material, bin)` into a dense per-layer f32 column.
+        let has_any_ages = self
+            .columns
+            .iter()
+            .any(|col| col.layers.iter().any(|l| !l.age_bins.is_empty()));
 
         let mut attrs = Map::new();
         attrs.insert(
@@ -1976,16 +2236,6 @@ impl CompositionStack {
                 serde_json::to_value(&self.glass_productions).map_err(|e| e.to_string())?,
             );
         }
-        if !active_age_cols.is_empty() {
-            let meta: Vec<(usize, u16, &str)> = active_age_cols
-                .iter()
-                .map(|(m, b, name)| (*m, *b, name.as_str()))
-                .collect();
-            attrs.insert(
-                "age_columns".to_string(),
-                serde_json::to_value(meta).map_err(|e| e.to_string())?,
-            );
-        }
         // Store per-face basement IDs compactly (uniform scalar if all identical, else array)
         let first_base = self.columns.first().map(|c| c.basement_id).unwrap_or(0);
         if self.columns.iter().all(|c| c.basement_id == first_base) {
@@ -2019,8 +2269,61 @@ impl CompositionStack {
             );
         }
 
-        let mut rdata = RaggedFaceData::new_record(self.n_face, fields, attrs);
         let nm = self.n_materials();
+        if has_any_ages {
+            let mut inner_fields = BTreeMap::new();
+            inner_fields.insert("key".to_string(), RaggedDtype::U32);
+            inner_fields.insert("frac".to_string(), RaggedDtype::F32);
+            let mut rdata = RaggedFaceData::new_nested(
+                self.n_face,
+                fields,
+                "age_entries".to_string(),
+                inner_fields,
+                attrs,
+            );
+            for (f, col) in self.columns.iter().enumerate() {
+                if col.layers.is_empty() {
+                    continue;
+                }
+                let n_l = col.layers.len();
+                let mut outer_map = BTreeMap::new();
+                let mut thicks = Vec::with_capacity(n_l);
+                let mut frags = Vec::with_capacity(n_l);
+                let mut mat_vecs: Vec<Vec<f32>> = (0..nm).map(|_| Vec::with_capacity(n_l)).collect();
+                let mut inner_offsets = Vec::with_capacity(n_l + 1);
+                inner_offsets.push(0u64);
+                let total_entries: usize = col.layers.iter().map(|l| l.age_bins.len()).sum();
+                let mut keys = Vec::with_capacity(total_entries);
+                let mut vals = Vec::with_capacity(total_entries);
+                for l in &col.layers {
+                    thicks.push(l.thickness);
+                    frags.push(l.fragmented_fraction as f32);
+                    for m in 0..nm {
+                        mat_vecs[m].push(l.fractions[m] as f32);
+                    }
+                    for &e in l.age_bins.iter() {
+                        keys.push(e.key);
+                        vals.push(e.val);
+                    }
+                    inner_offsets.push(keys.len() as u64);
+                }
+                outer_map.insert("thickness".to_string(), RaggedCol::F64(thicks));
+                outer_map.insert("fragmented".to_string(), RaggedCol::F32(frags));
+                for (m, mat) in self.materials.iter().enumerate() {
+                    outer_map.insert(
+                        mat.name.clone(),
+                        RaggedCol::F32(std::mem::take(&mut mat_vecs[m])),
+                    );
+                }
+                let mut inner_map = BTreeMap::new();
+                inner_map.insert("key".to_string(), RaggedCol::U32(keys));
+                inner_map.insert("frac".to_string(), RaggedCol::F32(vals));
+                rdata.set_face_nested(f, outer_map, inner_offsets, inner_map)?;
+            }
+            return Ok(rdata);
+        }
+
+        let mut rdata = RaggedFaceData::new_record(self.n_face, fields, attrs);
         for (f, col) in self.columns.iter().enumerate() {
             if col.layers.is_empty() {
                 continue;
@@ -2030,33 +2333,17 @@ impl CompositionStack {
             let mut thicks = Vec::with_capacity(n_l);
             let mut frags = Vec::with_capacity(n_l);
             let mut mat_vecs: Vec<Vec<f32>> = (0..nm).map(|_| Vec::with_capacity(n_l)).collect();
-            let mut age_vecs: Vec<Vec<f32>> = active_age_cols
-                .iter()
-                .map(|_| vec![0.0_f32; n_l])
-                .collect();
-            for (li, l) in col.layers.iter().enumerate() {
+            for l in &col.layers {
                 thicks.push(l.thickness);
                 frags.push(l.fragmented_fraction as f32);
                 for m in 0..nm {
                     mat_vecs[m].push(l.fractions[m] as f32);
-                }
-                if !active_age_cols.is_empty() && !l.age_bins.is_empty() {
-                    for (ci, &(m, b, _)) in active_age_cols.iter().enumerate() {
-                        if let Some(bins) = l.age_bins.get(m) {
-                            if let Ok(pos) = bins.binary_search_by_key(&b, |&(id, _)| id) {
-                                age_vecs[ci][li] = bins[pos].1 as f32;
-                            }
-                        }
-                    }
                 }
             }
             map.insert("thickness".to_string(), RaggedCol::F64(thicks));
             map.insert("fragmented".to_string(), RaggedCol::F32(frags));
             for (m, mat) in self.materials.iter().enumerate() {
                 map.insert(mat.name.clone(), RaggedCol::F32(std::mem::take(&mut mat_vecs[m])));
-            }
-            for (ci, (_, _, col_name)) in active_age_cols.iter().enumerate() {
-                map.insert(col_name.clone(), RaggedCol::F32(std::mem::take(&mut age_vecs[ci])));
             }
             rdata.set_face_record(f, map)?;
         }
@@ -2153,12 +2440,26 @@ impl CompositionStack {
                 _ => return Err(format!("Missing f32 column {:?} in composition ragged data", mat.name)),
             }
         }
-        let mut age_cols: Vec<(usize, u16, &[f32])> = Vec::new();
-        if let Some(ac_val) = attrs.get("age_columns") {
-            if let Ok(meta) = serde_json::from_value::<Vec<(usize, u16, String)>>(ac_val.clone()) {
-                for (m, b, name) in meta {
-                    if let Some(RaggedCol::F32(v)) = csr.outer_cols.get(&name) {
-                        age_cols.push((m, b, v.as_slice()));
+        // New compact sparse nested format: inner_offsets + inner_cols["key"], inner_cols["frac"]
+        let nested_ages: Option<(&[u64], &[u32], &[f32])> = match (
+            csr.inner_offsets.as_deref(),
+            csr.inner_cols.get("key"),
+            csr.inner_cols.get("frac"),
+        ) {
+            (Some(ioff), Some(RaggedCol::U32(keys)), Some(RaggedCol::F32(vals))) => {
+                Some((ioff, keys.as_slice(), vals.as_slice()))
+            }
+            _ => None,
+        };
+        // Legacy dense age_columns format (backwards compatibility)
+        let mut legacy_age_cols: Vec<(usize, u16, &[f32])> = Vec::new();
+        if nested_ages.is_none() {
+            if let Some(ac_val) = attrs.get("age_columns") {
+                if let Ok(meta) = serde_json::from_value::<Vec<(usize, u16, String)>>(ac_val.clone()) {
+                    for (m, b, name) in meta {
+                        if let Some(RaggedCol::F32(v)) = csr.outer_cols.get(&name) {
+                            legacy_age_cols.push((m, b, v.as_slice()));
+                        }
                     }
                 }
             }
@@ -2185,22 +2486,44 @@ impl CompositionStack {
                     let fragmented_fraction = frag_col
                         .map(|c| (c[k] as f64).clamp(0.0, 1.0))
                         .unwrap_or(0.0);
-                    let mut age_bins: Vec<Vec<(u16, f64)>> = Vec::new();
-                    if !age_cols.is_empty() {
-                        let scale = if inv > 0.0 { inv } else { 1.0 };
-                        for &(m, b, col) in &age_cols {
-                            let val = (col[k] as f64) * scale;
-                            if val > 1e-18 && m < nm {
-                                if age_bins.is_empty() {
-                                    age_bins.resize_with(nm, Vec::new);
-                                }
-                                age_bins[m].push((b, val));
+                    let scale = if inv > 0.0 { inv } else { 1.0 };
+                    let age_bins: Box<[AgeEntry]> = if let Some((ioff, keys, vals)) = nested_ages {
+                        let is = ioff[k] as usize;
+                        let ie = ioff[k + 1] as usize;
+                        if ie > is {
+                            let mut entries: Vec<AgeEntry> = (is..ie)
+                                .filter_map(|p| {
+                                    let key = keys[p];
+                                    let m = (key >> 16) as usize;
+                                    let val = ((vals[p] as f64) * scale) as f32;
+                                    if val > AGE_ENTRY_EPS && m < nm {
+                                        Some(AgeEntry { key, val })
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .collect();
+                            entries.sort_unstable_by_key(|en| en.key);
+                            entries.into_boxed_slice()
+                        } else {
+                            Box::default()
+                        }
+                    } else if !legacy_age_cols.is_empty() {
+                        let mut entries = Vec::new();
+                        for &(m, b, col) in &legacy_age_cols {
+                            let val = ((col[k] as f64) * scale) as f32;
+                            if val > AGE_ENTRY_EPS && m < nm {
+                                entries.push(AgeEntry::new(m, b, val));
                             }
                         }
-                    }
+                        entries.sort_unstable_by_key(|en| en.key);
+                        entries.into_boxed_slice()
+                    } else {
+                        Box::default()
+                    };
                     layers.push(Layer {
                         thickness: thicks[k],
-                        fractions: fracs,
+                        fractions: fracs.into_boxed_slice(),
                         fragmented_fraction,
                         age_bins,
                     });
@@ -2294,12 +2617,15 @@ pub fn apply_crater_transport(
     let track_any_ages = cfg.age_bin_config.is_some();
 
     let destroy_shocked_glass =
-        |f: usize, basement_id: usize, popped: &mut [f64], popped_ages: &mut [Vec<(u16, f64)>]| {
+        |f: usize, basement_id: usize, popped: &mut [f64], popped_ages: &mut Vec<(u32, f64)>| {
             for &(ref gp, r_shock) in &rule_r_shock {
                 if face_distance[f] < r_shock && popped[gp.material_id] > 0.0 {
                     let destroyed = popped[gp.material_id];
                     popped[gp.material_id] = 0.0;
-                    popped_ages[gp.material_id].clear();
+                    if !popped_ages.is_empty() {
+                        let mid = gp.material_id as u32;
+                        popped_ages.retain(|&(k, _)| (k >> 16) != mid);
+                    }
                     let host = gp
                         .source_material_id
                         .filter(|&sid| sid < nm && !glass_id_set[sid])
@@ -2356,16 +2682,16 @@ pub fn apply_crater_transport(
         dist: f64,
         vol_total: f64,
         vol_mat: Vec<f64>,
-        vol_ages: Vec<Vec<(u16, f64)>>,
+        vol_ages: Vec<(u32, f64)>,
     }
 
     let mut exc_items: Vec<ExcItem> = Vec::new();
     let mut total_exc_mat = vec![0.0_f64; nm];
-    let mut total_exc_ages: Vec<Vec<(u16, f64)>> = vec![Vec::new(); nm];
+    let mut total_exc_ages: Vec<(u32, f64)> = Vec::new();
     let mut total_exc_vol = 0.0_f64;
 
     let mut disp_mat = vec![0.0_f64; nm];
-    let mut disp_ages: Vec<Vec<(u16, f64)>> = vec![Vec::new(); nm];
+    let mut disp_ages: Vec<(u32, f64)> = Vec::new();
     let mut total_disp_vol = 0.0_f64;
 
     for f in 0..nf {
@@ -2385,21 +2711,22 @@ pub fn apply_crater_transport(
                 destroy_shocked_glass(f, basement_id, &mut popped, &mut popped_ages);
 
                 let mut vol_mat = vec![0.0_f64; nm];
-                let mut vol_ages: Vec<Vec<(u16, f64)>> = vec![Vec::new(); nm];
                 let mut v_tot = 0.0;
                 for m in 0..nm {
                     let vm = popped[m] * area;
                     vol_mat[m] = vm;
                     total_exc_mat[m] += vm;
                     v_tot += vm;
-                    if track_any_ages && !popped_ages[m].is_empty() {
-                        vol_ages[m] = popped_ages[m]
-                            .iter()
-                            .map(|&(b, h)| (b, h * area))
-                            .collect();
-                        add_sparse_bins_in_place(&mut total_exc_ages[m], &vol_ages[m], 1.0);
-                    }
                 }
+                let vol_ages: Vec<(u32, f64)> = if track_any_ages && !popped_ages.is_empty() {
+                    for (_, h) in &mut popped_ages {
+                        *h *= area;
+                    }
+                    add_vol_pairs_in_place(&mut total_exc_ages, &popped_ages, 1.0);
+                    popped_ages
+                } else {
+                    Vec::new()
+                };
                 if v_tot > 0.0 {
                     total_exc_vol += v_tot;
                     exc_items.push(ExcItem {
@@ -2418,9 +2745,9 @@ pub fn apply_crater_transport(
                     let vm = popped[m] * area;
                     disp_mat[m] += vm;
                     total_disp_vol += vm;
-                    if track_any_ages && !popped_ages[m].is_empty() {
-                        add_sparse_bins_in_place(&mut disp_ages[m], &popped_ages[m], area);
-                    }
+                }
+                if track_any_ages && !popped_ages.is_empty() {
+                    add_vol_pairs_in_place(&mut disp_ages, &popped_ages, area);
                 }
             }
         }
@@ -2430,11 +2757,8 @@ pub fn apply_crater_transport(
     if v_uplift > 0.0 {
         if total_disp_vol > 0.0 {
             let disp_frac: Vec<f64> = disp_mat.iter().map(|&v| v / total_disp_vol).collect();
-            let disp_age_fracs: Vec<Vec<(u16, f64)>> = if track_any_ages {
-                disp_ages
-                    .iter()
-                    .map(|bins| bins.iter().map(|&(b, v)| (b, v / total_disp_vol)).collect())
-                    .collect()
+            let disp_age_fracs: Vec<AgeEntry> = if track_any_ages {
+                normalize_age_vols(&disp_ages, total_disp_vol)
             } else {
                 Vec::new()
             };
@@ -2468,7 +2792,7 @@ pub fn apply_crater_transport(
     // 2. Floor breccia lens: volume-conserving in-cavity brecciation / slumping pool.
     if let Some(breccia) = breccia_thickness {
         let mut breccia_mat = vec![0.0_f64; nm];
-        let mut breccia_ages: Vec<Vec<(u16, f64)>> = vec![Vec::new(); nm];
+        let mut breccia_ages: Vec<(u32, f64)> = Vec::new();
         let mut breccia_vol = 0.0_f64;
         for f in 0..nf {
             let bt = breccia[f];
@@ -2481,19 +2805,16 @@ pub fn apply_crater_transport(
                     let vm = popped[m] * area;
                     breccia_mat[m] += vm;
                     breccia_vol += vm;
-                    if track_any_ages && !popped_ages[m].is_empty() {
-                        add_sparse_bins_in_place(&mut breccia_ages[m], &popped_ages[m], area);
-                    }
+                }
+                if track_any_ages && !popped_ages.is_empty() {
+                    add_vol_pairs_in_place(&mut breccia_ages, &popped_ages, area);
                 }
             }
         }
         if breccia_vol > 0.0 {
             let breccia_frac: Vec<f64> = breccia_mat.iter().map(|&v| v / breccia_vol).collect();
-            let breccia_age_fracs: Vec<Vec<(u16, f64)>> = if track_any_ages {
-                breccia_ages
-                    .iter()
-                    .map(|bins| bins.iter().map(|&(b, v)| (b, v / breccia_vol)).collect())
-                    .collect()
+            let breccia_age_fracs: Vec<AgeEntry> = if track_any_ages {
+                normalize_age_vols(&breccia_ages, breccia_vol)
             } else {
                 Vec::new()
             };
@@ -2519,11 +2840,8 @@ pub fn apply_crater_transport(
     }
 
     let mixed_frac: Vec<f64> = total_exc_mat.iter().map(|&v| v / total_exc_vol).collect();
-    let mixed_ages: Vec<Vec<(u16, f64)>> = if track_any_ages {
-        total_exc_ages
-            .iter()
-            .map(|bins| bins.iter().map(|&(b, v)| (b, v / total_exc_vol)).collect())
-            .collect()
+    let mixed_ages: Vec<AgeEntry> = if track_any_ages {
+        normalize_age_vols(&total_exc_ages, total_exc_vol)
     } else {
         Vec::new()
     };
@@ -2541,6 +2859,7 @@ pub fn apply_crater_transport(
         glass_fraction: f64,
         fm_ej: f64,
         u_m: f64,
+        track_age: bool,
     }
     let mut active_injections: Vec<ActiveGlassInjection> = Vec::new();
     if let Some(ev) = crater_event {
@@ -2583,24 +2902,26 @@ pub fn apply_crater_transport(
                     glass_fraction,
                     fm_ej,
                     u_m: maxwell_z_melt_u(fm_ej),
+                    track_age: gp.track_age,
                 });
             }
         }
     }
 
+    let has_source_specific_rules = active_injections
+        .iter()
+        .any(|inj| inj.source_material_id.is_some());
+
     let inject_new_glass = |dist: f64,
                             u_interval: Option<(f64, f64)>,
                             fracs: &mut Vec<f64>,
-                            ages: &mut Vec<Vec<(u16, f64)>>| {
+                            ages: &mut Vec<AgeEntry>| {
         if active_injections.is_empty() {
             return;
         }
         let any_eligible = active_injections.iter().any(|inj| dist >= inj.r_onset);
         if !any_eligible {
             return;
-        }
-        if new_glass_bin.is_some() && ages.len() < nm {
-            ages.resize_with(nm, Vec::new);
         }
 
         let rate_for = |inj: &ActiveGlassInjection| -> f64 {
@@ -2611,39 +2932,43 @@ pub fn apply_crater_transport(
             (melt_f * inj.glass_fraction).clamp(0.0, 1.0)
         };
 
-        // Snapshot pre-injection host lithology fractions so multiple rules convert cleanly from
-        // the incoming unmelted rock without disturbing surviving Zone II glass (`glass_id_set[m]`).
-        let orig_fracs = fracs.clone();
-
         // 1. Source-specific rules (`source_material_id = Some(sid)`)
-        for sid in 0..nm {
-            if glass_id_set[sid] || !(orig_fracs[sid] > 0.0) {
-                continue;
-            }
-            let mut sum_conv = 0.0_f64;
-            for inj in &active_injections {
-                if dist >= inj.r_onset && inj.source_material_id == Some(sid) {
-                    sum_conv += rate_for(inj);
+        if has_source_specific_rules {
+            let orig_fracs = fracs.clone();
+            for sid in 0..nm {
+                if glass_id_set[sid] || !(orig_fracs[sid] > 0.0) {
+                    continue;
                 }
-            }
-            if !(sum_conv > 0.0) {
-                continue;
-            }
-            let scale = if sum_conv > 1.0 { 1.0 / sum_conv } else { 1.0 };
-            let removed_frac = (sum_conv * scale).clamp(0.0, 1.0);
-            let keep = (1.0 - removed_frac).max(0.0);
-            fracs[sid] = orig_fracs[sid] * keep;
-            if let Some(bins) = ages.get_mut(sid) {
-                for (_, v) in bins.iter_mut() {
-                    *v *= keep;
+                let mut sum_conv = 0.0_f64;
+                for inj in &active_injections {
+                    if dist >= inj.r_onset && inj.source_material_id == Some(sid) {
+                        sum_conv += rate_for(inj);
+                    }
                 }
-            }
-            for inj in &active_injections {
-                if dist >= inj.r_onset && inj.source_material_id == Some(sid) {
-                    let add = orig_fracs[sid] * (rate_for(inj) * scale);
-                    fracs[inj.material_id] += add;
-                    if let Some(b) = new_glass_bin {
-                        add_sparse_bins_in_place(&mut ages[inj.material_id], &[(b, add)], 1.0);
+                if !(sum_conv > 0.0) {
+                    continue;
+                }
+                let scale = if sum_conv > 1.0 { 1.0 / sum_conv } else { 1.0 };
+                let removed_frac = (sum_conv * scale).clamp(0.0, 1.0);
+                let keep = (1.0 - removed_frac).max(0.0);
+                fracs[sid] = orig_fracs[sid] * keep;
+                if !ages.is_empty() {
+                    let sid_u32 = sid as u32;
+                    for e in ages.iter_mut() {
+                        if (e.key >> 16) == sid_u32 {
+                            e.val = ((e.val as f64) * keep) as f32;
+                        }
+                    }
+                }
+                for inj in &active_injections {
+                    if dist >= inj.r_onset && inj.source_material_id == Some(sid) {
+                        let add = orig_fracs[sid] * (rate_for(inj) * scale);
+                        fracs[inj.material_id] += add;
+                        if inj.track_age {
+                            if let Some(b) = new_glass_bin {
+                                add_age_entry_in_place(ages, inj.material_id, b, add);
+                            }
+                        }
                     }
                 }
             }
@@ -2673,10 +2998,13 @@ pub fn apply_crater_transport(
                 for m in 0..nm {
                     if !glass_id_set[m] {
                         fracs[m] *= keep;
-                        if let Some(bins) = ages.get_mut(m) {
-                            for (_, v) in bins.iter_mut() {
-                                *v *= keep;
-                            }
+                    }
+                }
+                if !ages.is_empty() {
+                    for e in ages.iter_mut() {
+                        let m = e.mat();
+                        if m < nm && !glass_id_set[m] {
+                            e.val = ((e.val as f64) * keep) as f32;
                         }
                     }
                 }
@@ -2684,8 +3012,10 @@ pub fn apply_crater_transport(
                     if dist >= inj.r_onset && inj.source_material_id.is_none() {
                         let add = host_sum * (rate_for(inj) * scale);
                         fracs[inj.material_id] += add;
-                        if let Some(b) = new_glass_bin {
-                            add_sparse_bins_in_place(&mut ages[inj.material_id], &[(b, add)], 1.0);
+                        if inj.track_age {
+                            if let Some(b) = new_glass_bin {
+                                add_age_entry_in_place(ages, inj.material_id, b, add);
+                            }
                         }
                     }
                 }
@@ -2744,11 +3074,8 @@ pub fn apply_crater_transport(
             let mut exc_rem = exc_items[0].vol_total * scale;
             let mut cum_dep_vol = 0.0_f64;
             let mut dep_frac = vec![0.0_f64; nm];
-            let mut dep_ages: Vec<Vec<(u16, f64)>> = if track_any_ages {
-                vec![Vec::new(); nm]
-            } else {
-                Vec::new()
-            };
+            let mut dep_age_vols: Vec<(u32, f64)> = Vec::new();
+            let mut dep_ages: Vec<AgeEntry> = Vec::new();
 
             for (f, dist, dep_vol) in dep_faces {
                 let u0 = cum_dep_vol / total_dep_vol;
@@ -2756,9 +3083,7 @@ pub fn apply_crater_transport(
                 let u1 = (cum_dep_vol / total_dep_vol).min(1.0);
 
                 dep_frac.fill(0.0);
-                for bins in &mut dep_ages {
-                    bins.clear();
-                }
+                dep_age_vols.clear();
                 let mut need = dep_vol;
                 while need > 0.0 && exc_idx < exc_items.len() {
                     let take = need.min(exc_rem);
@@ -2768,9 +3093,9 @@ pub fn apply_crater_transport(
                         let ratio = take / item_tot;
                         for m in 0..nm {
                             dep_frac[m] += item.vol_mat[m] * ratio;
-                            if track_any_ages && !item.vol_ages[m].is_empty() {
-                                add_sparse_bins_in_place(&mut dep_ages[m], &item.vol_ages[m], ratio);
-                            }
+                        }
+                        if track_any_ages && !item.vol_ages.is_empty() {
+                            add_vol_pairs_in_place(&mut dep_age_vols, &item.vol_ages, ratio);
                         }
                     }
                     need -= take;
@@ -2790,9 +3115,13 @@ pub fn apply_crater_transport(
                     for v in &mut dep_frac {
                         *v *= inv;
                     }
-                    for bins in &mut dep_ages {
-                        for (_, v) in bins.iter_mut() {
-                            *v *= inv;
+                    dep_ages.clear();
+                    if !dep_age_vols.is_empty() {
+                        for &(key, v) in &dep_age_vols {
+                            let fv = (v * inv) as f32;
+                            if fv > AGE_ENTRY_EPS {
+                                dep_ages.push(AgeEntry { key, val: fv });
+                            }
                         }
                     }
                     inject_new_glass(dist, Some((u0, u1)), &mut dep_frac, &mut dep_ages);
@@ -3002,10 +3331,21 @@ pub fn apply_interior_melt_sheet(
     let new_glass_bin: Option<u16> = cfg
         .age_bin_config
         .and_then(|ab| ev.age_ma.and_then(|age| ab.bin_index(age)));
-    let melt_ages: Vec<Vec<(u16, f64)>> = if let Some(b) = new_glass_bin {
+    let melt_ages: Vec<AgeEntry> = if let Some(b) = new_glass_bin {
         melt_fracs
             .iter()
-            .map(|&f| if f > 0.0 { vec![(b, f)] } else { Vec::new() })
+            .enumerate()
+            .filter_map(|(m, &f)| {
+                let tracks = valid_glass_rules
+                    .iter()
+                    .any(|gp| gp.material_id == m && gp.track_age);
+                let fv = f as f32;
+                if tracks && fv > AGE_ENTRY_EPS {
+                    Some(AgeEntry::new(m, b, fv))
+                } else {
+                    None
+                }
+            })
             .collect()
     } else {
         Vec::new()
@@ -3049,7 +3389,7 @@ pub fn apply_structural_deformation(
     }
     let track_any_ages = cfg.age_bin_config.is_some();
     let mut sub_mat = vec![0.0_f64; nm];
-    let mut sub_ages: Vec<Vec<(u16, f64)>> = vec![Vec::new(); nm];
+    let mut sub_ages: Vec<(u32, f64)> = Vec::new();
     let mut sub_vol = 0.0_f64;
     let mut up_vol = 0.0_f64;
 
@@ -3066,9 +3406,9 @@ pub fn apply_structural_deformation(
                 let vm = popped[m] * area;
                 sub_mat[m] += vm;
                 sub_vol += vm;
-                if track_any_ages && !popped_ages[m].is_empty() {
-                    add_sparse_bins_in_place(&mut sub_ages[m], &popped_ages[m], area);
-                }
+            }
+            if track_any_ages && !popped_ages.is_empty() {
+                add_vol_pairs_in_place(&mut sub_ages, &popped_ages, area);
             }
         } else if dz > 0.0 {
             up_vol += dz * area;
@@ -3081,11 +3421,8 @@ pub fn apply_structural_deformation(
 
     if sub_vol > 0.0 {
         let up_frac: Vec<f64> = sub_mat.iter().map(|&v| v / sub_vol).collect();
-        let up_ages: Vec<Vec<(u16, f64)>> = if track_any_ages {
-            sub_ages
-                .iter()
-                .map(|bins| bins.iter().map(|&(b, v)| (b, v / sub_vol)).collect())
-                .collect()
+        let up_ages: Vec<AgeEntry> = if track_any_ages {
+            normalize_age_vols(&sub_ages, sub_vol)
         } else {
             Vec::new()
         };
@@ -3131,8 +3468,9 @@ pub fn apply_lateral_transport(
     }
 
     // 2. Pop total outgoing thickness from each donor face -> exact popped material volumes & age volumes [m^3]
-    let mut popped_mat_vol: Vec<Vec<f64>> = vec![Vec::new(); nf];
-    let mut popped_age_vol: Vec<Vec<Vec<(u16, f64)>>> = if track_any_ages {
+    let mut popped_mat_vol = vec![0.0_f64; nf * nm];
+    let mut has_popped = vec![false; nf];
+    let mut popped_age_vol: Vec<Vec<(u32, f64)>> = if track_any_ages {
         vec![Vec::new(); nf]
     } else {
         Vec::new()
@@ -3142,24 +3480,25 @@ pub fn apply_lateral_transport(
         let area = face_area[f];
         if vo > 0.0 && area > 0.0 {
             let depth = vo / area;
-            let (popped, popped_ages) = columns[f].pop_with_ages(depth, nm);
-            let mut mv = vec![0.0_f64; nm];
+            let (popped, mut popped_ages) = columns[f].pop_with_ages(depth, nm);
+            let base = f * nm;
             for m in 0..nm {
-                mv[m] = popped[m] * area;
+                popped_mat_vol[base + m] = popped[m] * area;
             }
-            popped_mat_vol[f] = mv;
-            if track_any_ages && popped_ages.iter().any(|b| !b.is_empty()) {
-                popped_age_vol[f] = popped_ages
-                    .into_iter()
-                    .map(|bins| bins.into_iter().map(|(b, h)| (b, h * area)).collect())
-                    .collect();
+            has_popped[f] = true;
+            if track_any_ages && !popped_ages.is_empty() {
+                for (_, h) in &mut popped_ages {
+                    *h *= area;
+                }
+                popped_age_vol[f] = popped_ages;
             }
         }
     }
 
     // 3. Route each edge's exact fractional share of donor material & age volume to its receiver face
-    let mut in_mat_vol: Vec<Vec<f64>> = vec![Vec::new(); nf];
-    let mut in_age_vol: Vec<Vec<Vec<(u16, f64)>>> = if track_any_ages {
+    let mut in_mat_vol = vec![0.0_f64; nf * nm];
+    let mut has_in = vec![false; nf];
+    let mut in_age_vol: Vec<Vec<(u32, f64)>> = if track_any_ages {
         vec![Vec::new(); nf]
     } else {
         Vec::new()
@@ -3169,62 +3508,58 @@ pub fn apply_lateral_transport(
             continue;
         }
         let vo = out_vol[t.src];
-        if !(vo > 0.0) || popped_mat_vol[t.src].is_empty() {
+        if !(vo > 0.0) || !has_popped[t.src] {
             continue;
         }
         let share = t.volume / vo;
-        let dst_buf = &mut in_mat_vol[t.dst];
-        if dst_buf.is_empty() {
-            dst_buf.resize(nm, 0.0);
-        }
-        let src_mv = &popped_mat_vol[t.src];
+        let src_base = t.src * nm;
+        let dst_base = t.dst * nm;
         for m in 0..nm {
-            dst_buf[m] += src_mv[m] * share;
+            in_mat_vol[dst_base + m] += popped_mat_vol[src_base + m] * share;
         }
+        has_in[t.dst] = true;
         if track_any_ages && !popped_age_vol[t.src].is_empty() {
-            if in_age_vol[t.dst].is_empty() {
-                in_age_vol[t.dst] = vec![Vec::new(); nm];
-            }
-            for m in 0..nm {
-                if !popped_age_vol[t.src][m].is_empty() {
-                    let src_slice = popped_age_vol[t.src][m].clone();
-                    add_sparse_bins_in_place(&mut in_age_vol[t.dst][m], &src_slice, share);
-                }
-            }
+            add_vol_pairs_in_place(&mut in_age_vol[t.dst], &popped_age_vol[t.src], share);
         }
     }
 
     // 4. Push combined incoming deposit onto each receiver face
     let mut frac = vec![0.0_f64; nm];
+    let mut ages_buf: Vec<AgeEntry> = Vec::new();
     for f in 0..nf {
-        if in_mat_vol[f].is_empty() {
+        if !has_in[f] {
             continue;
         }
         let area = face_area[f];
         if !(area > 0.0) {
             continue;
         }
-        let tot_vol: f64 = in_mat_vol[f].iter().sum();
+        let base = f * nm;
+        let mut tot_vol = 0.0_f64;
+        for m in 0..nm {
+            tot_vol += in_mat_vol[base + m];
+        }
         if !(tot_vol > 0.0) {
             continue;
         }
         let thickness = tot_vol / area;
         for m in 0..nm {
-            frac[m] = in_mat_vol[f][m] / tot_vol;
+            frac[m] = in_mat_vol[base + m] / tot_vol;
         }
-        let ages: Vec<Vec<(u16, f64)>> = if track_any_ages && !in_age_vol[f].is_empty() {
-            in_age_vol[f]
-                .iter()
-                .map(|bins| bins.iter().map(|&(b, v)| (b, v / tot_vol)).collect())
-                .collect()
-        } else {
-            Vec::new()
-        };
+        ages_buf.clear();
+        if track_any_ages && !in_age_vol[f].is_empty() {
+            for &(key, v) in &in_age_vol[f] {
+                let fv = (v / tot_vol) as f32;
+                if fv > AGE_ENTRY_EPS {
+                    ages_buf.push(AgeEntry { key, val: fv });
+                }
+            }
+        }
         columns[f].push_with_ages(
             thickness,
             &frac,
             1.0,
-            &ages,
+            &ages_buf,
             cfg.merge_tolerance,
             cfg.min_layer_thickness,
             cfg.max_layers_per_face,
@@ -3433,7 +3768,7 @@ mod tests {
 
         // Seed preexisting old glass (age bin 40 -> ~2025 Ma) on BOTH inner (Zone I/III) and outer (Zone II) cavity faces
         let old_bin = stack.age_bin_config.unwrap().bin_index(2025.0).unwrap();
-        let old_ages = vec![Vec::new(), vec![(old_bin, 0.2)]];
+        let old_ages = vec![AgeEntry::new(1, old_bin, 0.2)];
         stack.columns[0].push_with_ages(10.0, &[0.8, 0.2], 1.0, &old_ages, 1e-3, 1e-4, 64);
         stack.columns[1].push_with_ages(10.0, &[0.8, 0.2], 1.0, &old_ages, 1e-3, 1e-4, 64);
 

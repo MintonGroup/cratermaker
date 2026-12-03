@@ -100,6 +100,15 @@ Materials registered with ``track_age=True`` store compact sparse age histograms
     sim.run(time_start=3000.0, time_end=0.0, ninterval=6)
     dist_10cm = comp.age_distribution("impact glass", depth=0.10, sigma=50.0)
 
+Memory and Performance Tips for Large Age-Tracked Runs
+======================================================
+
+Multi-Ga simulations on high-resolution meshes (500k–1M+ faces with 60–85 age bins, such as Blevins et al., 2025a,b basin melt age-distribution runs) can accumulate tens of millions of stratigraphic layers. A few configuration choices keep peak RAM and runtime well bounded:
+
+- **Only enable ``track_age=True`` where needed**: Set ``track_age=True`` only on materials whose age histogram you actually need (e.g., generic ``"impact_melt"`` or ``"impact_glass"``). Leave ``track_age=False`` (the default) on named basin melts (e.g., ``"Imbrium_melt"``, ``"Serenitatis_melt"``), since their formation age is already known from the material name and they will incur zero age-bin memory or CPU overhead.
+- **Tune layer compression on large meshes**: The default layer cap is ``max_layers_per_face=64`` with ``merge_tolerance=1e-3``. On 500k–1M+ face meshes, tightening compression via ``comp.set_compression(max_layers_per_face=32, merge_tolerance=5e-3)`` caps worst-case RAM while keeping the surface layer intact and preserving upper stratigraphic resolution.
+- **Monitor stack memory between intervals**: Call ``comp.memory_bytes() / 1e6`` to inspect the exact in-memory footprint (in MB) of the Rust composition stack during long runs.
+
 Volume Conservation and Persistence
 ===================================
 

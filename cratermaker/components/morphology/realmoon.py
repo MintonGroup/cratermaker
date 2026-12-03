@@ -440,6 +440,8 @@ class RealMoonMorphology(BasicMoonMorphology):
     hfield_pix : float, optional
         The resolution (m) the field is drawn to. Default: the size of the smallest face the field of each crater is applied to
         (in its ejecta region), or of the face at its center if it has no region.
+    dorays : bool, optional
+        Flag indicating whether to generate ejecta rays. Default is True.
     **kwargs : Any
         Arguments of `BasicMoonMorphology`.
     """
@@ -448,7 +450,13 @@ class RealMoonMorphology(BasicMoonMorphology):
     # the basic profile's Gaussian peak
     peak_in_profile = False
 
-    def __init__(self, hfield_model_file: str | Path | None = None, hfield_pix: float | None = None, **kwargs: Any):
+    def __init__(
+        self,
+        hfield_model_file: str | Path | None = None,
+        hfield_pix: float | None = None,
+        dorays: bool = True,
+        **kwargs: Any,
+    ):
         if hfield_model_file is None:
             hfield_model_file = _HFIELD_MODEL_FILE
         hfield_model_file = Path(hfield_model_file)
@@ -492,7 +500,7 @@ class RealMoonMorphology(BasicMoonMorphology):
         object.__setattr__(self, "_interval_divisors", interval_divisors)
         object.__setattr__(self, "_hfield_model_file", hfield_model_file)
         object.__setattr__(self, "_hfield_pix", hfield_pix)
-        super().__init__(**kwargs)
+        super().__init__(dorays=dorays, **kwargs)
 
     @property
     def _CraterType(self) -> type[RealMoonCrater]:

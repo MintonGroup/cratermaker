@@ -838,6 +838,14 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
         }
     }
 
+    // 9. Sync local region regolith_thickness directly from the updated composition columns
+    //    (avoids a full-mesh global regolith_thickness scan in Python after every batch).
+    if let Some(cols) = state.composition.as_deref() {
+        for f in 0..nf {
+            state.regolith_thickness[f] = cols[f].regolith_thickness(0.5);
+        }
+    }
+
     Ok(FormCraterOutcome {
         excavated_volume,
         conservation_factor,
