@@ -4503,11 +4503,11 @@ class LocalSurface(CratermakerBase):
             if plotter.scalar_bars:
                 sb_key = next(iter(plotter.scalar_bars.keys()))
                 sb = plotter.scalar_bars[sb_key]
-                base = _set_title(self.uxds, arr_name)
+                base = "Albedo" if arr_name == "albedo" else _set_title(self.uxds, arr_name)
                 sb.SetTitle(_format_title(base, actual_log))
             return actual_log
 
-        def toggle_log_scale(plotter, user_clim=None):
+        def toggle_log_scale(plotter, explicit_clim=None):
             mesh_actor = plotter.actors[self.target.name]
             if not mesh_actor.mapper.GetScalarVisibility():
                 return
@@ -4515,11 +4515,12 @@ class LocalSurface(CratermakerBase):
             if not arr_name or arr_name not in mesh_actor.mapper.dataset.point_data:
                 return
             want_log = not bool(mesh_actor.mapper.lookup_table.log_scale)
-            _apply_scalar_scale(plotter, mesh_actor, arr_name, want_log, user_clim=user_clim)
+            eff_clim = explicit_clim if explicit_clim is not None else ((0.0, 1.0) if arr_name == "albedo" else None)
+            _apply_scalar_scale(plotter, mesh_actor, arr_name, want_log, user_clim=eff_clim)
             plotter.update()
             return
 
-        def update_scalars(plotter, cmap, user_clim=None):
+        def update_scalars(plotter, explicit_cmap=None, explicit_clim=None):
             camera_orig = plotter.camera
             mesh_actor = plotter.actors[self.target.name]
             if not plotter.scalar_bars:
@@ -4529,7 +4530,7 @@ class LocalSurface(CratermakerBase):
                 scalar_bar_actor = plotter.scalar_bars[old_title]
             scalar_names = [""]  # Add entry for no scalars
             for v in mesh_actor.mapper.dataset.array_names:
-                if v in mesh_actor.mapper.dataset.point_data:
+                if v in mesh_actor.mapper.dataset.point_data and v != "Normals":
                     scalar_names.append(v)
             scalar_names = list(set(scalar_names))  # Remove duplicates
             scalar_names.sort()
@@ -4548,14 +4549,19 @@ class LocalSurface(CratermakerBase):
                     scalar_bar_actor.SetVisibility(False)
             else:
                 want_log = bool(mesh_actor.mapper.lookup_table.log_scale)
+                next_cmap = explicit_cmap if explicit_cmap is not None else ("gray" if next_scalar_name == "albedo" else "cividis")
+                next_clim = (
+                    explicit_clim if explicit_clim is not None else ((0.0, 1.0) if next_scalar_name == "albedo" else None)
+                )
                 mesh_actor.mapper.SetScalarVisibility(True)
                 mesh_actor.mapper.array_name = next_scalar_name
                 mesh_actor.mapper.dataset.active_scalars_name = next_scalar_name
                 mesh_actor.mapper.SetColorModeToMapScalars()
-                mesh_actor.mapper.lookup_table.cmap = cmap
+                mesh_actor.mapper.lookup_table.cmap = next_cmap
                 mesh_actor.mapper.SetScalarVisibility(True)
-                actual_log = _apply_scalar_scale(plotter, mesh_actor, next_scalar_name, want_log, user_clim=user_clim)
-                title = _format_title(_set_title(self.uxds, next_scalar_name), actual_log)
+                actual_log = _apply_scalar_scale(plotter, mesh_actor, next_scalar_name, want_log, user_clim=next_clim)
+                base_title = "Albedo" if next_scalar_name == "albedo" else _set_title(self.uxds, next_scalar_name)
+                title = _format_title(base_title, actual_log)
                 if scalar_bar_actor is None:
                     scalar_bar_actor = plotter.add_scalar_bar(title=title, mapper=mesh_actor.mapper)
                 else:
@@ -4691,15 +4697,16 @@ class LocalSurface(CratermakerBase):
         else:
             scalars = variable_name
 
-        default_cmap = "gray" if scalars == "albedo" else "cividis"
-        cmap = kwargs.pop("cmap", default_cmap)
-        user_clim = kwargs.get("clim", (0.0, 1.0) if scalars == "albedo" else None)
+        explicit_cmap = kwargs.pop("cmap", None)
+        explicit_clim = kwargs.get("clim", None)
+        cmap = explicit_cmap if explicit_cmap is not None else ("gray" if scalars == "albedo" else "cividis")
+        effective_clim = explicit_clim if explicit_clim is not None else ((0.0, 1.0) if scalars == "albedo" else None)
         add_mesh_kwargs = {k: v for k, v in kwargs.items() if k in PYVISTA_ADD_MESH_KWARGS}
         if scalars == "albedo" and "clim" not in add_mesh_kwargs:
             add_mesh_kwargs["clim"] = (0.0, 1.0)
         effective_log_scale = bool(log_scale)
         if effective_log_scale and scalars in mesh.point_data:
-            log_clim = self._compute_scalar_range(mesh.point_data[scalars], log_scale=True, clim=user_clim)
+            log_clim = self._compute_scalar_range(mesh.point_data[scalars], log_scale=True, clim=effective_clim)
             if log_clim is not None:
                 add_mesh_kwargs["clim"] = log_clim
                 add_mesh_kwargs["log_scale"] = True
@@ -4734,8 +4741,16 @@ class LocalSurface(CratermakerBase):
         if enable_interactive and new_plotter:
             plotter = update_pyvista_help_message(plotter, new_message="j: Cycle through scalar face variables")
             plotter = update_pyvista_help_message(plotter, new_message="g: Toggle linear/log scalar scale")
-            plotter.add_key_event("j", lambda plotter=plotter, cmap=cmap: update_scalars(plotter, cmap=cmap, user_clim=user_clim))
-            plotter.add_key_event("g", lambda plotter=plotter: toggle_log_scale(plotter, user_clim=user_clim))
+            plotter.add_key_event(
+                "j",
+                lambda plotter=plotter, explicit_cmap=explicit_cmap, explicit_clim=explicit_clim: update_scalars(
+                    plotter, explicit_cmap=explicit_cmap, explicit_clim=explicit_clim
+                ),
+            )
+            plotter.add_key_event(
+                "g",
+                lambda plotter=plotter, explicit_clim=explicit_clim: toggle_log_scale(plotter, explicit_clim=explicit_clim),
+            )
             plotter.add_key_event("r", lambda plotter=plotter: reset_view(plotter))
 
         prop = pv.Property()
