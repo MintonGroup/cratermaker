@@ -1592,10 +1592,9 @@ class Surface(ComponentBase):
                 if fconn.ndim != 2 or fconn.shape[0] != n_face or fconn.shape[1] < 3:
                     return False
 
-                if id_matches:
-                    expected = self._expected_grid_counts()
-                    if expected is not None and (n_face, n_node) != expected:
-                        return False
+                expected = self._expected_grid_counts()
+                if expected is not None and (n_face, n_node) != expected:
+                    return False
 
                 # Also verify saved Zarr store dimensions match grid.nc if a store already exists
                 if self._has_zarr_store():
@@ -1628,7 +1627,13 @@ class Surface(ComponentBase):
         """Check if the existing grid matches the one defined by the current parameters (metadata-only read)."""
         return self._check_same_grid(allow_legacy=False)
 
-    def _regrid_if_needed(self, regrid: bool = False, reset: bool = False, **kwargs: Any) -> bool:
+    def _regrid_if_needed(
+        self,
+        regrid: bool = False,
+        reset: bool = False,
+        allow_legacy: bool = False,
+        **kwargs: Any,
+    ) -> bool:
         """
         Check if the existing grid matches the desired parameters determine if regridding is necessary.
 
@@ -1640,8 +1645,11 @@ class Surface(ComponentBase):
         regrid: bool, optional
             Flag to force regridding even if the grid file exists. Default is False.
         reset: bool, optional
-            When False (loading an existing run), allow structurally valid archived grids whose ``_id`` hash came
-            from an older grid-geometry version. Default is False.
+            Flag to indicate whether to reset the surface. Default is False.
+        allow_legacy: bool, optional
+            When True (and ``reset`` is False), allow structurally valid archived grids whose ``_id`` hash came
+            from an older grid-geometry version. Only enabled when loading an existing simulation directly from
+            its saved YAML config with no changed parameters. Default is False.
 
         Returns
         -------
@@ -1653,7 +1661,7 @@ class Surface(ComponentBase):
         regrid = regrid or not Path(self.grid_file).exists()
 
         if not regrid:
-            regrid = not self._check_same_grid(allow_legacy=not reset)
+            regrid = not self._check_same_grid(allow_legacy=allow_legacy and not reset)
 
         if regrid:
             print("Creating a new grid")

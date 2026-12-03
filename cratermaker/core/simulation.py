@@ -158,7 +158,54 @@ class Simulation(CratermakerBase):
             saved_rng_state = saved.get("rng_state") if rng_state is None else None
         else:
             config_file = None
+            saved = {}
             saved_rng_state = None
+
+        # Only permit legacy-archive grid loading (bypassing `_id` hash mismatch) when loading
+        # an existing simulation from cratermaker.yaml with no changed parameters.
+        _runtime_only_keys = {
+            "quiet",
+            "ask_overwrite",
+            "regrid",
+            "do_counting",
+            "simdir",
+            "rng",
+            "rng_seed",
+            "rng_state",
+            "save_actions",
+            "save_observed",
+            "save_emplaced",
+        }
+        allow_legacy_grid = False
+        if not self.is_new and config_file is not None:
+            allow_legacy_grid = True
+            passed_components = {
+                "target": target,
+                "scaling": scaling,
+                "production": production,
+                "morphology": morphology,
+                "projectile": projectile,
+                "surface": surface,
+                "counting": counting,
+            }
+            for comp_name, comp_val in passed_components.items():
+                if comp_val is not None:
+                    saved_val = saved.get(comp_name)
+                    if not (isinstance(comp_val, str) and isinstance(saved_val, str) and comp_val.lower() == saved_val.lower()):
+                        allow_legacy_grid = False
+                        break
+            if allow_legacy_grid:
+                saved_flat: dict[str, Any] = dict(saved)
+                for comp_name in _COMPONENT_NAMES:
+                    sub_cfg = saved.get(f"{comp_name}_config")
+                    if isinstance(sub_cfg, dict):
+                        saved_flat.update(sub_cfg)
+                for k, v in kwargs.items():
+                    if k in _runtime_only_keys:
+                        continue
+                    if k not in saved_flat or saved_flat[k] != v:
+                        allow_legacy_grid = False
+                        break
 
         config_override = {}
         for component in _COMPONENT_NAMES:
@@ -251,6 +298,7 @@ class Simulation(CratermakerBase):
             self.surface,
             target=self.target,
             reset=self.is_new,
+            allow_legacy=allow_legacy_grid,
             **surface_config,
         )
         # If the surface had to be regridded, then we will need to reset the simulation. HiResLocal surfaces are deferred, so won't have the flag set
@@ -282,6 +330,7 @@ class Simulation(CratermakerBase):
             self.surface.set_superdomain(
                 morphology=self.morphology,
                 reset=self.is_new,
+                allow_legacy=allow_legacy_grid,
                 **surface_config,
             )
             # The surface should now hav its is_new attribute set and will be set to True if it had to be regridded
