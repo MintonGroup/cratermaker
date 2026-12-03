@@ -1955,6 +1955,10 @@ class BasicMoonMorphology(Morphology):
                 if fa is not None and len(fa) > 0:
                     min_face_area = float(np.min(fa))
                     object.__setattr__(self, "_min_face_area", min_face_area)
+                else:
+                    pix = getattr(self.surface, "pix", None)
+                    if pix is not None and pix > 0:
+                        min_face_area = float(pix) ** 2
             if min_face_area is not None:
                 kd = basicmoon_bindings.degradation_function(float(crater.diameter), 100.0)
                 if kd >= 5e-6 * min_face_area:

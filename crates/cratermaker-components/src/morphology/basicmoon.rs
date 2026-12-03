@@ -1244,15 +1244,15 @@ const DEG_RB: f64 = 0.5e3;
 // Mare-scale and highlands-scale power-law exponents.
 const DEG_PSI_1: f64 = 2.0;
 const DEG_PSI_2: f64 = 1.2;
-// Smoothing width of the broken power law.
-const DEG_DELTA: f64 = 1.0e0;
+// Smoothing width of the broken power law (sharp enough that D = 100-500 m matches Minton et al. 2019 Eq. 32).
+const DEG_DELTA: f64 = 0.5e0;
 
 // Calibrated normalized visibility threshold Kv(r_b) / r_b^2 at the breakpoint radius DEG_RB (D = 1 km)
 // for (d/D)_cutoff = 0.050 (Minton et al. 2019, eq. 32; recalibrated with BasicMoonMorphology).
 const DEG_KV1: f64 = 0.1560765654825957;
 
 /// The amplitude of the smoothly broken power law, derived from the mare-scale degradation function of Minton et al. (2019)
-/// eq. (32) evaluated at the breakpoint radius.
+/// eq. (32) evaluated at the breakpoint radius so that `k(r) -> kd1 * r^psi_1` identically as `r -> 0`.
 fn degradation_breakpoint_coefficient(fe: f64) -> f64 {
     let kv1 = DEG_KV1;
     let neq1 = 0.0084;
@@ -1264,7 +1264,7 @@ fn degradation_breakpoint_coefficient(fe: f64) -> f64 {
             .powf(-gamma / (eta - beta));
     let psi = gamma * ((eta - 2.0) / (eta - beta));
     let kdmare_rb = kd1 * DEG_RB.powf(psi);
-    kdmare_rb / (1.0 + (DEG_PSI_1 - DEG_PSI_2) / DEG_PSI_1).powf(2.0)
+    kdmare_rb / 0.5_f64.powf((DEG_PSI_2 - DEG_PSI_1) * DEG_DELTA)
 }
 
 /// Smoothly broken power law in crater radius `r` with amplitude `a`.
@@ -1272,7 +1272,7 @@ fn degradation_breakpoint_coefficient(fe: f64) -> f64 {
 fn degradation_smooth_broken(r: f64, a: f64) -> f64 {
     let xr = r / DEG_RB;
     a * xr.powf(DEG_PSI_1)
-        * (0.5 * (1.0 + xr.powf(1.0 / DEG_DELTA))).powf((DEG_PSI_2 - DEG_PSI_1) / DEG_DELTA)
+        * (0.5 * (1.0 + xr.powf(1.0 / DEG_DELTA))).powf((DEG_PSI_2 - DEG_PSI_1) * DEG_DELTA)
 }
 
 pub use crate::morphology::morphometry::{
