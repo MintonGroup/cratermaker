@@ -33,7 +33,7 @@ Getting Started
         Summary of default models and target-dependent selections across all Cratermaker components.
 
     .. grid-item-card:: Exporting & Visualization
-        :img-top: ../_images/visualizing_icon.svg
+        :img-top: ../_images/cards/visualizing_card.png
         :class-img-top: dark-light
         :link: visualizing
         :link-type: doc
@@ -53,57 +53,49 @@ Core Modeling Components
     :gutter: 2
 
     .. grid-item-card:: Surface
-        :img-top: ../_images/surface_icon_light.svg
-        :class-img-top: only-light
-        :class-item: only-light
-        :link: surface
-        :link-type: doc
-
-        Spherical and high-resolution local meshes, topography, and Zarr v3 storage.
-
-    .. grid-item-card:: Surface
-        :img-top: ../_images/surface_icon_dark.svg
-        :class-img-top: only-dark
-        :class-item: only-dark
+        :img-top: ../_images/cards/surface_card.png
+        :class-img-top: dark-light
         :link: surface
         :link-type: doc
 
         Spherical and high-resolution local meshes, topography, and Zarr v3 storage.
 
     .. grid-item-card:: Morphology
-        :img-top: ../_images/morphology_icon_light.svg
-        :class-img-top: only-light
-        :class-item: only-light
-        :link: morphology
-        :link-type: doc
-
-        3D crater geometry, ejecta blankets, rays, diffusive degradation, and slope collapse.
-
-    .. grid-item-card:: Morphology
-        :img-top: ../_images/morphology_icon_dark.svg
-        :class-img-top: only-dark
-        :class-item: only-dark
+        :img-top: ../_images/cards/morphology_card.png
+        :class-img-top: dark-light
         :link: morphology
         :link-type: doc
 
         3D crater geometry, ejecta blankets, rays, diffusive degradation, and slope collapse.
 
     .. grid-item-card:: Production & Chronology
-        :img-top: ../_images/production_icon.svg
-        :class-img-top: dark-light
+        :img-top: ../_images/cards/production_card_light.png
+        :class-img-top: only-light
+        :class-item: only-light
+        :link: production
+        :link-type: doc
+
+        Inner and outer solar system production functions, chronologies, and Quasi Monte Carlo sampling.
+
+    .. grid-item-card:: Production & Chronology
+        :img-top: ../_images/cards/production_card_dark.png
+        :class-img-top: only-dark
+        :class-item: only-dark
         :link: production
         :link-type: doc
 
         Inner and outer solar system production functions, chronologies, and Quasi Monte Carlo sampling.
 
     .. grid-item-card:: Subsurface
+        :img-top: ../_images/cards/subsurface_card.png
+        :class-img-top: dark-light
         :link: subsurface
         :link-type: doc
 
         Per-face vertical stratigraphy, lithological mixing, regolith fragmentation, and age-binned impact products.
 
     .. grid-item-card:: Counting
-        :img-top: ../_images/counting_icon_light.svg
+        :img-top: ../_images/cards/counting_card_light.png
         :class-img-top: only-light
         :class-item: only-light
         :link: counting
@@ -112,7 +104,7 @@ Core Modeling Components
         Simulated crater counting, degradation visibility cutoffs, and Parquet / SCC output.
 
     .. grid-item-card:: Counting
-        :img-top: ../_images/counting_icon_dark.svg
+        :img-top: ../_images/cards/counting_card_dark.png
         :class-img-top: only-dark
         :class-item: only-dark
         :link: counting
@@ -127,7 +119,7 @@ Physical & Data Components
     :gutter: 2
 
     .. grid-item-card:: Target
-        :img-top: ../_images/target_icon.svg
+        :img-top: ../_images/cards/target_card.png
         :class-img-top: dark-light
         :link: target
         :link-type: doc
@@ -143,7 +135,7 @@ Physical & Data Components
         Asteroid, comet, and generic impactor velocity and density models.
 
     .. grid-item-card:: Scaling
-        :img-top: ../_images/scaling_icon_light.svg
+        :img-top: ../_images/cards/scaling_card_light.png
         :class-img-top: only-light
         :class-item: only-light
         :link: scaling
@@ -152,7 +144,7 @@ Physical & Data Components
         Projectile-to-transient and transient-to-final crater scaling laws.
 
     .. grid-item-card:: Scaling
-        :img-top: ../_images/scaling_icon_dark.svg
+        :img-top: ../_images/cards/scaling_card_dark.png
         :class-img-top: only-dark
         :class-item: only-dark
         :link: scaling

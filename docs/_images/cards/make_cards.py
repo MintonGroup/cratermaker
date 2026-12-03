@@ -95,15 +95,27 @@ def subsurface():
 
 @card
 def target():
-    """Same crater on the Moon, Mars, and Mercury."""
-    radius = 15.0e3
-    bodies = ["Moon", "Mars", "Mercury"]
-    fig, axes = card_axes(ncols=len(bodies))
-    for ax, body in zip(axes, bodies, strict=True):
-        sim = local_sim(f"target_{body.lower()}", radius, target=body, npix=300)
-        sim.emplace(radius=radius, location=(0.0, 0.0))
-        plot_terrain(sim, ax)
-        ax.set_title(body, fontsize=8, color="0.5")
+    """One 50 km crater rendered in three body color schemes: Moon, Mars, Venus/Titan."""
+    from matplotlib.colors import LinearSegmentedColormap
+
+    radius = 25.0e3
+    sim = local_sim("target", radius, npix=300)
+    sim.emplace(radius=radius, location=(0.0, 0.0))
+    # Hillshade colormaps: shadow -> body color (flat ground) -> sunlit highlight
+    schemes = {
+        "Moon": ["#1a1a1a", "#9a9a9a", "#f2f2f2"],
+        "Mars": ["#3a1a0a", "#c8754a", "#ffd2b0"],
+        "Venus": ["#3a2806", "#d9a640", "#fff0b8"],
+    }
+    fig, axes = card_axes(ncols=len(schemes))
+    for ax, (body, colors) in zip(axes, schemes.items(), strict=True):
+        plot_terrain(sim, ax, cmap=LinearSegmentedColormap.from_list(body, colors))
+        # Crop to a tall strip centered on the crater so the three panels fill the 4:3 card
+        (x0, x1), (y0, y1) = ax.get_xlim(), ax.get_ylim()
+        cx, cy, half = (x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2
+        ax.set_xlim(cx - 0.40 * half, cx + 0.40 * half)
+        ax.set_ylim(cy - 0.90 * half, cy + 0.90 * half)
+        ax.set_aspect("auto")
     save_image_card(fig, "target")
 
 

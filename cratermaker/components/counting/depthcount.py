@@ -27,10 +27,10 @@ _C0 = _S0 + _S1 * math.log(_DTR)
 _C1 = 0.03732874552063362
 _C2 = -0.01269710944722264
 
-# Human recognition depth-to-diameter threshold for simple craters from Minton et al. (2019), Section 2.1,
-# and the matching fractional relief retention at the simple-to-complex transition diameter _DTR.
-_D_OVER_D_CUTOFF = 0.050
-_F_COMPLEX_NOM = 0.2415327617097971
+# Human recognition depth-to-diameter threshold for simple craters (calibrated for Cratermaker's
+# rim-to-floor measurement), and the matching fractional relief retention at the simple-to-complex transition _DTR.
+_D_OVER_D_CUTOFF = 0.025
+_F_COMPLEX_NOM = 0.12076638085489855
 
 
 def _nominal_simple_d_over_D(diameter: float) -> float:
@@ -145,7 +145,7 @@ class DepthCount(Counting):
         Calculate the visibility function $K_v$ (degradation state threshold at which a crater is no longer observable) following Minton et al. (2019) [#dc_vis_m19]_.
 
         When ``Kv1`` is None (default), $K_v$ is evaluated from the calibrated depth-decay curve at the recognition
-        threshold: simple craters become unrecognizable when their depth-to-diameter reaches ``d_over_D_cutoff`` (0.050),
+        threshold: simple craters become unrecognizable when their depth-to-diameter reaches ``d_over_D_cutoff`` (0.025),
         accounting for both small-crater initial shallowing and per-crater Monte Carlo depth scatter, while non-simple
         craters and basins transition continuously at $D_{tr} = 14.4\\text{ km}$ to a fractional relief retention threshold.
         If ``Kv1`` is explicitly supplied, the power-law form $K_v = K_{v,1} r^\\gamma$ (eq. 7 of Minton et al., 2019 [#dc_vis_m19]_) is used.
@@ -160,8 +160,8 @@ class DepthCount(Counting):
         gamma : float, optional
             Power-law exponent $\\gamma$ used when ``Kv1`` is explicitly provided. Default is 2.0.
         d_over_D_cutoff : float, optional
-            Recognition depth-to-diameter threshold $(d/D)_{cutoff}$ for simple craters from Minton et al. (2019) [#dc_vis_m19]_.
-            Default is 0.050.
+            Recognition depth-to-diameter threshold $(d/D)_{cutoff}$ for simple craters.
+            Default is 0.025.
         **kwargs : Any
             |kwargs|
 

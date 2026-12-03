@@ -234,8 +234,8 @@ class TestCounting(unittest.TestCase):
             self.assertLess(k0 / r2, 0.015)
 
             kv = counting.visibility_function(c_simple)
-            self.assertGreater(kv / r2, 0.10)
-            self.assertLess(kv / r2, 0.22)
+            self.assertGreater(kv / r2, 0.15)
+            self.assertLess(kv / r2, 0.35)
             # Explicit Kv1 override remains supported
             self.assertAlmostEqual(counting.visibility_function(c_simple, Kv1=0.17), 0.17 * r2)
 
