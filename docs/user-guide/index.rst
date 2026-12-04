@@ -27,6 +27,18 @@ Getting Started
         Run cratered landscape evolution simulations, manage intervals, save actions, and Quasi Monte Carlo runs.
 
     .. grid-item-card:: Default Behavior
+        :img-top: ../_images/cards/defaults_card_light.png
+        :class-img-top: only-light
+        :class-item: only-light
+        :link: defaults
+        :link-type: doc
+
+        Summary of default models and target-dependent selections across all Cratermaker components.
+
+    .. grid-item-card:: Default Behavior
+        :img-top: ../_images/cards/defaults_card_dark.png
+        :class-img-top: only-dark
+        :class-item: only-dark
         :link: defaults
         :link-type: doc
 
@@ -41,6 +53,8 @@ Getting Started
         Interactive 3D viewing (``show3d``), 2D hillshade plotting, and exporting to VTK, GeoTIFF, SCC, and GeoPackage.
 
     .. grid-item-card:: Command-Line Interface
+        :img-top: ../_images/cards/cli_card.png
+        :class-img-top: dark-light
         :link: cli
         :link-type: doc
 
@@ -127,8 +141,18 @@ Physical & Data Components
         Target body radius, mass, gravity, and material catalogue.
 
     .. grid-item-card:: Projectile
-        :img-top: ../_images/projectile_icon.svg
-        :class-img-top: dark-light
+        :img-top: ../_images/cards/projectile_card_light.png
+        :class-img-top: only-light
+        :class-item: only-light
+        :link: projectile
+        :link-type: doc
+
+        Asteroid, comet, and generic impactor velocity and density models.
+
+    .. grid-item-card:: Projectile
+        :img-top: ../_images/cards/projectile_card_dark.png
+        :class-img-top: only-dark
+        :class-item: only-dark
         :link: projectile
         :link-type: doc
 
@@ -153,7 +177,7 @@ Physical & Data Components
         Projectile-to-transient and transient-to-final crater scaling laws.
 
     .. grid-item-card:: Crater
-        :img-top: ../_images/crater_icon.svg
+        :img-top: ../_images/cards/crater_card.png
         :class-img-top: dark-light
         :link: crater
         :link-type: doc

@@ -203,7 +203,7 @@ class DepthCount(Counting):
         d_over_D_cutoff: float | None = None,
         **kwargs: Any,
     ) -> float:
-        """
+        r"""
         Calculate the visibility function $K_v$ (degradation state threshold at which a crater is no longer observable) following Minton et al. (2019) [#dc_vis_m19]_.
 
         When ``Kv1`` is None (default), $K_v$ is evaluated from the calibrated depth-decay curve at the recognition
