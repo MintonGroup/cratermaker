@@ -569,11 +569,29 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
 
     // 1. Crater shape relative to a reference plane fitted robustly to the surface within one crater diameter (see
     // `fit_reference_plane`), so that the rims and cavities of older craters do not drag it
+    let radius = model.radius();
     let reference_radius = model.diameter();
     let x = concatenate![Axis(0), region.face_proj_x, region.node_proj_x];
     let y = concatenate![Axis(0), region.face_proj_y, region.node_proj_y];
     let plane = if region.node_distance.iter().any(|&d| d <= reference_radius) {
         fit_reference_plane(x.view(), y.view(), original_elevation.view(), distance.view(), reference_radius)
+            .map(|(a, b, c)| {
+                // If the crater lands inside a deep pre-existing basin/valley, the 2R exterior fit can float
+                // above the actual ground inside r <= R, causing the new cavity to sit above the valley floor
+                // (positive excavated volume). Anchor `c` so it never floats above the area-weighted mean
+                // surface elevation inside r <= R (leaves flat/sloped terrain and ridges unchanged).
+                let mut sum_z = 0.0;
+                let mut sum_a = 0.0;
+                for i in 0..nf {
+                    if region.face_distance[i] <= radius {
+                        let fa = region.face_area[i];
+                        sum_z += state.face_elevation[i] * fa;
+                        sum_a += fa;
+                    }
+                }
+                let c_eff = if sum_a > 0.0 { c.min(sum_z / sum_a) } else { c };
+                (a, b, c_eff)
+            })
     } else {
         None
     };
@@ -602,7 +620,6 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
     // pre-existing craters inside the new crater's wall are obliterated rather than stamped onto the fresh
     // wall. Across the outer rim shoulder [blend_start, radius] the reference blends smoothly into the
     // pre-existing surface so the rim crest stays continuous with regional terrain slopes.
-    let radius = model.radius();
     let (gx, gy) = model.floor_gradient();
     let floor_radius = model.floor_radius().clamp(0.0, radius);
     let blend_start = floor_radius.max(0.85 * radius);
