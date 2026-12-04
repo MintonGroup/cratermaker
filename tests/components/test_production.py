@@ -92,6 +92,21 @@ class TestProduction(unittest.TestCase):
         self.assertEqual(diameter.size, 0)
         self.assertEqual(age.size, 0)
 
+    def test_compute_time_follows_the_chronology(self):
+        # The ages of the craters formed over an interval follow the production rate within it: uniform for a constant
+        # rate (power law), and the share of each part of the interval given by the chronology (Neukum)
+        n = 200_000
+        for production, (t_start, t_end) in (("powerlaw", (100.0, 0.0)), ("neukum", (4300.0, 4200.0))):
+            p = Production(production=production, seed=11)
+            ages = p.compute_time(np.full(n, 100.0), time_start=t_start, time_end=t_end)
+            self.assertEqual(ages.size, n)
+            self.assertTrue(np.all(np.diff(ages) <= 0.0), "ages are sorted from oldest to youngest")
+            self.assertTrue(np.all((ages >= t_end) & (ages <= t_start)))
+            edges = np.linspace(t_end, t_start, 6)
+            counts, _ = np.histogram(ages, bins=edges)
+            expected = p.chronology(time_start=edges[1:], time_end=edges[:-1])
+            np.testing.assert_allclose(counts / n, expected / expected.sum(), atol=0.005, err_msg=production)
+
     def test_make_production(self):
         # Test that Production.maker returns a valid production model
         for model_name in production_models:

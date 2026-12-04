@@ -11,6 +11,8 @@ Each card is one function below. Image cards (rendered terrain) are a single tra
 used with ``:class-img-top: dark-light``. Plot cards (axes and text) are written as
 ``<name>_card_light.png`` and ``<name>_card_dark.png`` for the ``only-light``/``only-dark`` pairs.
 
+Composite cards (``gallery``) tile other cards' images and are rebuilt when those images change.
+
 A card is skipped when its inputs are unchanged since it was last built: the source of its
 function, ``common.py``, and every tracked file of the cratermaker package (``cratermaker/``,
 ``crates/``). Edits to docstrings, comments, or formatting alone don't count as changes.
@@ -27,6 +29,7 @@ import json
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 import numpy as np
 from common import (
@@ -48,11 +51,23 @@ from common import (
 from cratermaker import Simulation
 
 CARDS = {}
+# Cards built from other cards' images: name -> the cards whose PNGs they read
+COMPOSITES: dict[str, tuple[str, ...]] = {}
 
 
 def card(func):
     CARDS[func.__name__] = func
     return func
+
+
+def composite(*sources: str):
+    """Register a card made from the PNGs of ``sources``; it is rebuilt when those images change."""
+
+    def register(func):
+        COMPOSITES[func.__name__] = sources
+        return card(func)
+
+    return register
 
 
 def local_sim(
@@ -449,6 +464,32 @@ def counting():
     save_plot_card("counting", draw)
 
 
+# --------------------------------------------------------------------------- composite cards
+
+
+def card_image(name: str, mode: str) -> Path:
+    """The PNG of card ``name`` for ``mode``: its themed version for plot cards, else its single image."""
+    themed = out_path(name, mode)
+    return themed if themed.exists() else out_path(name)
+
+
+@composite("visualizing", "production", "counting", "morphology")
+def gallery():
+    """Front-page Example gallery icon: a 2x2 tile of user-guide cards spanning the gallery sections."""
+    from PIL import Image
+
+    sources = COMPOSITES["gallery"]
+    for mode in ("light", "dark"):
+        tiles = [Image.open(card_image(name, mode)).convert("RGBA") for name in sources]
+        w, h = tiles[0].size
+        canvas = Image.new("RGBA", (2 * w, 2 * h), (0, 0, 0, 0))
+        for i, tile in enumerate(tiles):
+            canvas.paste(tile.resize((w, h)), ((i % 2) * w, (i // 2) * h))
+        path = out_path("gallery", mode)
+        canvas.save(path)
+        print(f"wrote {path}")
+
+
 # --------------------------------------------------------------------------- CLI
 
 STAMP_FILE = OUT_DIR / "card_stamps.json"
@@ -504,7 +545,16 @@ def library_hash() -> str:
 
 def card_hash(name: str, lib_hash: str) -> str:
     source = code_fingerprint(inspect.getsource(CARDS[name]), ".py")
-    return hashlib.sha256((lib_hash + source).encode()).hexdigest()
+    h = hashlib.sha256(source.encode())
+    if name in COMPOSITES:
+        # Inputs are the source cards' images, not the library
+        for src in COMPOSITES[name]:
+            for mode in ("light", "dark"):
+                path = card_image(src, mode)
+                h.update(path.read_bytes() if path.exists() else b"missing")
+    else:
+        h.update(lib_hash.encode())
+    return h.hexdigest()
 
 
 def card_outputs_exist(name: str) -> bool:

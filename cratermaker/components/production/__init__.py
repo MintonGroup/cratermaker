@@ -6,17 +6,29 @@ from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
-from numpy.random import Generator
 from numpy.typing import ArrayLike, NDArray
 from scipy.optimize import root_scalar
 
+from cratermaker.bindings import montecarlo_bindings, production_bindings
 from cratermaker.components.crater import Crater
 from cratermaker.components.target import Target
 from cratermaker.constants import _DSTD, FloatLike, PairOfFloats
 from cratermaker.core.base import ComponentBase, import_components
+from cratermaker.core.rng import Rng
 from cratermaker.utils import montecarlo_utils as mc
 from cratermaker.utils.general_utils import format_large_units, parameter
 from cratermaker.utils.montecarlo_utils import bounded_norm
+
+
+def _elementwise(func, *args: ArrayLike) -> FloatLike | NDArray[np.float64]:
+    """
+    Apply a function of 1-D float arrays elementwise to broadcast arguments of any shape.
+
+    Returns a float when every argument is a scalar, and otherwise an array of the broadcast shape.
+    """
+    arrays = np.broadcast_arrays(*(np.asarray(a, dtype=np.float64) for a in args))
+    out = np.asarray(func(*(np.ascontiguousarray(a.ravel()) for a in arrays))).reshape(arrays[0].shape)
+    return float(out) if out.ndim == 0 else out
 
 
 def _protected_zone_mask(
@@ -82,7 +94,7 @@ class Production(ComponentBase):
         diameter_range: PairOfFloats | None = None,
         N_conversion_factor: float | None = None,
         D_conversion_factor: float | None = None,
-        rng: Generator | None = None,
+        rng: Rng | None = None,
         rng_seed: int | None = None,
         rng_state: dict | None = None,
         **kwargs: Any,
@@ -104,9 +116,9 @@ class Production(ComponentBase):
             The conversion factor to apply to the N values in the quasi-Monte Carlo data to convert them to units of number per m².  The default is 1e12, which represents number of craters per 10⁶ km²
         D_conversion_factor : float, optional
             The conversion factor to apply to the D values in the quasi-Monte Carlo data to convert them to units of meters. The default is 1e3, which represents diameters in km.
-        rng : numpy.random.Generator | None
+        rng : cratermaker.Rng | None
             |rng|
-        rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+        rng_seed : int, optional
             |rng_seed|
         rng_state : dict, optional
             |rng_state|
@@ -156,7 +168,7 @@ class Production(ComponentBase):
         diameter_range: PairOfFloats | None = None,
         N_conversion_factor: float | None = None,
         D_conversion_factor: float | None = None,
-        rng: Generator | None = None,
+        rng: Rng | None = None,
         rng_seed: int | None = None,
         rng_state: dict | None = None,
         **kwargs: Any,
@@ -181,9 +193,9 @@ class Production(ComponentBase):
             The conversion factor to apply to the N values in the quasi-Monte Carlo data to convert them to units of number per m².  The default is 1e12, which represents number of craters per 10⁶ km²
         D_conversion_factor : float, optional
             The conversion factor to apply to the D values in the quasi-Monte Carlo data to convert them to units of meters. The default is 1e3, which represents diameters in km.
-        rng : numpy.random.Generator | None
+        rng : cratermaker.Rng | None
             |rng|
-        rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+        rng_seed : int, optional
             |rng_seed|
         rng_state : dict, optional
             |rng_state|
@@ -233,9 +245,7 @@ class Production(ComponentBase):
                 elif isinstance(version, str) and version.lower() == "projectile":
                     version = "projectile"
             else:
-                from cratermaker.components.production.zahnle import ZahnleProduction
-
-                if target.name in ZahnleProduction._PEC_CATALOGUE:
+                if target.name in production_bindings.zahnle_pec():
                     production = "zahnle"
                     version = target.name
                 else:
@@ -477,6 +487,10 @@ class Production(ComponentBase):
         compute_time = arguments["compute_time"]
         validate_inputs = kwargs.pop("validate_inputs", False)
 
+        model = self._rust_model
+        if model is not None:
+            return model.sample(self.rng, time_start, time_end, tuple(diameter_range), area, compute_time)
+
         # Build the cumulative distribution function from which we will sample
         input_diameters = np.logspace(np.log10(diameter_range[0]), np.log10(diameter_range[1]))
         cdf = self.function(
@@ -548,64 +562,29 @@ class Production(ComponentBase):
         -------
         numpy array
             The computed ages for the given diameters, sorted in order of decreasing age.
+
+        Notes
+        -----
+        The production functions are separable (the cumulative number is the product of a size distribution and a
+        chronology), so the age of a crater does not depend on its diameter: only the number of diameters matters, and
+        the sorted ages can be paired with the diameters in any order. The chronology is tabulated on 1000 steps of the
+        interval, and each age is drawn from a step chosen with probability proportional to the production in it, then
+        uniformly within it (in Rust, ``montecarlo_bindings.sample_times``).
         """
-        time_subinterval = np.linspace(time_end, time_start, num=1000)
-        diameters = np.atleast_1d(diameters)
-        if len(diameters) == 0:
-            return []
-        N_vs_age = self.function(
-            diameter=diameters,
-            time_start=time_subinterval,
-            validate_inputs=False,
-            **kwargs,
+        n = np.size(diameters)
+        if n == 0:
+            return np.empty(0)
+        model = self._rust_model
+        if model is not None:
+            return model.sample_times(self.rng, time_start, time_end, n)
+        times = np.linspace(time_end, time_start, num=1001)
+        cumulative = np.asarray(
+            self.chronology(time_start=times, time_end=np.full_like(times, time_end), validate_inputs=False, **kwargs),
+            dtype=np.float64,
         )
-
-        # Normalize the weights for each diameter
-        if N_vs_age.ndim > 1:
-            N_vs_age -= np.min(N_vs_age, axis=1)[:, None]  # Subtract the min along age dimension
-            N_vs_age = N_vs_age[:, :-1]  # Remove the last value to avoid the cumulative sum reaching 1
-            weights_sum = np.sum(N_vs_age, axis=1)[:, None]  # Sum of weights for each diameter
-            weights = N_vs_age / weights_sum  # Normalize weights for each diameter
-
-            # Compute the CDF for each diameter
-            cdf = np.cumsum(weights, axis=1)
-
-        else:
-            if len(N_vs_age) > 0:
-                N_vs_age -= np.min(N_vs_age)  # Subtract the min along age dimension
-                N_vs_age = N_vs_age[:-1]  # Remove the last value to avoid the cumulative sum reaching 1
-                weights_sum = np.sum(N_vs_age)  # Sum of weights for each diameter
-                weights = N_vs_age / weights_sum  # Normalize weights for each diameter
-                # Compute the CDF for each diameter
-                cdf = np.cumsum(weights)
-            else:
-                cdf = np.empty(0)
-
-        # Generate uniform random numbers for each diameter
-        random_values = self.rng.uniform(0, 1, size=diameters.size)
-        if N_vs_age.ndim > 1:
-            chosen_subinterval_indices = np.zeros(diameters.size, dtype=int)
-            # For each diameter, find the corresponding index in the CDF
-            for i, cdf_row in enumerate(cdf):
-                # Find the corresponding index in the CDF for each diameter
-                chosen_subinterval_indices[i] = np.searchsorted(cdf_row, random_values[i], side="right") - 1
-        else:
-            chosen_subinterval_indices = np.searchsorted(cdf, random_values[:], side="right") - 1
-
-        # Ensure indices are within valid range
-        chosen_subinterval_indices = np.clip(chosen_subinterval_indices, 0, len(time_subinterval) - 2)
-        # Sample a random age within the selected subinterval for each diameter
-        time_lo = time_subinterval[chosen_subinterval_indices]
-        time_hi = time_subinterval[chosen_subinterval_indices + 1]
-        timevals = self.rng.uniform(low=time_lo, high=time_hi)
-
-        # Sort the ages and diameters so that they are in order of decreasing age
-        if timevals.size > 1:
-            sort_indices = np.argsort(timevals)[::-1]
-            diameters = diameters[sort_indices]
-            timevals = timevals[sort_indices]
-
-        return timevals
+        timevals = montecarlo_bindings.sample_times(self.rng, times, np.ascontiguousarray(cumulative), n)
+        # Sort the ages so that they are in order of decreasing age
+        return np.sort(timevals)[::-1]
 
     def age_from_D_N(
         self,
@@ -637,6 +616,9 @@ class Production(ComponentBase):
             diameter, cumulative_number_density = self._validate_csfd(
                 diameter=diameter, cumulative_number_density=cumulative_number_density
             )
+        model = self._rust_model
+        if model is not None:
+            return _elementwise(model.age_from_d_n, diameter, cumulative_number_density)
 
         def _root_func(t, d, n):
             kwargs.pop("validate_inputs", None)
@@ -714,6 +696,11 @@ class Production(ComponentBase):
             time_start = kwargs.pop("age")
         if validate_inputs:
             time_start, time_end = self._validate_age(time_start, time_end)
+        model = self._rust_model
+        if model is not None:
+            return _elementwise(
+                lambda n: model.d_from_n_age(n, float(time_start), float(time_end or 0.0)), cumulative_number_density
+            )
 
         def _root_func(d, n, time_start, time_end):
             kwargs.pop("validate_inputs", None)
@@ -1484,9 +1471,7 @@ class Production(ComponentBase):
             for _attempt in range(max_attempts):
                 for s in anchored_seqs:
                     for i in sequence_groups[s]:
-                        times_by_idx[i] = _draw_anchored_or_companion_time(
-                            valid_craters[i], anchored_extents, companion_stats
-                        )
+                        times_by_idx[i] = _draw_anchored_or_companion_time(valid_craters[i], anchored_extents, companion_stats)
                 if _sequence_is_consistent(times_by_idx, anchored_groups):
                     break
             else:
@@ -1599,7 +1584,18 @@ class Production(ComponentBase):
         tuple
             The lower and upper bounds of the valid time range in My, or None if not applicable.
         """
-        return (None, None)
+        model = self._model
+        return model.valid_time if model is not None else (None, None)
+
+    @property
+    def _model(self) -> production_bindings.ProductionModel | None:
+        """The Rust model that computes this production function, or None for a production function defined in Python."""
+        return None
+
+    @property
+    def _rust_model(self) -> production_bindings.ProductionModel | None:
+        """The Rust model when it computes the whole production function (sampling and inversions included), else None."""
+        return None
 
     @parameter
     def quasimc_file(self) -> Path:
@@ -1825,6 +1821,43 @@ class Production(ComponentBase):
             return_plot=return_plot,
             **style_kwargs,
         )
+
+
+class ModelProduction(Production):
+    """
+    A production function computed by a Rust model (``production_bindings.ProductionModel``).
+
+    The built-in production functions derive from this class: each builds its model from its parameters in the
+    :py:attr:`_model` property, and the size distribution, chronology, sampling and age and diameter inversions are all
+    computed by the model.
+    """
+
+    @property
+    @abstractmethod
+    def _model(self) -> production_bindings.ProductionModel:
+        """The Rust model built from this production function's parameters."""
+        ...
+
+    @property
+    def _rust_model(self) -> production_bindings.ProductionModel | None:
+        """
+        The Rust model, unless a subclass overrides the size distribution or chronology in Python.
+
+        A subclass of a built-in production function can replace :py:meth:`_csfd` or :py:meth:`_chronology` (to change the
+        chronology of the Neukum function, say); sampling and the age and diameter inversions then use the Python methods.
+        """
+        cls = type(self)
+        if cls._csfd is ModelProduction._csfd and cls._chronology is ModelProduction._chronology:
+            return self._model
+        return None
+
+    def _csfd(self, diameter: FloatLike | ArrayLike, **kwargs: Any) -> FloatLike | ArrayLike:
+        return _elementwise(self._model.csfd, diameter)
+
+    def _chronology(
+        self, time_start: FloatLike | ArrayLike, time_end: FloatLike | ArrayLike, **kwargs: Any
+    ) -> FloatLike | ArrayLike:
+        return _elementwise(self._model.chronology, time_start, time_end)
 
 
 import_components(__name__, __path__)

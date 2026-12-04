@@ -116,7 +116,7 @@ Options:
 - ``--shard-size INT`` — maximum intervals per keyframe shard (default: ``50``; use ``0`` for unlimited).
 - ``--precision FLOAT`` — optional tolerance (e.g., ``1e-4``) for intermediate surface elevation deltas; keyframes and the latest interval always remain strictly bit-exact ``float64``.
 - ``--verify {sample,all,none}`` — verification level before finalizing (default: ``sample``).
-- ``--remove-legacy`` — delete legacy per-interval ``*.nc`` files after verified migration (``grid.nc`` is never deleted).
+- ``--remove-legacy`` — delete legacy per-interval ``*.nc`` files after verified migration (a legacy ``grid.nc`` is converted to ``grid.zarr`` but never deleted).
 - ``--overwrite`` — overwrite existing ``surface.zarr`` / ``craters.parquet`` stores if present.
 - ``--surface-only`` — migrate only surface data (skip counting).
 - ``--counting-only`` — migrate only counting data (skip surface).

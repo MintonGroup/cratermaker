@@ -9,11 +9,15 @@ from numpy.typing import ArrayLike, NDArray
 from scipy.spatial.transform import Rotation
 from uxarray import UxDataArray
 
+from cratermaker.bindings import surface_bindings
 from cratermaker.components.morphology import Morphology
 from cratermaker.components.surface import LocalSurface, Surface
 from cratermaker.components.target import Target
 from cratermaker.constants import FloatLike, PairOfFloats
 from cratermaker.utils.general_utils import format_large_units, parameter, validate_and_normalize_location
+
+# Name of the region in the grid store that holds the face, node, and edge indices of the local region
+_LOCAL_REGION_NAME = "local"
 
 _PIX_THRESHOLD_FACTOR = 1.6e-7
 
@@ -81,7 +85,6 @@ class HiResLocalSurface(Surface):
         object.__setattr__(self, "_superdomain_scale_factor", None)
         object.__setattr__(self, "_superdomain_function_slope", None)
         object.__setattr__(self, "_superdomain_function_exponent", None)
-        object.__setattr__(self, "_local_grid_indices_file_extension", "npz")
         super().__init__(target=target, simdir=simdir, **kwargs)
 
         self.pix = pix
@@ -229,9 +232,6 @@ class HiResLocalSurface(Surface):
             time_variables=time_variables,
             **kwargs,
         )
-        if not self.local.grid_file.exists():
-            self.local._write_grid_file()
-
         return
 
     def export(
@@ -709,54 +709,34 @@ class HiResLocalSurface(Surface):
         return points
 
     def _load_from_files(self, reset: bool = False, **kwargs: Any):
-        is_same_grid = self._is_same_grid
         ask_overwrite = self.ask_overwrite  # Store the current value so we can temporarily turn it off for the reset
         super()._load_from_files(reset=reset, **kwargs)
         loaded_local = False
-        if is_same_grid and self.local_grid_indices_file is not None and Path(self.local_grid_indices_file).exists():
-            try:
-                with np.load(self.local_grid_indices_file) as grid_data:
-                    face_indices = grid_data["face_indices"]
-                    node_indices = grid_data["node_indices"]
-                    edge_indices = grid_data["edge_indices"]
-                    meta_ok = (
-                        "grid_id" in grid_data
-                        and "n_face" in grid_data
-                        and "n_node" in grid_data
-                        and "n_edge" in grid_data
-                        and str(grid_data["grid_id"].item()) == self._id
-                        and int(grid_data["n_face"].item()) == self.n_face
-                        and int(grid_data["n_node"].item()) == self.n_node
-                        and int(grid_data["n_edge"].item()) == self.n_edge
-                    )
-                    bounds_ok = (
-                        face_indices.size > 0
-                        and node_indices.size > 0
-                        and edge_indices.size > 0
-                        and int(face_indices.min()) >= 0
-                        and int(face_indices.max()) < self.n_face
-                        and int(node_indices.min()) >= 0
-                        and int(node_indices.max()) < self.n_node
-                        and int(edge_indices.min()) >= 0
-                        and int(edge_indices.max()) < self.n_edge
-                    )
-                    if meta_ok and bounds_ok:
-                        self._local = LocalHiResLocalSurface(
-                            surface=self,
-                            face_indices=face_indices,
-                            node_indices=node_indices,
-                            edge_indices=edge_indices,
-                            location=self.local_location,
-                            region_radius=self.local_radius,
-                            **vars(self.common_args),
-                        )
-                        self._set_local_identifiers()
-                        loaded_local = True
-            except Exception:
-                loaded_local = False
+        # Writing a new grid store drops its regions, so a stored local region always belongs to the current grid
+        region = surface_bindings.load_grid_region(self.grid_file, _LOCAL_REGION_NAME)
+        if region is not None:
+            face_indices = region["face_indices"]
+            node_indices = region["node_indices"]
+            edge_indices = region["edge_indices"]
+            in_bounds = all(
+                idx.size > 0 and int(idx.min()) >= 0 and int(idx.max()) < n
+                for idx, n in ((face_indices, self.n_face), (node_indices, self.n_node), (edge_indices, self.n_edge))
+            )
+            if in_bounds:
+                self._local = LocalHiResLocalSurface(
+                    surface=self,
+                    face_indices=face_indices,
+                    node_indices=node_indices,
+                    edge_indices=edge_indices,
+                    location=self.local_location,
+                    region_radius=self.local_radius,
+                    **vars(self.common_args),
+                )
+                self._set_local_identifiers()
+                loaded_local = True
         if not loaded_local:
             self.ask_overwrite = False
-            _ = self.local  # triggers extraction of local surface and saving of local grid indices file
+            _ = self.local  # triggers extraction of the local region and saving it to the grid store
         try:
             if reset:
                 self.reset(reset=reset, **kwargs)
@@ -807,19 +787,13 @@ class HiResLocalSurface(Surface):
         """
         if self._local is None:
             self._local = self.extract_region(location=self.local_location, region_radius=self.local_radius)
-            self.local.grid_file.unlink(missing_ok=True)
-            self.local_grid_indices_file.parent.mkdir(parents=True, exist_ok=True)
-            self.local_grid_indices_file.unlink(missing_ok=True)
-            np.savez_compressed(
-                file=self.local_grid_indices_file,
-                face_indices=self.local.face_indices,
-                node_indices=self.local.node_indices,
-                edge_indices=self.local.edge_indices,
-                grid_id=np.array(self._id),
-                n_face=np.int64(self.n_face),
-                n_node=np.int64(self.n_node),
-                n_edge=np.int64(self.n_edge),
-                allow_pickle=False,
+            surface_bindings.save_grid_region(
+                self.grid_file,
+                _LOCAL_REGION_NAME,
+                np.ascontiguousarray(self.local.face_indices, dtype=np.int64),
+                np.ascontiguousarray(self.local.node_indices, dtype=np.int64),
+                np.ascontiguousarray(self.local.edge_indices, dtype=np.int64),
+                {"location": [float(v) for v in self.local_location], "region_radius": float(self.local_radius)},
             )
             self._set_local_identifiers()
 
@@ -890,13 +864,6 @@ class HiResLocalSurface(Surface):
         if not isinstance(value, tuple | list | np.ndarray) or len(value) != 2:
             raise TypeError("local_location must be a tuple of two floats")
         self._local_location = validate_and_normalize_location(value)
-
-    @property
-    def local_grid_indices_file(self) -> Path:
-        """
-        The path to the local grid indices file.
-        """
-        return self.output_dir / f"local_{self._grid_file_prefix}_indices.{self._local_grid_indices_file_extension}"
 
     @parameter
     def superdomain_function_slope(self):
@@ -1129,11 +1096,6 @@ class LocalHiResLocalSurface(LocalSurface):
             return None
 
         return LocalHiResLocalSurface(region)
-
-    @property
-    def local_grid_indices_file(self) -> Path:
-        """The path to the local grid file."""
-        return self.surface.local_grid_indices_file
 
     @property
     def local_overlap(self) -> LocalSurface | None:

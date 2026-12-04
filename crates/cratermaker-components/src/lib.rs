@@ -3,7 +3,10 @@
 
 pub mod counting;
 pub mod crater;
+pub mod montecarlo;
 pub mod morphology;
+pub mod production;
+pub mod rng;
 pub mod rootfind;
 pub mod scaling;
 pub mod subsurface;

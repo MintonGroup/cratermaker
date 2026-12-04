@@ -17,6 +17,7 @@ from cratermaker.components.morphology.basicmoon import (
     BasicMoonMorphology,
     peak_ring_layout,
 )
+from cratermaker.core.rng import Rng
 
 # The H-field model of fresh lunar craters (Lunar_Morphometry_Revisited, data/hfield/model.nc), distributed with the package
 # in compact form (the modes packed as 16-bit integers, accurate to ~2e-5). Another model file can be given with the
@@ -218,7 +219,7 @@ _PEAK_MAX_ELONGATION = 3.0
 _PEAK_RING_WIDTH = 0.134
 
 
-def _peak_height(diameter: float, relief: float, rng: np.random.Generator | None) -> float:
+def _peak_height(diameter: float, relief: float, rng: Rng | None) -> float:
     """
     Draw the summit height of a central peak or peak ring above the floor.
 
@@ -228,7 +229,7 @@ def _peak_height(diameter: float, relief: float, rng: np.random.Generator | None
         The diameter of the crater (m).
     relief : float
         The relief of the crater (rim height + floor depth, m).
-    rng : numpy.random.Generator or None
+    rng : cratermaker.Rng or None
         The random number generator. If None, the nominal height is returned.
 
     Returns
@@ -248,10 +249,10 @@ def _peak_height(diameter: float, relief: float, rng: np.random.Generator | None
     return min(max(height, 0.0), max_ratio * max(relief, 0.0))
 
 
-def _crater_rng(crater: Crater, stream: int, fallback: np.random.Generator) -> np.random.Generator:
+def _crater_rng(crater: Crater, stream: int, fallback: Rng) -> Rng:
     """The generator of one of the random draws of a crater's shape, seeded by its `hfield_seed` (and the stream: 0 for the rim outline, field and wall levels, 1 for the variation of the ring scarp), or the fallback generator if the crater has no seed."""
     seed = getattr(crater, "hfield_seed", None)
-    return fallback if seed is None else np.random.default_rng([int(seed), stream])
+    return fallback if seed is None else Rng(seed=int(seed), stream=stream)
 
 
 def _copy_hfield(source: Crater | None, target: Crater) -> None:
@@ -721,7 +722,7 @@ class RealMoonMorphology(BasicMoonMorphology):
         return rim, field, rho_max
 
     @staticmethod
-    def _periodic_noise(rng: np.random.Generator, n: int, rms: float, kmax: float, slope: float = 0.0) -> NDArray[np.float64]:
+    def _periodic_noise(rng: Rng, n: int, rms: float, kmax: float, slope: float = 0.0) -> NDArray[np.float64]:
         """A random periodic function at n bearings with power ~ k^-slope for 1 <= k <= kmax, with the given rms."""
         k = np.arange(n // 2 + 1)
         amp = np.where((k >= 1) & (k <= min(kmax, n // 2 - 1)), np.maximum(k, 1) ** (-slope / 2), 0.0)
@@ -793,7 +794,7 @@ class RealMoonMorphology(BasicMoonMorphology):
         return float(rho[faded[0]]) if len(faded) else _EJECTA_TEXTURE_MAX_RHO
 
     @staticmethod
-    def _periodic_turbulence(rng: np.random.Generator, n: int, rms: float, k0: float) -> NDArray[np.float64]:
+    def _periodic_turbulence(rng: Rng, n: int, rms: float, k0: float) -> NDArray[np.float64]:
         """
         Periodic turbulence at n bearings, with its mean removed and the given rms.
 
@@ -814,14 +815,14 @@ class RealMoonMorphology(BasicMoonMorphology):
         return values * (rms / sd) if sd > 0 else values
 
     def _draw_wall(
-        self, rng: np.random.Generator, crater: RealMoonCrater, n_theta: int
+        self, rng: Rng, crater: RealMoonCrater, n_theta: int
     ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]] | None:
         """
         Draw the stacked levels of the wall of a complex crater or basin (see _WALL_TYPES).
 
         Parameters
         ----------
-        rng : numpy.random.Generator
+        rng : cratermaker.Rng
             The generator the levels are drawn from.
         crater : RealMoonCrater
             The crater.
@@ -873,7 +874,7 @@ class RealMoonMorphology(BasicMoonMorphology):
 
     def _draw_hfield(
         self,
-        rng: np.random.Generator,
+        rng: Rng,
         morphology_type: str,
         diameter: float,
         kmax: int,
@@ -885,7 +886,7 @@ class RealMoonMorphology(BasicMoonMorphology):
 
         Parameters
         ----------
-        rng : numpy.random.Generator
+        rng : cratermaker.Rng
             The generator the field is drawn from.
         morphology_type : str
             The morphology type whose model nodes are used.

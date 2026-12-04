@@ -24,6 +24,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "LocalSurface": ("cratermaker.components.surface", "LocalSurface"),
     "Target": ("cratermaker.components.target", "Target"),
     "Simulation": ("cratermaker.core.simulation", "Simulation"),
+    "Rng": ("cratermaker.core.rng", "Rng"),
     "cleanup": ("cratermaker.utils.general_utils", "cleanup"),
     "CratermakerTheme": ("cratermaker.utils.visualization_utils", "CratermakerTheme"),
     "migrate_counting_storage": ("cratermaker.utils.migrate_storage", "migrate_counting_storage"),
@@ -32,6 +33,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
 
 __all__ = [
     "Simulation",
+    "Rng",
     "LocalSurface",
     "Subsurface",
     "cleanup",

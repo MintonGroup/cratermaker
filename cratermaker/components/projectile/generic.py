@@ -1,10 +1,9 @@
 from typing import Any
 
-from numpy.random import Generator
-
 from cratermaker.components.projectile import Projectile
 from cratermaker.components.target import Target
 from cratermaker.constants import FloatLike
+from cratermaker.core.rng import Rng
 
 
 @Projectile.register("generic")
@@ -21,7 +20,7 @@ class GenericProjectiles(Projectile):
         projectile_direction: FloatLike | None = None,
         projectile_location: tuple[FloatLike, FloatLike] | None = None,
         target: Target | str | None = None,
-        rng: Generator | None = None,
+        rng: Rng | None = None,
         rng_seed: int | None = None,
         rng_state: dict | None = None,
         **kwargs: Any,
@@ -49,9 +48,9 @@ class GenericProjectiles(Projectile):
             The impact projectile_location as a tuple of (longitude, latitude) in degrees. Default is (0.0, 0.0) (the equator and prime meridian) if `monte_carlo` is False. If `monte_carlo` is True, this value is ignored.
         target : Target or str.
             The name of the target body for the impact. Default is "Moon"
-        rng : numpy.random.Generator | None
+        rng : cratermaker.Rng | None
             |rng|
-        rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+        rng_seed : int, optional
             |rng_seed|
         rng_state : dict, optional
             |rng_state|

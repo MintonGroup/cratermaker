@@ -27,8 +27,18 @@ Simulate the evolution of a landscape dominated by impact bombardment.
         The user guide will show you how to install and run Cratermaker. It also contains in-depth information on how to use each of its components.  
 
     .. grid-item-card::  Example gallery
-        :img-top: _images/gallery_icon.png
-        :class-img-top: dark-light
+        :img-top: _images/cards/gallery_card_light.png
+        :class-img-top: only-light
+        :class-item: only-light
+        :link: auto_examples/index
+        :link-type: doc
+
+        See full working examples of how to use Cratermaker.
+
+    .. grid-item-card::  Example gallery
+        :img-top: _images/cards/gallery_card_dark.png
+        :class-img-top: only-dark
+        :class-item: only-dark
         :link: auto_examples/index
         :link-type: doc
 

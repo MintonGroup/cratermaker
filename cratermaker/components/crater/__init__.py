@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import functools
-import hashlib
 import math
 from dataclasses import Field, asdict, dataclass, field, fields
 from pathlib import Path
@@ -9,11 +8,12 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import xarray as xr
-from numpy.random import Generator
 from tqdm import tqdm
 
+from cratermaker.bindings import rng_bindings
 from cratermaker.constants import _VBIG, PairOfFloats
 from cratermaker.core.base import ComponentBase, CratermakerBase, import_components
+from cratermaker.core.rng import Rng
 from cratermaker.utils.general_utils import format_large_units, validate_and_normalize_location
 
 if TYPE_CHECKING:
@@ -26,6 +26,8 @@ if TYPE_CHECKING:
     from cratermaker.components.target import Target
 
 
+# The fields that identify a crater, in the order the Rust crater_id hash takes them
+_CRATER_ID_FIELDS = rng_bindings.crater_id_fields()
 _TALLY_LONG_NAME = "Unique crater identification number"
 
 
@@ -625,7 +627,7 @@ class Crater(ComponentBase):
         ray_rotation: float | None = None,
         ray_target: PairOfFloats | None = None,
         simdir: str | Path | None = None,
-        rng: Generator = None,
+        rng: Rng = None,
         rng_seed: str | int | None = None,
         rng_state: dict | None = None,
         check_redundant_inputs: bool = True,
@@ -721,9 +723,9 @@ class Crater(ComponentBase):
             A positive integer value used to constrain the sequence of quasi-Monte Carlo craters. Craters with a sequence number can only form after craters with a lower sequence number.
         simdir : str | Path
             |simdir|
-        rng : numpy.random.Generator | None
+        rng : cratermaker.Rng | None
             |rng|
-        rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+        rng_seed : int, optional
             |rng_seed|
         rng_state : dict, optional
             |rng_state|
@@ -761,7 +763,7 @@ class Crater(ComponentBase):
             """
             Sets the hash id of the crater based on input parameters.
 
-            This is used as a unique identifier for the crater. To reduce storage requirements, the id is a 64-bit unsigned integer derived from the hash of the input parameters. There is a very small chance of hash collisions, but this is acceptable for the purposes of crater identification.
+            This is used as a unique identifier for the crater. To reduce storage requirements, the id is a 64-bit unsigned integer: the XXH3 hash (computed in Rust) of the bit patterns of the identifying parameters. There is a very small chance of hash collisions, but this is acceptable for the purposes of crater identification.
 
             Parameters
             ----------
@@ -769,22 +771,11 @@ class Crater(ComponentBase):
                 |kwargs|
 
             """
-            id_args = [
-                "time",
-                "semimajor_axis",
-                "projectile_angle",
-                "location",
-                "orientation",
-                "transient_diameter",
-                "projectile_diameter",
-                "projectile_velocity",
-                "projectile_mass",
-                "semiminor_axis",
-            ]
-            combined_args = [k for k in id_args if k in kwargs and kwargs[k] is not None]
-            combined = "".join(f"{kwargs[k]}" for k in combined_args)
-            hexid = hashlib.shake_256(combined.encode()).hexdigest(8)
-            return np.uint64(int(f"0x{hexid}", 16))
+            location = kwargs.get("location")
+            fields = dict(kwargs)
+            fields["longitude"], fields["latitude"] = (None, None) if location is None else location
+            values = [None if fields.get(k) is None else float(fields[k]) for k in _CRATER_ID_FIELDS]
+            return np.uint64(rng_bindings.crater_id(values))
 
         # Convert from the old API "final_diameter/final_radius" to "diameter/radius"
         if final_diameter is not None:

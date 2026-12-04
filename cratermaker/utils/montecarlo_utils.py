@@ -2,20 +2,18 @@ from typing import Any, Literal
 
 import numpy as np
 import scipy.special as sc
-from numba import njit
-from numpy import cross
-from numpy.linalg import norm
-from numpy.random import Generator
 from numpy.typing import NDArray
 from uxarray import Grid
 
+from cratermaker.bindings import montecarlo_bindings
 from cratermaker.constants import FloatLike
 from cratermaker.core.base import _rng_init
+from cratermaker.core.rng import Rng
 
 
 def get_random_location(
     size: int = 1,
-    rng: Generator | None = None,
+    rng: Rng | None = None,
     rng_seed: int | None = None,
     rng_state: dict | None = None,
     **kwargs: Any,
@@ -30,9 +28,9 @@ def get_random_location(
     size : int or tuple of ints, optional
         The number of samples to generate. If size is None (the default), a single tuple is returned. If size is greater than 1,
         then a structured array with fields 'lon' and 'lat' is returned.
-    rng : numpy.random.Generator | None
+    rng : cratermaker.Rng | None
         |rng|
-    rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+    rng_seed : int, optional
         |rng_seed|
     rng_state : dict, optional
         |rng_state|
@@ -69,49 +67,10 @@ def get_random_location(
     return lonlat_arr
 
 
-@njit
-def _get_one_random_location(face_nodes, node_x, node_y, node_z, rng_vals):
-    valid_nodes = face_nodes[face_nodes >= 0]
-    n = len(valid_nodes)
-    n_tris = n - 2
-    tris = np.empty((n_tris, 3), dtype=np.int64)
-    for j in range(n_tris):
-        tris[j, 0] = 0
-        tris[j, 1] = j + 1
-        tris[j, 2] = j + 2
-
-    n_valid = len(valid_nodes)
-    vertices = np.empty((n_valid, 3), dtype=np.float64)
-    for i in range(n_valid):
-        idx = valid_nodes[i]
-        vertices[i, 0] = node_x[idx]
-        vertices[i, 1] = node_y[idx]
-        vertices[i, 2] = node_z[idx]
-
-    areas = np.empty(len(tris))
-    for i in range(len(tris)):
-        j0, j1, j2 = tris[i]
-        v0, v1, v2 = vertices[j0], vertices[j1], vertices[j2]
-        areas[i] = 0.5 * norm(cross(v1 - v0, v2 - v0))
-    areas /= areas.sum()
-    cum_areas = np.cumsum(areas)
-
-    # triangle selection
-    tri_idx = np.searchsorted(cum_areas, rng_vals[0])
-    j0, j1, j2 = tris[tri_idx]
-    v0, v1, v2 = vertices[j0], vertices[j1], vertices[j2]
-
-    r1, r2 = rng_vals[1], rng_vals[2]
-    if r1 + r2 > 1.0:
-        r1, r2 = 1.0 - r1, 1.0 - r2
-    r0 = 1.0 - r1 - r2
-    return r0 * v0 + r1 * v1 + r2 * v2
-
-
 def get_random_location_on_face(
     grid: Grid,
     face_index: int | NDArray[np.int64],
-    rng: Generator | None = None,
+    rng: Rng | None = None,
     rng_seed: int | None = None,
     rng_state: dict | None = None,
     **kwargs: Any,
@@ -125,9 +84,9 @@ def get_random_location_on_face(
         The grid object containing the mesh information.
     face_index : int | NDArray[np.int64]
         The index or array of indices of the face within the grid to obtain the random sample.
-    rng : numpy.random.Generator | None
+    rng : cratermaker.Rng | None
         |rng|
-    rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+    rng_seed : int, optional
         |rng_seed|
     rng_state : dict, optional
         |rng_state|
@@ -138,36 +97,25 @@ def get_random_location_on_face(
     -------
     A structured numpy array with the location data in the format of the same shape as face_index [('lon', 'f8'), ('lat', 'f8')].
     """
-    from uxarray.grid import coordinates
-
     rng, _ = _rng_init(rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
-
-    # Extract node indices for the given face(s)
     face_index = np.atleast_1d(face_index)
-    size = len(face_index)
-    node_indices = grid.face_node_connectivity[face_index, :]
-
-    # Prepare index arrays
-    locations = np.empty(size, dtype=[("lon", "f8"), ("lat", "f8")])
-
-    node_x = grid.node_x.values
-    node_y = grid.node_y.values
-    node_z = grid.node_z.values
-    rng_vals = rng.random((size, 3))
-    for i in range(size):
-        ind = node_indices.values[i]
-        ind = ind[ind >= 0]
-        p = _get_one_random_location(ind, node_x, node_y, node_z, rng_vals=rng_vals[i, :])
-        lon, lat = coordinates._xyz_to_lonlat_deg(*p)
-        locations["lon"][i] = np.float64(lon)
-        locations["lat"][i] = np.float64(lat)
-
+    lon, lat = montecarlo_bindings.random_locations_on_faces(
+        rng,
+        np.ascontiguousarray(grid.face_node_connectivity.values, dtype=np.int64),
+        np.ascontiguousarray(grid.node_x.values, dtype=np.float64),
+        np.ascontiguousarray(grid.node_y.values, dtype=np.float64),
+        np.ascontiguousarray(grid.node_z.values, dtype=np.float64),
+        np.ascontiguousarray(face_index, dtype=np.int64),
+    )
+    locations = np.empty(face_index.size, dtype=[("lon", "f8"), ("lat", "f8")])
+    locations["lon"] = lon
+    locations["lat"] = lat
     return locations
 
 
 def get_random_impact_angle(
     size: int | tuple[int, ...] = 1,
-    rng: Generator | None = None,
+    rng: Rng | None = None,
     rng_seed: int | None = None,
     rng_state: dict | None = None,
     **kwargs: Any,
@@ -181,9 +129,9 @@ def get_random_impact_angle(
     ----------
     size : int or tuple of ints, optional
         The number of samples to generate. If the shape is (m, n, k), then m * n * k samples are drawn. If size is None (the default), a single value is returned if `diameters` is a scalar, otherwise an array of samples is returned with the same size as `diameters`.
-    rng : numpy.random.Generator | None
+    rng : cratermaker.Rng | None
         |rng|
-    rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+    rng_seed : int, optional
         |rng_seed|
     rng_state : dict, optional
         |rng_state|
@@ -208,7 +156,7 @@ def get_random_impact_angle(
 
 def get_random_impact_direction(
     size: int | tuple[int, ...] = 1,
-    rng: Generator | None = None,
+    rng: Rng | None = None,
     rng_seed: int | None = None,
     rng_state: dict | None = None,
     **kwargs: Any,
@@ -220,9 +168,9 @@ def get_random_impact_direction(
     ----------
     size : int or tuple of ints, optional
         The number of samples to generate. If the shape is (m, n, k), then m * n * k samples are drawn. If size is None (the default), a single scalar value is returned.
-    rng : numpy.random.Generator | None
+    rng : cratermaker.Rng | None
         |rng|
-    rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+    rng_seed : int, optional
         |rng_seed|
     rng_state : dict, optional
         |rng_state|
@@ -245,7 +193,7 @@ def get_random_size(
     cdf: NDArray[np.float64],
     size: int | tuple[int, ...] | None = None,
     mu: int | tuple[int, ...] | None = None,
-    rng: Generator | None = None,
+    rng: Rng | None = None,
     rng_seed: int | None = None,
     rng_state: dict | None = None,
     **kwargs: Any,
@@ -265,9 +213,9 @@ def get_random_size(
         The number of samples to generate. If the shape is (m, n, k), then m * n * k samples are drawn. If size is None and mu is None then a single value is returned. Note: mu and size are mutually exclusive.
     mu : int or tuple of ints, optional
         The expected number of samples to generate using a Poisson random number genertor. If the shape is (m, n, k), then m * n * k samples are drawn. Note: mu and size are mutually exclusive.
-    rng : numpy.random.Generator | None
+    rng : cratermaker.Rng | None
         |rng|
-    rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+    rng_seed : int, optional
         |rng_seed|
     rng_state : dict, optional
         |rng_state|
@@ -281,8 +229,7 @@ def get_random_size(
 
     Notes
     -----
-    The SFD is assumed to be a continuous distribution that follows a power-law between the provided discrete diameter values. Linear interpolation in log-space is used to sample new values between the known diameters.
-    A small amount of random noise (of the order 1e-3 the diameter value) is added to the final diameter value to ensure that diameter values are unlikely to be identical, even when an input CDF could lead to identical diameter values.
+    The SFD is assumed to be a continuous distribution that follows a power-law between the provided discrete diameter values. Linear interpolation in log-space is used to sample new values between the known diameters. The sampling is done in Rust (``montecarlo_bindings.sample_diameters``).
 
     Examples
     --------
@@ -302,74 +249,29 @@ def get_random_size(
         raise ValueError("The 'diameters' array must have the same size as axis 0 of 'cdf'")
     if diameters.size < 2:
         raise ValueError("The 'diameters' and 'cdf' arguments must have at least two elements")
-    if np.any(diameters <= 0.0):
-        raise ValueError("All values in the 'diameters' argument must be positive")
-    if np.any(cdf <= 0.0):
-        raise ValueError("All values in the 'cdf' argument must be positive")
     if size is None and mu is None:
         size = 1
     elif size is not None and mu is not None:
         raise ValueError("The 'size' and 'mu' arguments are mutually exclusive")
     elif size is None and mu is not None:
-        size = rng.poisson(mu)
+        if mu < 0:
+            raise ValueError("The 'mu' argument must not be negative")
+        size = int(rng.poisson(mu))
+    if np.any(np.asarray(size) < 0):
+        raise ValueError("The 'size' argument must not be negative")
 
-    # Sort the diameters in descending order and get the cumulative distribution if it was not supplied
-    sorted_indices = np.argsort(diameters)[::-1]
-    sorted_diameters = diameters[sorted_indices]
-    sorted_cdf = cdf[sorted_indices]
-
-    # Check to make sure that the CDF is correctly specified so that as diameter is decreasing it is monotonically increasing
-    is_monotonic_increasing = np.all(np.diff(sorted_cdf) >= 0)
-    if not is_monotonic_increasing:
-        raise ValueError("The CDF must be monotonically increasing with decreasing diameter.")
-
-    # Normalize the cdf and put it in logspace
-    sorted_cdf /= sorted_cdf[-1]
-    log_sorted_cdf = np.log(sorted_cdf)
-
-    # Generate uniform random numbers for the entire sample size
-    u = rng.uniform(low=sorted_cdf[0], high=sorted_cdf[-1], size=size)
-    u = np.log(u)
-
-    # Handle the situation where u is a scalar (size is None and diameters is a scalar)
-    if np.isscalar(u):
-        u = np.array([u])
-
-    # Flatten u to work with it as a 1D array
-    original_shape = u.shape
-    u = u.flatten()
-
-    # Find the indices where the random numbers would be inserted to maintain order
-    # Use the right side of the interval to avoid edge effects for when u == sorted_cdf[0]
-    # Because rng.uniform returns values in the half-open interval [sorted_cdf[0], sorted_cdf[-1]), u will never be exactly equal to sorted_cdf[-1]
-    indices = np.searchsorted(log_sorted_cdf, u, side="right")
-
-    # Initialize the new_diameters array
-    new_diameters = np.empty(u.shape)
-
-    log_diam_low = np.log(sorted_diameters[indices - 1])
-    log_diam_high = np.log(sorted_diameters[indices])
-    log_nval_low = log_sorted_cdf[indices - 1]
-    log_nval_high = log_sorted_cdf[indices]
-
-    fractions = (u - log_nval_low) / (log_nval_high - log_nval_low)
-    log_diam_interp = log_diam_low + fractions * (log_diam_high - log_diam_low)
-    new_diameters = np.exp(log_diam_interp)
-
-    # Reshape new_diameters to the original shape of u
-    new_diameters = new_diameters.reshape(original_shape)
-
-    # Add a small random noise to the diameters
-    noise = 1e-8 * rng.uniform(size=new_diameters.shape)
-    new_diameters *= 1 + noise
-    return new_diameters
+    n = int(np.prod(size))
+    new_diameters = montecarlo_bindings.sample_diameters(
+        rng, np.ascontiguousarray(diameters, dtype=np.float64), np.ascontiguousarray(cdf, dtype=np.float64), n
+    )
+    return new_diameters.reshape(size)
 
 
 def get_random_velocity(
     vmean: np.float64,
     vescape: np.float64 | None = None,
     size: int | tuple[int, ...] = 1,
-    rng: Generator | None = None,
+    rng: Rng | None = None,
     rng_seed: int | None = None,
     rng_state: dict | None = None,
     **kwargs: Any,
@@ -385,9 +287,9 @@ def get_random_velocity(
         The escape velocity of the target body. If None, the escape velocity is not used in the calculation, and the disrtribution will be a maxwellian. If it is included, then the distribution will depend on the value of vmean. If vmean > vescape, then the distribution will adjusted so that the escape velocity is the minimum velocity by computing an encounter velocity then summing the encounter and escape velocities in quadrature. If vmean < vescape, then the distirbution will be a truncated maxwellian.
     size : int or tuple of ints, optional
         The number of samples to generate. If the shape is (m, n, k), then m * n * k samples are drawn. If size is None (the default), a single value is returned if `diameters` is a scalar, otherwise an array of samples is returned with the same size as `diameters`.
-    rng : numpy.random.Generator | None
+    rng : cratermaker.Rng | None
         |rng|
-    rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+    rng_seed : int, optional
         |rng_seed|
     rng_state : dict, optional
         |rng_state|
@@ -430,7 +332,7 @@ def bounded_norm(
     size: int | tuple[int, ...] = 1,
     lower_bound: FloatLike | None = None,
     upper_bound: FloatLike | None = None,
-    rng: Generator | None = None,
+    rng: Rng | None = None,
     rng_seed: int | None = None,
     rng_state: dict | None = None,
     **kwargs: Any,
@@ -450,9 +352,9 @@ def bounded_norm(
         The lower bound of the distribution. If None, the lower bound is set to mean - scale.
     upper_bound : FloatLike | None, optional
         The upper bound of the distribution. If None, the upper bound is set to mean + scale.
-    rng : numpy.random.Generator | None
+    rng : cratermaker.Rng | None
         |rng|
-    rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+    rng_seed : int, optional
         |rng_seed|
     rng_state : dict, optional
         |rng_state|
@@ -495,7 +397,7 @@ def sample_pikefit(
     errlo: float,
     n: int,
     compute_nominal: bool = False,
-    rng: Generator | None = None,
+    rng: Rng | None = None,
     rng_seed: int | None = None,
     rng_state: dict | None = None,
     **kwargs: Any,
@@ -521,9 +423,9 @@ def sample_pikefit(
         The number of data points used to compute the fit.
     compute_nominal : bool, optional
         Set to True to return the nominal value without the random variation. Default is False.
-    rng : numpy.random.Generator | None
+    rng : cratermaker.Rng | None
         |rng|
-    rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+    rng_seed : int, optional
         |rng_seed|
     rng_state : dict, optional
         |rng_state|
@@ -561,7 +463,7 @@ def sample_logfit_heteroskedastic(
     alpha: float,
     fit_scale: Literal["linear", "logx", "logy", "loglog"] = "loglog",
     compute_nominal: bool = False,
-    rng: Generator | None = None,
+    rng: Rng | None = None,
     rng_seed: int | None = None,
     rng_state: dict | None = None,
     scatter_model: Literal["normal", "lognormal"] = "normal",
@@ -612,9 +514,9 @@ def sample_logfit_heteroskedastic(
     deviate : float, optional
         The standard normal deviate of the scatter (e.g. one correlated with that of another quantity). Default: drawn from
         `rng`.
-    rng : numpy.random.Generator | None
+    rng : cratermaker.Rng | None
         |rng|
-    rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+    rng_seed : int, optional
         |rng_seed|
     rng_state : dict, optional
         |rng_state|

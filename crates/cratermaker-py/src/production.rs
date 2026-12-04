@@ -1,0 +1,243 @@
+//! Python bindings for the production functions (`cratermaker_components::production`).
+
+use crate::rng::PyRng;
+use cratermaker_components::production::{self as prod, ProductionModel, ZahnleCase};
+use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+
+/// Diameter and time arrays.
+type Population<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
+
+fn value_err(e: String) -> PyErr {
+    PyValueError::new_err(e)
+}
+
+/// A crater or projectile production function computed in Rust.
+///
+/// Make one with a model constructor (`neukum`, `robbins`, `power_law`, `zahnle`, `kuiper_belt`). Diameters are in m,
+/// times in My before present, and numbers per m².
+#[pyclass(name = "ProductionModel", module = "cratermaker.bindings.production_bindings", frozen)]
+pub struct PyProductionModel {
+    pub inner: ProductionModel,
+}
+
+#[pymethods]
+impl PyProductionModel {
+    /// The Neukum production function: version "Moon", "Mars" or "Projectile".
+    #[staticmethod]
+    fn neukum(version: &str) -> PyResult<Self> {
+        Ok(Self { inner: ProductionModel::neukum(version).map_err(value_err)? })
+    }
+
+    /// The Robbins (2014) lunar chronology with the lunar Neukum size distribution: fit "quadratic" or "linear".
+    #[staticmethod]
+    fn robbins(fit: &str) -> PyResult<Self> {
+        Ok(Self { inner: ProductionModel::robbins(fit).map_err(value_err)? })
+    }
+
+    /// A power law N(>D) = n1_coef * D**slope per m² per My, with a constant impact rate.
+    #[staticmethod]
+    #[pyo3(signature = (n1_coef, slope, projectile=false))]
+    fn power_law(n1_coef: f64, slope: f64, projectile: bool) -> PyResult<Self> {
+        Ok(Self { inner: ProductionModel::power_law(n1_coef, slope, projectile).map_err(value_err)? })
+    }
+
+    /// The Zahnle et al. (2003) ecliptic comets on an outer Solar System body of radius `target_radius` (m).
+    #[staticmethod]
+    fn zahnle(version: &str, case: &str, decay: bool, nj_15: f64, target_radius: f64) -> PyResult<Self> {
+        let case = match case.to_ascii_uppercase().as_str() {
+            "A" => ZahnleCase::A,
+            "B" => ZahnleCase::B,
+            "C" => ZahnleCase::C,
+            _ => return Err(PyValueError::new_err(format!("case must be 'A', 'B', or 'C', got {case:?}"))),
+        };
+        Ok(Self { inner: ProductionModel::zahnle(version, case, decay, nj_15, target_radius).map_err(value_err)? })
+    }
+
+    /// The Kuiper Belt projectiles on "Pluto", "Charon" or "Arrokoth".
+    #[staticmethod]
+    fn kuiper_belt(version: &str, decay: bool) -> PyResult<Self> {
+        Ok(Self { inner: ProductionModel::kuiper_belt(version, decay).map_err(value_err)? })
+    }
+
+    /// "crater" or "projectile".
+    #[getter]
+    fn generator_type(&self) -> &'static str {
+        self.inner.generator_type()
+    }
+
+    /// The (lower, upper) ages (My) over which the chronology is valid, or None.
+    #[getter]
+    fn valid_time(&self) -> (Option<f64>, Option<f64>) {
+        self.inner.valid_time()
+    }
+
+    /// The model's parameters, as a dict.
+    #[getter]
+    fn parameters<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let d = PyDict::new(py);
+        match &self.inner {
+            ProductionModel::Neukum { coef, d_range_km, cexp, clin, tau, projectile } => {
+                d.set_item("model", "neukum")?;
+                d.set_item("sfd_coef", coef.clone())?;
+                d.set_item("sfd_range", (d_range_km.0 * 1e3, d_range_km.1 * 1e3))?;
+                d.set_item("Cexp", *cexp)?;
+                d.set_item("Clin", *clin)?;
+                d.set_item("tau", *tau)?;
+                d.set_item("projectile", *projectile)?;
+            }
+            ProductionModel::Robbins { coef } => {
+                d.set_item("model", "robbins")?;
+                d.set_item("Cexp", coef[0])?;
+                d.set_item("tau", 1.0 / coef[1])?;
+                d.set_item("Clin", coef[2])?;
+                d.set_item("Cquad", coef[3])?;
+            }
+            ProductionModel::PowerLaw { n1_coef, slope, projectile } => {
+                d.set_item("model", "powerlaw")?;
+                d.set_item("N1_coef", *n1_coef)?;
+                d.set_item("slope", *slope)?;
+                d.set_item("projectile", *projectile)?;
+            }
+            ProductionModel::Zahnle { decay, nj_15, p_ec, target_radius, .. } => {
+                d.set_item("model", "zahnle")?;
+                d.set_item("decay", *decay)?;
+                d.set_item("nj_15", *nj_15)?;
+                d.set_item("p_ec", *p_ec)?;
+                d.set_item("target_radius", *target_radius)?;
+            }
+            ProductionModel::KuiperBelt { elbow_flux, decay } => {
+                d.set_item("model", "kuiperbelt")?;
+                d.set_item("elbow_flux", *elbow_flux)?;
+                d.set_item("decay", *decay)?;
+            }
+        }
+        Ok(d)
+    }
+
+    /// The cumulative number larger than each diameter (m) per m² formed in the last 1 My.
+    fn csfd<'py>(&self, py: Python<'py>, diameter: PyReadonlyArray1<'py, f64>) -> PyResult<Bound<'py, PyArray1<f64>>> {
+        let d = diameter.as_array();
+        Ok(d.iter().map(|&x| self.inner.csfd(x)).collect::<Vec<f64>>().into_pyarray(py))
+    }
+
+    /// The number formed between each pair of times (My), relative to the number formed in the last 1 My.
+    fn chronology<'py>(
+        &self,
+        py: Python<'py>,
+        time_start: PyReadonlyArray1<'py, f64>,
+        time_end: PyReadonlyArray1<'py, f64>,
+    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+        let (t0, t1) = (time_start.as_array(), time_end.as_array());
+        if t0.len() != t1.len() {
+            return Err(PyValueError::new_err("time_start and time_end must have the same length"));
+        }
+        Ok(t0.iter().zip(t1.iter()).map(|(&a, &b)| self.inner.chronology(a, b)).collect::<Vec<f64>>().into_pyarray(py))
+    }
+
+    /// The ages (My) at which surfaces have the given cumulative number densities (per m²) larger than the diameters (m).
+    fn age_from_d_n<'py>(
+        &self,
+        py: Python<'py>,
+        diameter: PyReadonlyArray1<'py, f64>,
+        cumulative_number_density: PyReadonlyArray1<'py, f64>,
+    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+        let (d, n) = (diameter.as_array(), cumulative_number_density.as_array());
+        if d.len() != n.len() {
+            return Err(PyValueError::new_err("diameter and cumulative_number_density must have the same length"));
+        }
+        let ages = d.iter().zip(n.iter()).map(|(&d, &n)| self.inner.age_from_d_n(d, n)).collect::<Result<Vec<f64>, String>>();
+        Ok(ages.map_err(value_err)?.into_pyarray(py))
+    }
+
+    /// The diameters (m) larger than which the given cumulative number densities (per m²) form between the two times (My).
+    fn d_from_n_age<'py>(
+        &self,
+        py: Python<'py>,
+        cumulative_number_density: PyReadonlyArray1<'py, f64>,
+        time_start: f64,
+        time_end: f64,
+    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+        let n = cumulative_number_density.as_array();
+        let d = n.iter().map(|&n| self.inner.d_from_n_age(n, time_start, time_end)).collect::<Result<Vec<f64>, String>>();
+        Ok(d.map_err(value_err)?.into_pyarray(py))
+    }
+
+    /// `n` formation times between `time_end` and `time_start` (My), sorted from oldest to youngest.
+    fn sample_times<'py>(
+        &self,
+        py: Python<'py>,
+        mut rng: PyRefMut<'py, PyRng>,
+        time_start: f64,
+        time_end: f64,
+        n: usize,
+    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+        let t = self.inner.sample_times(&mut rng.inner, time_start, time_end, n).map_err(value_err)?;
+        Ok(t.into_pyarray(py))
+    }
+
+    /// A random population formed on `area` m² between the two times (My) with diameters (m) in `diameter_range`.
+    /// Returns (diameters, times), the times sorted from oldest to youngest (empty if `compute_time` is False).
+    #[pyo3(signature = (rng, time_start, time_end, diameter_range, area, compute_time=true))]
+    #[allow(clippy::too_many_arguments)]
+    fn sample<'py>(
+        &self,
+        py: Python<'py>,
+        mut rng: PyRefMut<'py, PyRng>,
+        time_start: f64,
+        time_end: f64,
+        diameter_range: (f64, f64),
+        area: f64,
+        compute_time: bool,
+    ) -> PyResult<Population<'py>> {
+        let (d, t) =
+            self.inner.sample(&mut rng.inner, time_start, time_end, diameter_range, area, compute_time).map_err(value_err)?;
+        Ok((d.into_pyarray(py), t.into_pyarray(py)))
+    }
+
+    fn __repr__(&self) -> String {
+        format!("{:?}", self.inner)
+    }
+}
+
+/// The Neukum production polynomial coefficients by version.
+#[pyfunction]
+pub fn neukum_sfd_tables<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("Moon", prod::NEUKUM_MOON.to_vec())?;
+    d.set_item("Mars", prod::NEUKUM_MARS.to_vec())?;
+    d.set_item("Projectile", prod::NEUKUM_PROJECTILE.to_vec())?;
+    Ok(d)
+}
+
+/// The (alpha, beta, gamma, delta) coefficients of the Robbins (2014) chronology fits.
+#[pyfunction]
+pub fn robbins_fits<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    for (k, v) in prod::ROBBINS_FITS {
+        d.set_item(k, (v[0], v[1], v[2], v[3]))?;
+    }
+    Ok(d)
+}
+
+/// The ecliptic-comet impact probabilities relative to Jupiter (Zahnle et al., 2003, Table 1), by body.
+#[pyfunction]
+pub fn zahnle_pec<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    for (k, v) in prod::ZAHNLE_PEC {
+        d.set_item(k, v)?;
+    }
+    Ok(d)
+}
+
+/// The cumulative flux of Kuiper Belt projectiles of 2 km and larger per m² per My, by body.
+#[pyfunction]
+pub fn kuiper_belt_elbow_fluxes<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    for (k, v) in prod::kuiper_belt_elbow_fluxes() {
+        d.set_item(k, v)?;
+    }
+    Ok(d)
+}

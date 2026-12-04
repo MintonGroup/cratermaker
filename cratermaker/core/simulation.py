@@ -4,12 +4,12 @@ import tempfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, Literal
+from warnings import warn
 
 import numpy as np
 import pyvista
 import yaml
 from matplotlib.axes import Axes
-from numpy.random import Generator
 from numpy.typing import ArrayLike
 from tqdm import tqdm
 
@@ -24,6 +24,7 @@ from cratermaker.components.surface.hireslocal import HiResLocalSurface
 from cratermaker.components.target import Target
 from cratermaker.constants import _COMPONENT_NAMES, _CONFIG_FILE_NAME, _DSTD, FloatLike, PairOfFloats
 from cratermaker.core.base import CratermakerBase, _convert_for_yaml
+from cratermaker.core.rng import Rng
 from cratermaker.utils.general_utils import (
     _set_properties,
     _warn_deprecated,
@@ -159,9 +160,9 @@ class Simulation(CratermakerBase):
         Optional subsurface stratigraphy and material-tracking models (e.g., ``["composition"]``). Default is ``None`` (disabled).
     simdir : str | Path
         |simdir|
-    rng : numpy.random.Generator | None
+    rng : cratermaker.Rng | None
         |rng|
-    rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+    rng_seed : int, optional
         |rng_seed|
     rng_state : dict, optional
         |rng_state|
@@ -198,7 +199,7 @@ class Simulation(CratermakerBase):
         subsurface: Any | None = None,
         sim_dir: str | Path | None = None,
         simdir: str | Path | None = None,
-        rng: Generator | None = None,
+        rng: Rng | None = None,
         seed: int | None = None,
         rng_seed: int | None = None,
         rng_state: dict | None = None,
@@ -325,6 +326,13 @@ class Simulation(CratermakerBase):
             # The state of the random number generator when the simulation was saved, unless a new one is given. It is restored
             # once the components are set up (which draws random numbers), so that the run continues exactly where it stopped.
             saved_rng_state = saved.get("rng_state") if rng_state is None else None
+            if isinstance(saved_rng_state, dict) and "bit_generator" in saved_rng_state:
+                warn(
+                    "The saved rng_state is from the numpy generator Cratermaker used before it moved to Rust; it cannot be "
+                    "restored, so the run continues from a new generator (seeded with the saved seed, if any).",
+                    stacklevel=2,
+                )
+                saved_rng_state = None
         else:
             config_file = None
             saved = {}

@@ -13,11 +13,10 @@ from typing import Any
 
 import numpy as np
 import xarray as xr
-from numpy.random import BitGenerator, Generator, RandomState, SeedSequence
-from numpy.typing import ArrayLike
 from pyvista import Plotter
 from tqdm import tqdm
 
+from cratermaker.core.rng import Rng
 from cratermaker.utils.general_utils import _warn_deprecated, _warn_deprecated_maker, parameter
 
 # Path objects already produced by the simdir setter, keyed by id(). Components pass their parent's simdir along by reference (e.g. a
@@ -44,8 +43,8 @@ class CommonArgs:
 
     simdir: Path
     """The root directory of the simulation."""
-    rng: Generator | None
-    """The random number generat or object."""
+    rng: Rng | None
+    """The random number generator object."""
     rng_seed: int | None
     """The random number seed."""
     rng_state: dict | None
@@ -62,9 +61,9 @@ class CratermakerBase:
     ----------
     simdir : str | Path
         |simdir|
-    rng : numpy.random.Generator | None
+    rng : cratermaker.Rng | None
         |rng|
-    rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+    rng_seed : int, optional
         |rng_seed|
     rng_state : dict, optional
         |rng_state|
@@ -78,7 +77,7 @@ class CratermakerBase:
         self,
         simdir: str | Path | None = None,
         sim_dir: str | Path | None = None,
-        rng: Generator | None = None,
+        rng: Rng | None = None,
         rng_seed: int | None = None,
         seed: int | None = None,
         rng_state: dict | None = None,
@@ -830,8 +829,8 @@ class CratermakerBase:
     @rng_seed.setter
     def rng_seed(self, value):
         if value is not None:
-            if not isinstance(value, (int | np.integer)) or np.isnan(value) or np.isinf(value) or value < 0:
-                raise TypeError("rng_seed must be a positive integer")
+            if not isinstance(value, (int | np.integer)) or not 0 <= value < 2**64:
+                raise TypeError("rng_seed must be an integer in [0, 2**64)")
             self._rng_seed = int(value)
         else:
             self._rng_seed = None
@@ -843,7 +842,7 @@ class CratermakerBase:
 
         Returns
         -------
-        numpy.random.Generator or None
+        cratermaker.Rng or None
             The RNG instance, or None if not initialized.
         """
         return self._rng
@@ -862,7 +861,7 @@ class CratermakerBase:
         dict or None
             A dictionary representing the RNG state, or None if the RNG is not initialized.
         """
-        return self.rng.bit_generator.state if self.rng is not None else None
+        return self.rng.state if self.rng is not None else None
 
     @rng_state.setter
     def rng_state(self, value):
@@ -870,8 +869,8 @@ class CratermakerBase:
         if value is not None and self.rng is not None:
             if not isinstance(value, dict):
                 raise ValueError("rng_state must be a dictionary.")
-            self.rng.bit_generator.state = value
-            self._rng_state = self.rng.bit_generator.state
+            self.rng.state = value
+            self._rng_state = self.rng.state
         else:
             _, self._rng_state = _rng_init(rng=self.rng, rng_seed=self.rng_seed, rng_state=value)
 
@@ -1020,57 +1019,52 @@ def import_components(package_name: str, package_path: list[str]) -> None:
 
 
 def _rng_init(
-    rng: Generator | None = None,
-    rng_seed: int | ArrayLike | SeedSequence | BitGenerator | Generator | RandomState | None = None,
+    rng: Rng | None = None,
+    rng_seed: int | None = None,
     rng_state: dict | None = None,
     **kwargs: Any,
-) -> tuple[Generator, dict]:
+) -> tuple[Rng, dict]:
     """
-    Initialize the random number generator (RNG) based on the provided rng_seed.
+    Initialize the random number generator (RNG).
 
     Parameters
     ----------
-    rng : Generator, optional
+    rng : cratermaker.Rng, optional
         |rng|
-    rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+    rng_seed : int, optional
         |rng_seed|
     rng_state : dict, optional
         Set the rng_state of the RNG.
 
     Returns
     -------
-    Generator
+    Rng
         The initialized RNG instance.
     dict
         The state of the RNG.
 
     Notes
     -----
-    - If rng is provided, it will be used directly and any input rng_seed or rng_state will be ignored.
-    - If both rng_seed and rng_state are provided, rng_state will take precedence.
-    - If neither rng nor rng_seed is provided, a new RNG will be created using the default rng_seed and the state will be returned.
+    - If rng is provided, it is used directly and any input rng_seed or rng_state is ignored.
+    - If both rng_seed and rng_state are provided, rng_state takes precedence.
+    - If neither rng nor rng_seed is provided, a new RNG is seeded from operating-system entropy.
     """
     if rng is not None:
-        if not isinstance(rng, Generator):
-            raise ValueError("rng must be a numpy.random.Generator instance.")
+        if not isinstance(rng, Rng):
+            raise ValueError(f"rng must be a cratermaker.Rng instance, not {type(rng).__name__}.")
     else:
-        if rng_seed is None:
-            rng = np.random.default_rng()
+        try:
+            rng = Rng(seed=None if rng_seed is None else int(rng_seed))
+        except (OverflowError, TypeError, ValueError) as e:
+            raise ValueError("Invalid rng_seed provided: it must be an integer in [0, 2**64).") from e
         if rng_state is not None:
             if not isinstance(rng_state, dict):
                 raise ValueError("rng_state must be a dictionary.")
             try:
-                rng.bit_generator.state = rng_state
+                rng.state = rng_state
             except Exception as e:
-                raise ValueError("Invalid rng_state provided.") from e
-        elif rng_seed is not None:
-            try:
-                rng = np.random.default_rng(seed=rng_seed)
-            except Exception as e:
-                raise ValueError("Invalid rng_seed provided.") from e
-
-    rng_state = rng.bit_generator.state
-    return rng, rng_state
+                raise ValueError(f"Invalid rng_state provided: {e}") from e
+    return rng, rng.state
 
 
 def _convert_for_yaml(obj):

@@ -4,10 +4,10 @@ from abc import abstractmethod
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from numpy.random import Generator
 
 from cratermaker.constants import FloatLike
 from cratermaker.core.base import ComponentBase, import_components
+from cratermaker.core.rng import Rng
 
 if TYPE_CHECKING:
     from cratermaker.components.projectile import Projectile
@@ -25,7 +25,7 @@ class Scaling(ComponentBase):
         self,
         target: Target | str | None = None,
         projectile: Projectile | str | None = None,
-        rng: Generator | None = None,
+        rng: Rng | None = None,
         rng_seed: int | None = None,
         rng_state: dict | None = None,
         **kwargs: Any,
@@ -39,9 +39,9 @@ class Scaling(ComponentBase):
             The target body for the impact. Can be a Target object or a string representing the target name.
         projectile : Projectile | str, default="asteroids"
             The projectile model for the impact. Can be an Projectile object or a string representing the projectile name.
-        rng : numpy.random.Generator | None
+        rng : cratermaker.Rng | None
             |rng|
-        rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+        rng_seed : int, optional
             |rng_seed|
         rng_state : dict, optional
             |rng_state|
@@ -67,7 +67,7 @@ class Scaling(ComponentBase):
         scaling: str | Scaling | None = None,
         target: Target | str | None = None,
         projectile: Projectile | str | None = None,
-        rng: Generator | None = None,
+        rng: Rng | None = None,
         rng_seed: int | None = None,
         rng_state: dict | None = None,
         **kwargs: Any,
@@ -83,9 +83,9 @@ class Scaling(ComponentBase):
             The target body for the impact. Can be a Target object or a string representing the target name.
         projectile : Projectile | str, default="asteroids"
             The projectile model for the impact. Can be an Projectile object or a string representing the projectile name.
-        rng : numpy.random.Generator | None
+        rng : cratermaker.Rng | None
             |rng|
-        rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+        rng_seed : int, optional
             |rng_seed|
         rng_state : dict, optional
             |rng_state|

@@ -3,7 +3,7 @@ import unittest
 
 import numpy as np
 
-from cratermaker import Crater, Simulation
+from cratermaker import Crater, Rng, Simulation
 from cratermaker.components.morphology import Morphology
 from cratermaker.components.surface import Surface
 from cratermaker.components.target import Target
@@ -523,7 +523,7 @@ class TestMorphology(unittest.TestCase):
         for layout in (lambda d, rng: peak_ring_layout(d, rng=rng)[1], lambda d, rng: scarp_layout(d, "multiring", rng=rng)[0]):
             spread = []
             for d in (D0, 3 * D0):
-                rng = np.random.default_rng(1)
+                rng = Rng(1)
                 radii = np.array([layout(d, rng) for _ in range(2000)])
                 spread.append(np.std(radii - np.mean(radii)))
             self.assertLess(abs(spread[1] / spread[0] - 1.0), 0.1)
@@ -634,7 +634,7 @@ class TestMorphology(unittest.TestCase):
             morphology = Morphology(morphology="realmoon", surface=surface, seed=7)
             crater = morphology.Crater.maker(diameter=600e3, location=(10.0, 5.0))
             rim, field, _ = crater.hfield
-            rng_state = morphology.rng.bit_generator.state
+            rng_state = morphology.rng.state
             copies = [type(crater)(crater=crater, morphology=morphology), morphology.Crater.maker(crater=crater)]
             for c in copies:
                 self.assertEqual(c.id, crater.id)
@@ -642,7 +642,7 @@ class TestMorphology(unittest.TestCase):
                 self.assertEqual(c.rim_height, crater.rim_height)
                 np.testing.assert_array_equal(c.hfield[0], rim)
                 np.testing.assert_array_equal(c.hfield[1], field)
-            self.assertEqual(morphology.rng.bit_generator.state, rng_state, "copying drew random numbers")
+            self.assertEqual(morphology.rng.state, rng_state, "copying drew random numbers")
             resized = morphology.Crater.maker(crater=crater, diameter=5e3)
             self.assertEqual(resized.morphology_type, "simple")
             self.assertIsNone(getattr(resized._var, "_hfield", None))
@@ -767,7 +767,7 @@ class TestRealMoon(unittest.TestCase):
         else:
             sim = cls._peak_sim_instance
             sim.reset()
-            rng = np.random.default_rng(rng_seed)
+            rng = Rng(rng_seed)
             sim.rng = rng
             sim.morphology.rng = rng
             sim.scaling.rng = rng
@@ -981,11 +981,11 @@ class TestRealMoon(unittest.TestCase):
         for name in ("basicmoon", "realmoon"):
             morphology = Morphology(name, seed=19)
             diameters = np.geomspace(100e3, 2400e3, 40)
-            rng_state = morphology.rng.bit_generator.state
+            rng_state = morphology.rng.state
             craters = [
                 morphology.Crater.maker(final_diameter=float(d), morphology=morphology, monte_carlo=False) for d in diameters
             ]
-            self.assertEqual(morphology.rng.bit_generator.state, rng_state, f"{name} monte_carlo=False touched morphology.rng")
+            self.assertEqual(morphology.rng.state, rng_state, f"{name} monte_carlo=False touched morphology.rng")
             if name == "realmoon":
                 again = morphology.Crater.maker(final_diameter=float(diameters[-1]), morphology=morphology, monte_carlo=False)
                 self.assertEqual(craters[-1].peak_height, again.peak_height)

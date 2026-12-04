@@ -1,11 +1,10 @@
 from typing import Any
 from warnings import warn
 
-from numpy.random import Generator
-
 from cratermaker.components.projectile import Projectile
 from cratermaker.components.target import Target
 from cratermaker.constants import FloatLike
+from cratermaker.core.rng import Rng
 
 
 @Projectile.register("comets")
@@ -80,7 +79,7 @@ class CometProjectiles(Projectile):
         projectile_direction: FloatLike | None = None,
         projectile_location: tuple[FloatLike, FloatLike] | None = None,
         target: Target | str | None = None,
-        rng: Generator | None = None,
+        rng: Rng | None = None,
         rng_seed: int | None = None,
         rng_state: dict | None = None,
         **kwargs: Any,
@@ -102,7 +101,7 @@ class CometProjectiles(Projectile):
             The impact projectile_location as a tuple of (longitude, latitude) in degrees. Default is (0.0, 0.0) (the equator and prime meridian) if `monte_carlo` is False. If `monte_carlo` is True, this value is ignored.
         target : Target or str.
             The name of the target body for the impact. Default is "Moon"
-        rng : Generator | None
+        rng : Rng | None
             |rng|
         rng_seed : int | None
             The random rng_seed for the simulation if rng is not provided. If None, a random rng_seed is used.

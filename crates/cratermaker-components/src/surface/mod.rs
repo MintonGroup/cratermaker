@@ -1,6 +1,7 @@
 //! Surface mesh views, diffusion, slope collapse, geodesy, region extraction, and storage.
 
 pub mod geodesy;
+pub mod grid;
 pub mod kdtree;
 pub mod meshgen;
 pub mod ragged;

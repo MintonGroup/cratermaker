@@ -2,7 +2,6 @@ import math
 from typing import Any
 
 import numpy as np
-from numpy.random import Generator
 from scipy.optimize import root_scalar
 
 from cratermaker.bindings import scaling_bindings
@@ -10,6 +9,7 @@ from cratermaker.components.projectile import Projectile
 from cratermaker.components.scaling import Scaling
 from cratermaker.components.target import Target
 from cratermaker.constants import FloatLike
+from cratermaker.core.rng import Rng
 from cratermaker.utils import montecarlo_utils as mc
 from cratermaker.utils.general_utils import (
     _create_catalogue,
@@ -51,9 +51,9 @@ class MonteCarloScaling(Scaling):
         Volumentric density of target material, (kg/m³)
     monte_carlo : bool, default=True
         If True, the scaling laws will be applied using monte carlo methods to account for the uncertainty in the scaling laws. If False, the scaling laws will be applied deterministically.
-    rng : numpy.random.Generator | None
+    rng : cratermaker.Rng | None
         |rng|
-    rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+    rng_seed : int, optional
         |rng_seed|
     rng_state : dict, optional
         |rng_state|
@@ -90,7 +90,7 @@ class MonteCarloScaling(Scaling):
         Ybar: FloatLike | None = None,
         density: FloatLike | None = None,
         monte_carlo: bool = True,
-        rng: Generator | None = None,
+        rng: Rng | None = None,
         rng_seed: int | None = None,
         rng_state: dict | None = None,
         **kwargs,

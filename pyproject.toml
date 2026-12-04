@@ -34,7 +34,6 @@ dependencies = [
     "h5netcdf>=1.4",
     "h5py>=3.12",
     "matplotlib>=3.9",
-    "numba>=0.60",
     "numpy>=2.0",
     "pandas>=2.2",
     "pyproj>=3.8.0",

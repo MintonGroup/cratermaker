@@ -17,6 +17,7 @@ from tqdm import tqdm
 from cratermaker.bindings import counting_bindings, surface_bindings
 from cratermaker.components.counting import Counting
 from cratermaker.components.surface import _STATIC_VAR_NAMES
+from cratermaker.components.surface._grid import convert_legacy_grid_file
 
 _INTERVAL_FILE_RE = re.compile(r"^surface(\d+)\.nc$")
 _OBSERVED_FILE_RE = re.compile(r"^observed_craters(\d+)\.nc$")
@@ -98,7 +99,8 @@ def migrate_surface_storage(
     Migrate legacy per-interval NetCDF surface files (`surfaceXXXXXX.nc`) to the sharded Zarr v3 store (`surface.zarr`).
 
     Conversion streams one interval at a time (constant memory footprint) into a staging directory (`surface.zarr.migrating`),
-    verifies integrity before atomically moving it into place as `surface.zarr`, and never touches `grid.nc` or `local_grid.nc`.
+    verifies integrity before atomically moving it into place as `surface.zarr`. A legacy UGRID grid file (`grid.nc`) is converted
+    to the grid store (`grid.zarr`) if that store does not exist yet; `grid.nc` and `local_grid.nc` themselves are never touched.
 
     Parameters
     ----------
@@ -126,11 +128,16 @@ def migrate_surface_storage(
     -------
     dict[str, Any]
         Summary dictionary with keys: `surface_dir`, `zarr_store_path`, `n_intervals`, `n_shards`,
-        `original_bytes`, `zarr_bytes`, `compression_ratio`, `elapsed_seconds`, `verified`, `removed_legacy_files`.
+        `original_bytes`, `zarr_bytes`, `compression_ratio`, `elapsed_seconds`, `verified`, `removed_legacy_files`,
+        `grid_converted`.
     """
     surface_dir = _resolve_surface_dir(path)
     if not surface_dir.is_dir():
         raise FileNotFoundError(f"Surface directory not found: {surface_dir}")
+
+    grid_converted = (surface_dir / "grid.nc").exists() and not (surface_dir / "grid.zarr").exists()
+    if grid_converted:
+        convert_legacy_grid_file(surface_dir / "grid.nc", surface_dir / "grid.zarr")
 
     legacy_files = _find_legacy_surface_files(surface_dir)
     if not legacy_files:
@@ -252,6 +259,7 @@ def migrate_surface_storage(
         "elapsed_seconds": elapsed,
         "verified": verified,
         "removed_legacy_files": removed_count,
+        "grid_converted": grid_converted,
     }
 
 

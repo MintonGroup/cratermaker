@@ -1,6 +1,6 @@
 import unittest
 
-from numpy.random import default_rng
+from cratermaker import Rng
 
 from cratermaker import Crater, Target
 
@@ -40,7 +40,7 @@ class TestCrater(unittest.TestCase):
             Crater.maker(diameter=1000, radius=500)
 
     def test_non_default_target_and_rng(self):
-        rng = default_rng()
+        rng = Rng()
         target = Target("Mars")
         crater = Crater.maker(diameter=1000, target=target, rng=rng)
         self.assertEqual(crater.diameter, 1000)
@@ -76,7 +76,7 @@ class TestCrater(unittest.TestCase):
             Crater.maker(projectile_diameter=1000, diameter=10000)
 
     def test_non_default_target_and_rng_crater(self):
-        rng = default_rng()
+        rng = Rng()
         crater = Crater.maker(projectile_diameter=1000, rng=rng, projectile_mean_velocity=10e3)
         self.assertEqual(crater.projectile_diameter, 1000)
 

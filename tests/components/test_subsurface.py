@@ -217,16 +217,18 @@ class TestSubsurfaceComposition(unittest.TestCase):
             glass_iv0 = reloaded.subsurface.composition.surface_fraction("impact glass", depth=1.0)
             np.testing.assert_allclose(glass_iv0, 0.0, atol=1e-12)
 
-            # Reload final interval and emplace a fresh young crater to confirm glass production persists after reload
+            # Reload final interval and emplace a fresh young crater to confirm glass production persists after reload. The
+            # crater is small enough that its glass, deposited beyond onset_radius_ratio crater radii (2.5 km), reaches the
+            # local region, so the youngest age bin must grow
             reloaded.load(interval=-1, save_current_interval=False)
             before_young = float(
                 reloaded.subsurface.composition.age_distribution("impact glass", depth=1.0)["abundances"][0]
             )
-            reloaded.emplace(diameter=4e3, location=(0.4, 0.0), time=10.0)
+            reloaded.emplace(diameter=500.0, location=(0.05, 0.0), time=10.0)
             after_young = float(
                 reloaded.subsurface.composition.age_distribution("impact glass", depth=1.0)["abundances"][0]
             )
-            self.assertGreaterEqual(after_young, before_young)
+            self.assertGreater(after_young, before_young)
 
     def test_inert_tracer_central_peak_ballistic_sedimentation_and_subpixel_time(self):
         """Regression tests for zero tracer loss, complex crater conservation, Oberbeck mixing, and 100% subpixel time."""

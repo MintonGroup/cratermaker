@@ -292,16 +292,16 @@ class TestSimulation(unittest.TestCase):
         ) as resumed:
             sim_cont = cratermaker.Simulation(sim_dir=continuous, overwrite=True, **kw)
             sim_cont.run(time_start=4310, time_end=4290, time_interval=10)
-            final_state = sim_cont.rng.bit_generator.state
+            final_state = sim_cont.rng.state
 
             sim = cratermaker.Simulation(sim_dir=resumed, overwrite=True, **kw)
             sim.run(time_start=4310, time_end=4300, time_interval=10)
-            saved_state = sim.rng.bit_generator.state
+            saved_state = sim.rng.state
             del sim
             sim = cratermaker.Simulation.load(resumed, **kw)
-            self.assertEqual(sim.rng.bit_generator.state, saved_state)
+            self.assertEqual(sim.rng.state, saved_state)
             sim.run(time_start=4310, time_end=4290, time_interval=10)
-            self.assertEqual(sim.rng.bit_generator.state, final_state)
+            self.assertEqual(sim.rng.state, final_state)
             np.testing.assert_array_equal(interval_craters(sim_cont, 2), interval_craters(sim, 2))
 
     def test_crater_size_limits(self):

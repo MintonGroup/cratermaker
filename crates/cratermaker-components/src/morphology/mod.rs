@@ -5,14 +5,7 @@ pub mod form_crater;
 pub mod realmoon;
 pub mod realmoon_texture;
 
-use rand::RngExt;
-use rand_distr::StandardNormal;
-
-/// A standard normal deviate (the ziggurat method of rand_distr).
-#[inline]
-pub fn standard_normal<R: rand::Rng + ?Sized>(rng: &mut R) -> f64 {
-    rng.sample::<f64, _>(StandardNormal)
-}
+pub use crate::rng::standard_normal;
 
 /// A cosine ramp: 0 at x <= x0, 1 at x >= x1 (or the reverse, if x1 < x0), 0.5 (1 - cos(pi t)) between, t = (x - x0) / (x1 - x0).
 #[inline]

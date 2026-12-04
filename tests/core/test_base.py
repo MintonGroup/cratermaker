@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 import numpy as np
-from numpy.random import Generator
+from cratermaker import Rng
 
 from cratermaker.core.base import (
     CommonArgs,
@@ -15,7 +15,7 @@ from cratermaker.core.base import (
 
 class TestBase(unittest.TestCase):
     def test_rng_argument_validation(self):
-        # Invalid rng argument (not a Generator)
+        # Invalid rng argument (not an Rng)
         with self.assertRaises(ValueError):
             _rng_init(rng=42)
 
@@ -27,13 +27,21 @@ class TestBase(unittest.TestCase):
         with self.assertRaises(ValueError):
             _rng_init(rng_seed="baz")
 
+        # A numpy generator is not accepted
+        with self.assertRaises(ValueError):
+            _rng_init(rng=np.random.default_rng())
+
+        # Seeds must fit in 64 bits
+        with self.assertRaises(ValueError):
+            _rng_init(rng_seed=2**64)
+
         # Accept random kwargs
-        _rng_init(rng=np.random.default_rng(), foo="bar")
+        _rng_init(rng=Rng(), foo="bar")
 
     def test_rng_consistency(self):
         # Basic initialization
         rng1, state1 = _rng_init()
-        self.assertIsInstance(rng1, Generator)
+        self.assertIsInstance(rng1, Rng)
         self.assertIsInstance(state1, dict)
 
         _ = rng1.uniform(0, 1)
@@ -187,7 +195,7 @@ class TestBase(unittest.TestCase):
             self.assertEqual(base._rng_seed, 123)
             self.assertEqual(base._rng, rng)  # direct access
             self.assertEqual(base._rng_state, rng_state)
-            self.assertIsInstance(base.rng, Generator)
+            self.assertIsInstance(base.rng, Rng)
             self.assertEqual(base.rng_state, rng_state)
 
             # Test RNG reproducibility

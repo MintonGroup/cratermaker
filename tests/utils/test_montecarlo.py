@@ -1,5 +1,6 @@
 import unittest
 import numpy as np
+import cratermaker
 from cratermaker.utils.montecarlo_utils import *
 from scipy.stats import chisquare, ks_2samp
 
@@ -179,8 +180,8 @@ class TestBoundedNorm(unittest.TestCase):
             loc, scale, size = case["loc"], case["scale"], case.get("size", 1)
             lower = case.get("lower_bound", loc - scale)
             upper = case.get("upper_bound", loc + scale)
-            rng_new = np.random.default_rng(11)
-            rng_ref = np.random.default_rng(11)
+            rng_new = cratermaker.Rng(11)
+            rng_ref = cratermaker.Rng(11)
             for _ in range(50):
                 new = bounded_norm(rng=rng_new, **case)
                 ref = truncnorm.ppf(
@@ -189,7 +190,7 @@ class TestBoundedNorm(unittest.TestCase):
                 self.assertEqual(np.shape(new), np.shape(ref))
                 np.testing.assert_allclose(new, ref, rtol=1e-12, atol=1e-12 * scale, err_msg=f"bounded_norm vs truncnorm for {case}")
                 self.assertTrue(np.all((new >= lower) & (new <= upper)))
-            self.assertEqual(rng_new.bit_generator.state, rng_ref.bit_generator.state)
+            self.assertEqual(rng_new.state, rng_ref.state)
 
 
 if __name__ == '__main__':

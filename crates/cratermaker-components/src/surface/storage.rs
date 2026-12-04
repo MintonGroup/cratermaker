@@ -448,6 +448,135 @@ pub struct SurfaceStore {
     last_ragged: BTreeMap<String, RaggedFaceData>,
 }
 
+/// Create (or overwrite the metadata of) a Zarr v3 group at `path`.
+pub(crate) fn ensure_group(store: &ReadableWritableListableStorage, path: &str) -> Result<(), String> {
+    let group = GroupBuilder::new()
+        .build(store.clone(), path)
+        .map_err(|e| format!("Failed to build Zarr group {path}: {e}"))?;
+    group
+        .store_metadata()
+        .map_err(|e| format!("Failed to write Zarr group metadata {path}: {e}"))?;
+    Ok(())
+}
+
+/// Write `payload` as a single-chunk, Zstd-compressed Zarr v3 array at `path` (with dimension names and
+/// `_ARRAY_DIMENSIONS` for xarray interoperability). Returns the compressed bytes on disk.
+pub(crate) fn write_typed_array(
+store: &ReadableWritableListableStorage,
+root_dir: &Path,
+path: &str,
+payload: &VarPayload,
+) -> Result<u64, String> {
+    let shape_u64: Vec<u64> = payload.shape.iter().map(|&s| s as u64).collect();
+    let chunk_shape: Vec<u64> = shape_u64.iter().map(|&s| s.max(1)).collect();
+    let mut builder = ArrayBuilder::new(
+        shape_u64.clone(),
+        chunk_shape,
+        payload.data.zarr_data_type(),
+        payload.data.zarr_fill_value(),
+    );
+    builder.bytes_to_bytes_codecs(vec![Arc::new(ZstdCodec::new(ZSTD_LEVEL, false))]);
+    builder.dimension_names(Some(payload.dims.clone()));
+
+    let mut attrs = payload.attrs.clone();
+    // Also store _ARRAY_DIMENSIONS for xarray / zarr interoperability
+    attrs.insert(
+        "_ARRAY_DIMENSIONS".to_string(),
+        serde_json::json!(payload.dims),
+    );
+    builder.attributes(attrs);
+
+    let array = builder
+        .build(store.clone(), path)
+        .map_err(|e| format!("Failed to build Zarr array {path}: {e}"))?;
+    array
+        .store_metadata()
+        .map_err(|e| format!("Failed to store metadata for {path}: {e}"))?;
+
+    if !payload.data.is_empty() {
+        let chunk_idx = vec![0u64; payload.shape.len()];
+        match &payload.data {
+            VarData::F64(v) => array.store_chunk(&chunk_idx, v.as_slice()),
+            VarData::F32(v) => array.store_chunk(&chunk_idx, v.as_slice()),
+            VarData::U64(v) => array.store_chunk(&chunk_idx, v.as_slice()),
+            VarData::I64(v) => array.store_chunk(&chunk_idx, v.as_slice()),
+            VarData::U32(v) => array.store_chunk(&chunk_idx, v.as_slice()),
+            VarData::I32(v) => array.store_chunk(&chunk_idx, v.as_slice()),
+            VarData::Bool(v) => {
+                let bv: Vec<bool> = v.iter().map(|&x| x != 0).collect();
+                array.store_chunk(&chunk_idx, bv.as_slice())
+            }
+        }
+        .map_err(|e| format!("Failed to write chunk for {path}: {e}"))?;
+    }
+
+    // Compute compressed chunk size on disk
+    let rel = path.trim_start_matches('/');
+    let disk_dir = root_dir.join(rel);
+    Ok(dir_disk_bytes(&disk_dir))
+}
+
+/// Read a single-chunk Zarr v3 array of the given `dtype` and `shape` written by [`write_typed_array`].
+pub(crate) fn read_typed_array(
+store: &ReadableWritableListableStorage,
+path: &str,
+dtype: &str,
+shape: &[usize],
+) -> Result<VarData, String> {
+    let array = Array::open(store.clone(), path)
+        .map_err(|e| format!("Failed to open Zarr array {path}: {e}"))?;
+    let total: usize = shape.iter().product();
+    if total == 0 {
+        return VarData::from_le_bytes(dtype, &[]);
+    }
+    let chunk_idx = vec![0u64; shape.len()];
+    match dtype {
+        "float64" => {
+            let v: Vec<f64> = array
+                .retrieve_chunk(&chunk_idx)
+                .map_err(|e| format!("Failed to read {path}: {e}"))?;
+            Ok(VarData::F64(v))
+        }
+        "float32" => {
+            let v: Vec<f32> = array
+                .retrieve_chunk(&chunk_idx)
+                .map_err(|e| format!("Failed to read {path}: {e}"))?;
+            Ok(VarData::F32(v))
+        }
+        "uint64" => {
+            let v: Vec<u64> = array
+                .retrieve_chunk(&chunk_idx)
+                .map_err(|e| format!("Failed to read {path}: {e}"))?;
+            Ok(VarData::U64(v))
+        }
+        "int64" => {
+            let v: Vec<i64> = array
+                .retrieve_chunk(&chunk_idx)
+                .map_err(|e| format!("Failed to read {path}: {e}"))?;
+            Ok(VarData::I64(v))
+        }
+        "uint32" => {
+            let v: Vec<u32> = array
+                .retrieve_chunk(&chunk_idx)
+                .map_err(|e| format!("Failed to read {path}: {e}"))?;
+            Ok(VarData::U32(v))
+        }
+        "int32" => {
+            let v: Vec<i32> = array
+                .retrieve_chunk(&chunk_idx)
+                .map_err(|e| format!("Failed to read {path}: {e}"))?;
+            Ok(VarData::I32(v))
+        }
+        "bool" => {
+            let v: Vec<bool> = array
+                .retrieve_chunk(&chunk_idx)
+                .map_err(|e| format!("Failed to read {path}: {e}"))?;
+            Ok(VarData::Bool(v.into_iter().map(u8::from).collect()))
+        }
+        other => Err(format!("Unsupported dtype {other} at {path}")),
+    }
+}
+
 impl SurfaceStore {
     /// Open an existing `surface.zarr` store or create a new one.
     pub fn open_or_create(
@@ -518,118 +647,15 @@ impl SurfaceStore {
     }
 
     fn ensure_group(&self, path: &str) -> Result<(), String> {
-        let group = GroupBuilder::new()
-            .build(self.store.clone(), path)
-            .map_err(|e| format!("Failed to build Zarr group {path}: {e}"))?;
-        group
-            .store_metadata()
-            .map_err(|e| format!("Failed to write Zarr group metadata {path}: {e}"))?;
-        Ok(())
+        ensure_group(&self.store, path)
     }
 
     fn write_typed_array(&self, path: &str, payload: &VarPayload) -> Result<u64, String> {
-        let shape_u64: Vec<u64> = payload.shape.iter().map(|&s| s as u64).collect();
-        let chunk_shape: Vec<u64> = shape_u64.iter().map(|&s| s.max(1)).collect();
-        let mut builder = ArrayBuilder::new(
-            shape_u64.clone(),
-            chunk_shape,
-            payload.data.zarr_data_type(),
-            payload.data.zarr_fill_value(),
-        );
-        builder.bytes_to_bytes_codecs(vec![Arc::new(ZstdCodec::new(ZSTD_LEVEL, false))]);
-        builder.dimension_names(Some(payload.dims.clone()));
-
-        let mut attrs = payload.attrs.clone();
-        // Also store _ARRAY_DIMENSIONS for xarray / zarr interoperability
-        attrs.insert(
-            "_ARRAY_DIMENSIONS".to_string(),
-            serde_json::json!(payload.dims),
-        );
-        builder.attributes(attrs);
-
-        let array = builder
-            .build(self.store.clone(), path)
-            .map_err(|e| format!("Failed to build Zarr array {path}: {e}"))?;
-        array
-            .store_metadata()
-            .map_err(|e| format!("Failed to store metadata for {path}: {e}"))?;
-
-        if !payload.data.is_empty() {
-            let chunk_idx = vec![0u64; payload.shape.len()];
-            match &payload.data {
-                VarData::F64(v) => array.store_chunk(&chunk_idx, v.as_slice()),
-                VarData::F32(v) => array.store_chunk(&chunk_idx, v.as_slice()),
-                VarData::U64(v) => array.store_chunk(&chunk_idx, v.as_slice()),
-                VarData::I64(v) => array.store_chunk(&chunk_idx, v.as_slice()),
-                VarData::U32(v) => array.store_chunk(&chunk_idx, v.as_slice()),
-                VarData::I32(v) => array.store_chunk(&chunk_idx, v.as_slice()),
-                VarData::Bool(v) => {
-                    let bv: Vec<bool> = v.iter().map(|&x| x != 0).collect();
-                    array.store_chunk(&chunk_idx, bv.as_slice())
-                }
-            }
-            .map_err(|e| format!("Failed to write chunk for {path}: {e}"))?;
-        }
-
-        // Compute compressed chunk size on disk
-        let rel = path.trim_start_matches('/');
-        let disk_dir = self.root_dir.join(rel);
-        Ok(dir_disk_bytes(&disk_dir))
+        write_typed_array(&self.store, &self.root_dir, path, payload)
     }
 
     fn read_typed_array(&self, path: &str, schema: &VarSchema) -> Result<VarData, String> {
-        let array = Array::open(self.store.clone(), path)
-            .map_err(|e| format!("Failed to open Zarr array {path}: {e}"))?;
-        let total: usize = schema.shape.iter().product();
-        if total == 0 {
-            return VarData::from_le_bytes(&schema.dtype, &[]);
-        }
-        let chunk_idx = vec![0u64; schema.shape.len()];
-        match schema.dtype.as_str() {
-            "float64" => {
-                let v: Vec<f64> = array
-                    .retrieve_chunk(&chunk_idx)
-                    .map_err(|e| format!("Failed to read {path}: {e}"))?;
-                Ok(VarData::F64(v))
-            }
-            "float32" => {
-                let v: Vec<f32> = array
-                    .retrieve_chunk(&chunk_idx)
-                    .map_err(|e| format!("Failed to read {path}: {e}"))?;
-                Ok(VarData::F32(v))
-            }
-            "uint64" => {
-                let v: Vec<u64> = array
-                    .retrieve_chunk(&chunk_idx)
-                    .map_err(|e| format!("Failed to read {path}: {e}"))?;
-                Ok(VarData::U64(v))
-            }
-            "int64" => {
-                let v: Vec<i64> = array
-                    .retrieve_chunk(&chunk_idx)
-                    .map_err(|e| format!("Failed to read {path}: {e}"))?;
-                Ok(VarData::I64(v))
-            }
-            "uint32" => {
-                let v: Vec<u32> = array
-                    .retrieve_chunk(&chunk_idx)
-                    .map_err(|e| format!("Failed to read {path}: {e}"))?;
-                Ok(VarData::U32(v))
-            }
-            "int32" => {
-                let v: Vec<i32> = array
-                    .retrieve_chunk(&chunk_idx)
-                    .map_err(|e| format!("Failed to read {path}: {e}"))?;
-                Ok(VarData::I32(v))
-            }
-            "bool" => {
-                let v: Vec<bool> = array
-                    .retrieve_chunk(&chunk_idx)
-                    .map_err(|e| format!("Failed to read {path}: {e}"))?;
-                Ok(VarData::Bool(v.into_iter().map(u8::from).collect()))
-            }
-            other => Err(format!("Unsupported dtype {other} at {path}")),
-        }
+        read_typed_array(&self.store, path, &schema.dtype, &schema.shape)
     }
 
     fn write_u8_array(&self, path: &str, shape: &[u64], data: &[u8]) -> Result<u64, String> {

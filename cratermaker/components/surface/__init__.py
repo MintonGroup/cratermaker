@@ -27,12 +27,12 @@ if TYPE_CHECKING:
     from rasterio.windows import Window
     from vtk import vtkUnstructuredGrid
 
-from cratermaker.bindings import surface_bindings
+from cratermaker.bindings import montecarlo_bindings, surface_bindings
+from cratermaker.components.surface._grid import convert_legacy_grid_file, load_uxgrid, save_grid
 from cratermaker.components.target import Target
 from cratermaker.constants import _SMALLFAC, _VSMALL, FloatLike, PairOfFloats
 from cratermaker.core.base import ComponentBase, CratermakerBase, import_components
 from cratermaker.utils.general_utils import convert_deg2m_res, format_large_units, validate_and_normalize_location
-from cratermaker.utils.montecarlo_utils import _get_one_random_location
 
 _N_TAG_LAYERS = 8
 LOLA_LUNAR_RADIUS = 1737400.0
@@ -1078,30 +1078,20 @@ class Surface(ComponentBase):
 
         Notes
         -----
-        This method is a wrapper for :py:meth:`cratermaker.utils.montecarlo_utils.get_random_location_on_face`.
+        The locations are drawn in Rust (``montecarlo_bindings.random_locations_on_faces``), as in :py:meth:`cratermaker.utils.montecarlo_utils.get_random_location_on_face`.
         """
-        from uxarray.grid import coordinates
-
-        # Extract node indices for the given face(s)
         face_index = np.atleast_1d(face_index)
-        size = len(face_index)
-        node_indices = self.face_node_connectivity[face_index, :]
-
-        # Prepare index arrays
-        locations = np.empty(size, dtype=[("lon", "f8"), ("lat", "f8")])
-
-        node_x = self.node_x
-        node_y = self.node_y
-        node_z = self.node_z
-        rng_vals = self.rng.random((size, 3))
-        for i in range(size):
-            ind = node_indices[i]
-            ind = ind[ind >= 0]
-            p = _get_one_random_location(ind, node_x, node_y, node_z, rng_vals=rng_vals[i, :])
-            lon, lat = coordinates._xyz_to_lonlat_deg(*p)
-            locations["lon"][i] = np.float64(lon)
-            locations["lat"][i] = np.float64(lat)
-
+        lon, lat = montecarlo_bindings.random_locations_on_faces(
+            self.rng,
+            np.ascontiguousarray(self.face_node_connectivity, dtype=np.int64),
+            np.ascontiguousarray(self.node_x, dtype=np.float64),
+            np.ascontiguousarray(self.node_y, dtype=np.float64),
+            np.ascontiguousarray(self.node_z, dtype=np.float64),
+            np.ascontiguousarray(face_index, dtype=np.int64),
+        )
+        locations = np.empty(face_index.size, dtype=[("lon", "f8"), ("lat", "f8")])
+        locations["lon"] = lon
+        locations["lat"] = lat
         return locations
 
     def elevation_to_cartesian(self, element="face") -> NDArray[np.float64]:
@@ -1602,55 +1592,33 @@ class Surface(ComponentBase):
 
         return
 
-    def _write_grid_file(self, uxgrid: uxr.Grid | None = None, grid_file: Path | str | None = None, **kwargs: Any) -> None:
+    def _save_grid(self, node_lon: NDArray, node_lat: NDArray, face_node_connectivity: NDArray) -> None:
         """
-        Write the grid to a NetCDF file.
+        Write a newly generated grid topology to the grid store and update the face sizes from it.
 
         Parameters
         ----------
-        uxgrid : uxr.Grid, optional
-            The grid to be written to the file. If None, the grid will be obtained from the surface object. Default is None.
-        grid_file : Path, str, optional
-            The path to the grid file. If None, the path will be obtained from the surface object. Default is None.
-        **kwargs : Any
-            |kwargs|
+        node_lon, node_lat : NDArray
+            Node longitude and latitude in degrees.
+        face_node_connectivity : NDArray
+            Indices of the nodes of each face, counter-clockwise, padded with ``INT_FILL_VALUE``.
         """
-        import uxarray.conventions.ugrid as ugrid
-
-        if uxgrid is None:
-            uxgrid = self.uxgrid
-        if grid_file is None:
-            grid_file = self.grid_file
-        else:
-            grid_file = Path(grid_file)
-
-        grid_file.unlink(missing_ok=True)
-
-        with tempfile.NamedTemporaryFile(delete=False) as temp_file:
-            ds = uxgrid.to_xarray()
-
-            # There is some issue that is causing a mismatch between the data variables and the grid_topology attributes that is causing problems when reading the file back in under some circumstances, such as deleting the grid file and reinitializing the surface. To get around this, we will check that all of the attributes are correct before writing the file.
-            ugrid_names = ugrid.CONNECTIVITY_NAMES + ugrid.DIM_NAMES
-            for name in ugrid_names:
-                if name in ds.grid_topology.attrs and name not in ds:
-                    del ds.grid_topology.attrs[name]
-            if "edge_dimension" in ds.grid_topology.attrs and "n_edge" not in ds:
-                del ds.grid_topology.attrs["edge_dimension"]
-            if "face_coordinates" in ds.grid_topology.attrs:
-                face_coords = ds.grid_topology.attrs["face_coordinates"].split()
-                for coord in face_coords:
-                    if coord not in ds:
-                        del ds.grid_topology.attrs["face_coordinates"]
-                        break
-
-            ds.to_netcdf(temp_file.name)
-            temp_file.flush()
-            os.fsync(temp_file.fileno())
-
-        # Replace the original file only if writing succeeded
-        shutil.move(temp_file.name, grid_file)
-
+        save_grid(self.grid_file, node_lon, node_lat, face_node_connectivity, self._id)
+        if not self._is_same_grid:
+            raise ValueError("Grid file does not match the expected parameters.")
+        grid = surface_bindings.build_surface_grid(
+            np.ascontiguousarray(node_lon, dtype=np.float64),
+            np.ascontiguousarray(node_lat, dtype=np.float64),
+            np.ascontiguousarray(face_node_connectivity, dtype=np.int64),
+        )
+        self._compute_face_size(grid["face_areas"])
         return
+
+    def _load_uxgrid(self) -> uxr.Grid:
+        """Load the grid store as a UXarray Grid, with all geometry and connectivity derived in Rust."""
+        if not self.grid_file.exists():
+            raise ValueError(f"No grid file found at {self.grid_file}.")
+        return load_uxgrid(self.grid_file)
 
     def _generate_grid(self, **kwargs: Any) -> None:
         """
@@ -1675,15 +1643,7 @@ class Surface(ComponentBase):
             float(_COINCIDENT_NODE_TOLERANCE * self.pix / self.radius),
             int(INT_FILL_VALUE),
         )
-        uxgrid = uxr.Grid.from_topology(node_lon, node_lat, face_node_conn, fill_value=INT_FILL_VALUE)
-
-        uxgrid.attrs["_id"] = self._id
-        self._write_grid_file(uxgrid=uxgrid)
-
-        regrid = not self._is_same_grid
-        if regrid:
-            raise ValueError("Grid file does not match the expected parameters.")
-        self._compute_face_size(uxgrid)
+        self._save_grid(node_lon, node_lat, face_node_conn)
         np.seterr(**orig_settings)
 
         return
@@ -1696,55 +1656,49 @@ class Surface(ComponentBase):
         """Check if the existing grid matches the one defined by the current parameters (metadata-only read).
 
         When ``allow_legacy`` is True (i.e. loading an archived run with ``reset=False`` and ``regrid=False``),
-        an existing structurally valid ``grid.nc`` whose dimensions match any saved store is accepted even if its
+        an existing structurally valid grid store whose dimensions match any saved store is accepted even if its
         ``_id`` hash was produced by an older Cratermaker grid-geometry version.
         """
         try:
-            with xr.open_dataset(self.grid_file, engine="h5netcdf") as ds:
-                old_id = ds.attrs.get("_id")
-                if old_id is None and "grid_topology" in ds:
-                    old_id = ds["grid_topology"].attrs.get("_id")
-                id_matches = old_id == self._id
-                if not id_matches and not allow_legacy:
-                    return False
+            grid_attrs = surface_bindings.read_grid_attrs(self.grid_file)
+            id_matches = grid_attrs.get("_id") == self._id
+            if not id_matches and not allow_legacy:
+                return False
 
-                n_face = int(ds.sizes.get("n_face", 0))
-                n_node = int(ds.sizes.get("n_node", 0))
-                if n_face <= 0 or n_node <= 0 or "face_node_connectivity" not in ds:
-                    return False
-                fconn = ds["face_node_connectivity"]
-                if fconn.ndim != 2 or fconn.shape[0] != n_face or fconn.shape[1] < 3:
-                    return False
+            n_face = int(grid_attrs.get("n_face", 0))
+            n_node = int(grid_attrs.get("n_node", 0))
+            if n_face <= 0 or n_node <= 0:
+                return False
 
-                expected = self._expected_grid_counts()
-                if expected is not None and (n_face, n_node) != expected:
-                    return False
+            expected = self._expected_grid_counts()
+            if expected is not None and (n_face, n_node) != expected:
+                return False
 
-                # Also verify saved Zarr store dimensions match grid.nc if a store already exists
-                if self._has_zarr_store():
-                    import json
+            # Also verify saved Zarr store dimensions match the grid if a store already exists
+            if self._has_zarr_store():
+                import json
 
-                    with (self.zarr_store_path / "cratermaker_index.json").open() as mf:
-                        manifest = json.load(mf)
-                    for var_map in (manifest.get("static_vars", {}), *(s.get("schema", {}) for s in manifest.get("shards", []))):
-                        for meta in var_map.values():
-                            dims = meta.get("dims", [])
-                            shape = meta.get("shape", [])
-                            for dname, dlen in zip(dims, shape, strict=False):
-                                if dname == "n_face" and int(dlen) != n_face:
-                                    return False
-                                if dname == "n_node" and int(dlen) != n_node:
-                                    return False
-                    for rshard in manifest.get("ragged_shards", []):
-                        for rmeta in rshard.get("datasets", {}).values():
-                            if int(rmeta.get("n_face", n_face)) != n_face:
+                with (self.zarr_store_path / "cratermaker_index.json").open() as mf:
+                    manifest = json.load(mf)
+                for var_map in (manifest.get("static_vars", {}), *(s.get("schema", {}) for s in manifest.get("shards", []))):
+                    for meta in var_map.values():
+                        dims = meta.get("dims", [])
+                        shape = meta.get("shape", [])
+                        for dname, dlen in zip(dims, shape, strict=False):
+                            if dname == "n_face" and int(dlen) != n_face:
                                 return False
-
-                return True
+                            if dname == "n_node" and int(dlen) != n_node:
+                                return False
+                for rshard in manifest.get("ragged_shards", []):
+                    for rmeta in rshard.get("datasets", {}).values():
+                        if int(rmeta.get("n_face", n_face)) != n_face:
+                            return False
         except Exception:
             # Failed to open an old file for whatever reason, so we'll need to regrid
             print("Generating a new grid.")
             return False
+        else:
+            return True
 
     @property
     def _is_same_grid(self):
@@ -1782,7 +1736,9 @@ class Surface(ComponentBase):
         """
         # Find out if the file exists, if it does't we'll need to make a new grid
         self.output_dir.mkdir(parents=True, exist_ok=True)
-        regrid = regrid or not Path(self.grid_file).exists()
+        if not regrid and not self.grid_file.exists() and self.legacy_grid_file.exists():
+            convert_legacy_grid_file(self.legacy_grid_file, self.grid_file)
+        regrid = regrid or not self.grid_file.exists()
 
         if not regrid:
             regrid = not self._check_same_grid(allow_legacy=allow_legacy and not reset)
@@ -1963,12 +1919,7 @@ class Surface(ComponentBase):
             |kwargs|
         """
         _ = kwargs.pop("resampling_order", None)
-        if self.uxgrid is None:
-            with xr.open_dataset(self.grid_file, engine="h5netcdf", **kwargs) as ds:
-                ds.load()
-                uxgrid = uxr.Grid.from_dataset(ds)
-        else:
-            uxgrid = self.uxgrid
+        uxgrid = self._load_uxgrid() if self.uxgrid is None else self.uxgrid
         if long_name is None and units is None:
             attrs = None
         else:
@@ -2004,22 +1955,20 @@ class Surface(ComponentBase):
         """Return unit-sphere face center points ``(3, n)`` for subclasses that use the default Voronoi grid generator."""
         raise NotImplementedError(f"{type(self).__name__} must implement _generate_face_distribution or override _generate_grid.")
 
-    def _compute_face_size(self, uxgrid: UxDataset | None = None) -> None:
+    def _compute_face_size(self, face_areas: NDArray[np.float64] | None = None) -> None:
         """
         Compute the effective pixel size of the mesh based on the face areas.
 
         Parameters
         ----------
-        uxgrid : UxDataset
-            The grid object containing the mesh information. If not set, it will be retrieved self.uxds.uxgrid
-
+        face_areas : NDArray, optional
+            The face areas on the unit sphere. If not set, they are taken from the current grid.
         """
-        if uxgrid is None:
+        if face_areas is None:
             if self.uxgrid is None:
                 return
-            else:
-                uxgrid = self.uxgrid
-        self._face_area = uxgrid.face_areas.data * self.radius**2
+            face_areas = self.uxgrid.face_areas.data
+        self._face_area = face_areas * self.radius**2
         self._face_size = np.sqrt(self._face_area)
         self._pix_mean = float(self._face_size.mean().item())
         self._pix_std = float(self._face_size.std().item())
@@ -2103,8 +2052,13 @@ class Surface(ComponentBase):
         return self._component_name
 
     @property
-    def grid_file(self):
-        """Path to the grid file."""
+    def grid_file(self) -> Path:
+        """Path to the grid store (``grid.zarr``) holding the mesh topology."""
+        return self.output_dir / f"{self._grid_file_prefix}.zarr"
+
+    @property
+    def legacy_grid_file(self) -> Path:
+        """Path to the legacy UGRID NetCDF grid file (``grid.nc``) written by older versions of Cratermaker."""
         return self.output_dir / f"{self._grid_file_prefix}.{self._output_file_extension}"
 
     @property

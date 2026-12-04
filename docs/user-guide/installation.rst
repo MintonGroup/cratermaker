@@ -145,7 +145,7 @@ You can migrate one or more simulation directories using the ``cratermaker migra
 
 .. note::
 
-    ``surface/grid.nc`` is **never** deleted by ``--remove-legacy``—only the per-interval ``surface*.nc`` and counting ``*_craters*.nc`` files are removed, and only after verification succeeds.
+    A legacy ``surface/grid.nc`` is converted to the grid store ``surface/grid.zarr`` (simulations with only ``grid.nc`` are also converted automatically when loaded), but ``grid.nc`` itself is **never** deleted by ``--remove-legacy``—only the per-interval ``surface*.nc`` and counting ``*_craters*.nc`` files are removed, and only after verification succeeds.
 
 You can also invoke the migration utilities directly from Python:
 

@@ -4,10 +4,10 @@ import math
 from typing import TYPE_CHECKING, Any, Self, TypeAlias
 
 import numpy as np
-from numpy.random import Generator
 
 from cratermaker.constants import FloatLike
 from cratermaker.core.base import ComponentBase, import_components
+from cratermaker.core.rng import Rng
 from cratermaker.utils import montecarlo_utils as mc
 from cratermaker.utils.general_utils import (
     format_large_units,
@@ -37,7 +37,7 @@ class Projectile(ComponentBase):
         projectile_direction: FloatLike | None = None,
         projectile_location: tuple[float, float] | None = None,
         target: Target | str | None = None,
-        rng: Generator | None = None,
+        rng: Rng | None = None,
         rng_seed: int | None = None,
         rng_state: dict | None = None,
         **kwargs,
@@ -64,9 +64,9 @@ class Projectile(ComponentBase):
             The projectile_location of the projectile on the target body in (lon, lat) coordinates. If None, the projectile_location will be sampled from a distribution.
         target : Target or str.
             The name of the target body for the impact. Default is "Moon"
-        rng : numpy.random.Generator | None
+        rng : cratermaker.Rng | None
             |rng|
-        rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+        rng_seed : int, optional
             |rng_seed|
         rng_state : dict, optional
             |rng_state|
@@ -158,7 +158,7 @@ class Projectile(ComponentBase):
         projectile_direction: FloatLike | None = None,
         projectile_location: tuple[float, float] | None = None,
         target: Target | str | None = None,
-        rng: Generator | None = None,
+        rng: Rng | None = None,
         rng_seed: int | None = None,
         rng_state: dict | None = None,
         **kwargs: Any,
@@ -186,9 +186,9 @@ class Projectile(ComponentBase):
             The projectile_location of the projectile on the target body in (lon, lat) coordinates. If None, the projectile_location will be sampled from a distribution
         target : Target or str.
             The name of the target body for the impact. Default is "Moon"
-        rng : numpy.random.Generator | None
+        rng : cratermaker.Rng | None
             |rng|
-        rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+        rng_seed : int, optional
             |rng_seed|
         rng_state : dict, optional
             |rng_state|

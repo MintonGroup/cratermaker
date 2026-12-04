@@ -268,7 +268,7 @@ For instance, to export the surface mesh to a VTK file that can be opened up wit
 
 For a more sophisticated set of post-processing analysis tools, you can also export the surface mesh and data in other formats using |sim.export| using the "driver" option to control how to export the data. For instance, with the "vtk" driver, you can visualize Cratermaker data using `ParaView <https://www.paraview.org/>`__.
 
-The simulation stores its mesh and time-varying surface fields in the ``surface`` folder (``surface/grid.nc`` and ``surface/surface.zarr``). When exported to VTK format, a file called ``surface000000.vtp`` is written to the ``export`` folder. In this example, the simulation only contains one interval, so only one file is created (see :ref:`ug-simulation` for how to run multi-interval simulations). 
+The simulation stores its mesh and time-varying surface fields in the ``surface`` folder (``surface/grid.zarr`` and ``surface/surface.zarr``). When exported to VTK format, a file called ``surface000000.vtp`` is written to the ``export`` folder. In this example, the simulation only contains one interval, so only one file is created (see :ref:`ug-simulation` for how to run multi-interval simulations). 
 
 
 

@@ -8,7 +8,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
-from numpy.random import Generator
 from numpy.typing import ArrayLike, NDArray
 
 from cratermaker.bindings import basicmoon_bindings
@@ -16,6 +15,7 @@ from cratermaker.components.crater import Crater, CraterFixed
 from cratermaker.components.morphology import Morphology, MorphologyCrater, MorphologyCraterVariable
 from cratermaker.components.surface import Surface
 from cratermaker.constants import FloatLike, PairOfFloats
+from cratermaker.core.rng import Rng
 from cratermaker.utils.general_utils import format_large_units, parameter, validate_and_normalize_location
 
 _EJPROFILE = -3.0
@@ -268,7 +268,7 @@ def _nominal_nonsimple_relief(diameter: float) -> float:
     return relief
 
 
-def _ring_scatter(diameter: float, sigma_ln: float, rng: Generator | None) -> float:
+def _ring_scatter(diameter: float, sigma_ln: float, rng: Rng | None) -> float:
     """The lognormal scatter factor of a ring radius, whose spread in m stops growing beyond _RING_DATA_MAX_DIAMETER."""
     if rng is None:
         return 1.0
@@ -286,7 +286,7 @@ def _log_step(diameter: float, bounds: tuple[float, float]) -> float:
     return _smoothstep(math.log(diameter / bounds[0]) / math.log(bounds[1] / bounds[0]))
 
 
-def peak_ring_layout(diameter: float, rng: Generator | None = None) -> tuple[float, float]:
+def peak_ring_layout(diameter: float, rng: Rng | None = None) -> tuple[float, float]:
     """
     The layout of the central peak or peak ring of a non-simple crater (see _PEAK_RING_RATIO).
 
@@ -297,7 +297,7 @@ def peak_ring_layout(diameter: float, rng: Generator | None = None) -> tuple[flo
     ----------
     diameter : float
         The diameter of the crater (m).
-    rng : numpy.random.Generator, optional
+    rng : cratermaker.Rng, optional
         The random number generator for the scatter of the ring radius. If None, the nominal radius is returned.
 
     Returns
@@ -316,7 +316,7 @@ def peak_ring_layout(diameter: float, rng: Generator | None = None) -> tuple[flo
 
 
 def scarp_layout(
-    diameter: float, morphology_type: str, rng: Generator | None = None, relief: float | None = None
+    diameter: float, morphology_type: str, rng: Rng | None = None, relief: float | None = None
 ) -> tuple[float, float, float]:
     """
     The ring scarp of a crater (see _SCARP): only multiring basins have one.
@@ -329,7 +329,7 @@ def scarp_layout(
         The diameter of the crater (m).
     morphology_type : str
         The morphology type of the crater.
-    rng : numpy.random.Generator, optional
+    rng : cratermaker.Rng, optional
         The random number generator for the scatter of the scarp radius. If None, the nominal radius is returned.
     relief : float, optional
         The rim-to-floor relief of the basin (m). If None, the nominal post-relaxation non-simple relief at `diameter` is used.
@@ -1285,7 +1285,7 @@ class BasicMoonMorphology(Morphology):
         ray_reduction: FloatLike | None = None,
         ray_p: FloatLike | None = None,
         ray_q: int | None = None,
-        rng: Generator | None = None,
+        rng: Rng | None = None,
         rng_seed: int | None = None,
         rng_state: dict | None = None,
         **kwargs: Any,
@@ -1302,9 +1302,9 @@ class BasicMoonMorphology(Morphology):
             truncation distance based on where the ejecta thickness reaches a small value.
         do_rays : bool, optional
             A flag to determine if the ray pattern should be used instead of the homogeneous ejecta blanket (alias: ``dorays``). Default is False.
-        rng : numpy.random.Generator | None
+        rng : cratermaker.Rng | None
             |rng|
-        rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+        rng_seed : int, optional
             |rng_seed|
         rng_state : dict, optional
             |rng_state|

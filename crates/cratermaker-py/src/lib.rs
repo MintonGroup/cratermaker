@@ -6,7 +6,10 @@
 
 pub mod convert;
 pub mod counting;
+pub mod montecarlo;
 pub mod morphology;
+pub mod production;
+pub mod rng;
 pub mod scaling;
 pub mod subsurface;
 pub mod surface;
@@ -100,6 +103,26 @@ mod cratermaker {
     }
 
     #[pymodule]
+    mod montecarlo_bindings {
+        #[pymodule_export]
+        use crate::montecarlo::{random_locations_on_faces, sample_diameters, sample_times};
+    }
+
+    #[pymodule]
+    mod production_bindings {
+        #[pymodule_export]
+        use crate::production::{
+            PyProductionModel, kuiper_belt_elbow_fluxes, neukum_sfd_tables, robbins_fits, zahnle_pec,
+        };
+    }
+
+    #[pymodule]
+    mod rng_bindings {
+        #[pymodule_export]
+        use crate::rng::{PyRng, crater_id, crater_id_fields};
+    }
+
+    #[pymodule]
     mod scaling_bindings {
         #[pymodule_export]
         use crate::scaling::scaling_bindings::{projectile_to_transient, transient_to_projectile};
@@ -121,6 +144,11 @@ mod cratermaker {
 
     #[pymodule]
     mod surface_bindings {
+        #[pymodule_export]
+        use crate::surface::grid_bindings::{
+            build_surface_grid, load_grid_region, load_surface_grid, read_grid_attrs, save_grid_region,
+            save_grid_store,
+        };
         #[pymodule_export]
         use crate::surface::meshgen_bindings::{
             PySphericalKDTree, build_icosphere_voronoi, build_spherical_voronoi_from_hull,

@@ -158,9 +158,9 @@ def html_page_context(app, pagename, templatename, context, doctree):
 
 rst_prolog = """
 .. |simdir| replace:: The main project simulation directory. Default is the current working directory if None.
-.. |rng| replace:: A numpy random number generator. If None, a new generator is created using the rng_seed if it is provided.
-.. |rng_seed| replace:: The rng_seed for the RNG. If None, a new RNG is created.
-.. |rng_state| replace:: The state of the random number generator. If None, a new state is created.
+.. |rng| replace:: A :py:class:`cratermaker.Rng` random number generator (a ChaCha8 stream computed in Rust). If None, a new generator is created using the rng_seed if it is provided.
+.. |rng_seed| replace:: The seed for the RNG, an integer in [0, 2**64). If None, a new RNG is seeded from operating-system entropy.
+.. |rng_state| replace:: The state of the random number generator (the dict of :py:attr:`cratermaker.Rng.state`). If None, a new state is created.
 .. |kwargs| replace:: Additional keyword arguments that are either ignored or passed to internal functions as needed.
 .. |interval_export| replace:: The interval number to export. If None, all intervals currently saved will be exported. Default is None.
 .. |ask_overwrite_methods| replace:: If True, the user will be prompted to confirm before overwriting any existing files. If False, existing files will be overwritten without confirmation. If None, the default behavior of the class will be used. This will only persist for the duration of the export, and will be reset to its original value afterwards.

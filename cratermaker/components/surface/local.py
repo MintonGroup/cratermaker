@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from vtk import vtkUnstructuredGrid
 
 from cratermaker.bindings import surface_bindings
+from cratermaker.components.surface._grid import uxgrid_from_arrays
 from cratermaker.components.surface import (
     _COLORBAR_HEIGHT,
     _N_TAG_LAYERS,
@@ -40,7 +41,6 @@ from cratermaker.components.surface.composer import DataComposer
 from cratermaker.constants import _SMALLFAC, _VSMALL, FloatLike, PairOfFloats
 from cratermaker.core.base import CratermakerBase
 from cratermaker.utils.general_utils import convert_deg2m_res, format_large_units, validate_and_normalize_location
-from cratermaker.utils.montecarlo_utils import _get_one_random_location
 
 
 class LocalSurface(CratermakerBase):
@@ -1267,7 +1267,11 @@ class LocalSurface(CratermakerBase):
         grid_filename.parent.mkdir(parents=True, exist_ok=True)
 
         if not grid_filename.exists():
-            grid = self.to_vtk_mesh(uxds=self.uxgrid.to_xarray())
+            # The mesh's own arrays only: the derived connectivity and face centers the grid also holds add nothing to a
+            # VTK file, whose cells carry the connectivity
+            grid_vars = ["node_lon", "node_lat", "node_x", "node_y", "node_z", "face_node_connectivity", "n_nodes_per_face", "face_areas"]
+            grid_ds = self.uxgrid.to_xarray()
+            grid = self.to_vtk_mesh(uxds=grid_ds[[v for v in grid_vars if v in grid_ds.variables]])
             _write_current_mesh(grid, grid_filename)
 
         for interval in interval_numbers:
@@ -1559,9 +1563,6 @@ class LocalSurface(CratermakerBase):
             filename=filename,
         )
 
-        if self.is_local:  # Save the local grid if this is a local surface
-            self._write_grid_file()
-
         save_args = {
             "interval": interval,
             "time_variables": time_variables,
@@ -1569,29 +1570,6 @@ class LocalSurface(CratermakerBase):
             **kwargs,
         }
         super().save(**save_args)
-
-        return
-
-    def _write_grid_file(self, uxgrid: uxr.Grid | None = None, grid_file: Path | str | None = None, **kwargs: Any) -> None:
-        """
-        Write the grid to a NetCDF file.
-
-        Parameters
-        ----------
-        uxgrid : uxr.Grid, optional
-            The grid to be written to the file. If None, the grid will be obtained from the surface object. Default is None.
-        grid_file : Path, str, optional
-            The path to the grid file. If None, the path will be obtained from the surface object. Default is None.
-        **kwargs : Any
-            |kwargs|
-        """
-        if uxgrid is None:
-            uxgrid = self.uxgrid
-        if grid_file is None:
-            grid_file = self.surface.output_dir / f"{self._grid_file_prefix}.{self._output_file_extension}"
-        else:
-            grid_file = Path(grid_file)
-        self.surface._write_grid_file(uxgrid=uxgrid, grid_file=grid_file, **kwargs)
 
         return
 
@@ -2553,9 +2531,10 @@ class LocalSurface(CratermakerBase):
             A list of Path objects representing the files that would be removed during a reset operation. Returns an empty list if no files found
         """
         output_files = super().saved_output_files(**kwargs)
-        # remove grid file from the list, as it is not removed during reset
-        if self.grid_file in output_files:
-            output_files.remove(self.grid_file)
+        # remove the grid (and any legacy grid file) from the list, as it is not removed during reset
+        for grid_file in (self.grid_file, self.surface.legacy_grid_file):
+            if grid_file in output_files:
+                output_files.remove(grid_file)
         if self.surface.zarr_store_path.exists() and self.surface.zarr_store_path not in output_files:
             output_files.append(self.surface.zarr_store_path)
 
@@ -2973,14 +2952,10 @@ class LocalSurface(CratermakerBase):
             else:
                 return uxr.UxDataset(uxgrid=self.uxgrid)
 
-        # Reuse the in-memory grid when available to avoid re-reading grid.nc (60-210 MB) on every interval load
+        # Reuse the in-memory grid when available to avoid reloading the grid store on every interval load
         uxgrid = self.surface.uxgrid
         if uxgrid is None:
-            if not self.grid_file.exists():
-                raise ValueError("No grid file found.")
-            with xr.open_dataset(self.grid_file, engine="h5netcdf") as grid_ds:
-                grid_ds.load()
-                uxgrid = uxr.Grid.from_dataset(grid_ds)
+            uxgrid = self.surface._load_uxgrid()
 
         if reset:
             filename = self.output_dir / self.output_filename(0)
@@ -3046,48 +3021,31 @@ class LocalSurface(CratermakerBase):
             if self.is_global:
                 self._uxgrid = self.surface.uxgrid
             else:
-                grid_ds = xr.Dataset(
-                    data_vars={
-                        "face_x": (("n_face",), self.face_x),
-                        "face_y": (("n_face",), self.face_y),
-                        "face_z": (("n_face",), self.face_z),
-                        "face_lat": (("n_face",), self.face_lat),
-                        "face_lon": (("n_face",), self.face_lon),
-                        "node_x": (("n_node",), self.node_x),
-                        "node_y": (("n_node",), self.node_y),
-                        "node_z": (("n_node",), self.node_z),
-                        "node_lat": (("n_node",), self.node_lat),
-                        "node_lon": (("n_node",), self.node_lon),
-                        "edge_face_distance": (("n_edge",), self.edge_face_distance),
-                        "edge_length": (("n_edge",), self.edge_length),
-                        "edge_face_connectivity": (
-                            ("n_edge", "two"),
-                            self.edge_face_connectivity,
-                        ),
-                        "face_edge_connectivity": (
-                            ("n_face", "n_max_face_edges"),
-                            self.face_edge_connectivity,
-                        ),
-                        "face_node_connectivity": (
-                            ("n_face", "n_max_face_nodes"),
-                            self.face_node_connectivity,
-                        ),
-                        "face_face_connectivity": (
-                            ("n_face", "n_max_face_faces"),
-                            self.face_face_connectivity,
-                        ),
-                        "node_face_connectivity": (
-                            ("n_node", "n_max_node_faces"),
-                            self.node_face_connectivity,
-                        ),
-                        "edge_node_connectivity": (
-                            ("n_edge", "two"),
-                            self.edge_node_connectivity,
-                        ),
-                    },
-                )
-                grid_ds["grid_topology"] = self.surface.uxgrid._ds.grid_topology
-                self._uxgrid = uxr.Grid.from_dataset(grid_ds)
+                # face_x/y/z and node_x/y/z are passed in meters, as before
+                arrays = {
+                    name: getattr(self, name)
+                    for name in (
+                        "face_x",
+                        "face_y",
+                        "face_z",
+                        "face_lat",
+                        "face_lon",
+                        "node_x",
+                        "node_y",
+                        "node_z",
+                        "node_lat",
+                        "node_lon",
+                        "edge_face_distance",
+                        "edge_length",
+                        "edge_face_connectivity",
+                        "face_edge_connectivity",
+                        "face_node_connectivity",
+                        "face_face_connectivity",
+                        "node_face_connectivity",
+                        "edge_node_connectivity",
+                    )
+                }
+                self._uxgrid = uxgrid_from_arrays(arrays)
         return self._uxgrid
 
     @property
@@ -3098,9 +3056,9 @@ class LocalSurface(CratermakerBase):
         return uxr.UxDataset(self.surface.uxds.loc[{"n_face": self.face_indices}], uxgrid=self.uxgrid)
 
     @property
-    def grid_file(self):
-        """Path to the grid file."""
-        return self.output_dir / f"{self._grid_file_prefix}.{self._output_file_extension}"
+    def grid_file(self) -> Path:
+        """Path to the grid store of the parent surface, which holds this surface's mesh."""
+        return self.surface.grid_file
 
     @property
     def zarr_store_path(self) -> Path:

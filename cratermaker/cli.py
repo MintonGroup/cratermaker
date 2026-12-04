@@ -172,8 +172,10 @@ def _cmd_info(args: argparse.Namespace) -> int:
             legacy = list(sdir.glob("surface[0-9]*.nc"))
             size_mb = sum(f.stat().st_size for f in legacy) / 1e6
             print(f"  Surface db : Legacy NetCDF ({len(legacy)} files, {size_mb:.2f} MB)")
-        if (sdir / "grid.nc").exists():
-            print(f"  Grid file  : grid.nc ({_dir_size_mb(sdir / 'grid.nc'):.2f} MB)")
+        if (sdir / "grid.zarr").exists():
+            print(f"  Grid store : grid.zarr ({_dir_size_mb(sdir / 'grid.zarr'):.2f} MB)")
+        elif (sdir / "grid.nc").exists():
+            print(f"  Grid file  : grid.nc, legacy ({_dir_size_mb(sdir / 'grid.nc'):.2f} MB)")
 
     cdir = simdir / "counting"
     if cdir.is_dir():
