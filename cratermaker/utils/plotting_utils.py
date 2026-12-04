@@ -1466,8 +1466,15 @@ class CorePlot(AnalysisPlot):
         if depths_m.size == 0:
             return self
 
-        top_m = depths_m - 0.5 * thicknesses_m
-        bot_m = depths_m + 0.5 * thicknesses_m
+        cum_bot = np.cumsum(thicknesses_m)
+        if np.allclose(depths_m, cum_bot, rtol=1e-6, atol=1e-9):
+            bot_m = depths_m
+            top_m = bot_m - thicknesses_m
+            mid_m = 0.5 * (top_m + bot_m)
+        else:
+            mid_m = depths_m
+            top_m = mid_m - 0.5 * thicknesses_m
+            bot_m = mid_m + 0.5 * thicknesses_m
         max_d_m = float(np.max(bot_m))
 
         if self.depth_units == "auto":
@@ -1516,7 +1523,7 @@ class CorePlot(AnalysisPlot):
             # Step-like profile at layer centers
             self.ax.plot(
                 fragmented * x_scale,
-                depths_m * self._depth_scale,
+                mid_m * self._depth_scale,
                 color=fragmented_color,
                 ls="--",
                 lw=1.3,
