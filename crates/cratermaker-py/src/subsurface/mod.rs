@@ -215,6 +215,24 @@ impl PyCompositionStack {
         Ok(PyArray1::from_owned_array(py, arr))
     }
 
+    #[pyo3(signature = (material, face_indices=None))]
+    pub fn material_thickness<'py>(
+        &self,
+        py: Python<'py>,
+        material: &str,
+        face_indices: Option<PyReadonlyArray1<'py, i64>>,
+    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+        let fi = match &face_indices {
+            Some(a) => Some(a.as_slice()?),
+            None => None,
+        };
+        let arr = self
+            .inner
+            .material_thickness(material, fi)
+            .map_err(PyValueError::new_err)?;
+        Ok(PyArray1::from_owned_array(py, arr))
+    }
+
     #[pyo3(signature = (depth=0.0, face_indices=None))]
     pub fn surface_fragmented_fraction<'py>(
         &self,
@@ -316,6 +334,33 @@ impl PyCompositionStack {
         p.validate().map_err(PyValueError::new_err)?;
         self.inner.secondary_mixing_params = p;
         Ok(())
+    }
+
+    #[pyo3(signature = (ejecta=None, breccia=None))]
+    pub fn set_deposit_materials(
+        &mut self,
+        ejecta: Option<&str>,
+        breccia: Option<&str>,
+    ) -> PyResult<()> {
+        self.inner
+            .set_deposit_materials(ejecta, breccia)
+            .map_err(PyValueError::new_err)
+    }
+
+    #[getter]
+    pub fn ejecta_material(&self) -> Option<String> {
+        self.inner
+            .ejecta_material_id
+            .and_then(|id| self.inner.materials.get(id))
+            .map(|m| m.name.clone())
+    }
+
+    #[getter]
+    pub fn breccia_material(&self) -> Option<String> {
+        self.inner
+            .breccia_material_id
+            .and_then(|id| self.inner.materials.get(id))
+            .map(|m| m.name.clone())
     }
 
     #[getter]

@@ -1462,6 +1462,10 @@ pub struct CompositionStack {
     pub age_bin_config: Option<AgeBinConfig>,
     /// Tier-1 impact glass spherule production & shock/melt destruction rules.
     pub glass_productions: Vec<GlassProductionConfig>,
+    /// Optional registered material ID into which emplaced crater ejecta is converted.
+    pub ejecta_material_id: Option<usize>,
+    /// Optional registered material ID into which crater floor breccia lenses are converted.
+    pub breccia_material_id: Option<usize>,
 }
 
 impl CompositionStack {
@@ -1478,7 +1482,33 @@ impl CompositionStack {
             secondary_mixing_params: SecondaryMixingParams::default(),
             age_bin_config: None,
             glass_productions: Vec::new(),
+            ejecta_material_id: None,
+            breccia_material_id: None,
         }
+    }
+
+    pub fn set_deposit_materials(
+        &mut self,
+        ejecta: Option<&str>,
+        breccia: Option<&str>,
+    ) -> Result<(), String> {
+        let eid = match ejecta {
+            Some(name) => Some(
+                self.material_index(name)
+                    .ok_or_else(|| format!("Unknown ejecta material '{name}'"))?,
+            ),
+            None => None,
+        };
+        let bid = match breccia {
+            Some(name) => Some(
+                self.material_index(name)
+                    .ok_or_else(|| format!("Unknown breccia material '{name}'"))?,
+            ),
+            None => None,
+        };
+        self.ejecta_material_id = eid;
+        self.breccia_material_id = bid;
+        Ok(())
     }
 
     pub fn set_age_bins(
@@ -1776,6 +1806,31 @@ impl CompositionStack {
                 .collect(),
         };
         Array1::from_vec(out)
+    }
+
+    /// Compute total integrated thickness (m) of a specific material across all explicit layers per face.
+    pub fn material_thickness(
+        &self,
+        material: &str,
+        face_indices: Option<&[i64]>,
+    ) -> Result<Array1<f64>, String> {
+        let mid = self
+            .material_index(material)
+            .ok_or_else(|| format!("Unknown material '{material}'"))?;
+        let col_thick = |col: &FaceColumn| -> f64 {
+            col.layers
+                .iter()
+                .map(|l| l.thickness * l.fractions.get(mid).copied().unwrap_or(0.0))
+                .sum()
+        };
+        let out: Vec<f64> = match face_indices {
+            None => self.columns.par_iter().map(col_thick).collect(),
+            Some(indices) => indices
+                .par_iter()
+                .map(|&fi| col_thick(&self.columns[fi as usize]))
+                .collect(),
+        };
+        Ok(Array1::from_vec(out))
     }
 
     /// Compute thickness-weighted average fragmented fraction over the top `depth` meters per face.
@@ -2252,6 +2307,16 @@ impl CompositionStack {
             secondary_mixing_params: self.secondary_mixing_params,
             age_bin_config: self.age_bin_config,
             glass_productions: self.glass_productions.clone(),
+            ejecta_material_id: self.ejecta_material_id,
+            breccia_material_id: self.breccia_material_id,
+            ejecta_track_age: self
+                .ejecta_material_id
+                .and_then(|id| self.materials.get(id))
+                .is_some_and(|m| m.track_age),
+            breccia_track_age: self
+                .breccia_material_id
+                .and_then(|id| self.materials.get(id))
+                .is_some_and(|m| m.track_age),
         };
         match face_indices {
             Some(indices) => {
@@ -2321,6 +2386,12 @@ impl CompositionStack {
                 "glass_productions".to_string(),
                 serde_json::to_value(&self.glass_productions).map_err(|e| e.to_string())?,
             );
+        }
+        if let Some(eid) = self.ejecta_material_id {
+            attrs.insert("ejecta_material_id".to_string(), Value::from(eid as u64));
+        }
+        if let Some(bid) = self.breccia_material_id {
+            attrs.insert("breccia_material_id".to_string(), Value::from(bid as u64));
         }
         // Store per-face basement IDs compactly (uniform scalar if all identical, else array)
         let first_base = self.columns.first().map(|c| c.basement_id).unwrap_or(0);
@@ -2477,6 +2548,18 @@ impl CompositionStack {
         } else if let Some(gp_val) = attrs.get("glass_production") {
             if let Ok(gp) = serde_json::from_value::<GlassProductionConfig>(gp_val.clone()) {
                 stack.glass_productions = vec![gp];
+            }
+        }
+        if let Some(eid) = attrs.get("ejecta_material_id").and_then(|v| v.as_u64()) {
+            let eid_u = eid as usize;
+            if eid_u < stack.materials.len() {
+                stack.ejecta_material_id = Some(eid_u);
+            }
+        }
+        if let Some(bid) = attrs.get("breccia_material_id").and_then(|v| v.as_u64()) {
+            let bid_u = bid as usize;
+            if bid_u < stack.materials.len() {
+                stack.breccia_material_id = Some(bid_u);
             }
         }
         if let Some(b) = attrs.get("basement_uniform").and_then(|v| v.as_u64()) {
@@ -2637,6 +2720,14 @@ pub struct CraterTransportConfig {
     pub age_bin_config: Option<AgeBinConfig>,
     /// Impact glass spherule production & shock/melt destruction rules.
     pub glass_productions: Vec<GlassProductionConfig>,
+    /// Optional registered material ID into which emplaced crater ejecta is converted.
+    pub ejecta_material_id: Option<usize>,
+    /// Optional registered material ID into which crater floor breccia lenses are converted.
+    pub breccia_material_id: Option<usize>,
+    /// Whether `ejecta_material_id` has age tracking enabled.
+    pub ejecta_track_age: bool,
+    /// Whether `breccia_material_id` has age tracking enabled.
+    pub breccia_track_age: bool,
 }
 
 /// Apply crater excavation, floor breccia deposition, and ejecta deposition to a crater's local
@@ -2698,9 +2789,14 @@ pub fn apply_crater_transport(
         })
         .collect();
 
-    let new_glass_bin: Option<u16> = match (cfg.age_bin_config, crater_event) {
-        (Some(ab), Some(ev)) if !valid_glass_rules.is_empty() => ev.age_ma.and_then(|t| ab.bin_index(t)),
+    let event_age_bin: Option<u16> = match (cfg.age_bin_config, crater_event) {
+        (Some(ab), Some(ev)) => ev.age_ma.and_then(|t| ab.bin_index(t)),
         _ => None,
+    };
+    let new_glass_bin: Option<u16> = if !valid_glass_rules.is_empty() {
+        event_age_bin
+    } else {
+        None
     };
     let track_any_ages = cfg.age_bin_config.is_some();
 
@@ -2900,12 +2996,26 @@ pub fn apply_crater_transport(
             }
         }
         if breccia_vol > 0.0 {
-            let breccia_frac: Vec<f64> = breccia_mat.iter().map(|&v| v / breccia_vol).collect();
-            let breccia_age_fracs: Vec<AgeEntry> = if track_any_ages {
-                normalize_age_vols(&breccia_ages, breccia_vol)
-            } else {
-                Vec::new()
-            };
+            let (breccia_frac, breccia_age_fracs): (Vec<f64>, Vec<AgeEntry>) =
+                if let Some(bid) = cfg.breccia_material_id.filter(|&id| id < nm) {
+                    let mut frac = vec![0.0_f64; nm];
+                    frac[bid] = 1.0;
+                    let mut ages_out = Vec::new();
+                    if cfg.breccia_track_age {
+                        if let Some(b) = event_age_bin {
+                            add_age_entry_in_place(&mut ages_out, bid, b, 1.0);
+                        }
+                    }
+                    (frac, ages_out)
+                } else {
+                    let frac: Vec<f64> = breccia_mat.iter().map(|&v| v / breccia_vol).collect();
+                    let ages_out: Vec<AgeEntry> = if track_any_ages {
+                        normalize_age_vols(&breccia_ages, breccia_vol)
+                    } else {
+                        Vec::new()
+                    };
+                    (frac, ages_out)
+                };
             for f in 0..nf {
                 let bt = breccia[f];
                 if bt > 0.0 {
@@ -3111,6 +3221,33 @@ pub fn apply_crater_transport(
         }
     };
 
+    // Optional host-ejecta material conversion (preserving any pre-existing glass/melt if glass rules are active)
+    let convert_ejecta_material = |fracs: &mut Vec<f64>, ages: &mut Vec<AgeEntry>| {
+        if let Some(eid) = cfg.ejecta_material_id.filter(|&id| id < nm) {
+            let mut host_sum = 0.0_f64;
+            for m in 0..nm {
+                if !glass_id_set[m] {
+                    host_sum += fracs[m];
+                    fracs[m] = 0.0;
+                }
+            }
+            if host_sum > 0.0 {
+                fracs[eid] += host_sum;
+                if !ages.is_empty() {
+                    ages.retain(|e| {
+                        let mid = (e.key >> 16) as usize;
+                        mid < nm && glass_id_set[mid]
+                    });
+                }
+                if cfg.ejecta_track_age {
+                    if let Some(b) = event_age_bin {
+                        add_age_entry_in_place(ages, eid, b, host_sum);
+                    }
+                }
+            }
+        }
+    };
+
     // 3. Ejecta deposition
     match cfg.transport_mode {
         TransportMode::WellMixed => {
@@ -3119,6 +3256,7 @@ pub fn apply_crater_transport(
                 if et > 0.0 {
                     let mut fracs = mixed_frac.clone();
                     let mut ages = mixed_ages.clone();
+                    convert_ejecta_material(&mut fracs, &mut ages);
                     inject_new_glass(face_distance[f], None, &mut fracs, &mut ages);
                     columns[f].push_with_ages(
                         et,
@@ -3212,6 +3350,7 @@ pub fn apply_crater_transport(
                             }
                         }
                     }
+                    convert_ejecta_material(&mut dep_frac, &mut dep_ages);
                     inject_new_glass(dist, Some((u0, u1)), &mut dep_frac, &mut dep_ages);
                     columns[f].push_with_ages(
                         ejecta_thickness[f],
@@ -3711,6 +3850,10 @@ mod tests {
             transport_mode: TransportMode::InvertedStratigraphy,
             secondary_mixing_factor: 0.0,
             secondary_mixing_params: SecondaryMixingParams::default(),
+            ejecta_material_id: None,
+            breccia_material_id: None,
+            ejecta_track_age: false,
+            breccia_track_age: false,
             age_bin_config: None,
             glass_productions: Vec::new(),
         };
@@ -3878,6 +4021,10 @@ mod tests {
             transport_mode: TransportMode::InvertedStratigraphy,
             secondary_mixing_factor: 0.0,
             secondary_mixing_params: SecondaryMixingParams::default(),
+            ejecta_material_id: None,
+            breccia_material_id: None,
+            ejecta_track_age: false,
+            breccia_track_age: false,
             age_bin_config: stack.age_bin_config,
             glass_productions: stack.glass_productions.clone(),
         };
@@ -3953,6 +4100,10 @@ mod tests {
             transport_mode: TransportMode::InvertedStratigraphy,
             secondary_mixing_factor: 0.0,
             secondary_mixing_params: SecondaryMixingParams::default(),
+            ejecta_material_id: None,
+            breccia_material_id: None,
+            ejecta_track_age: false,
+            breccia_track_age: false,
             age_bin_config: None,
             glass_productions: Vec::new(),
         };
@@ -4030,6 +4181,10 @@ mod tests {
             transport_mode: TransportMode::InvertedStratigraphy,
             secondary_mixing_factor: 0.0,
             secondary_mixing_params: SecondaryMixingParams::default(),
+            ejecta_material_id: None,
+            breccia_material_id: None,
+            ejecta_track_age: false,
+            breccia_track_age: false,
             age_bin_config: None,
             glass_productions: stack.glass_productions.clone(),
         };
@@ -4145,6 +4300,10 @@ mod tests {
             transport_mode: TransportMode::InvertedStratigraphy,
             secondary_mixing_factor: 0.0,
             secondary_mixing_params: SecondaryMixingParams::default(),
+            ejecta_material_id: None,
+            breccia_material_id: None,
+            ejecta_track_age: false,
+            breccia_track_age: false,
             age_bin_config: None,
             glass_productions: stack.glass_productions.clone(),
         };
@@ -4257,6 +4416,10 @@ mod tests {
             transport_mode: TransportMode::InvertedStratigraphy,
             secondary_mixing_factor: 0.0,
             secondary_mixing_params: SecondaryMixingParams::default(),
+            ejecta_material_id: None,
+            breccia_material_id: None,
+            ejecta_track_age: false,
+            breccia_track_age: false,
             age_bin_config: None,
             glass_productions: stack.glass_productions.clone(),
         };

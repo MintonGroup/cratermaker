@@ -284,6 +284,49 @@ class CompositionModel:
         self._glass_melt_energy = float(melt_energy)
         return self
 
+    def set_deposit_materials(
+        self,
+        *,
+        ejecta: str | None = None,
+        breccia: str | None = None,
+    ) -> CompositionModel:
+        """
+        Designate registered materials into which emplaced crater ejecta and/or floor breccia lenses are converted.
+
+        When ``ejecta`` is set, non-glass host material deposited in crater ejecta blankets is converted into that
+        registered material (with ``fragmented_fraction = 1.0``). When ``breccia`` is set, material slumped into
+        crater floor breccia lenses is converted into that registered material (with ``fragmented_fraction = 1.0``).
+        If either material was registered with ``track_age=True`` and age bins are configured, newly deposited
+        layers are tagged with the forming crater's age bin.
+
+        Parameters
+        ----------
+        ejecta : str | None, optional
+            Registered material name for emplaced ejecta blankets, or ``None`` to preserve excavated lithology.
+        breccia : str | None, optional
+            Registered material name for crater floor breccia lenses, or ``None`` to preserve slumped lithology.
+
+        Returns
+        -------
+        CompositionModel
+            ``self``, enabling fluent method chaining.
+        """
+        self._stack.set_deposit_materials(
+            ejecta=str(ejecta) if ejecta is not None else None,
+            breccia=str(breccia) if breccia is not None else None,
+        )
+        return self
+
+    @property
+    def ejecta_material(self) -> str | None:
+        """Registered material name assigned to emplaced crater ejecta, or ``None``."""
+        return self._stack.ejecta_material
+
+    @property
+    def breccia_material(self) -> str | None:
+        """Registered material name assigned to crater floor breccia lenses, or ``None``."""
+        return self._stack.breccia_material
+
     def age_distribution(
         self,
         material: str = "impact glass",
@@ -759,6 +802,21 @@ class CompositionModel:
         elif not superdomain and hasattr(self._surface, "local") and self._surface.local is not None:
             face_indices = self._region_face_indices(self._surface.local)
         return np.asarray(self._stack.fragmented_thickness(face_indices))
+
+    def material_thickness(
+        self,
+        material: str,
+        *,
+        region: LocalSurface | None = None,
+        superdomain: bool = False,
+    ) -> NDArray[np.float64]:
+        """Return total integrated thickness (m) of ``material`` across all explicit layers per face."""
+        face_indices = None
+        if region is not None:
+            face_indices = self._region_face_indices(region)
+        elif not superdomain and hasattr(self._surface, "local") and self._surface.local is not None:
+            face_indices = self._region_face_indices(self._surface.local)
+        return np.asarray(self._stack.material_thickness(str(material), face_indices))
 
     def surface_fragmented_fraction(
         self,

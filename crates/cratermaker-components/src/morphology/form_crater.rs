@@ -1108,6 +1108,16 @@ pub fn form_craters_batch<P: CraterProfile>(
             secondary_mixing_params: comp.secondary_mixing_params,
             age_bin_config: comp.age_bin_config,
             glass_productions: comp.glass_productions.clone(),
+            ejecta_material_id: comp.ejecta_material_id,
+            breccia_material_id: comp.breccia_material_id,
+            ejecta_track_age: comp
+                .ejecta_material_id
+                .and_then(|id| comp.materials.get(id))
+                .is_some_and(|m| m.track_age),
+            breccia_track_age: comp
+                .breccia_material_id
+                .and_then(|id| comp.materials.get(id))
+                .is_some_and(|m| m.track_age),
         })
     } else {
         None
