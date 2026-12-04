@@ -21,23 +21,23 @@
 
 use crate::ArrayResult;
 use crate::morphology::basicmoon::{
-    BasicMoonCrater, basicmoon_profile, degradation_function, ray_intensity,
+    BasicMoonCrater, DEFAULT_EJECTA_SOFTEN_FACTOR, DegradationParams, RayParams, basicmoon_profile,
+    degradation_function_with_params, ray_intensity_with_params, ray_patterns_with_params,
 };
 use crate::morphology::central_peak::{CentralPeak, central_peak, PeakModel};
 use crate::morphology::realmoon::{RealMoonField, realmoon_profile};
-use crate::surface::{
-    LocalSurfaceView, apply_diffusion, fit_reference_plane, interpolate_node_elevation_from_faces,
-    slope_collapse,
+use crate::subsurface::composition::{
+    CraterEventInfo, CraterTransportConfig, FaceColumn, apply_crater_transport,
+    apply_interior_melt_sheet, apply_lateral_transport, apply_structural_deformation,
+    oberbeck_mixing_ratio, sample_secondary_poisson_depth_with_params,
 };
-use numpy::ndarray::concatenate;
-use numpy::ndarray::prelude::*;
-use numpy::ndarray::Zip;
-
-/// Scaling factor of the ejecta burial degradation, `k = EJECTA_SOFTEN_FACTOR * thickness^2`.
-const EJECTA_SOFTEN_FACTOR: f64 = 1.50;
-
-/// Size factor passed to the degradation function for the degradation caused by each crater's ejecta.
-const DEGRADATION_FE: f64 = 100.0;
+use crate::surface::{
+    LocalSurfaceView, apply_diffusion, apply_diffusion_with_transfers, fit_reference_plane,
+    interpolate_node_elevation_from_faces, slope_collapse, slope_collapse_with_transfers,
+};
+use ndarray::Zip;
+use ndarray::concatenate;
+use ndarray::prelude::*;
 
 /// The model-specific parts of crater formation.
 ///
@@ -88,18 +88,42 @@ pub trait CraterProfile: Sync {
         radial_distances: ArrayView1<'_, f64>,
         bearings: ArrayView1<'_, f64>,
         seed: u64,
+        fe: f64,
+        ray: &RayParams,
     ) -> ArrayResult {
-        ray_intensity(radial_distances, bearings, self.diameter(), seed)
+        ray_intensity_with_params(radial_distances, bearings, self.diameter(), seed, fe, ray)
+    }
+
+    /// Optional rim-warped radial distances used when evaluating ray patterns so rays and distal
+    /// degradation start smoothly at an irregular rim outline rather than an unwarped circle.
+    fn warped_ray_distances(
+        &self,
+        _radial_distances: ArrayView1<'_, f64>,
+        _bearings: ArrayView1<'_, f64>,
+    ) -> Option<Array1<f64>> {
+        None
+    }
+
+    /// Both ejecta-thickness and distal-degradation ray patterns at each point (bearings in radians).
+    fn ray_patterns(
+        &self,
+        radial_distances: ArrayView1<'_, f64>,
+        bearings: ArrayView1<'_, f64>,
+        seed: u64,
+        fe: f64,
+        ray: &RayParams,
+    ) -> Result<(Array1<f64>, Array1<f64>), String> {
+        ray_patterns_with_params(radial_distances, bearings, self.diameter(), seed, fe, ray)
     }
 
     /// Degradation state contributed by the crater's ejecta, before it is multiplied by the ejecta intensity.
-    fn degradation(&self) -> f64 {
-        degradation_function(self.diameter(), DEGRADATION_FE)
+    fn degradation(&self, params: &DegradationParams) -> f64 {
+        degradation_function_with_params(self.diameter(), params)
     }
 
     /// Degradation state caused by burial under an ejecta layer of the given thickness.
-    fn burial_degradation(&self, ejecta_thickness: f64) -> f64 {
-        EJECTA_SOFTEN_FACTOR * (ejecta_thickness * ejecta_thickness)
+    fn burial_degradation(&self, ejecta_thickness: f64, ejecta_soften_factor: f64) -> f64 {
+        ejecta_soften_factor * (ejecta_thickness * ejecta_thickness)
     }
 
     /// The crater's central peak or peak ring, if the model builds one on the surface (rather than in its profile).
@@ -113,12 +137,6 @@ pub trait CraterProfile: Sync {
         radial_distances: ArrayView1<'_, f64>,
         _bearings: ArrayView1<'_, f64>,
     ) -> Array1<f64> {
-        Array1::zeros(radial_distances.len())
-    }
-
-    /// Additional regolith/breccia thickness contributed by a profile-embedded central peak or peak ring (m). Models that build
-    /// their peak separately via [`Self::central_peak`] leave this zero.
-    fn profile_peak_breccia(&self, radial_distances: ArrayView1<'_, f64>) -> Array1<f64> {
         Array1::zeros(radial_distances.len())
     }
 
@@ -213,10 +231,6 @@ impl CraterProfile for BasicMoonModel<'_> {
     ) -> Array1<f64> {
         radial_distances.mapv(|r| self.crater.breccia_lens_one(r, 1.0))
     }
-
-    fn profile_peak_breccia(&self, radial_distances: ArrayView1<'_, f64>) -> Array1<f64> {
-        radial_distances.mapv(|r| self.crater.peak_breccia_one(r))
-    }
 }
 
 /// The realistic lunar crater model: the basic profile warped by the rim outline, plus the field of variation of the crater.
@@ -299,6 +313,16 @@ impl CraterProfile for RealMoonModel<'_> {
             seed: self.crater.peak_seed,
         };
         peak.is_present().then_some(peak)
+    }
+
+    fn warped_ray_distances(
+        &self,
+        radial_distances: ArrayView1<'_, f64>,
+        bearings: ArrayView1<'_, f64>,
+    ) -> Option<Array1<f64>> {
+        Some(Array1::from_shape_fn(radial_distances.len(), |i| {
+            radial_distances[i] / self.field.rim_at(bearings[i]).max(crate::VSMALL)
+        }))
     }
 
     fn breccia_lens(
@@ -454,6 +478,7 @@ pub struct CraterSurfaceState {
     pub face_elevation: Array1<f64>,
     pub node_elevation: Array1<f64>,
     pub regolith_thickness: Array1<f64>,
+    pub composition: Option<Vec<FaceColumn>>,
 }
 
 /// Which processes contribute to the surface's `regolith_thickness` layer during crater formation.
@@ -461,7 +486,6 @@ pub struct CraterSurfaceState {
 pub struct RegolithSources {
     pub ejecta: bool,
     pub breccia_lens: bool,
-    pub central_peak: bool,
     pub diffusion: bool,
     pub slope_collapse: bool,
 }
@@ -471,7 +495,6 @@ impl Default for RegolithSources {
         Self {
             ejecta: true,
             breccia_lens: true,
-            central_peak: true,
             diffusion: true,
             slope_collapse: true,
         }
@@ -484,10 +507,22 @@ pub struct FormCraterOptions {
     pub conserve_volume: bool,
     /// Seed of the ray pattern. If `None`, the ejecta has no rays and a uniform intensity of 1.
     pub ray_seed: Option<u64>,
+    /// Clockwise rotation offset (radians) applied to the crater's ray pattern (0.0 for unrotated).
+    pub ray_rotation: f64,
+    /// Minton et al. (2019) distal degradation parameters (includes `fe`).
+    pub degradation: DegradationParams,
+    /// CTEM / Blevins et al. (2025) ray pattern parameters.
+    pub ray: RayParams,
+    /// Ejecta burial degradation factor (`k = ejecta_soften_factor * thickness^2`).
+    pub ejecta_soften_factor: f64,
     /// Critical slope (rise over run) for slope collapse. If `None`, slopes are not collapsed.
     pub critical_slope: Option<f64>,
     /// Which processes contribute to `regolith_thickness`.
     pub regolith_sources: RegolithSources,
+    /// Optional subsurface composition transport configuration.
+    pub composition_config: Option<CraterTransportConfig>,
+    /// Optional per-crater event metadata (formation age, melt fraction) for impact glass/melt production.
+    pub crater_event: Option<CraterEventInfo>,
 }
 
 /// What happened when a crater was formed.
@@ -539,11 +574,29 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
 
     // 1. Crater shape relative to a reference plane fitted robustly to the surface within one crater diameter (see
     // `fit_reference_plane`), so that the rims and cavities of older craters do not drag it
+    let radius = model.radius();
     let reference_radius = model.diameter();
     let x = concatenate![Axis(0), region.face_proj_x, region.node_proj_x];
     let y = concatenate![Axis(0), region.face_proj_y, region.node_proj_y];
     let plane = if region.node_distance.iter().any(|&d| d <= reference_radius) {
         fit_reference_plane(x.view(), y.view(), original_elevation.view(), distance.view(), reference_radius)
+            .map(|(a, b, c)| {
+                // If the crater lands inside a deep pre-existing basin/valley, the 2R exterior fit can float
+                // above the actual ground inside r <= R, causing the new cavity to sit above the valley floor
+                // (positive excavated volume). Anchor `c` so it never floats above the area-weighted mean
+                // surface elevation inside r <= R (leaves flat/sloped terrain and ridges unchanged).
+                let mut sum_z = 0.0;
+                let mut sum_a = 0.0;
+                for i in 0..nf {
+                    if region.face_distance[i] <= radius {
+                        let fa = region.face_area[i];
+                        sum_z += state.face_elevation[i] * fa;
+                        sum_a += fa;
+                    }
+                }
+                let c_eff = if sum_a > 0.0 { c.min(sum_z / sum_a) } else { c };
+                (a, b, c_eff)
+            })
     } else {
         None
     };
@@ -567,18 +620,14 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
     } else {
         Array1::ones(distance.len())
     };
-    // Outside the rim the reference is the surface itself. Inside it, the reference starts from the crater's base and blends up
-    // the wall (a smoothstep from the floor radius to the rim) into the pre-existing surface, so that the rim sits on the
-    // surface, higher where the surface is high and lower where it is low, and the crater is continuous with its surroundings
-    // however far the surface departs from a plane (drawn on the plane, the rim of a basin on terrain that varies on its scale
-    // stood above or below the surface just outside it by more than its height, and the basin showed as a disk). The base of a
-    // crater with a flat floor (transitional and complex) is a level floor (at the plane's level at the crater center, as the
-    // flat floors of fresh lunar complex craters are nearly level, rather than tilted with the surface around them), tilted by
-    // the crater's own floor tilt; that of a simple crater (a bowl) is the plane, as simple craters on the walls of larger
-    // craters follow the slope.
-    let radius = model.radius();
+    // Outside the rim the reference is the surface itself. Inside it, the excavated cavity and inner wall
+    // (out to 85% of the rim radius, or floor_radius if larger) sit cleanly on the crater's base so smaller
+    // pre-existing craters inside the new crater's wall are obliterated rather than stamped onto the fresh
+    // wall. Across the outer rim shoulder [blend_start, radius] the reference blends smoothly into the
+    // pre-existing surface so the rim crest stays continuous with regional terrain slopes.
     let (gx, gy) = model.floor_gradient();
     let floor_radius = model.floor_radius().clamp(0.0, radius);
+    let blend_start = floor_radius.max(0.85 * radius);
     for i in 0..distance.len() {
         if distance[i] > radius {
             reference_elevation[i] = original_elevation[i];
@@ -588,7 +637,11 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
             (true, Some((_, _, c))) => c + gx * x[i] + gy * y[i],
             _ => reference_elevation[i],
         };
-        let t = if radius > floor_radius { ((distance[i] - floor_radius) / (radius - floor_radius)).clamp(0.0, 1.0) } else { 1.0 };
+        let t = if radius > blend_start {
+            ((distance[i] - blend_start) / (radius - blend_start)).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         let w = t * t * (3.0 - 2.0 * t);
         reference_elevation[i] = base + w * (original_elevation[i] - base);
     }
@@ -637,26 +690,38 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
                 (state.regolith_thickness[f] + elevation_change[f]).max(0.0);
         }
     }
-    if reg.breccia_lens {
+    let breccia_arr = if reg.breccia_lens {
         let breccia = model.breccia_lens(region.face_distance, bearing.slice(s![..nf]));
         for f in 0..nf {
             state.regolith_thickness[f] = state.regolith_thickness[f].max(breccia[f]);
         }
-    }
-    if reg.central_peak {
-        let peak_breccia = model.profile_peak_breccia(region.face_distance);
-        state.regolith_thickness += &peak_breccia;
-    }
+        Some(breccia)
+    } else {
+        None
+    };
 
     // 4-5. Ejecta blanket and the degradation it causes
     let zeros = Array1::<f64>::zeros(distance.len());
     let mut thickness =
         model.profile(distance.view(), bearing.view(), zeros.view(), false, true)?;
-    let intensity = match options.ray_seed {
+    let degradation_intensity = match options.ray_seed {
         Some(seed) => {
-            let intensity = model.ray_intensity(distance.view(), bearing.view(), seed)?;
-            thickness *= &intensity;
-            intensity
+            let ray_bearing = if options.ray_rotation != 0.0 {
+                bearing.mapv(|b| (b - options.ray_rotation).rem_euclid(std::f64::consts::TAU))
+            } else {
+                bearing.clone()
+            };
+            let warped_dist = model.warped_ray_distances(distance.view(), bearing.view());
+            let ray_dist = warped_dist.as_ref().map_or_else(|| distance.view(), |w| w.view());
+            let (ej_intensity, diff_intensity) = model.ray_patterns(
+                ray_dist,
+                ray_bearing.view(),
+                seed,
+                options.degradation.fe,
+                &options.ray,
+            )?;
+            thickness *= &ej_intensity;
+            diff_intensity
         }
         None => Array1::<f64>::ones(distance.len()),
     };
@@ -679,14 +744,84 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
         state.regolith_thickness += &thickness.slice(s![..nf]);
     }
 
+    // 5a. Pre-crater burial and distal degradation diffusion on pre-impact topography & columns
     let burial: Array1<f64> = thickness
         .slice(s![..nf])
-        .mapv(|t| model.burial_degradation(t));
-    diffuse(region, state, &burial, reg.diffusion)?;
+        .mapv(|t| model.burial_degradation(t, options.ejecta_soften_factor));
+    diffuse(region, state, &burial, reg.diffusion, options.composition_config.as_ref())?;
 
-    let k_degradation = model.degradation();
-    let degradation: Array1<f64> = intensity.slice(s![..nf]).mapv(|i| k_degradation * i);
-    diffuse(region, state, &degradation, reg.diffusion)?;
+    let k_degradation = model.degradation(&options.degradation);
+    let degradation: Array1<f64> = degradation_intensity
+        .slice(s![..nf])
+        .mapv(|i| k_degradation * i);
+    diffuse(region, state, &degradation, reg.diffusion, options.composition_config.as_ref())?;
+
+    // 5b. Subsurface composition transport (excavate cavity, uplift structural rim, deposit breccia + ejecta)
+    if let (Some(cols), Some(cfg)) = (
+        state.composition.as_deref_mut(),
+        options.composition_config.as_ref(),
+    ) {
+        apply_crater_transport(
+            cols,
+            region.face_distance,
+            region.face_area,
+            elevation_change.slice(s![..nf]),
+            breccia_arr.as_ref().map(|b| b.view()),
+            thickness.slice(s![..nf]),
+            cfg,
+            options.crater_event,
+        );
+
+        // 5c. Syn-depositional ballistic sedimentation (Oberbeck, 1975; Morrison & Oberbeck, 1975;
+        // Petro & Pieters, 2006) & stochastic Minton et al. (2019) -> Costello et al. (2018, 2020)
+        // secondary-crater Poisson overturning beneath newly deposited ejecta and rays.
+        if cfg.secondary_mixing_factor > 0.0 {
+            let g_eff = options
+                .crater_event
+                .map(|ev| ev.effective_gravity())
+                .unwrap_or(1.62);
+            // Default `secondary_mixing_factor = 0.1` corresponds to 1.0x nominal Minton-Costello secondary rate
+            let sec_scale = (cfg.secondary_mixing_factor / 0.1).max(0.0);
+            let primary_diam = 2.0 * radius;
+            let seed_base = options.ray_seed.unwrap_or(0) ^ radius.to_bits();
+            for f in 0..nf {
+                let dist = region.face_distance[f];
+                if dist <= radius {
+                    continue;
+                }
+                let et = thickness[f];
+                let kd = degradation[f];
+                let z_bs = if et > 0.0 {
+                    oberbeck_mixing_ratio(dist, g_eff) * et
+                } else {
+                    0.0
+                };
+                let z_sec = if kd > 0.0 {
+                    sample_secondary_poisson_depth_with_params(
+                        kd,
+                        primary_diam,
+                        sec_scale,
+                        cfg.min_layer_thickness,
+                        seed_base,
+                        f,
+                        &cfg.secondary_mixing_params,
+                    )
+                } else {
+                    0.0
+                };
+                let z_sub = z_bs.max(z_sec);
+                if z_sub > 0.0 {
+                    cols[f].mix_top(
+                        et + z_sub,
+                        cfg.n_materials,
+                        cfg.merge_tolerance,
+                        cfg.min_layer_thickness,
+                        cfg.max_layers_per_face,
+                    );
+                }
+            }
+        }
+    }
 
     elevation_change += &thickness;
     let conservation_factor = Some(factor);
@@ -695,28 +830,71 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
     state.face_elevation += &elevation_change.slice(s![..nf]);
     state.node_elevation += &elevation_change.slice(s![nf..]);
 
-    // 7. Central peak or peak ring. Treated as additional breccia/regolith material when enabled.
+    // 7. Central peak or peak ring.
     if let Some(peak) = model.central_peak() {
         let change = central_peak(region, &peak, &PeakModel::default())?;
-        state.face_elevation += &change;
-        if reg.central_peak {
-            state
-                .regolith_thickness
-                .zip_mut_with(&change, |r, &dz| *r = (*r + dz).max(0.0));
+        if let (Some(cols), Some(cfg)) = (
+            state.composition.as_deref_mut(),
+            options.composition_config.as_ref(),
+        ) {
+            apply_structural_deformation(cols, region.face_area, change.view(), cfg);
         }
+        state.face_elevation += &change;
         state.node_elevation = {
             let view = region.kernel_view(state.face_elevation.view(), state.node_elevation.view());
             interpolate_node_elevation_from_faces(&view)?
         };
     }
 
+    // 7b. Coherent interior impact melt sheet ponded in the lowest contours of the crater floor
+    // on top of the floor breccia lens (for `model="impact_melt"` rules).
+    if let (Some(cols), Some(cfg)) = (
+        state.composition.as_deref_mut(),
+        options.composition_config.as_ref(),
+    ) {
+        let melt_faces = apply_interior_melt_sheet(
+            cols,
+            region.face_distance,
+            region.face_area,
+            state.face_elevation.view(),
+            cfg,
+            options.crater_event,
+        );
+        for f in melt_faces {
+            state.regolith_thickness[f] = cols[f].regolith_thickness(0.5);
+        }
+    }
+
     // 8. Slope collapse
     if let Some(critical_slope) = options.critical_slope {
-        let delta = {
-            let view = region.kernel_view(state.face_elevation.view(), state.node_elevation.view());
-            slope_collapse(critical_slope, &view)?
-        };
-        apply_face_change(region, state, &delta, reg.slope_collapse);
+        if let (Some(cols), Some(cfg)) = (
+            state.composition.as_deref_mut(),
+            options.composition_config.as_ref(),
+        ) {
+            let (delta, transfers) = {
+                let view =
+                    region.kernel_view(state.face_elevation.view(), state.node_elevation.view());
+                slope_collapse_with_transfers(critical_slope, &view)
+                    .map_err(|e| e.to_string())?
+            };
+            apply_lateral_transport(cols, region.face_area, &transfers, cfg);
+            apply_face_change(region, state, &delta, reg.slope_collapse);
+        } else {
+            let delta = {
+                let view =
+                    region.kernel_view(state.face_elevation.view(), state.node_elevation.view());
+                slope_collapse(critical_slope, &view)?
+            };
+            apply_face_change(region, state, &delta, reg.slope_collapse);
+        }
+    }
+
+    // 9. Sync local region regolith_thickness directly from the updated composition columns
+    //    (avoids a full-mesh global regolith_thickness scan in Python after every batch).
+    if let Some(cols) = state.composition.as_deref() {
+        for f in 0..nf {
+            state.regolith_thickness[f] = cols[f].regolith_thickness(0.5);
+        }
     }
 
     Ok(FormCraterOutcome {
@@ -731,6 +909,7 @@ fn diffuse(
     state: &mut CraterSurfaceState,
     kdiff: &Array1<f64>,
     track_regolith: bool,
+    composition_config: Option<&CraterTransportConfig>,
 ) -> Result<(), String> {
     if kdiff.iter().any(|&k| k < 0.0) {
         return Err("kdiff must be greater than 0.0".to_string());
@@ -739,11 +918,23 @@ fn diffuse(
     if !kdiff.iter().any(|&k| k > 0.0) {
         return Ok(());
     }
-    let delta = {
-        let view = region.kernel_view(state.face_elevation.view(), state.node_elevation.view());
-        apply_diffusion(kdiff.view(), state.face_elevation.view(), &view)?
-    };
-    apply_face_change(region, state, &delta, track_regolith);
+    if let (Some(cols), Some(cfg)) = (state.composition.as_deref_mut(), composition_config) {
+        let (delta, transfers) = {
+            let view =
+                region.kernel_view(state.face_elevation.view(), state.node_elevation.view());
+            apply_diffusion_with_transfers(kdiff.view(), state.face_elevation.view(), &view)
+                .map_err(|e| e.to_string())?
+        };
+        apply_lateral_transport(cols, region.face_area, &transfers, cfg);
+        apply_face_change(region, state, &delta, track_regolith);
+    } else {
+        let delta = {
+            let view =
+                region.kernel_view(state.face_elevation.view(), state.node_elevation.view());
+            apply_diffusion(kdiff.view(), state.face_elevation.view(), &view)?
+        };
+        apply_face_change(region, state, &delta, track_regolith);
+    }
     Ok(())
 }
 
@@ -771,4 +962,237 @@ fn apply_face_change(
 /// Volume of a face elevation change: the sum of each face's elevation change times its area.
 fn face_volume(elevation: ArrayView1<'_, f64>, face_area: ArrayView1<'_, f64>) -> f64 {
     elevation.dot(&face_area)
+}
+
+/// Converts global `i64` indices to `usize`, checking that each is within `[0, n_total)`.
+fn checked_indices(indices: ArrayView1<'_, i64>, n_total: usize, what: &str) -> Result<Vec<usize>, String> {
+    indices
+        .iter()
+        .map(|&i| {
+            if i >= 0 && (i as usize) < n_total {
+                Ok(i as usize)
+            } else {
+                Err(format!("{what} index {i} is out of range [0, {n_total})"))
+            }
+        })
+        .collect()
+}
+
+thread_local! {
+    /// Reusable marks over global face or node indices for the overlap check. Always left all-false between uses.
+    static OVERLAP_MARKS: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Checks that no index appears in more than one of the lists.
+fn check_disjoint(lists: &[Vec<usize>], n_total: usize, what: &str) -> Result<(), String> {
+    if lists.len() < 2 {
+        return Ok(());
+    }
+    OVERLAP_MARKS.with(|cell| {
+        let mut marks = cell.borrow_mut();
+        if marks.len() < n_total {
+            marks.resize(n_total, false);
+        }
+        let mut overlap = None;
+        'outer: for (k, list) in lists.iter().enumerate() {
+            for &i in list {
+                if marks[i] {
+                    overlap = Some((k, i));
+                    break 'outer;
+                }
+                marks[i] = true;
+            }
+        }
+        for list in lists {
+            for &i in list {
+                marks[i] = false;
+            }
+        }
+        match overlap {
+            Some((k, i)) => Err(format!(
+                "the regions of the craters in a batch must not overlap, but {what} {i} of crater {k} belongs to an earlier crater"
+            )),
+            None => Ok(()),
+        }
+    })
+}
+
+/// Parses an optional map of regolith source flags into [`RegolithSources`].
+pub fn parse_regolith_sources(
+    sources: Option<&std::collections::HashMap<String, bool>>,
+) -> Result<RegolithSources, String> {
+    let mut out = RegolithSources::default();
+    if let Some(map) = sources {
+        for (key, &value) in map {
+            match key.as_str() {
+                "ejecta" => out.ejecta = value,
+                "breccia_lens" => out.breccia_lens = value,
+                "diffusion" => out.diffusion = value,
+                "slope_collapse" => out.slope_collapse = value,
+                other => {
+                    return Err(format!(
+                        "Unknown regolith source '{other}'. Valid sources are: ejecta, breccia_lens, diffusion, slope_collapse"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Forms a batch of craters with non-overlapping regions in parallel via Rayon, updating the global
+/// surface arrays and optional subsurface [`crate::subsurface::CompositionStack`] in place.
+#[allow(clippy::too_many_arguments)]
+pub fn form_craters_batch<P: CraterProfile>(
+    models: &[P],
+    views: &[CraterRegionView<'_>],
+    face_indices: &[ArrayView1<'_, i64>],
+    node_indices: &[ArrayView1<'_, i64>],
+    ray_seeds: &[Option<u64>],
+    ray_rotations: Option<&[f64]>,
+    face_global: &mut [f64],
+    node_global: &mut [f64],
+    regolith_global: &mut [f64],
+    conserve_volume: bool,
+    critical_slope: Option<f64>,
+    regolith_sources: RegolithSources,
+    mut composition: Option<&mut crate::subsurface::CompositionStack>,
+    crater_events: Option<&[CraterEventInfo]>,
+    degradation: Option<DegradationParams>,
+    ray: Option<RayParams>,
+    ejecta_soften_factor: Option<f64>,
+) -> Result<Vec<(f64, Option<f64>)>, String> {
+    use rayon::prelude::*;
+
+    let n = models.len();
+    if views.len() != n
+        || face_indices.len() != n
+        || node_indices.len() != n
+        || ray_seeds.len() != n
+    {
+        return Err(
+            "craters, regions, face_indices, node_indices, and ray_seeds must all have the same length"
+                .to_string(),
+        );
+    }
+    if regolith_global.len() != face_global.len() {
+        return Err("regolith_thickness must have one value per face".to_string());
+    }
+
+    let faces: Vec<Vec<usize>> = face_indices
+        .iter()
+        .map(|&idx| checked_indices(idx, face_global.len(), "face"))
+        .collect::<Result<_, _>>()?;
+    let nodes: Vec<Vec<usize>> = node_indices
+        .iter()
+        .map(|&idx| checked_indices(idx, node_global.len(), "node"))
+        .collect::<Result<_, _>>()?;
+    check_disjoint(&faces, face_global.len(), "face")?;
+    check_disjoint(&nodes, node_global.len(), "node")?;
+
+    let comp_cfg = if let Some(ref comp) = composition {
+        if comp.n_face != face_global.len() {
+            return Err(format!(
+                "CompositionStack n_face ({}) does not match surface n_face ({})",
+                comp.n_face,
+                face_global.len()
+            ));
+        }
+        Some(CraterTransportConfig {
+            n_materials: comp.n_materials(),
+            merge_tolerance: comp.merge_tolerance,
+            min_layer_thickness: comp.min_layer_thickness,
+            max_layers_per_face: comp.max_layers_per_face,
+            transport_mode: comp.transport_mode,
+            secondary_mixing_factor: comp.secondary_mixing_factor,
+            secondary_mixing_params: comp.secondary_mixing_params,
+            age_bin_config: comp.age_bin_config,
+            glass_productions: comp.glass_productions.clone(),
+            ejecta_material_id: comp.ejecta_material_id,
+            breccia_material_id: comp.breccia_material_id,
+            ejecta_track_age: comp
+                .ejecta_material_id
+                .and_then(|id| comp.materials.get(id))
+                .is_some_and(|m| m.track_age),
+            breccia_track_age: comp
+                .breccia_material_id
+                .and_then(|id| comp.materials.get(id))
+                .is_some_and(|m| m.track_age),
+        })
+    } else {
+        None
+    };
+
+    let mut states: Vec<CraterSurfaceState> = faces
+        .iter()
+        .zip(nodes.iter())
+        .map(|(f, nd)| {
+            let local_cols = composition.as_deref_mut().map(|comp| {
+                f.iter()
+                    .map(|&g| std::mem::replace(&mut comp.columns[g], FaceColumn::new(0)))
+                    .collect::<Vec<FaceColumn>>()
+            });
+            CraterSurfaceState {
+                face_elevation: Array1::from_iter(f.iter().map(|&i| face_global[i])),
+                node_elevation: Array1::from_iter(nd.iter().map(|&i| node_global[i])),
+                regolith_thickness: Array1::from_iter(f.iter().map(|&i| regolith_global[i])),
+                composition: local_cols,
+            }
+        })
+        .collect();
+
+    let deg_params = degradation.unwrap_or_default();
+    deg_params.validate()?;
+    let ray_params = ray.unwrap_or_default();
+    ray_params.validate()?;
+    let soften = ejecta_soften_factor.unwrap_or(DEFAULT_EJECTA_SOFTEN_FACTOR);
+    if !(soften.is_finite() && soften >= 0.0) {
+        return Err("ejecta_soften_factor must be finite and non-negative".into());
+    }
+    let options: Vec<FormCraterOptions> = ray_seeds
+        .iter()
+        .enumerate()
+        .map(|(k, &ray_seed)| FormCraterOptions {
+            conserve_volume,
+            ray_seed,
+            ray_rotation: ray_rotations
+                .and_then(|v| v.get(k).copied())
+                .unwrap_or(0.0),
+            degradation: deg_params,
+            ray: ray_params,
+            ejecta_soften_factor: soften,
+            critical_slope,
+            regolith_sources,
+            composition_config: comp_cfg.clone(),
+            crater_event: crater_events.and_then(|evs| evs.get(k).copied()),
+        })
+        .collect();
+
+    let outcomes = states
+        .par_iter_mut()
+        .enumerate()
+        .map(|(k, state)| form_crater(&models[k], &views[k], state, &options[k]))
+        .collect::<Result<Vec<_>, String>>()?;
+
+    for ((state, f), nd) in states.iter_mut().zip(faces.iter()).zip(nodes.iter()) {
+        for (i, &g) in f.iter().enumerate() {
+            face_global[g] = state.face_elevation[i];
+            regolith_global[g] = state.regolith_thickness[i];
+        }
+        if let (Some(comp), Some(mut local_cols)) =
+            (composition.as_deref_mut(), state.composition.take())
+        {
+            for (g, col) in f.iter().copied().zip(local_cols.drain(..)) {
+                comp.columns[g] = col;
+            }
+        }
+        for (i, &g) in nd.iter().enumerate() {
+            node_global[g] = state.node_elevation[i];
+        }
+    }
+
+    Ok(outcomes
+        .iter()
+        .map(|o| (o.excavated_volume, o.conservation_factor))
+        .collect())
 }

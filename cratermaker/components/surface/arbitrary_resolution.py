@@ -37,14 +37,23 @@ class ArbitraryResolutionSurface(Surface):
     def __init__(
         self,
         pix: FloatLike | None = None,
+        resolution: FloatLike | None = None,
         target: Target | str | None = None,
         reset: bool = True,
         regrid: bool = False,
         simdir: str | Path | None = None,
         **kwargs: Any,
     ):
+        from cratermaker.utils.general_utils import _warn_deprecated, coerce_length
+
+        if resolution is not None and pix is not None and resolution != pix:
+            raise ValueError("Specify only one of 'resolution' or 'pix', not both.")
+        elif pix is not None and resolution is None:
+            _warn_deprecated("pix", "resolution", external_only=True)
+        if resolution is not None:
+            pix = resolution
         super().__init__(target=target, simdir=simdir, **kwargs)
-        self.pix = pix
+        self.pix = coerce_length(pix)
         self._load_from_files(reset=reset, regrid=regrid, **kwargs)
 
     def __str__(self) -> str:
@@ -86,7 +95,7 @@ class ArbitraryResolutionSurface(Surface):
         lat_range: PairOfFloats = (-90, 90),
     ) -> NDArray:
         """
-        Distributes points on a sphere using Deserno's algorithm (Deserno 2004).
+        Distributes points on a sphere using Deserno's algorithm (Deserno, 2004 [#]_).
 
         Parameters
         ----------
@@ -106,7 +115,7 @@ class ArbitraryResolutionSurface(Surface):
 
         References
         ----------
-        - Deserno, Markus., 2004. How to generate equidistributed points on the surface of a sphere. https://www.cmu.edu/biolphys/deserno/pdf/sphere_equi.pdf
+        .. [#] Deserno, M., 2004. How to generate equidistributed points on the surface of a sphere. Max-Planck-Institut für Polymerforschung. `PDF <https://www.cmu.edu/biolphys/deserno/pdf/sphere_equi.pdf>`_
 
         """
 

@@ -34,13 +34,13 @@ class TestSimulation(unittest.TestCase):
 
     def test_simulation_defaults(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
-            sim = cratermaker.Simulation(simdir=simdir, gridlevel=self.gridlevel, ask_overwrite=False)
+            sim = cratermaker.Simulation(sim_dir=simdir, grid_level=self.gridlevel)
             self.assertEqual(sim.target.name, "Moon")
 
     def test_simulation_save(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             # Test basic save operation
-            sim = cratermaker.Simulation(simdir=simdir, gridlevel=self.gridlevel, ask_overwrite=False)
+            sim = cratermaker.Simulation(sim_dir=simdir, grid_level=self.gridlevel)
             sim.save()
 
             # Test that variables are saved correctly
@@ -71,7 +71,7 @@ class TestSimulation(unittest.TestCase):
     def test_emplace(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             cdiam = 2 * self.pix
-            sim = cratermaker.Simulation(simdir=simdir, gridlevel=self.gridlevel, ask_overwrite=False, save_actions=None)
+            sim = cratermaker.Simulation(sim_dir=simdir, grid_level=self.gridlevel, save_actions=None)
             crater = cratermaker.Crater.maker(diameter=cdiam)
             sim.emplace(crater)
             pdiam = crater.projectile_diameter
@@ -82,7 +82,7 @@ class TestSimulation(unittest.TestCase):
 
     def test_populate(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
-            sim = cratermaker.Simulation(simdir=simdir, gridlevel=self.gridlevel, ask_overwrite=False, save_actions=None)
+            sim = cratermaker.Simulation(sim_dir=simdir, grid_level=self.gridlevel, save_actions=None)
             # Test that populate will work even if no craters are returned
             sim.populate(age=1e-6)
             sim.populate(age=3.8e3)
@@ -91,10 +91,9 @@ class TestSimulation(unittest.TestCase):
     def test_run(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             common_args = {
-                "simdir": simdir,
-                "gridlevel": self.gridlevel,
-                "reset": True,
-                "ask_overwrite": False,
+                "sim_dir": simdir,
+                "grid_level": self.gridlevel,
+                "overwrite": True,
                 "save_actions": None,
             }
             sim = cratermaker.Simulation(do_subpixel_degradation=True, **common_args)
@@ -120,7 +119,7 @@ class TestSimulation(unittest.TestCase):
 
     def test_invalid_run_args(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
-            sim = cratermaker.Simulation(simdir=simdir, gridlevel=self.gridlevel, ask_overwrite=False, save_actions=None)
+            sim = cratermaker.Simulation(sim_dir=simdir, grid_level=self.gridlevel, save_actions=None)
 
             # Test case: Neither the age nor the diameter_number argument is provided
             with self.assertRaises(ValueError):
@@ -164,44 +163,43 @@ class TestSimulation(unittest.TestCase):
 
             # Test case: The ninterval is provided but is not an integer or is less than 1
             with self.assertRaises(ValueError):
-                sim.run(age=3.8e3, ninterval=0)
+                sim.run(age=3.8e3, n_intervals=0)
 
             # Test case: The ninterval is provided and  time_interval is also provided
             with self.assertRaises(ValueError):
-                sim.run(age=3.8e3, ninterval=100, time_interval=100.0)
+                sim.run(age=3.8e3, n_intervals=100, time_interval=100.0)
 
         return
 
     def test_simulation_to_config(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             # First simulation: no target passed, should default to "Moon"
-            sim = cratermaker.Simulation(simdir=simdir, gridlevel=self.gridlevel, reset=True, ask_overwrite=False)
+            sim = cratermaker.Simulation(sim_dir=simdir, grid_level=self.gridlevel, overwrite=True)
             self.assertIsInstance(sim.target, Target)
             self.assertEqual(sim.target.name, "Moon")
             del sim
 
             # Second simulation: override target with "Mars"
-            sim = cratermaker.Simulation(simdir=simdir, target="Mars", reset=False, ask_overwrite=False)
+            sim = cratermaker.Simulation.load(simdir, target="Mars")
             self.assertEqual(sim.target.name, "Mars")
             self.assertEqual(sim.production.version, "Mars")
             del sim
 
             # Third simulation: no target passed, should read "Mars" from config
-            sim = cratermaker.Simulation(simdir=simdir, reset=False, ask_overwrite=False)
+            sim = cratermaker.Simulation.load(simdir)
             self.assertEqual(sim.target.name, "Mars")
             del sim
         return
 
     def test_save_actions(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
-            common_args = {"simdir": simdir, "gridlevel": self.gridlevel, "reset": True, "ask_overwrite": False}
+            common_args = {"sim_dir": simdir, "grid_level": self.gridlevel, "overwrite": True}
 
-            # Test default behavior
+            # Test default behavior (no surprise plotting by default; opt-in via save_actions="default")
             sim = cratermaker.Simulation(**common_args)
-            default_sim_save_actions = sim.save_actions.copy()
-            self.assertEqual(len(default_sim_save_actions), 1)
+            self.assertEqual(len(sim.save_actions), 0)
             sim = cratermaker.Simulation(save_actions="default", **common_args)
-            self.assertEqual(sim.save_actions, default_sim_save_actions)
+            self.assertEqual(len(sim.save_actions), 1)
             sim = cratermaker.Simulation(save_actions=None, **common_args)
             self.assertEqual(len(sim.save_actions), 0)
 
@@ -221,7 +219,7 @@ class TestSimulation(unittest.TestCase):
             sim.counting.add_save_action(new_counting_save_action)
             self.assertEqual(len(sim.save_actions), old_sim_action_len + 1)
             self.assertEqual(len(sim.counting.save_actions), old_count_action_len + 1)
-            sim.run(age=4000, ninterval=ninterval)
+            sim.run(age=4000, n_intervals=ninterval)
             img_out = list(sim.counting.plot_dir.glob(f"*.{sim.counting._output_image_file_extension}"))
             self.assertEqual(len(img_out), ninterval + 1)
             scc_out = list(sim.counting.export_dir.glob("*.scc"))
@@ -239,13 +237,12 @@ class TestSimulation(unittest.TestCase):
                 target="Moon",
                 morphology="basicmoon",
                 largest_crater=250e3,
-                gridlevel=self.gridlevel,
+                grid_level=self.gridlevel,
                 save_observed=False,
                 save_emplaced=False,
-                simdir=simdir,
-                ask_overwrite=False,
-                reset=True,
-                rng_seed=3234653,
+                sim_dir=simdir,
+                overwrite=True,
+                seed=3234653,
             )
             area = np.asarray(sim.surface.face_area)
             initial_elevation = np.array(sim.surface.face_elevation, dtype=float)
@@ -265,26 +262,26 @@ class TestSimulation(unittest.TestCase):
             sim.emplace(radius=800e3, relative_location={"distance": local_radius + 200e3, "bearing": 90.0}, **kwargs)
             return len(sim.counting.observed)
 
-        settings = {"pix": 10e3, "local_radius": 250e3, "ask_overwrite": False, "rng_seed": 234471661}
+        settings = {"resolution": 10e3, "local_radius": 250e3, "seed": 234471661}
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
-            sim = cratermaker.Simulation(surface="hireslocal", simdir=simdir, reset=True, **settings)
+            sim = cratermaker.Simulation(surface="hireslocal", sim_dir=simdir, overwrite=True, **settings)
             self.assertFalse(sim.counting.count_superdomain)
             self.assertEqual(offside_crater(sim), 0)
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
-            sim = cratermaker.Simulation(surface="hireslocal", simdir=simdir, reset=True, **settings)
+            sim = cratermaker.Simulation(surface="hireslocal", sim_dir=simdir, overwrite=True, **settings)
             self.assertEqual(offside_crater(sim, count_superdomain=True), 1)
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
-            sim = cratermaker.Simulation(surface="hireslocal", simdir=simdir, reset=True, count_superdomain=True, **settings)
+            sim = cratermaker.Simulation(surface="hireslocal", sim_dir=simdir, overwrite=True, count_superdomain=True, **settings)
             self.assertTrue(sim.counting.count_superdomain)
             self.assertEqual(offside_crater(sim), 1)
             sim.save()
-            resumed = cratermaker.Simulation(simdir=simdir, reset=False, ask_overwrite=False)
+            resumed = cratermaker.Simulation.load(simdir)
             self.assertTrue(resumed.counting.count_superdomain)
 
     def test_resume_reproduces_run(self):
         # A run resumed from its saved state continues exactly as an uninterrupted run would: the state of the random number
         # generator saved with the simulation is restored, not replaced by one freshly seeded (and advanced by the setup)
-        kw = dict(morphology="basicmoon", rng_seed=230982307, gridlevel=4, ask_overwrite=False, save_actions=[], do_counting=True)
+        kw = dict(morphology="basicmoon", seed=230982307, grid_level=4, save_actions=[], do_counting=True)
 
         def interval_craters(sim_obj, interval):
             _obs, emp = sim_obj.counting.read_saved_output(interval=interval)
@@ -293,15 +290,15 @@ class TestSimulation(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as continuous, tempfile.TemporaryDirectory(
             ignore_cleanup_errors=True
         ) as resumed:
-            sim_cont = cratermaker.Simulation(simdir=continuous, reset=True, **kw)
+            sim_cont = cratermaker.Simulation(sim_dir=continuous, overwrite=True, **kw)
             sim_cont.run(time_start=4310, time_end=4290, time_interval=10)
             final_state = sim_cont.rng.bit_generator.state
 
-            sim = cratermaker.Simulation(simdir=resumed, reset=True, **kw)
+            sim = cratermaker.Simulation(sim_dir=resumed, overwrite=True, **kw)
             sim.run(time_start=4310, time_end=4300, time_interval=10)
             saved_state = sim.rng.bit_generator.state
             del sim
-            sim = cratermaker.Simulation(simdir=resumed, reset=False, **kw)
+            sim = cratermaker.Simulation.load(resumed, **kw)
             self.assertEqual(sim.rng.bit_generator.state, saved_state)
             sim.run(time_start=4310, time_end=4290, time_interval=10)
             self.assertEqual(sim.rng.bit_generator.state, final_state)
@@ -313,23 +310,22 @@ class TestSimulation(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             sim = cratermaker.Simulation(
                 target="Moon",
-                gridlevel=self.gridlevel,
-                simdir=simdir,
-                ask_overwrite=False,
-                reset=True,
+                grid_level=self.gridlevel,
+                sim_dir=simdir,
+                overwrite=True,
                 smallest_crater=100e3,
                 largest_crater=400e3,
             )
             self.assertEqual(sim.smallest_crater, 100e3)
             self.assertEqual(sim.largest_crater, 400e3)
             sim.save()
-            resumed = cratermaker.Simulation(simdir=simdir, ask_overwrite=False, reset=False)
+            resumed = cratermaker.Simulation.load(simdir)
             self.assertEqual(resumed.smallest_crater, 100e3)
             self.assertEqual(resumed.largest_crater, 400e3)
-            overridden = cratermaker.Simulation(simdir=simdir, ask_overwrite=False, reset=False, largest_crater=300e3)
+            overridden = cratermaker.Simulation.load(simdir, largest_crater=300e3)
             self.assertEqual(overridden.largest_crater, 300e3)
             capped = cratermaker.Simulation(
-                target="Moon", gridlevel=self.gridlevel, simdir=simdir, ask_overwrite=False, reset=True, largest_crater=1e9
+                target="Moon", grid_level=self.gridlevel, sim_dir=simdir, overwrite=True, largest_crater=1e9
             )
             self.assertEqual(capped.largest_crater, capped.target.diameter)
 
@@ -349,12 +345,11 @@ class TestSimulation(unittest.TestCase):
                     f.write("Nectaris,-15.6,35.1,885000,,,20,172,20,40\n")
                     f.write("Imbrium,37,341.5,1321000,3922,12,,,,100\n")
                 sim = cratermaker.Simulation(
-                    simdir=simdir,
-                    gridlevel=self.gridlevel,
-                    reset=True,
-                    ask_overwrite=False,
+                    sim_dir=simdir,
+                    grid_level=4,
+                    overwrite=True,
                     quasimc_file=quasimc_file,
-                    rng_seed=8675309,
+                    seed=8675309,
                 )
                 from_file = [tuple(getattr(c, a) for a in attrs) for c in sim.quasimc_craters]
                 merged = sim.populate(time_start=4500, time_end=3800, emplace=False)
@@ -377,7 +372,7 @@ class TestSimulation(unittest.TestCase):
                 f.write("Imbrium,37,341.5,1321000,3922,12,,,,100\n")
 
             sim = cratermaker.Simulation(
-                simdir=simdir, gridlevel=self.gridlevel, reset=True, ask_overwrite=False, quasimc_file=quasimc_file
+                sim_dir=simdir, grid_level=self.gridlevel, overwrite=True, quasimc_file=quasimc_file
             )
             self.assertEqual(len(sim.quasimc_craters), 5)
             self.assertTrue(all(isinstance(crater, Crater) for crater in sim.quasimc_craters))
@@ -445,7 +440,7 @@ class TestSimulation(unittest.TestCase):
     def test_positive_only_regolith(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             sim = cratermaker.Simulation(
-                simdir=simdir, gridlevel=self.gridlevel, ask_overwrite=False, save_actions=None, save_observed=False
+                sim_dir=simdir, grid_level=4, save_actions=None, save_observed=False, seed=42
             )
             sim.run(age=4310)
             self.assertFalse(any(sim.surface.regolith_thickness < 0))
@@ -463,7 +458,7 @@ class TestSimulation(unittest.TestCase):
             ignores = ["ejecta_rmax", "emplaceable"]
             for sim_num in range(2):
                 sim = cratermaker.Simulation(
-                    simdir=simdir, gridlevel=self.gridlevel, ask_overwrite=False, reset=True, rng_seed=2345253
+                    sim_dir=simdir, grid_level=self.gridlevel, overwrite=True, seed=2345253
                 )
 
                 for iteration in range(2):
@@ -508,14 +503,14 @@ class TestSimulation(unittest.TestCase):
         """Resuming a saved simulation with reset=False reloads saved observed and emplaced craters."""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             sim = cratermaker.Simulation(
-                simdir=simdir, gridlevel=self.gridlevel, ask_overwrite=False, save_actions=None, rng_seed=42
+                sim_dir=simdir, grid_level=self.gridlevel, save_actions=None, seed=42
             )
             sim.emplace(diameter=500e3, location=(25.0, 30.0))
             sim.save()
             self.assertGreaterEqual(sim.counting.n_observed, 1)
             self.assertGreaterEqual(sim.counting.n_emplaced, 1)
 
-            resumed = cratermaker.Simulation(simdir=simdir, reset=False, ask_overwrite=False)
+            resumed = cratermaker.Simulation.load(simdir)
             self.assertEqual(resumed.surface.gridlevel, self.gridlevel)
             self.assertEqual(resumed.counting.n_observed, sim.counting.n_observed)
             self.assertEqual(resumed.counting.n_emplaced, sim.counting.n_emplaced)
@@ -524,27 +519,218 @@ class TestSimulation(unittest.TestCase):
     def test_prebuilt_components_propagate_dependencies(self):
         """Passing pre-built component instances to Simulation propagates their embedded dependencies."""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
-            mars_surface = cratermaker.Surface.maker(
-                "icosphere", gridlevel=self.gridlevel, target="Mars", simdir=simdir, ask_overwrite=False
+            mars_surface = cratermaker.Surface(
+                "icosphere", grid_level=self.gridlevel, target="Mars", sim_dir=simdir
             )
-            sim_from_surface = cratermaker.Simulation(
-                surface=mars_surface, simdir=simdir, ask_overwrite=False, save_actions=None, reset=False
-            )
+            sim_from_surface = cratermaker.Simulation(surface=mars_surface, sim_dir=simdir, overwrite=True)
             self.assertIs(sim_from_surface.surface, mars_surface)
             self.assertIs(sim_from_surface.target, mars_surface.target)
             self.assertIs(sim_from_surface.scaling.target, mars_surface.target)
             self.assertIs(sim_from_surface.production.target, mars_surface.target)
             self.assertIs(sim_from_surface.projectile.target, mars_surface.target)
 
-            morph = cratermaker.Morphology.maker("realmoon", surface=mars_surface, simdir=simdir, ask_overwrite=False, rng_seed=7)
-            sim_from_morph = cratermaker.Simulation(
-                morphology=morph, simdir=simdir, ask_overwrite=False, save_actions=None, reset=False
-            )
+            morph = cratermaker.Morphology("realmoon", surface=mars_surface, sim_dir=simdir, seed=7)
+            sim_from_morph = cratermaker.Simulation(morphology=morph, sim_dir=simdir, overwrite=True)
             self.assertIs(sim_from_morph.morphology, morph)
             self.assertIs(sim_from_morph.surface, morph.surface)
             self.assertIs(sim_from_morph.counting, morph.counting)
             self.assertIs(sim_from_morph.scaling, morph.scaling)
             self.assertIs(sim_from_morph.target, morph.surface.target)
+
+
+class TestPre10API(unittest.TestCase):
+    def test_in_memory_context_manager_and_no_cwd_pollution(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as cwd_tmp:
+            orig_cwd = Path.cwd()
+            try:
+                os.chdir(cwd_tmp)
+                with cratermaker.Simulation(grid_level=3, seed=42) as sim:
+                    tmp_path = Path(sim.sim_dir)
+                    self.assertTrue(tmp_path.exists())
+                    self.assertEqual(len(sim.save_actions), 0)
+                    sim.emplace(diameter=300e3, location=(0.0, 0.0))
+                    self.assertEqual(sim.elevation.shape, (sim.surface.n_face,))
+                self.assertFalse(tmp_path.exists())
+                # Nothing written to CWD
+                self.assertEqual(list(Path(cwd_tmp).iterdir()), [])
+            finally:
+                os.chdir(orig_cwd)
+
+    def test_overwrite_and_load_lifecycle(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim1 = cratermaker.Simulation(sim_dir=simdir, target="Mars", grid_level=3, seed=7)
+            sim1.emplace(diameter=400e3, location=(10.0, 20.0))
+            sim1.save()
+
+            # Default overwrite=False refuses to clobber existing simulation
+            with self.assertRaises(FileExistsError):
+                cratermaker.Simulation(sim_dir=simdir, grid_level=3)
+
+            # Simulation.load resumes cleanly
+            resumed = cratermaker.Simulation.load(simdir)
+            self.assertEqual(resumed.target.name, "Mars")
+            self.assertEqual(resumed.sim_dir, Path(simdir).resolve())
+
+            # overwrite=True replaces cleanly
+            fresh = cratermaker.Simulation(sim_dir=simdir, target="Moon", grid_level=3, overwrite=True)
+            self.assertEqual(fresh.target.name, "Moon")
+
+    def test_direct_constructors_and_snake_case(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            target = cratermaker.Target("Mars")
+            self.assertEqual(target.name, "Mars")
+
+            surf = cratermaker.Surface("icosphere", grid_level=3, sim_dir=simdir)
+            self.assertEqual(surf.grid_level, 3)
+
+            prod = cratermaker.Production("zahnle", target="Europa")
+            self.assertEqual(prod.component_name, "zahnle")
+
+            morph = cratermaker.Morphology("basicmoon", do_rays=True, surface=surf, sim_dir=simdir)
+            self.assertTrue(morph.do_rays)
+
+            scaling = cratermaker.Scaling("ctem", target=target)
+            self.assertEqual(scaling.component_name, "ctem")
+
+            proj = cratermaker.Projectile("asteroids", target=target)
+            self.assertEqual(proj.component_name, "asteroids")
+
+    def test_strict_kwargs_typo_validation(self):
+        with self.assertRaises(TypeError) as ctx:
+            cratermaker.Simulation(grid_levl=3)
+        msg = str(ctx.exception)
+        self.assertIn("grid_levl", msg)
+        self.assertIn("did you mean", msg)
+
+    def test_iter_run_on_interval_quantity_and_fluent_subsurface(self):
+        import astropy.units as u
+
+        from cratermaker.components.surface import _resolve_variable_name
+
+        self.assertEqual(_resolve_variable_name("elevation"), "face_elevation")
+        self.assertEqual(_resolve_variable_name("regolith"), "regolith_thickness")
+        self.assertEqual(_resolve_variable_name("albedo"), "surface_albedo")
+
+        with cratermaker.Simulation(
+            grid_level=3,
+            morphology="basicmoon",
+            do_rays=False,
+            subsurface="composition",
+            seed=11,
+        ) as sim:
+            comp = sim.subsurface.composition
+            chained = (
+                comp.add_material("anorthosite", bulk_density=2700.0, albedo=0.35)
+                .add_material("basalt", bulk_density=3000.0, albedo=0.09)
+                .set_basement("anorthosite")
+                .set_mixing("none")
+            )
+            self.assertIs(chained, comp)
+            self.assertIsNotNone(sim.albedo)
+
+            c = sim.crater(diameter=250 * u.km, location=(0.0, 0.0))
+            self.assertAlmostEqual(c.diameter, 250e3, places=3)
+
+            steps = []
+            for step in sim.iter_run(age=1.0 * u.Gyr, n_intervals=2):
+                steps.append(step)
+            self.assertEqual(steps, [1, 2])
+
+    def test_deprecation_warnings(self):
+        import warnings
+
+        # New API should emit zero DeprecationWarnings
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", DeprecationWarning)
+            with cratermaker.Simulation(grid_level=3, morphology="basicmoon", do_rays=False, seed=5) as sim:
+                sim.run(age=100.0, n_intervals=1)
+            surf = cratermaker.Surface("icosphere", grid_level=3, sim_dir=sim.sim_dir)
+            self.assertEqual(surf.grid_level, 3)
+        cm_deprecations = [w for w in caught if issubclass(w.category, DeprecationWarning) and "is deprecated" in str(w.message)]
+        self.assertEqual(cm_deprecations, [])
+
+        # Legacy API calls should emit clear DeprecationWarnings
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", DeprecationWarning)
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+                sim = cratermaker.Simulation(
+                    simdir=simdir,
+                    gridlevel=3,
+                    morphology="basicmoon",
+                    dorays=False,
+                    rng_seed=5,
+                    reset=True,
+                    ask_overwrite=False,
+                )
+                sim.run(age=100.0, ninterval=1)
+                _ = cratermaker.Surface.maker("icosphere", gridlevel=3, simdir=simdir)
+        msgs = [str(w.message) for w in caught if issubclass(w.category, DeprecationWarning)]
+        for expected in ("simdir", "gridlevel", "dorays", "rng_seed", "reset", "ask_overwrite", "ninterval", "Surface.maker"):
+            self.assertTrue(any(expected in m for m in msgs), f"Expected DeprecationWarning for '{expected}', got: {msgs}")
+
+    def test_unified_directory_layout_and_lazy_creation(self):
+        """Verify unified data/, plots/, exports/ layout, lazy creation, CWD isolation, and legacy fallback."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            sim_path = Path(td) / "run1"
+            sim = cratermaker.Simulation(
+                sim_dir=sim_path,
+                grid_level=3,
+                save_actions=[],
+                overwrite=True,
+                seed=11,
+                quiet=True,
+            )
+            # Unified paths
+            self.assertEqual(sim.data_dir, sim.sim_dir / "data")
+            self.assertEqual(sim.surface.output_dir, sim.sim_dir / "data")
+            self.assertEqual(sim.counting.output_dir, sim.sim_dir / "data")
+            self.assertEqual(sim.plot_dir, sim.sim_dir / "plots")
+            self.assertEqual(sim.surface.plot_dir, sim.sim_dir / "plots")
+            self.assertEqual(sim.counting.plot_dir, sim.sim_dir / "plots")
+            self.assertEqual(sim.export_dir, sim.sim_dir / "exports")
+            self.assertEqual(sim.surface.export_dir, sim.sim_dir / "exports")
+            self.assertEqual(sim.counting.export_dir, sim.sim_dir / "exports")
+
+            # Lazy creation: plots/ and exports/ must not exist until written
+            self.assertTrue((sim_path / "cratermaker.yaml").exists())
+            self.assertFalse((sim_path / "plots").exists())
+            self.assertFalse((sim_path / "exports").exists())
+            self.assertFalse((sim_path / "surface_images").exists())
+            self.assertFalse((sim_path / "counting_images").exists())
+
+            # Saving data creates data/ only, not plots/ or exports/
+            sim.save()
+            self.assertTrue((sim_path / "data").exists())
+            self.assertFalse((sim_path / "plots").exists())
+            self.assertFalse((sim_path / "exports").exists())
+
+            # Exporting creates exports/ lazily
+            sim.counting.to_scc_file(interval=0)
+            self.assertTrue((sim_path / "exports").exists())
+            self.assertTrue(any((sim_path / "exports").glob("*.scc")))
+
+            # Ephemeral sim_dir=None: no CWD pollution for Simulation OR standalone Surface, export_dir -> CWD
+            cwd_before = set(Path.cwd().iterdir())
+            with cratermaker.Simulation(grid_level=3, save_actions=[], quiet=True) as tmp_sim:
+                self.assertEqual(tmp_sim.export_dir, Path.cwd())
+                self.assertEqual(tmp_sim.surface.export_dir, Path.cwd())
+                self.assertEqual(tmp_sim.counting.export_dir, Path.cwd())
+                self.assertNotEqual(tmp_sim.sim_dir.resolve(), Path.cwd().resolve())
+            standalone_surf = cratermaker.Surface("icosphere", grid_level=3)
+            self.assertNotEqual(standalone_surf.sim_dir.resolve(), Path.cwd().resolve())
+            self.assertEqual(standalone_surf.export_dir, Path.cwd())
+            self.assertEqual(set(Path.cwd().iterdir()), cwd_before)
+
+            # Legacy fallback: if data/ doesn't exist but surface/ or counting/ does, output_dir reads legacy folder
+            legacy_dir = Path(td) / "legacy_sim"
+            (legacy_dir / "surface").mkdir(parents=True)
+            (legacy_dir / "counting").mkdir(parents=True)
+            leg_surf = cratermaker.Surface("icosphere", grid_level=3, sim_dir=legacy_dir)
+            self.assertEqual(leg_surf.output_dir.resolve(), (legacy_dir / "surface").resolve())
+            leg_cnt = cratermaker.Counting("depthcount", surface=leg_surf, sim_dir=legacy_dir)
+            self.assertEqual(leg_cnt.output_dir.resolve(), (legacy_dir / "counting").resolve())
 
 
 if __name__ == "__main__":

@@ -59,7 +59,7 @@ Usage example
 .. code-block:: python
 
     from cratermaker import Simulation
-    sim = Simulation(surface="icosphere",gridlevel=7)
+    sim = Simulation(surface="icosphere",grid_level=7)
     print(sim.surface)
 
 .. _api-ArbitraryResolutionSurface:
@@ -83,7 +83,7 @@ Usage example
 .. code-block:: python
 
     from cratermaker import Simulation
-    sim= Simulation(surface="arbitrary_resolution",pix=100)
+    sim= Simulation(surface="arbitrary_resolution",resolution=100)
     print(sim.surface)
 
 .. _api-HiResLocalSurface:
@@ -110,7 +110,7 @@ Usage example
 .. code-block:: python
 
     from cratermaker import Simulation
-    sim = Simulation(surface="hireslocal", pix=50, local_radius=1e3, local_location=(0,9))
+    sim = Simulation(surface="hireslocal", resolution=50, local_radius=1e3, local_location=(0,9))
     print(sim.surface)
 
 .. _api-DataSurface:
@@ -121,7 +121,7 @@ Usage example
 DataSurface
 ***********
 
-See `api-HiResLocalSurface`_ for inherited methods and attributes.
+See :ref:`HiResLocalSurface <api-HiResLocalSurface>` for inherited methods and attributes.
 
 .. autoclass:: cratermaker.components.surface.datasurface.DataSurface
    :members:
@@ -136,5 +136,5 @@ This creates a DataSurface with a local region containing Kepler crater. The res
 .. code-block:: python
 
     from cratermaker import Simulation
-    sim = Simulation(surface="datasurface", pix=200.0, local_location=(321.9913, 8.121), local_radius=50.0e3)
+    sim = Simulation(surface="datasurface", resolution=200.0, local_location=(321.9913, 8.121), local_radius=50.0e3)
     print(sim.surface)

@@ -1,68 +1,10 @@
+use crate::convert::{json_to_py, py_to_json};
 use cratermaker_components::surface::ragged::{RaggedCol, RaggedDtype, RaggedFaceData};
 use numpy::{PyArray1, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
+use pyo3::types::{PyDict, PyString, PyTuple};
 use std::collections::BTreeMap;
-
-fn py_to_json(obj: &Bound<'_, PyAny>) -> serde_json::Value {
-    if obj.is_none() {
-        serde_json::Value::Null
-    } else if let Ok(b) = obj.cast::<PyBool>() {
-        serde_json::Value::Bool(b.is_true())
-    } else if let Ok(i) = obj.extract::<i64>() {
-        serde_json::json!(i)
-    } else if let Ok(f) = obj.extract::<f64>() {
-        serde_json::json!(f)
-    } else if let Ok(s) = obj.extract::<String>() {
-        serde_json::Value::String(s)
-    } else if let Ok(list) = obj.cast::<PyList>() {
-        serde_json::Value::Array(list.iter().map(|item| py_to_json(&item)).collect())
-    } else if let Ok(dict) = obj.cast::<PyDict>() {
-        let mut m = serde_json::Map::new();
-        for (k, v) in dict.iter() {
-            if let Ok(ks) = k.extract::<String>() {
-                m.insert(ks, py_to_json(&v));
-            }
-        }
-        serde_json::Value::Object(m)
-    } else {
-        serde_json::Value::String(obj.str().map(|s| s.to_string()).unwrap_or_default())
-    }
-}
-
-fn json_to_py<'py>(py: Python<'py>, val: &serde_json::Value) -> PyResult<Bound<'py, PyAny>> {
-    match val {
-        serde_json::Value::Null => Ok(py.None().into_bound(py)),
-        serde_json::Value::Bool(b) => Ok(PyBool::new(py, *b).to_owned().into_any()),
-        serde_json::Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                Ok(PyInt::new(py, i).into_any())
-            } else if let Some(u) = n.as_u64() {
-                Ok(PyInt::new(py, u).into_any())
-            } else if let Some(f) = n.as_f64() {
-                Ok(PyFloat::new(py, f).into_any())
-            } else {
-                Ok(py.None().into_bound(py))
-            }
-        }
-        serde_json::Value::String(s) => Ok(PyString::new(py, s).into_any()),
-        serde_json::Value::Array(arr) => {
-            let list = PyList::empty(py);
-            for item in arr {
-                list.append(json_to_py(py, item)?)?;
-            }
-            Ok(list.into_any())
-        }
-        serde_json::Value::Object(map) => {
-            let dict = PyDict::new(py);
-            for (k, v) in map {
-                dict.set_item(k, json_to_py(py, v)?)?;
-            }
-            Ok(dict.into_any())
-        }
-    }
-}
 
 fn extract_attrs(attrs: Option<&Bound<'_, PyDict>>) -> serde_json::Map<String, serde_json::Value> {
     let mut m = serde_json::Map::new();

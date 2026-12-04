@@ -10,6 +10,8 @@ from cratermaker.constants import FloatLike
 
 @Projectile.register("comets")
 class CometProjectiles(Projectile):
+    """Projectile model for outer solar system cometary and KBO impactor populations."""
+
     _catalogue = {
         "Mercury": 18400.0,
         "Venus": 26300.0,
@@ -65,6 +67,8 @@ class CometProjectiles(Projectile):
         "Nereid": 2800.0,
         "Pluto": 1900.0,
         "Charon": 1800.0,
+        # Flux-weighted mean impact speed onto 2014 MU69 / Arrokoth (Greenstreet et al., 2019)
+        "Arrokoth": 500.0,
         "KBO": 1800.0,
     }
 
@@ -107,12 +111,12 @@ class CometProjectiles(Projectile):
 
         Notes
         -----
-        The comets are assumed to be Jupiter-family Comets. The mean impact velocities for outer solar system bodies come from Table 1 of Zahnle et al. [#]_, and for inner solar system bodies, Table 2 of Borin et al. [#]_.
+        The comets are assumed to be Jupiter-family Comets. The mean impact velocities for outer solar system bodies come from Table 1 of Zahnle et al. (2003) [#]_, and for inner solar system bodies, Table 2 of Borin et al. (2017) [#]_.
 
         References
         ----------
-        .. [#] Zahnle, K., Schenk, P., Levison, H., Dones, L., 2003. Cratering rates in the outer Solar System. Icarus 163, 263-289. https://doi.org/10.1016/S0019-1035(03)00048-4
-        .. [#] Borin, P., Cremonese, G., Marzari, F., Lucchetti, A., 2017. Asteroidal and cometary dust flux in the inner solar system. A&A 605, A94. https://doi.org/10.1051/0004-6361/201730617
+        .. [#] Zahnle, K., Schenk, P., Levison, H., Dones, L., 2003. Cratering rates in the outer Solar System. Icarus 163, 263-289. `doi:10.1016/S0019-1035(03)00048-4 <https://doi.org/10.1016/S0019-1035(03)00048-4>`_
+        .. [#] Borin, P., Cremonese, G., Marzari, F., Lucchetti, A., 2017. Asteroidal and cometary dust flux in the inner solar system. Astronomy & Astrophysics 605, A94. `doi:10.1051/0004-6361/201730617 <https://doi.org/10.1051/0004-6361/201730617>`_
 
 
         **kwargs : Any
@@ -120,18 +124,24 @@ class CometProjectiles(Projectile):
         """
         projectile_density = 500.0 if projectile_density is None else projectile_density
         kwargs.pop("projectile_mean_velocity", None)
-        kwargs.pop("projectile_velocity", None)
-        self._target = Target.maker(target, **kwargs)
+        projectile_velocity = kwargs.pop("projectile_velocity", None)
+        target_obj = target if isinstance(target, Target) else Target.maker(target, **kwargs)
+        self._target = target_obj
         projectile_mean_velocity = self._set_mean_velocity()
+        if not monte_carlo:
+            projectile_velocity = projectile_mean_velocity if projectile_velocity is None else projectile_velocity
+            projectile_angle = 45.0 if projectile_angle is None else projectile_angle
+            projectile_direction = 0.0 if projectile_direction is None else projectile_direction
+            projectile_location = (0.0, 0.0) if projectile_location is None else projectile_location
         super().__init__(
             monte_carlo=monte_carlo,
             projectile_mean_velocity=projectile_mean_velocity,
-            projectile_velocity=projectile_mean_velocity,
+            projectile_velocity=projectile_velocity,
             projectile_angle=projectile_angle,
             projectile_direction=projectile_direction,
             projectile_location=projectile_location,
             projectile_density=projectile_density,
-            target=target,
+            target=target_obj,
             rng=rng,
             rng_seed=rng_seed,
             rng_state=rng_state,

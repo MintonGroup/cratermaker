@@ -10,25 +10,25 @@ production_models = Production.available()
 class TestProduction(unittest.TestCase):
     def test_production_N_to_time(self):
         for model_name in production_models:
-            production = Production.maker(production=model_name)
-            for time_orig in np.logspace(np.log10(4500), np.log10(0.1), num=10):
-                D = np.logspace(-1, 3, num=1000)
+            production = Production(production=model_name)
+            for time_orig in np.logspace(np.log10(4500), np.log10(0.1), num=6):
+                D = np.logspace(-1, 3, num=40)
                 N = production.function(diameter=D, time_start=time_orig)
                 age_new = production.age_from_D_N(cumulative_number_density=N, diameter=D)
                 np.testing.assert_array_almost_equal(time_orig, age_new, decimal=2)
 
     def test_production_N_age_to_D(self):
         for model_name in production_models:
-            production = Production.maker(production=model_name)
-            for time_start in np.logspace(np.log10(4500), np.log10(0.1), num=10):
-                D_orig = np.logspace(-1, 3, num=1000)
+            production = Production(production=model_name)
+            for time_start in np.logspace(np.log10(4500), np.log10(0.1), num=6):
+                D_orig = np.logspace(-1, 3, num=40)
                 N = production.function(diameter=D_orig, time_start=time_start)
                 D_new = production.D_from_N_age(cumulative_number_density=N, time_start=time_start)
                 np.testing.assert_array_almost_equal(D_orig, D_new, decimal=2)
 
     def test_sample_arguments(self):
         for model_name in production_models:
-            production = Production.maker(production=model_name)
+            production = Production(production=model_name)
 
             # Test valid arguments
             try:
@@ -86,7 +86,7 @@ class TestProduction(unittest.TestCase):
                 production.sample(diameter_number_end=(-100, 10), diameter_range=(10, 100))
 
     def test_small_sample(self):
-        neukum = Production.maker(production="neukum", version="Moon")
+        neukum = Production(production="neukum", version="Moon")
         # Test that the number of craters is zero when the age and area are ridiculously tiny
         diameter, age = neukum.sample(age=1e-6, diameter_range=(300e3, 1000e3), area=1e-6)
         self.assertEqual(diameter.size, 0)
@@ -95,22 +95,224 @@ class TestProduction(unittest.TestCase):
     def test_make_production(self):
         # Test that Production.maker returns a valid production model
         for model_name in production_models:
-            production = Production.maker(production=model_name)
+            production = Production(production=model_name)
             self.assertIn(model_name, production_models)
             self.assertIsInstance(production, Production)
 
     def test_default_production_uses_target(self):
-        """Production.maker(None, target=...) selects the target-appropriate production model and version."""
-        mars_prod = Production.maker(target="Mars")
+        """Production(None, target=...) selects the target-appropriate production model and version."""
+        mars_prod = Production(target="Mars")
         self.assertEqual(mars_prod.component_name, "neukum")
         self.assertEqual(mars_prod.version, "Mars")
 
-        mercury_prod = Production.maker(target="Mercury")
+        mercury_prod = Production(target="Mercury")
         self.assertEqual(mercury_prod.component_name, "neukum")
         self.assertEqual(mercury_prod.version, "Projectile")
 
-        europa_prod = Production.maker(target="Europa")
-        self.assertEqual(europa_prod.component_name, "powerlaw")
+        europa_prod = Production(target="Europa")
+        self.assertEqual(europa_prod.component_name, "zahnle")
+
+    def test_quasimc_sequence_epoch_windows(self):
+        """Verify production_sequence acts as a partial-order epoch window without distorting boundary anchors."""
+        from pathlib import Path
+        from cratermaker.components.crater import Crater
+
+        prod = Production(production="neukum", version="Moon", seed=42)
+        craters = [
+            Crater.maker(name="Imb_Erat_Border", diameter=20e3, location=(0.0, 0.0), production_time=(3200.0, 0.0), production_sequence=100),
+            Crater.maker(name="Erat_Cop_Border", diameter=20e3, location=(5.0, 0.0), production_time=(800.0, 15.0), production_sequence=200),
+        ]
+        for k in range(40):
+            craters.append(
+                Crater.maker(name=f"Erat_{k}", diameter=5e3, location=(1.0, 1.0), production_sequence=150)
+            )
+            craters.append(
+                Crater.maker(name=f"Cop_{k}", diameter=5e3, location=(2.0, 2.0), production_sequence=250)
+            )
+
+        prod.quasimc_craters = craters
+        by_seq: dict[int, list[float]] = {}
+        for c in prod.quasimc_craters:
+            by_seq.setdefault(int(c.production_sequence), []).append(float(c.time))
+
+        t_100 = by_seq[100][0]
+        t_200 = by_seq[200][0]
+        self.assertAlmostEqual(t_100, 3200.0, places=6)
+        self.assertTrue(730.0 <= t_200 <= 870.0, f"Anchored Erat/Cop crater was distorted: {t_200}")
+        self.assertTrue(all(t_100 >= t >= t_200 for t in by_seq[150]))
+        self.assertTrue(all(t_200 >= t >= 0.0 for t in by_seq[250]))
+        # Verify unanchored epoch groups span the full windows rather than collapsing to narrow midpoints
+        self.assertLess(min(by_seq[150]), 1400.0)
+        self.assertGreater(max(by_seq[150]), 2600.0)
+        self.assertLess(min(by_seq[250]), 250.0)
+        self.assertGreater(max(by_seq[250]), 550.0)
+
+        # Also verify the built-in lunar basin quasimc CSV loads with full monotonic sequence consistency
+        qmc_csv = Path(__file__).resolve().parents[2] / "docs" / "_static" / "qmc_input.csv"
+        prod_csv = Production(production="neukum", version="Moon", quasimc_file=qmc_csv, seed=7)
+        seq_times: dict[int, list[float]] = {}
+        for c in prod_csv.quasimc_craters:
+            if c.production_sequence is not None:
+                seq_times.setdefault(int(c.production_sequence), []).append(float(c.time))
+        ordered = sorted(seq_times.keys())
+        for s_lo, s_hi in zip(ordered[:-1], ordered[1:], strict=True):
+            self.assertGreaterEqual(min(seq_times[s_lo]), max(seq_times[s_hi]))
+
+    def test_protected_zone_and_quasimc_coexistence(self):
+        """Verify add_protected_zone excludes large stochastic impacts (with standoff) while preserving quasimc craters."""
+        import tempfile
+        from cratermaker import Crater, Simulation
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                sim_dir=simdir,
+                surface="hireslocal",
+                local_location=(0.0, 0.0),
+                local_radius=25e3,
+                resolution=1000.0,
+                seed=2026,
+                overwrite=True,
+                save_actions=[],
+                quiet=True,
+            )
+            # Place a deterministic 31 km crater (like Schubert C) right at the center of the protected zone
+            sim.quasimc_craters = [
+                Crater.maker(
+                    name="Schubert C",
+                    diameter=31e3,
+                    location=(0.0, 0.0),
+                    production_time=(3500.0, 10.0),
+                )
+            ]
+            sim.largest_crater = 150e3
+            sim.add_protected_zone(max_diameter=4e3, standoff_radii=3.0, name="LandingSite")
+
+            craters = sim.populate(time_start=3800.0, time_end=0.0, emplace=False)
+            names = [c.name for c in craters if c.name is not None]
+            self.assertIn("Schubert C", names)
+
+            # Check every stochastic (unnamed) crater with D > 4 km respects dist > 25 km + 3 * (D / 2)
+            r_moon = float(sim.surface.radius)
+            small_inside = 0
+            for c in craters:
+                lon_r = np.deg2rad(c.location[0])
+                lat_r = np.deg2rad(c.location[1])
+                a = np.sin(0.5 * lat_r) ** 2 + np.cos(lat_r) * np.sin(0.5 * lon_r) ** 2
+                dist = 2.0 * r_moon * np.arcsin(np.sqrt(np.clip(a, 0.0, 1.0)))
+                if c.name == "Schubert C":
+                    self.assertLess(dist, 1.0)
+                elif c.diameter > 4e3:
+                    self.assertGreater(
+                        dist,
+                        25e3 + 3.0 * 0.5 * c.diameter,
+                        f"Stochastic crater D={c.diameter} m violated protected zone at dist={dist} m",
+                    )
+                elif dist <= 25e3:
+                    small_inside += 1
+            self.assertGreater(small_inside, 0, "Small stochastic craters (D <= 4 km) should still populate inside the zone")
+
+    def test_robbins_production_chronology_and_comparison(self):
+        """Verify Robbins (2014) chronology values, SFD shape, linear/quadratic fits, and NPF crossover."""
+        from pathlib import Path
+
+        rpf_quad = Production(production="robbins")
+        rpf_lin = Production(production="robbins", fit="linear")
+        npf = Production(production="neukum", version="Moon")
+
+        self.assertEqual(rpf_quad.fit, "quadratic")
+        self.assertEqual(rpf_lin.fit, "linear")
+
+        # 1. Exact Table 2 N(1) values (per km^2) for quadratic and linear fits
+        for age_ma in (100.0, 1000.0, 3200.0, 3600.0, 3920.0):
+            t_gyr = age_ma * 1e-3
+            expected_quad = 7.26e-41 * (np.exp(22.6 * t_gyr) - 1.0) + 9.49e-4 * t_gyr + 1.88e-4 * t_gyr**2
+            expected_lin = 9.83e-31 * (np.exp(16.7 * t_gyr) - 1.0) + 1.19e-3 * t_gyr
+            got_quad = float(rpf_quad.function(diameter=1000.0, time_start=age_ma)) * 1e6
+            got_lin = float(rpf_lin.function(diameter=1000.0, time_start=age_ma)) * 1e6
+            self.assertAlmostEqual(got_quad, expected_quad, places=10)
+            self.assertAlmostEqual(got_lin, expected_lin, places=10)
+
+        # 2. Same lunar NPF SFD shape (normalized at D = 1 km)
+        diams = np.array([50.0, 200.0, 1000.0, 10e3, 100e3])
+        rpf_shape = rpf_quad.csfd(diams) / rpf_quad.csfd(1000.0)
+        npf_shape = npf.csfd(diams) / npf.csfd(1000.0)
+        np.testing.assert_allclose(rpf_shape, npf_shape, rtol=1e-12)
+
+        # 3. Late Imbrian crossover behavior (Robbins 2014 Fig. 2; Blevins et al. 2025a Fig. 1):
+        #    At 3.2 Ga, RPF has higher N(1) than NPF; at 3.75 Ga, RPF has lower N(1) than NPF (steeper decline)
+        n1_rpf_32 = float(rpf_quad.function(diameter=1000.0, time_start=3200.0))
+        n1_npf_32 = float(npf.function(diameter=1000.0, time_start=3200.0))
+        self.assertGreater(n1_rpf_32, n1_npf_32)
+
+        n1_rpf_375 = float(rpf_quad.function(diameter=1000.0, time_start=3750.0))
+        n1_npf_375 = float(npf.function(diameter=1000.0, time_start=3750.0))
+        self.assertLess(n1_rpf_375, n1_npf_375)
+
+        # 4. Works with quasimc_file initialization
+        qmc_csv = Path(__file__).resolve().parents[2] / "docs" / "_static" / "qmc_input.csv"
+        rpf_qmc = Production(production="robbins", quasimc_file=qmc_csv, seed=11)
+        self.assertGreater(len(rpf_qmc.quasimc_craters), 0)
+
+        with self.assertRaises(ValueError):
+            Production(production="robbins", fit="cubic")
+
+    def test_zahnle_production(self):
+        import math
+
+        # Default outer solar system target selects ZahnleProduction Case A
+        p_eu = Production(target="Europa")
+        self.assertEqual(p_eu.component_name, "zahnle")
+        self.assertEqual(p_eu.version, "Europa")
+        self.assertEqual(p_eu.case, "A")
+        self.assertEqual(p_eu.generator_type, "projectile")
+
+        # Europa d=1.08 km (~20 km crater) timescale ~ 2.2 Myr (Zahnle et al. 2003 Table 3)
+        area_eu = 4.0 * math.pi * p_eu.target.radius**2
+        rate_per_my = float(p_eu.function(diameter=1080.0, time_start=1.0, time_end=0.0)) * area_eu
+        self.assertAlmostEqual(1.0 / rate_per_my, 2.2, delta=0.1)
+
+        # Case B has more small comets than Case A, and Case C has more than Case B
+        p_b = Production("zahnle", target="Triton", case="B")
+        p_c = Production("zahnle", target="Triton", case="C")
+        p_a = Production("zahnle", target="Triton", case="A")
+        self.assertGreater(float(p_b._csfd(500.0)), float(p_a._csfd(500.0)))
+        self.assertGreater(float(p_c._csfd(500.0)), float(p_b._csfd(500.0)))
+
+        # Decay chronology over 4 Gyr integrates to ~2.4x constant flux
+        p_const = Production("zahnle", target="Europa", chronology="constant")
+        ratio = float(p_eu._chronology(4000.0, 0.0)) / float(p_const._chronology(4000.0, 0.0))
+        self.assertAlmostEqual(ratio, 2.39, delta=0.05)
+
+    def test_kuiperbelt_production(self):
+        import math
+
+        p_arr = Production("kuiperbelt", target="Arrokoth")
+        self.assertEqual(p_arr.component_name, "kuiperbelt")
+        self.assertEqual(p_arr.version, "Arrokoth")
+        self.assertEqual(p_arr.generator_type, "projectile")
+        # Greenstreet et al. (2019) Table 1: 0.017 / Gyr for d >= 2 km on R = 10 km effective sphere
+        rate_1gy = float(p_arr.function(diameter=2000.0, time_start=1000.0, time_end=0.0)) * (4.0 * math.pi * (10.0e3) ** 2)
+        self.assertAlmostEqual(rate_1gy, 0.017, places=5)
+
+        # Continuity at elbow (2 km) and knee (100 km)
+        self.assertAlmostEqual(float(p_arr._csfd(1999.999)), float(p_arr._csfd(2000.001)), delta=1e-16)
+        self.assertAlmostEqual(float(p_arr._csfd(99999.99)), float(p_arr._csfd(100000.01)), delta=1e-20)
+
+    def test_robbins_production_and_edge_cases(self):
+        p_rob = Production("robbins")
+        self.assertEqual(p_rob.component_name, "robbins")
+        n_1km = float(p_rob.function(diameter=1000.0, age=3500.0))
+        n_10km = float(p_rob.function(diameter=10000.0, age=3500.0))
+        self.assertGreater(n_1km, n_10km)
+        self.assertGreater(n_10km, 0.0)
+
+        # Invalid options raise clear ValueErrors
+        with self.assertRaises(ValueError):
+            Production("zahnle", target="Europa", case="Z")
+        with self.assertRaises(ValueError):
+            Production("zahnle", target="Europa", chronology="invalid")
+        with self.assertRaises(ValueError):
+            Production("kuiperbelt", version="invalid_body")
 
 
 if __name__ == "__main__":

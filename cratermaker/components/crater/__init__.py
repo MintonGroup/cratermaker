@@ -55,6 +55,10 @@ class CraterFixed:
     """The morphology type of the crater, i.e. "simple", "complex", etc."""
     time: float | None = None
     """The time in My before present at which the crater was emplaced or observed."""
+    ray_rotation: float | None = None
+    """Optional clockwise rotation offset (degrees) applied to the crater's ray pattern."""
+    ray_target: PairOfFloats | None = None
+    """Optional `(longitude, latitude)` target location (degrees) onto which a primary ray is oriented."""
     radius: float | None = field(default=None, init=False)
     """The radius of the crater in meters. For a circular crater, this is equal to the semimajor and semiminor axes. For a non-circular crater, this is the geometric mean of the semimajor and semiminor axes."""
     diameter: float | None = field(default=None, init=False)
@@ -424,6 +428,7 @@ def _dataclass_fields(cls: type) -> tuple[Field, ...]:
 
 class Crater(ComponentBase):
     _registry: dict[str, Crater] = {}
+    _dispatch_via_maker: bool = False
 
     def __init__(
         self,
@@ -617,6 +622,8 @@ class Crater(ComponentBase):
         production_time: tuple[float, float] | float | None = None,
         production_ND: tuple[float, float, float] | tuple[float, float] | None = None,
         production_sequence: int | None = None,
+        ray_rotation: float | None = None,
+        ray_target: PairOfFloats | None = None,
         simdir: str | Path | None = None,
         rng: Generator = None,
         rng_seed: str | int | None = None,
@@ -900,6 +907,11 @@ class Crater(ComponentBase):
             args["production_ND"] = production_ND
         if production_sequence is not None:
             args["production_sequence"] = production_sequence
+        if ray_rotation is not None:
+            args["ray_rotation"] = float(ray_rotation)
+        if ray_target is not None:
+            norm_rt = validate_and_normalize_location(ray_target)
+            args["ray_target"] = (float(norm_rt[0]), float(norm_rt[1]))
         if morphology_type is not None:
             args["morphology_type"] = morphology_type
         if name is not None:
@@ -999,7 +1011,8 @@ class Crater(ComponentBase):
             if simdir is None and isinstance(scaling, Scaling):
                 # Inherit the scaling model's (already resolved) simulation directory rather than defaulting to the cwd
                 simdir = scaling.simdir
-            argproc = CratermakerBase(simdir=simdir, rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
+            sim_dir_val = kwargs.pop("sim_dir", simdir)
+            argproc = CratermakerBase(sim_dir=sim_dir_val, rng=rng, seed=rng_seed, rng_state=rng_state, **kwargs)
             if scaling is not None and isinstance(scaling, Scaling):
                 if projectile is None:
                     projectile = scaling.projectile
@@ -1568,6 +1581,16 @@ class Crater(ComponentBase):
     def final_radius(self) -> float | None:
         """Final radius of the crater in meters."""
         return self.radius
+
+    @property
+    def ray_rotation(self) -> float | None:
+        """Optional clockwise rotation offset (degrees) applied to the crater's ray pattern."""
+        return self._fixed.ray_rotation
+
+    @property
+    def ray_target(self) -> tuple[float, float] | None:
+        """Optional `(longitude, latitude)` target location (degrees) onto which a primary ray is oriented."""
+        return self._fixed.ray_target
 
     def remove_complex_data(self, **kwargs) -> None:
         """

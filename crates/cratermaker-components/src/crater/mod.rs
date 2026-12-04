@@ -1,6 +1,7 @@
-use pyo3::prelude::*;
+//! Core crater geometry and metadata structure.
 
-#[derive(FromPyObject, Clone, Debug)]
+/// Core parameters and measured attributes of a single impact crater.
+#[derive(Clone, Debug)]
 pub struct Crater {
     pub id: u64,
     pub diameter: f64,

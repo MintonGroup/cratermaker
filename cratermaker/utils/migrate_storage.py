@@ -24,8 +24,10 @@ _EMPLACED_FILE_RE = re.compile(r"^emplaced_craters(\d+)\.nc$")
 
 
 def _resolve_surface_dir(path: str | Path) -> Path:
-    """Resolve either a simulation directory (`simdir`) or its `surface/` subdirectory."""
+    """Resolve either a simulation directory (`sim_dir`), its `data/` directory, or a legacy `surface/` subdirectory."""
     p = Path(path).expanduser().resolve()
+    if (p / "data").is_dir():
+        return p / "data"
     if (p / "surface").is_dir():
         return p / "surface"
     return p
@@ -254,8 +256,10 @@ def migrate_surface_storage(
 
 
 def _resolve_counting_dir(path: str | Path) -> Path:
-    """Resolve either a simulation directory (`simdir`) or its `counting/` subdirectory."""
+    """Resolve either a simulation directory (`sim_dir`), its `data/` directory, or a legacy `counting/` subdirectory."""
     p = Path(path).expanduser().resolve()
+    if (p / "data").is_dir():
+        return p / "data"
     if (p / "counting").is_dir():
         return p / "counting"
     return p
@@ -300,10 +304,7 @@ def migrate_counting_storage(
     overwrite: bool = False,
     show_progress: bool = True,
 ) -> dict[str, Any]:
-    """
-    Migrate legacy per-interval NetCDF counting files (`observed_craters*.nc`, `emplaced_craters*.nc`)
-    to the Rust Apache Parquet sharded store (`counting/craters.parquet/`).
-    """
+    """Migrate legacy per-interval NetCDF counting files (`observed_craters*.nc`, `emplaced_craters*.nc`) to the Rust Apache Parquet sharded store (`counting/craters.parquet/`)."""
     counting_dir = _resolve_counting_dir(path)
     if not counting_dir.is_dir():
         raise FileNotFoundError(f"Counting directory not found: {counting_dir}")

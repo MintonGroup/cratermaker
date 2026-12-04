@@ -11,8 +11,11 @@ sphinx:
   fail_on_warning: false  
 
 python:
-   install:
-     - requirements: environments/requirements-docdev.txt
+  install:
+    - method: pip
+      path: .
+      extra_requirements:
+        - docs
 
 build:
   os: ubuntu-22.04
@@ -21,14 +24,14 @@ build:
     rust: "latest"
   apt_packages:
     - pandoc
+    - pkg-config
     - libssl-dev
     - libopenblas-dev
   jobs:
-    post_create_environment: 
-      - git fetch --prune --unshallow
-      - git fetch --depth=1 origin +refs/tags/*:refs/tags/*
-      - python buildscripts/set_version.py
-      - pip install .
+    pre_install:
+      - git fetch --prune --unshallow || true
+      - git fetch --depth=1 origin +refs/tags/*:refs/tags/* || true
+      - python buildscripts/set_version.py --cargo
     post_checkout:
       # Download and uncompress the binary
       # https://git-lfs.github.com/

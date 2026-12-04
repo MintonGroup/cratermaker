@@ -1,6 +1,7 @@
 [project]
 name = "cratermaker"
 dynamic = ["version"]
+description = "A modular planetary cratering and landscape evolution modeling framework."
 authors = [{ name = 'David A. Minton', email = 'daminton@purdue.edu' }]
 maintainers = [{ name = 'David A. Minton', email = 'daminton@purdue.edu' }]
 
@@ -16,6 +17,7 @@ classifiers = [
     'Programming Language :: Rust',
     'Operating System :: MacOS',
     'Operating System :: POSIX :: Linux',
+    'Operating System :: Microsoft :: Windows',
 ]
 keywords = [
     'astronomy',
@@ -26,39 +28,32 @@ keywords = [
     'landscape evolution',
 ]
 dependencies = [
-    'numpy',
-    'dask>=2026.1.2',
-    'xarray>=2026.1.0',
-    'uxarray>=2025.12.0',
-    'distributed',
-    'bottleneck',
-    'h5netcdf',
-    'h5py',
-    'vtk>=9.6',
-    'scipy',
-    'matplotlib',
-    'tqdm',
-    'pyogrio',
-    'trimesh',
-    'datashader>=0.18.2',
-    'geoviews>=1.15.1',
-    'geopandas>=1.1.4',
-    'spatialpandas>=0.5.0',
-    'cartopy>0.23',
-    'pyproj>=3.8.0',
-    'healpix',
-    'PyYAML>=6',
-    'astropy>=7',
-    'pyvista',
-    'rasterio>=1.5.0',
-    'craterstats>=3.6.3',
+    "astropy>=7.0",
+    "craterstats>=3.6.3",
+    "geopandas>=1.1.4",
+    "h5netcdf>=1.4",
+    "h5py>=3.12",
+    "matplotlib>=3.9",
+    "numba>=0.60",
+    "numpy>=2.0",
+    "pandas>=2.2",
+    "pyproj>=3.8.0",
+    "pyvista>=0.44",
+    "PyYAML>=6.0",
+    "rasterio>=1.5.0",
+    "scipy>=1.14",
+    "shapely>=2.0",
+    "tqdm>=4.66",
+    "uxarray[geo]>=2025.12.0",
+    "vtk>=9.6",
+    "xarray>=2026.1.0",
 ]
 
 [project.optional-dependencies]
-tests = ["pytest"]
+awkward = ["awkward>=2.6"]
+tests = ["pytest>=8.0"]
 docs = [
-    'sphinx<9',
-    'sphinx-autosummary-accessors',
+    'sphinx',
     'sphinx-book-theme>=0.3.0',
     'sphinx-copybutton',
     'sphinx-design',
@@ -66,14 +61,15 @@ docs = [
     'sphinxext-rediraffe',
     'sphinxext-opengraph',
     'sphinx-gallery',
+    'sphinxcontrib-video',
     'ipython',
     'ipykernel',
     'ipywidgets',
     'jupyter-server-proxy',
     'nest-asyncio',
     'trame-client>=2.12.7',
-    'trame-server>=2.11.7',
-    'trame-vtk>=2.5.8',
+    'trame-server>=2.11.7,!=3.7.*,!=3.8.0',
+    'trame-vtk>=2.11.15',
     'trame-vuetify>=2.3.1',
     'trame>=2.5.2',
 ]
@@ -83,6 +79,7 @@ cratermaker = "cratermaker.cli:main"
 
 [project.urls]
 Repository = 'https://github.com/MintonGroup/cratermaker'
+Documentation = 'https://cratermaker.readthedocs.io/'
 
 [build-system]
 requires = ["maturin>=1.8,<2.0"]
@@ -105,7 +102,7 @@ manifest-path = "crates/cratermaker-py/Cargo.toml"
 module-name = "cratermaker.bindings"
 
 [tool.ruff]
-target-version = 'py310'
+target-version = 'py312'
 
 exclude = [
     "migrations",

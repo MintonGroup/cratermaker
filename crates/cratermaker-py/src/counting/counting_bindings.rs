@@ -1,3 +1,4 @@
+use crate::convert::PyCrater;
 use cratermaker_components::counting::{
     CountingRegionView, TallyCraterInput, measure_rim_and_floor_region, remove_crater_ids,
     tally_craters_ragged as tally_measure_craters_ragged, tally_measure_craters,
@@ -77,8 +78,9 @@ impl<'py> PyCountingRegion<'py> {
 pub fn measure_rim_height<'py>(
     _py: Python<'py>,
     region: &Bound<'py, PyAny>,
-    crater: Crater,
+    crater: PyCrater,
 ) -> PyResult<f64> {
+    let crater: Crater = crater.into();
     let region_py = PyCountingRegion::from_py(region)?;
     let region_v = region_py.as_view();
     Ok(measure_rim_and_floor_region(&region_v, &crater)
@@ -90,8 +92,9 @@ pub fn measure_rim_height<'py>(
 pub fn measure_floor_elevation<'py>(
     _py: Python<'py>,
     region: &Bound<'py, PyAny>,
-    crater: Crater,
+    crater: PyCrater,
 ) -> PyResult<f64> {
+    let crater: Crater = crater.into();
     let region_py = PyCountingRegion::from_py(region)?;
     let region_v = region_py.as_view();
     Ok(measure_rim_and_floor_region(&region_v, &crater)
@@ -103,8 +106,9 @@ pub fn measure_floor_elevation<'py>(
 pub fn measure_rim_and_floor<'py>(
     _py: Python<'py>,
     region: &Bound<'py, PyAny>,
-    crater: Crater,
+    crater: PyCrater,
 ) -> PyResult<(f64, f64)> {
+    let crater: Crater = crater.into();
     let region_py = PyCountingRegion::from_py(region)?;
     let region_v = region_py.as_view();
     let (rim, floor) = measure_rim_and_floor_region(&region_v, &crater);
@@ -297,8 +301,16 @@ pub fn tally_craters_ragged<'py>(
     let lon_v = face_lon.as_array();
     let lat_v = face_lat.as_array();
     let ff_v = face_face_connectivity.as_array();
-    let off_s = crater_id_offsets.as_slice()?;
-    let val_s = crater_id_values.as_slice()?;
+    let off_arr = crater_id_offsets.as_array();
+    let val_arr = crater_id_values.as_array();
+    let off_cow = off_arr.as_standard_layout();
+    let val_cow = val_arr.as_standard_layout();
+    let off_s = off_cow
+        .as_slice()
+        .ok_or_else(|| PyValueError::new_err("crater_id_offsets must be contiguous"))?;
+    let val_s = val_cow
+        .as_slice()
+        .ok_or_else(|| PyValueError::new_err("crater_id_values must be contiguous"))?;
     let active_v = active_faces.as_ref().map(|a| a.as_array());
 
     let (measurements, orphans) = py

@@ -1,4 +1,4 @@
-.. currentmodule:: cratermaker.production
+.. currentmodule:: cratermaker
 
 .. ipython:: python
     :okwarning:
@@ -20,16 +20,26 @@
 Production
 ==========
 
-Cratermaker's production module provides a robust way to compute the production function for craters and projectiles. The production function is defined as the cumulative number of craters greater than a given diameter per m² of surface area.  There are currently two types of production functions that are available in the |Production| class: "neukum" and "powerlaw". The default production model depends on the value of the target. If the target is one of the terrestrial planets (Mercury, Venus, Earth, or Mars) or the Moon, the default will be "neukum". For all other bodies, it is "powerlaw".  The "neukum" production function comes in three different versions: "moon", "mars", or "projectile."  The "projectile" version is used unless the target is either the Moon or Mars. The default Cratermaker target body is the Moon, and therefore the default production function is "neukum" with the "moon" model. We can create a production function object and inspect its values using the following code:
+Cratermaker's production module computes the cumulative size-frequency distribution (CSFD) and impact chronology for craters and projectiles. The production function is defined as the cumulative number of craters (or projectiles) greater than a given diameter per m² of surface area.
+
+Five production models are available in |Production|:
+
+- ``"neukum"`` (|NPF|): Inner solar system production and chronology model (Neukum et al., 2001 [#neukum2001]_; Ivanov, 2001 [#ivanov2001]_; Ivanov et al., 2001 [#ivanov2001proj]_), with ``"moon"``, ``"mars"``, and ``"projectile"`` versions. Default for the Moon and terrestrial planets (Mercury, Venus, Earth, Mars).
+- ``"robbins"`` (|RobbinsProduction|): Lunar crater production and chronology model of Robbins (2014) [#robbins2014]_.
+- ``"zahnle"`` (|ZahnleProduction|): Outer solar system ecliptic-comet impactor production and chronology model of Zahnle et al. (2003) [#zahnle2003]_ (Cases A, B, and C, with ``chronology="decay"`` :math:`t^{-1}` or ``"constant"``). **Case A** with decaying chronology is the default for outer solar system satellites and KBOs (Jovian, Saturnian, Uranian, and Neptunian moons, Pluto, Charon, Arrokoth), corroborated by New Horizons Pluto/Charon counts (Singer et al., 2019 [#singer2019]_).
+- ``"kuiperbelt"`` (|KuiperBeltProduction|): Knee-and-elbow Kuiper Belt Object (KBO) projectile SFD model from Singer et al. (2019) [#singer2019]_ and Greenstreet et al. (2019) [#greenstreet2019]_ for Pluto, Charon, and Arrokoth.
+- ``"powerlaw"`` (|PowerLawProduction|): Configurable single power-law production function. Default for other bodies without a dedicated chronology.
+
+The default Cratermaker target body is the Moon, so the default production function is ``"neukum"`` with the ``"moon"`` model. We can create a production function object and inspect its values using the following code:
 
 .. ipython:: python
    :okwarning:
 
    from cratermaker import Simulation
-   sim = Simulation(gridlevel=5, ask_overwrite=False, reset=True)
+   sim = Simulation(grid_level=5, overwrite=True)
    print(sim.production)
 
-The output shows that by default, the production function is the Neukum model for the Moon, which is described in Neukum, Ivanov, and Hartmann (2001) [#]_. It also reports that the "Generator type" is "crater." A production model can be either a crater generator or a projectile generator, which means that the diameter values that are returned from the production function represent either the crater or projectile. The other crater-based model is the Mars version, which is based on the work of Ivanov (2001) [#]_. The projectile model is based on the work of Ivanov, Neukum, and Wagner (2001) [#]_.
+The output shows that by default, the production function is the Neukum model for the Moon, which is described in Neukum, Ivanov, and Hartmann (2001) [#neukum2001]_. It also reports that the "Generator type" is "crater." A production model can be either a crater generator or a projectile generator, which means that the diameter values that are returned from the production function represent either the crater or projectile. The other crater-based model is the Mars version, which is based on the work of Ivanov (2001) [#ivanov2001]_. The projectile model is based on the work of Ivanov, Neukum, and Wagner (2001) [#ivanov2001proj]_.
 
 The Neukum Moon model has a range of ages over which it is valid, which is also reported in the output. The valid range of ages is between 0 and 4.5 Ga, though caution must be used when interpreting ages older than about 3.9 Ga, as these are poorly calibrated. The total crater number density of the most ancient terrains on the Moon correspond to a model age of 4.31 Ga, though the actual crust could potentially be much older than that. Nevertheless, the Neukum model is a well-established and widely used model for inner solar system crater chronology.
 
@@ -53,7 +63,7 @@ For this example, we are going to use |production.function| to find the cumulati
 .. ipython:: python
    :okwarning:
 
-   sim = Simulation(production="powerlaw",slope=-2.0,gridlevel=5, ask_overwrite=False, reset=True) 
+   sim = Simulation(production="powerlaw",slope=-2.0,grid_level=5, overwrite=True) 
    diameter = 1000.0 
    age = 3000.0  
    n = sim.production.function(diameter=diameter,age=age)  
@@ -74,7 +84,7 @@ Example: Plot a power law production function with a slope of -3 for craters 1 m
    ax.set_xlabel('D (m)')
    ax.set_ylabel('$\\mathregular{N_{>D}}$')
 
-   sim = Simulation(production="powerlaw",slope=-3.0,gridlevel=5, ask_overwrite=False, reset=True)  
+   sim = Simulation(production="powerlaw",slope=-3.0,grid_level=5, overwrite=True)  
 
    diameters = np.arange(1, 1e6)
    pf = sim.production.function(diameter=diameters, age=1000.0)
@@ -102,7 +112,7 @@ For this example, we are going to use |production.age_from_D_N| to plot the age 
    import matplotlib.pyplot as plt
    import numpy as np
 
-   sim = Simulation(production="powerlaw",slope=-2.5,gridlevel=5, ask_overwrite=False, reset=True)  
+   sim = Simulation(production="powerlaw",slope=-2.5,grid_level=5, overwrite=True)  
    diameters = np.logspace(0, 3)
    cumulative_number_density = np.full_like(diameters, 1e-6)
    age = sim.production.age_from_D_N(diameter=diameters, cumulative_number_density=cumulative_number_density)
@@ -158,7 +168,7 @@ When used inside a |Simulation|, the upper and lower bounds on the sizes of crat
 
    from cratermaker import Simulation
 
-   sim = Simulation(gridlevel=5)
+   sim = Simulation(grid_level=5)
    sim.smallest_crater
    sim.largest_crater
 
@@ -177,18 +187,18 @@ First, we will create a CSV file called "qmc_inputs.csv" and populate it with co
 
 .. note::
 
-   We used the following sources for constructing our Quasi Monte Carlo constraints. This is an updated set of constraints from those used by Blevins et al. (2025) [#]_.
+   We used the following sources for constructing our Quasi Monte Carlo constraints. This is an updated set of constraints from those used by Blevins et al. (2025) [#blevins2025b]_.
 
    - The oldest crater in the file is South Pole Aitken basin, which we have given an N(20) of 999.8 per 10⁶ km² and a sequence number of 0. This puts it just after our chosen simulation start time in terms of NPF model years.
-   - The 74 largest and oldest crater names, sizes, and impact locations are those determined using GRAIL-derived gravity data from Neumann et al. (2015) [#]_
-   - Sequence numbers are determined by stratigraphic relationships from Wilhelms et al. (1987) [#]_ and Fassett et al. (2012) [#]_
-   - Fecunditatis and Australe North are assigned N(90) values from Evans et al. (2018) [#]_.
+   - The 74 largest and oldest crater names, sizes, and impact locations are those determined using GRAIL-derived gravity data from Neumann et al. (2015) [#neumann2015]_
+   - Sequence numbers are determined by stratigraphic relationships from Wilhelms et al. (1987) [#wilhelms1987]_ and Fassett et al. (2012) [#fassett2012]_
+   - Fecunditatis and Australe North are assigned N(90) values from Evans et al. (2018) [#evans2018]_.
    - We do not consider the evidence for Procellarum being an impact basin as particularly strong, and so we do not include it.
-   - Basins with N(20) values or those with stratigraphic sequences but no ages are taken from Orgel et al. (2018) [#]_.
-   - Imbrium is set to 3922±12 My based on U-Pb ages of Apollo 14 and 15 impact breccias from Nemchin et al. (2021) [#]_.
-   - The age of Copernicus of 800±15 My is from Bogard et al. (1994) [#]_, and is based on :sup:`39`\ Ar - :sup:`40`\ Ar ages of Apollo 12 soil samples that are thought to have been reset by ejecta from Copernicus.
-   - The age of Tycho of 109±4 My is based on cosmic ray exposure dating of the South Massif landslide deposit in Taurus Littrow Valley from Apollo 17 by Drozd et al. (1977) [#]_.
-   - Serenitatis is given an age of 4250 My based on modeling the origin of the Apollo 17 troctolite 76535 (which we think is The Most Interesting Rock from the Moon) by Bjonnes et al. (2025) [#]_. However, this is still a proposed age and because it would represent a date that is not part of the calibration used to develop the Neukum chronology function, then it may not be consistent with its position in the lunar chronology. Alternatively, Orgel et al.'s N(20)=334±73 could be used instead.
+   - Basins with N(20) values or those with stratigraphic sequences but no ages are taken from Orgel et al. (2018) [#orgel2018]_.
+   - Imbrium is set to 3922±12 My based on U-Pb ages of Apollo 14 and 15 impact breccias from Nemchin et al. (2021) [#nemchin2021]_.
+   - The age of Copernicus of 800±15 My is from Bogard et al. (1994) [#bogard1994]_, and is based on :sup:`39`\ Ar - :sup:`40`\ Ar ages of Apollo 12 soil samples that are thought to have been reset by ejecta from Copernicus.
+   - The age of Tycho of 109±4 My is based on cosmic ray exposure dating of the South Massif landslide deposit in Taurus Littrow Valley from Apollo 17 by Drozd et al. (1977) [#drozd1977]_.
+   - Serenitatis is given an age of 4250 My based on modeling the origin of the Apollo 17 troctolite 76535 (which we think is The Most Interesting Rock from the Moon) by Bjonnes et al. (2025) [#bjonnes2025]_. However, this is still a proposed age and because it would represent a date that is not part of the calibration used to develop the Neukum chronology function, then it may not be consistent with its position in the lunar chronology. Alternatively, Orgel et al.'s [#orgel2018]_ N(20)=334±73 could be used instead.
    
 
 
@@ -210,8 +220,8 @@ Setting |crater.production_time| specifies the time when the crater should form 
 
    from cratermaker import Simulation
 
-   sim = Simulation(gridlevel=5)
-   sim.quasimc_craters.append(sim.Crater.maker(name="Imbrium", diameter=1321e3, location=(341.5, 37), production_time=(3922, 12)))
+   sim = Simulation(grid_level=5)
+   sim.quasimc_craters.append(sim.crater(name="Imbrium", diameter=1321e3, location=(341.5, 37), production_time=(3922, 12)))
    print(sim.quasimc_craters[-1])
 
 
@@ -231,7 +241,7 @@ The equivalent in a CSV file would be:
 Specifying a production crater number density
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Rather than a specific time, you can specify a crater's "age" by its position on the production function using N(D) convention. This is done by setting the |crater.production_ND| attribute, which is a tuple of (D, N, N_stdev), where D is the reference diameter in km, N is the cumulative number density of craters per 10⁶ km² greater than D, and N_stdev is the 1σ standard deviation of that number density. Here we will use the N(20) value of the Nectaris basin obtained by Orgel et al. (2018) using the Buffered Non-Sparseness Correction technique, which yielded an N(20)=172±20 per 10⁶ km².
+Rather than a specific time, you can specify a crater's "age" by its position on the production function using N(D) convention. This is done by setting the |crater.production_ND| attribute, which is a tuple of (D, N, N_stdev), where D is the reference diameter in km, N is the cumulative number density of craters per 10⁶ km² greater than D, and N_stdev is the 1σ standard deviation of that number density. Here we will use the N(20) value of the Nectaris basin obtained by Orgel et al. (2018) [#orgel2018]_ using the Buffered Non-Sparseness Correction technique, which yielded an N(20)=172±20 per 10⁶ km².
 
 .. note::
 
@@ -242,7 +252,7 @@ Rather than a specific time, you can specify a crater's "age" by its position on
    :okwarning:
 
 
-   sim.quasimc_craters.append(sim.Crater.maker(name="Nectaris", diameter=885e3, location=(35.1, -15.6), production_ND=(20, 172, 20)))
+   sim.quasimc_craters.append(sim.crater(name="Nectaris", diameter=885e3, location=(35.1, -15.6), production_ND=(20, 172, 20)))
    print(sim.quasimc_craters[0]) # The quasimc_craters list is sorted by age, from oldest to youngest. So even though Nectaris was added after Imbrium, it is actually the oldest crater in the list, so it is at index 0.
 
 
@@ -260,7 +270,7 @@ Specifying a sequence constraint
 
 For many craters, it is difficult to constrain their formation time, however we can bracket them stratigraphically relative to other craters. To accomplish this in Cratermaker, we can supply an integer value to the |crater.production_sequence| attribute. Craters that have a sequence number must form after craters with a lower sequence number. A sequence number can be added to any crater, even if it has another piece of production metadata such as |crater.production_time| or |crater.production_ND|, or has none. The only constraint is that at least one crater with the lowest sequence number must have either |crater.production_time| or |crater.production_ND| set, otherwise there is no way to determine the earliest time boundary of the sequences.
 
-In this example, we will add the basins Fecunditatis and Vaporum. Fecunditatis was determined by Evans et al. (2018) to have  N(90)=10±4 per 10⁶ km². Vaporum is stratigraphically older than Fecunditatis, but younger than South Pole-Aitken (SPA). SPA is stratigraphically the oldest crater on the Moon, so we give it a value of |crater.production_sequence| of 0. Because it is the oldest, we need an additional constraint. Its absolute formation age is currently not well known. It must be younger than the Moon, so is likely less than 4500 My. There are materials older than about 4250 My that are attributed to basins other than SPA, so it is likely older than that. We will therefore constrain it to an N(20)=999.8 per 10⁶ km², which is the value of the production function at just after 4310 My bp, which we use as the model starting time of our simulation. Fecunditatis is younger than Vaporum, so we give it a sequence number of 10, and Vaporum gets a sequence number of 5, and no other constraints. We can also add sequence constraints to Nectaris and Imbrium.
+In this example, we will add the basins Fecunditatis and Vaporum. Fecunditatis was determined by Evans et al. (2018) [#evans2018]_ to have N(90)=10±4 per 10⁶ km². Vaporum is stratigraphically older than Fecunditatis, but younger than South Pole-Aitken (SPA). SPA is stratigraphically the oldest crater on the Moon, so we give it a value of |crater.production_sequence| of 0. Because it is the oldest, we need an additional constraint. Its absolute formation age is currently not well known. It must be younger than the Moon, so is likely less than 4500 My. There are materials older than about 4250 My that are attributed to basins other than SPA, so it is likely older than that. We will therefore constrain it to an N(20)=999.8 per 10⁶ km², which is the value of the production function at just after 4310 My bp, which we use as the model starting time of our simulation. Fecunditatis is younger than Vaporum, so we give it a sequence number of 10, and Vaporum gets a sequence number of 5, and no other constraints. We can also add sequence constraints to Nectaris and Imbrium.
 
 Our input file for this set of craters would look like this:
 
@@ -286,7 +296,7 @@ Our input file for this set of craters would look like this:
 .. ipython:: python
    :okwarning:
 
-   sim = Simulation(gridlevel=5, quasimc_file="qmc_selected_basins.csv", ask_overwrite=False)
+   sim = Simulation(grid_level=5, quasimc_file="qmc_selected_basins.csv")
    for crater in sim.quasimc_craters:
        N20 = sim.production.function(diameter=20e3, age=crater.time) * 1e12
        N64 = sim.production.function(diameter=64e3, age=crater.time) * 1e12
@@ -358,7 +368,7 @@ The list of craters stored in |production.quasimc_craters| can be modified at an
 
    # Append Tycho to the list
    sim.quasimc_craters.append(
-       sim.Crater.maker(
+       sim.crater(
            name="Tycho",
            location=(348.7847, -43.2958),
            diameter=85294,
@@ -399,7 +409,7 @@ To demonstrate this functionality, consider the case where we want to model the 
 
    from cratermaker import Simulation
 
-   sim = Simulation(gridlevel=5, rng_seed=11123537)
+   sim = Simulation(grid_level=5, seed=11123537)
 
 
 Next we will use |sim.populate| to generate a set of craters for the last 1 billion years. This method will return the list of randomly generated emplaced craters, which we will sort by diameter and print
@@ -422,8 +432,8 @@ Now we will add Copernicus and Tycho to the |sim.quasimc_craters| list.
    :okwarning:
    
    sim.quasimc_craters = [
-       sim.Crater.maker(name="Copernicus", location=(339.9214, 9.6209), diameter=96070, production_time=(800.0, 15), production_sequence=200),
-       sim.Crater.maker(name="Tycho", location=(348.7847, -43.2958), diameter=85294, production_time=(109, 4.0), production_sequence=300)
+       sim.crater(name="Copernicus", location=(339.9214, 9.6209), diameter=96070, production_time=(800.0, 15), production_sequence=200),
+       sim.crater(name="Tycho", location=(348.7847, -43.2958), diameter=85294, production_time=(109, 4.0), production_sequence=300)
    ]
 
 
@@ -464,19 +474,23 @@ See more examples at  :ref:`gal-production_and_montecarlo` and :ref:`gal-simulat
 References
 ----------
 
-.. [#] Neukum, G., Ivanov, B.A., Hartmann, W.K., 2001. Cratering Records in the Inner Solar System in Relation to the Lunar Reference System. Space Science Reviews 96, 55-86. `doi:10.1023/A:1011989004263 <https://doi.org/10.1023/A:1011989004263>`_
-.. [#] Ivanov, B.A., 2001. Mars/Moon Cratering Rate Ratio Estimates. *Space Science Reviews*, 96, 87-104. `doi:10.1023/A:1011941121102 <https://doi.org/10.1023/A:1011941121102>`_
-.. [#] Ivanov, B.A., Neukum, G., Wagner, R., 2001. Size-Frequency Distributions of Planetary Impact Craters and Asteroids, in: Collisional Processes in the Solar System. Springer Netherlands, Dordrecht, pp. 1-34. `doi:10.1007/978-94-010-0712-2_1 <https://doi.org/10.1007/978-94-010-0712-2_1>`_
-.. [#] Blevins, A.M., Minton, D.A., Huang, Y.H., Du, J., Tremblay, M.M., Fassett, C.I., 2025. Constraining the Source Craters of Apollo Impact Melts. JGR Planets 130, e2025JE009137. `doi:10.1029/2025JE009137 <https://doi.org/10.1029/2025JE009137>`_
-.. [#] Neumann, G.A., Zuber, M.T., Wieczorek, M.A., Head, J.W., Baker, D.M.H., Solomon, S.C., Smith, D.E., Lemoine, F.G., Mazarico, E., Sabaka, T.J., Goossens, S.J., Melosh, H.J., Phillips, R.J., Asmar, S.W., Konopliv, A.S., Williams, J.G., Sori, M.M., Soderblom, J.M., Miljković, K., Andrews-Hanna, J.C., Nimmo, F., Kiefer, W.S., 2015. Lunar impact basins revealed by Gravity Recovery and Interior Laboratory measurements. Science Advances 1, e1500852–e1500852. `doi: 10.1126/sciadv.1500852 <https://doi.org/10.1126/sciadv.1500852>`_
-.. [#] Wilhelms, D.E., McCauley, J.F., Trask, N.J., 1987. The geologic history of the moon. Washington : U.S. G.P.O. ; Denver.
-.. [#] Fassett, C.I., Head, J.W., Kadish, S.J., Mazarico, E., Neumann, G.A., Smith, D.E., Zuber, M.T., 2012. Lunar impact basins: Stratigraphy, sequence and ages from superposed impact crater populations measured from Lunar Orbiter Laser Altimeter (LOLA) data. JGR 117, 1–13. `doi:10.1029/2011JE003951 <https://doi.org/10.1029/2011JE003951>`_
-.. [#] Evans, A.J., Hanna, J.C.A., Head, J.W., Soderblom, J.M., Solomon, S.C., Zuber, M.T., 2018. Reexamination of Early Lunar Chronology With GRAIL Data: Terranes, Basins, and Impact Fluxes. J. Geophys. Res. 5, 313–1617. `doi:10.1029/2017JE005421 <https://doi.org/10.1029/2017JE005421>`_
-.. [#] Orgel, C., Michael, G., Fassett, C.I., van der Bogert, C.H., Riedel, C., Kneissl, T., Hiesinger, H., 2018. Ancient Bombardment of the Inner Solar System: Reinvestigation of the “Fingerprints” of Different Impactor Populations on the Lunar Surface. J. Geophys. Res. 123, 748–762. `doi: 10.1002/2017JE005451 <https://doi.org/10.1002/2017JE005451>`_
-.. [#] Nemchin, A.A., Long, T., Jolliff, B.L., Wan, Y., Snape, J.F., Zeigler, R., Grange, M.L., Liu, D., Whitehouse, M.J., Timms, N.E., Jourdan, F., 2021. Ages of lunar impact breccias: Limits for timing of the Imbrium impact. Geochemistry 81, 125683. `doi:10.1016/j.chemer.2020.125683 <https://doi.org/10.1016/j.chemer.2020.125683>`_
-.. [#] Bogard, D.D., Garrison, D.H., Shih, C.Y., Nyquist, L.E., 1994. 39Ar-40Ar dating of two lunar granites: The age of Copernicus. Geochimica et Cosmochimica Acta 58, 3093–3100. `doi:10.1016/0016-7037(94)90181-3 <https://doi.org/10.1016/0016-7037(94)90181-3>`_
-.. [#] Drozd, R.J., Hohenberg, C.M., Morgan, C.J., Podosek, F.A., Wroge, M.L., 1977. Cosmic-ray exposure history at Taurus-Littrow, in: Proceedings of the Lunar Science Conference. pp. 3027–3043. `abstract <https://ui.adsabs.harvard.edu/abs/1977LPSC....8.3027D/abstract>`_
-.. [#] Bjonnes, E., Johnson, B.C., Broquet, A., Garrick‐Bethell, I., Andrews‐Hanna, J.C., Wakita, S., Kiefer, W.S., 2025. Evidence for an Early Formation of Serenitatis Basin at 4.25 Ga Shifts Lunar Chronology. Geophysical Research Letters 52, e2025GL116654. `doi:10.1029/2025GL116654 <https://doi.org/10.1029/2025GL116654>`_
+.. [#neukum2001] Neukum, G., Ivanov, B.A., Hartmann, W.K., 2001. Cratering Records in the Inner Solar System in Relation to the Lunar Reference System. Space Science Reviews 96, 55-86. `doi:10.1023/A:1011989004263 <https://doi.org/10.1023/A:1011989004263>`_
+.. [#ivanov2001] Ivanov, B.A., 2001. Mars/Moon Cratering Rate Ratio Estimates. Space Science Reviews 96, 87-104. `doi:10.1023/A:1011941121102 <https://doi.org/10.1023/A:1011941121102>`_
+.. [#ivanov2001proj] Ivanov, B.A., Neukum, G., Wagner, R., 2001. Size-Frequency Distributions of Planetary Impact Craters and Asteroids, in: Collisional Processes in the Solar System. Springer Netherlands, Dordrecht, pp. 1-34. `doi:10.1007/978-94-010-0712-2_1 <https://doi.org/10.1007/978-94-010-0712-2_1>`_
+.. [#robbins2014] Robbins, S.J., 2014. New crater calibrations for the lunar crater-age chronology. Earth and Planetary Science Letters 403, 188-198. `doi:10.1016/j.epsl.2014.06.038 <https://doi.org/10.1016/j.epsl.2014.06.038>`_
+.. [#zahnle2003] Zahnle, K., Schenk, P., Levison, H., Dones, L., 2003. Cratering rates in the outer Solar System. Icarus 163, 263-289. `doi:10.1016/S0019-1035(03)00048-4 <https://doi.org/10.1016/S0019-1035(03)00048-4>`_
+.. [#singer2019] Singer, K.N., McKinnon, W.B., Gladman, B., Greenstreet, S., Bierhaus, E.B., Stern, S.A., et al., 2019. Impact craters on Pluto and Charon indicate a deficit of small Kuiper belt objects. Science 363, 955-959. `doi:10.1126/science.aap8628 <https://doi.org/10.1126/science.aap8628>`_
+.. [#greenstreet2019] Greenstreet, S., Gladman, B., McKinnon, W.B., Kavelaars, J.J., Singer, K.N., 2019. Crater Density Predictions for New Horizons Flyby Target 2014 MU69. The Astrophysical Journal Letters 872, L5. `doi:10.3847/2041-8213/ab01db <https://doi.org/10.3847/2041-8213/ab01db>`_
+.. [#blevins2025b] Blevins, A.M., Minton, D.A., Huang, Y.H., Du, J., Tremblay, M.M., Fassett, C.I., 2025. Constraining the Source Craters of Apollo Impact Melts. Journal of Geophysical Research: Planets 130, e2025JE009137. `doi:10.1029/2025JE009137 <https://doi.org/10.1029/2025JE009137>`_
+.. [#neumann2015] Neumann, G.A., Zuber, M.T., Wieczorek, M.A., Head, J.W., Baker, D.M.H., Solomon, S.C., Smith, D.E., Lemoine, F.G., Mazarico, E., Sabaka, T.J., Goossens, S.J., Melosh, H.J., Phillips, R.J., Asmar, S.W., Konopliv, A.S., Williams, J.G., Sori, M.M., Soderblom, J.M., Miljković, K., Andrews-Hanna, J.C., Nimmo, F., Kiefer, W.S., 2015. Lunar impact basins revealed by Gravity Recovery and Interior Laboratory measurements. Science Advances 1, e1500852. `doi:10.1126/sciadv.1500852 <https://doi.org/10.1126/sciadv.1500852>`_
+.. [#wilhelms1987] Wilhelms, D.E., McCauley, J.F., Trask, N.J., 1987. The geologic history of the moon. U.S. Geological Survey Professional Paper 1348. `ADS <https://ui.adsabs.harvard.edu/abs/1987ghm..book.....W/abstract>`__
+.. [#fassett2012] Fassett, C.I., Head, J.W., Kadish, S.J., Mazarico, E., Neumann, G.A., Smith, D.E., Zuber, M.T., 2012. Lunar impact basins: Stratigraphy, sequence and ages from superposed impact crater populations measured from Lunar Orbiter Laser Altimeter (LOLA) data. Journal of Geophysical Research 117, E00H06. `doi:10.1029/2011JE003951 <https://doi.org/10.1029/2011JE003951>`_
+.. [#evans2018] Evans, A.J., Andrews-Hanna, J.C., Head, J.W., Soderblom, J.M., Solomon, S.C., Zuber, M.T., 2018. Reexamination of Early Lunar Chronology With GRAIL Data: Terranes, Basins, and Impact Fluxes. Journal of Geophysical Research: Planets 123, 1596-1617. `doi:10.1029/2017JE005421 <https://doi.org/10.1029/2017JE005421>`_
+.. [#orgel2018] Orgel, C., Michael, G., Fassett, C.I., van der Bogert, C.H., Riedel, C., Kneissl, T., Hiesinger, H., 2018. Ancient Bombardment of the Inner Solar System: Reinvestigation of the "Fingerprints" of Different Impactor Populations on the Lunar Surface. Journal of Geophysical Research: Planets 123, 748-762. `doi:10.1002/2017JE005451 <https://doi.org/10.1002/2017JE005451>`_
+.. [#nemchin2021] Nemchin, A.A., Long, T., Jolliff, B.L., Wan, Y., Snape, J.F., Zeigler, R., Grange, M.L., Liu, D., Whitehouse, M.J., Timms, N.E., Jourdan, F., 2021. Ages of lunar impact breccias: Limits for timing of the Imbrium impact. Geochemistry 81, 125683. `doi:10.1016/j.chemer.2020.125683 <https://doi.org/10.1016/j.chemer.2020.125683>`_
+.. [#bogard1994] Bogard, D.D., Garrison, D.H., Shih, C.Y., Nyquist, L.E., 1994. 39Ar-40Ar dating of two lunar granites: The age of Copernicus. Geochimica et Cosmochimica Acta 58, 3093-3100. `doi:10.1016/0016-7037(94)90181-3 <https://doi.org/10.1016/0016-7037(94)90181-3>`_
+.. [#drozd1977] Drozd, R.J., Hohenberg, C.M., Morgan, C.J., Podosek, F.A., Wroge, M.L., 1977. Cosmic-ray exposure history at Taurus-Littrow, in: Proceedings of the 8th Lunar Science Conference. pp. 3027-3043. `ADS <https://ui.adsabs.harvard.edu/abs/1977LPSC....8.3027D/abstract>`__
+.. [#bjonnes2025] Bjonnes, E., Johnson, B.C., Broquet, A., Garrick-Bethell, I., Andrews-Hanna, J.C., Wakita, S., Kiefer, W.S., 2025. Evidence for an Early Formation of Serenitatis Basin at 4.25 Ga Shifts Lunar Chronology. Geophysical Research Letters 52, e2025GL116654. `doi:10.1029/2025GL116654 <https://doi.org/10.1029/2025GL116654>`_
 
 
 

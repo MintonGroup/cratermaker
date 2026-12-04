@@ -42,7 +42,7 @@ label_color_map = {}
 nsamples = 100
 bodies = silicate_bodies + ice_bodies
 for body in bodies:
-    scaling = Scaling.maker(target=body)
+    scaling = Scaling(target=body)
     Dt_list = []
     g_list = []
     for _ in range(nsamples):

@@ -1,12 +1,61 @@
 use cratermaker_components::surface::kdtree::SphericalKDTree;
 use cratermaker_components::surface::meshgen::{
-    build_icosphere_voronoi as build_ico_rs, distribute_points_deserno as distribute_rs,
-    merge_coincident_nodes as merge_nodes_rs,
+    build_icosphere_voronoi as build_ico_rs,
+    build_spherical_voronoi_from_hull as build_voronoi_hull_rs,
+    distribute_points_deserno as distribute_rs, merge_coincident_nodes as merge_nodes_rs,
 };
 use numpy::ndarray::Array2;
 use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+
+/// Build the spherical Voronoi dual mesh from unit-sphere points `(n_face, 3)` and
+/// `ConvexHull` simplices `(n_tri, 3)`, optionally merging coincident Voronoi vertices
+/// within `merge_tolerance` (unit-sphere chord distance).
+///
+/// Returns `(node_lon_deg, node_lat_deg, face_node_connectivity)` with shapes
+/// `(n_node,)`, `(n_node,)`, and `(n_face, n_max_corners)` padded with `fill_value`.
+#[pyfunction]
+pub fn build_spherical_voronoi_from_hull<'py>(
+    py: Python<'py>,
+    points: PyReadonlyArray2<'py, f64>,
+    simplices: PyReadonlyArray2<'py, i32>,
+    merge_tolerance: f64,
+    fill_value: i64,
+) -> PyResult<(
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray2<i64>>,
+)> {
+    let pts_arr = points.as_array();
+    let simp_arr = simplices.as_array();
+    if pts_arr.ncols() != 3 {
+        return Err(PyValueError::new_err("points must have shape (n_face, 3)"));
+    }
+    if simp_arr.ncols() != 3 {
+        return Err(PyValueError::new_err("simplices must have shape (n_tri, 3)"));
+    }
+    let pts_cow = pts_arr.as_standard_layout();
+    let pts_slice = pts_cow
+        .as_slice()
+        .ok_or_else(|| PyValueError::new_err("points must be contiguous"))?;
+    let simp_cow = simp_arr.as_standard_layout();
+    let simp_slice = simp_cow
+        .as_slice()
+        .ok_or_else(|| PyValueError::new_err("simplices must be contiguous"))?;
+
+    let pts_vec: Vec<[f64; 3]> = pts_slice.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let simp_vec: Vec<[i32; 3]> = simp_slice.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+
+    let mesh = py.detach(|| build_voronoi_hull_rs(&pts_vec, &simp_vec, merge_tolerance, fill_value));
+    let conn = Array2::from_shape_vec((mesh.n_face, mesh.n_max_corners), mesh.face_node_connectivity)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok((
+        PyArray1::from_vec(py, mesh.node_lon),
+        PyArray1::from_vec(py, mesh.node_lat),
+        PyArray2::from_owned_array(py, conn),
+    ))
+}
 
 /// Build an exact analytical spherical Voronoi dual mesh for an icosphere at `gridlevel`.
 ///

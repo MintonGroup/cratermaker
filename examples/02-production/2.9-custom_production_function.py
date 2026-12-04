@@ -215,7 +215,7 @@ if __name__ == "__main__":
     simdir = "simdata-2.9"
 
     sim = Simulation(
-        simdir=simdir, gridlevel=6, target="Juliet", production="zahnle_case_a", rng_seed=788563223, ask_overwrite=False, reset=True
+        sim_dir=simdir, grid_level=6, target="Juliet", production="zahnle_case_a", seed=788563223, overwrite=True
     )
     target = sim.target
     area = target.surface_area

@@ -17,7 +17,7 @@ from scipy.stats import maxwell
 from cratermaker import Target
 from cratermaker.utils.montecarlo_utils import get_random_velocity
 
-target = Target.maker("Moon")
+target = Target("Moon")
 vescape = target.escape_velocity
 
 size = 10000

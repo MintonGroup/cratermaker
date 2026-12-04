@@ -1,4 +1,6 @@
+use crate::convert::{PyBasicMoonCrater, build_crater_event_infos};
 use crate::morphology::form_crater_bindings::run_form_craters;
+use crate::subsurface::PyCompositionStack;
 use cratermaker_components::morphology::basicmoon::BasicMoonCrater;
 use cratermaker_components::morphology::form_crater::BasicMoonModel;
 use numpy::ndarray::{Array1, Array2};
@@ -36,21 +38,25 @@ pub fn basicmoon_profile<'py>(
     radial_distances: PyReadonlyArray1<'py, f64>,
     bearings: PyReadonlyArray1<'py, f64>,
     reference_elevations: PyReadonlyArray1<'py, f64>,
-    crater: BasicMoonCrater,
+    crater: PyBasicMoonCrater,
     include_crater: bool,
     include_ejecta: bool,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let crater: BasicMoonCrater = crater.into();
     let radial_distances_v = radial_distances.as_array();
     let reference_elevations_v = reference_elevations.as_array();
     let _bearings_v = bearings.as_array(); // Suppresses the unused argument warning.
-    let result = cratermaker_components::morphology::basicmoon::basicmoon_profile(
-        radial_distances_v,
-        reference_elevations_v,
-        &crater,
-        include_crater,
-        include_ejecta,
-    )
-    .map_err(|msg| PyErr::new::<PyValueError, _>(msg))?;
+    let result = py
+        .detach(|| {
+            cratermaker_components::morphology::basicmoon::basicmoon_profile(
+                radial_distances_v,
+                reference_elevations_v,
+                &crater,
+                include_crater,
+                include_ejecta,
+            )
+        })
+        .map_err(|msg| PyErr::new::<PyValueError, _>(msg))?;
     Ok(PyArray1::from_owned_array(py, result))
 }
 
@@ -67,31 +73,40 @@ pub fn basicmoon_profile<'py>(
 ///
 /// * A NumPy array of ray-modulated intensity values.
 #[pyfunction]
+#[pyo3(signature = (radial_distances, bearings, crater_diameter, seed, fe=None, ray_params=None))]
 pub fn ray_intensity<'py>(
     py: Python<'py>,
     radial_distances: PyReadonlyArray1<'py, f64>,
     bearings: PyReadonlyArray1<'py, f64>,
     crater_diameter: f64,
     seed: u64,
+    fe: Option<f64>,
+    ray_params: Option<HashMap<String, f64>>,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
     let radial_distances_v = radial_distances.as_array();
     let bearings_v = bearings.as_array();
-    let result = cratermaker_components::morphology::basicmoon::ray_intensity(
+    let fe_val = fe.unwrap_or(cratermaker_components::morphology::basicmoon::DEFAULT_DEGRADATION_FE);
+    let ray = super::form_crater_bindings::parse_ray_params(ray_params.as_ref())?;
+    let result = cratermaker_components::morphology::basicmoon::ray_intensity_with_params(
         radial_distances_v,
         bearings_v,
         crater_diameter,
         seed,
+        fe_val,
+        &ray,
     )
     .map_err(|msg| PyErr::new::<PyValueError, _>(msg))?;
     Ok(PyArray1::from_owned_array(py, result))
 }
 
+/// Evaluates the crater profile height at a single radial distance `r`.
 #[pyfunction]
 pub fn crater_profile_function<'py>(
     _py: Python<'py>,
-    crater: BasicMoonCrater,
+    crater: PyBasicMoonCrater,
     r: f64,
 ) -> PyResult<f64> {
+    let crater: BasicMoonCrater = crater.into();
     let result = cratermaker_components::morphology::basicmoon::crater_profile_function(
         r,
         crater.radius,
@@ -110,12 +125,14 @@ pub fn crater_profile_function<'py>(
     Ok(result)
 }
 
+/// Evaluates the ejecta blanket thickness at a single radial distance `r`.
 #[pyfunction]
 pub fn ejecta_profile_function<'py>(
     _py: Python<'py>,
-    crater: BasicMoonCrater,
+    crater: PyBasicMoonCrater,
     r: f64,
 ) -> PyResult<f64> {
+    let crater: BasicMoonCrater = crater.into();
     let result = cratermaker_components::morphology::basicmoon::ejecta_profile_function(
         r,
         crater.radius,
@@ -148,10 +165,11 @@ pub fn ejecta_profile_function<'py>(
 pub fn volume_integrand<'py>(
     py: Python<'py>,
     radial_distances: PyReadonlyArray1<'py, f64>,
-    crater: BasicMoonCrater,
+    crater: PyBasicMoonCrater,
     include_crater: bool,
     include_ejecta: bool,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let crater: BasicMoonCrater = crater.into();
     let result = cratermaker_components::morphology::basicmoon::volume_integrand(
         radial_distances.as_array(),
         &crater,
@@ -178,11 +196,12 @@ pub fn volume_integrand<'py>(
 pub fn volume_integrand_fracs<'py>(
     py: Python<'py>,
     radial_distances: PyReadonlyArray1<'py, f64>,
-    crater: BasicMoonCrater,
+    crater: PyBasicMoonCrater,
     fracs: PyReadonlyArray1<'py, f64>,
     include_crater: bool,
     include_ejecta: bool,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let crater: BasicMoonCrater = crater.into();
     let r = radial_distances.as_array();
     let fracs: Vec<f64> = fracs.as_array().to_vec();
     // The rows are evaluated in turn: each takes some microseconds, and handing them to the thread pool cost more (in waking
@@ -214,30 +233,132 @@ pub fn volume_integrand_fracs<'py>(
 ///
 /// * The degradation state contributed by the crater.
 #[pyfunction]
-pub fn degradation_function(diameter: f64, fe: f64) -> f64 {
-    cratermaker_components::morphology::basicmoon::degradation_function(diameter, fe)
+#[pyo3(signature = (diameter, fe=None, degradation_params=None))]
+pub fn degradation_function(
+    diameter: f64,
+    fe: Option<f64>,
+    degradation_params: Option<HashMap<String, f64>>,
+) -> PyResult<f64> {
+    let params =
+        super::form_crater_bindings::parse_degradation_params(fe, degradation_params.as_ref())?;
+    Ok(
+        cratermaker_components::morphology::basicmoon::degradation_function_with_params(
+            diameter, &params,
+        ),
+    )
 }
 
-/// Computes the degradation function for an array of crater diameters.
+#[pyfunction]
+#[pyo3(signature = (diameter, fe=None, degradation_params=None))]
+pub fn degradation_function_array<'py>(
+    py: Python<'py>,
+    diameter: PyReadonlyArray1<'py, f64>,
+    fe: Option<f64>,
+    degradation_params: Option<HashMap<String, f64>>,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let params =
+        super::form_crater_bindings::parse_degradation_params(fe, degradation_params.as_ref())?;
+    let result =
+        cratermaker_components::morphology::basicmoon::degradation_function_array_with_params(
+            diameter.as_array(),
+            &params,
+        );
+    Ok(PyArray1::from_owned_array(py, result))
+}
+
+#[pyfunction]
+#[pyo3(signature = (dc_min, dc_max, fe=None, degradation_params=None))]
+pub fn subpixel_degradation_quadrature<'py>(
+    py: Python<'py>,
+    dc_min: f64,
+    dc_max: f64,
+    fe: Option<f64>,
+    degradation_params: Option<HashMap<String, f64>>,
+) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
+    let params =
+        super::form_crater_bindings::parse_degradation_params(fe, degradation_params.as_ref())?;
+    let (diameters, wt_kernel) =
+        cratermaker_components::morphology::basicmoon::subpixel_degradation_quadrature_with_params(
+            dc_min, dc_max, &params,
+        );
+    Ok((
+        PyArray1::from_owned_array(py, diameters),
+        PyArray1::from_owned_array(py, wt_kernel),
+    ))
+}
+
+/// Samples all baseline morphometric parameters (and solves ejecta volume balance when requested)
+/// for a `BasicMoonCrater` in a single Rust call.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn sample_basicmoon_morphometry(
+    diameter: f64,
+    morphology_type: &str,
+    valid_d_min: f64,
+    valid_d_max: f64,
+    compute_nominal: bool,
+    conserve_volume: bool,
+    peak_in_profile: bool,
+    ejecta_truncation: f64,
+    seed: u64,
+) -> [f64; 16] {
+    let m = cratermaker_components::morphology::basicmoon::sample_basicmoon_morphometry(
+        diameter,
+        morphology_type,
+        valid_d_min,
+        valid_d_max,
+        compute_nominal,
+        conserve_volume,
+        peak_in_profile,
+        ejecta_truncation,
+        seed,
+    );
+    [
+        m.rim_height,
+        m.rim_width,
+        m.floor_elevation,
+        m.floor_radius,
+        m.wall_curvature,
+        m.floor_blend,
+        m.frac_ejrim,
+        m.ejprofile,
+        m.peak_height,
+        m.peak_width,
+        m.peak_ring_radius,
+        m.floor_tilt,
+        m.floor_tilt_bearing,
+        m.scarp_radius,
+        m.scarp_height,
+        m.scarp_width,
+    ]
+}
+
+/// Expands per-bin accumulated `Kdiff` values onto a per-face array of length `n_face`.
 ///
 /// # Arguments
 ///
 /// * `py` - Python GIL token.
-/// * `diameter` - 1D array of final crater diameters (meters).
-/// * `fe` - Degradation function size factor.
+/// * `n_face` - Total number of faces on the surface mesh.
+/// * `bin_indices` - Sequence of 1D int64 face-index arrays, one per face-size bin.
+/// * `bin_values` - 1D float64 array of accumulated `Kdiff` scalars, one per bin.
 ///
 /// # Returns
 ///
-/// * A NumPy array of degradation states, one per diameter.
+/// * A length-`n_face` float64 NumPy array of per-face `Kdiff` values.
 #[pyfunction]
-pub fn degradation_function_array<'py>(
+pub fn expand_bin_kdiff<'py>(
     py: Python<'py>,
-    diameter: PyReadonlyArray1<'py, f64>,
-    fe: f64,
+    n_face: usize,
+    bin_indices: Vec<PyReadonlyArray1<'py, i64>>,
+    bin_values: PyReadonlyArray1<'py, f64>,
 ) -> Bound<'py, PyArray1<f64>> {
-    let result = cratermaker_components::morphology::basicmoon::degradation_function_array(
-        diameter.as_array(),
-        fe,
+    let views: Vec<_> = bin_indices.iter().map(|a| a.as_array()).collect();
+    let vals_arr = bin_values.as_array();
+    let vals_owned: Vec<f64> = vals_arr.iter().copied().collect();
+    let result = cratermaker_components::morphology::basicmoon::expand_bin_kdiff(
+        n_face,
+        &views,
+        &vals_owned,
     );
     PyArray1::from_owned_array(py, result)
 }
@@ -264,11 +385,11 @@ pub fn degradation_function_array<'py>(
 /// * A list of `(excavated_volume, conservation_factor)` for each crater, where `conservation_factor` is None if the crater was
 ///   not formed because its excavated volume was not negative.
 #[pyfunction]
-#[pyo3(signature = (craters, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, critical_slope=None, regolith_sources=None))]
+#[pyo3(signature = (craters, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, critical_slope=None, regolith_sources=None, composition=None, crater_ages=None, crater_melt_fractions=None, crater_distances_from_local=None, crater_projectile_diameters=None, crater_impact_velocities=None, gravity=None, crater_names=None, ray_rotations=None, fe=None, degradation_params=None, ray_params=None, ejecta_soften_factor=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn form_craters<'py>(
     py: Python<'py>,
-    craters: Vec<BasicMoonCrater>,
+    craters: Vec<PyBasicMoonCrater>,
     regions: Vec<Bound<'py, PyAny>>,
     face_indices: Vec<PyReadonlyArray1<'py, i64>>,
     node_indices: Vec<PyReadonlyArray1<'py, i64>>,
@@ -279,11 +400,35 @@ pub fn form_craters<'py>(
     conserve_volume: bool,
     critical_slope: Option<f64>,
     regolith_sources: Option<HashMap<String, bool>>,
+    composition: Option<PyRefMut<'py, PyCompositionStack>>,
+    crater_ages: Option<Vec<Option<f64>>>,
+    crater_melt_fractions: Option<Vec<f64>>,
+    crater_distances_from_local: Option<Vec<Option<f64>>>,
+    crater_projectile_diameters: Option<Vec<f64>>,
+    crater_impact_velocities: Option<Vec<f64>>,
+    gravity: Option<f64>,
+    crater_names: Option<Vec<Option<String>>>,
+    ray_rotations: Option<Vec<f64>>,
+    fe: Option<f64>,
+    degradation_params: Option<HashMap<String, f64>>,
+    ray_params: Option<HashMap<String, f64>>,
+    ejecta_soften_factor: Option<f64>,
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
+    let craters: Vec<BasicMoonCrater> = craters.into_iter().map(Into::into).collect();
     let models: Vec<BasicMoonModel> = craters
         .iter()
         .map(|crater| BasicMoonModel { crater })
         .collect();
+    let events = build_crater_event_infos(
+        &craters,
+        crater_ages.as_deref(),
+        crater_melt_fractions.as_deref(),
+        crater_projectile_diameters.as_deref(),
+        crater_impact_velocities.as_deref(),
+        gravity,
+        crater_distances_from_local.as_deref(),
+        crater_names.as_deref(),
+    );
     run_form_craters(
         py,
         &models,
@@ -291,12 +436,19 @@ pub fn form_craters<'py>(
         &face_indices,
         &node_indices,
         &ray_seeds,
+        ray_rotations.as_deref(),
         &face_elevation,
         &node_elevation,
         &regolith_thickness,
         conserve_volume,
         critical_slope,
         regolith_sources,
+        composition,
+        Some(&events),
+        fe,
+        degradation_params,
+        ray_params,
+        ejecta_soften_factor,
     )
 }
 
@@ -315,12 +467,13 @@ pub fn form_craters<'py>(
 /// * The maximum extent (m).
 #[pyfunction]
 pub fn rmax(
-    crater: BasicMoonCrater,
+    crater: PyBasicMoonCrater,
     minimum_thickness: f64,
     feature: &str,
     lower_limit: f64,
     upper_limit: f64,
 ) -> PyResult<f64> {
+    let crater: BasicMoonCrater = crater.into();
     let ejecta = match feature {
         "ejecta" => true,
         "crater" => false,

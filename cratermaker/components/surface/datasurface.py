@@ -75,20 +75,22 @@ class DataSurface(HiResLocalSurface):
         regrid: bool = False,
         simdir: str | Path | None = None,
         pix: FloatLike | None = None,
+        resolution: FloatLike | None = None,
         dem_file_list: list[str] | list[Path] | None = None,
         superdomain_dem_file: str | Path | None = None,
         **kwargs: Any,
     ):
-        try:
-            import rasterio  # noqa: F401
-        except ImportError as e:
-            # IMPORTANT: do not `return` from __init__.
-            # Returning leaves a partially-initialized object that will later fail
-            # with missing base-class attributes (e.g., _simdir, _output_dir_name).
-            raise ImportError(
-                "DataSurface requires the optional dependency 'rasterio'. "
-                "Install it (and GDAL if needed) to use the 'datasurface' surface type."
-            ) from e
+        from cratermaker.utils.general_utils import _warn_deprecated, coerce_length
+
+        if resolution is not None and pix is not None and resolution != pix:
+            raise ValueError("Specify only one of 'resolution' or 'pix', not both.")
+        elif pix is not None and resolution is None:
+            _warn_deprecated("pix", "resolution", external_only=True)
+        if resolution is not None:
+            pix = resolution
+        pix = coerce_length(pix)
+        local_radius = coerce_length(local_radius)
+
         object.__setattr__(self, "_local", None)
 
         # Temporary storage for DEM data during initialization. This will be cleared after the elevation points are set.
@@ -99,6 +101,7 @@ class DataSurface(HiResLocalSurface):
         object.__setattr__(self, "_dem_output_file", None)
         object.__setattr__(self, "_dem_file_list", None)
         object.__setattr__(self, "_superdomain_dem_file", None)
+        object.__setattr__(self, "_superdomain_scale_factor", None)
 
         super(HiResLocalSurface, self).__init__(target=target, simdir=simdir, **kwargs)
         if local_radius > 1.49 * self.target.radius:
@@ -119,26 +122,27 @@ class DataSurface(HiResLocalSurface):
         self._local_location = local_location
         self._pix = pix
         self.dem_file_list = dem_file_list
+        self.superdomain_dem_file = superdomain_dem_file
         # Temporarily disable ask_overwrite to avoid prompts during initialization
         ask_overwrite = self.ask_overwrite
         self.ask_overwrite = False
         super_kwargs = {
             **kwargs,
-            "pix": self.pix,
+            "resolution": self.pix,
             "local_radius": local_radius,
             "local_location": local_location,
             "superdomain_scale_factor": superdomain_scale_factor,
             "target": self.target,
             "reset": reset,
             "regrid": regrid,
-            "simdir": self.simdir,
+            "sim_dir": self.simdir,
             "ask_overwrite": self.ask_overwrite,
         }
         super().__init__(**super_kwargs)
-        # This following  necessary because the _user_defined list gets overridden by the call to super()
+        # This following is necessary because the _user_defined list gets overridden by the call to super()
         self._user_defined.add("dem_file_list")
+        self._user_defined.add("superdomain_dem_file")
 
-        self.superdomain_dem_file = superdomain_dem_file
         self.ask_overwrite = ask_overwrite
 
     def _get_location_extents(self):
@@ -615,7 +619,7 @@ class DataSurface(HiResLocalSurface):
         if value is None:
             self._superdomain_dem_file = None
             # If the superdomain has not been set yet, we will defer setting this until later
-            if self.superdomain_scale_factor is None:
+            if getattr(self, "_superdomain_scale_factor", None) is None:
                 return
             min_global_pix = np.pi / 180.0 * self.target.radius / 128.0
             sdpix = self.superdomain_scale_factor * self.pix / 10.0

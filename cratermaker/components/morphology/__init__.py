@@ -17,7 +17,6 @@ _SAME_REGION_RADIUS_RTOL = 16 * np.finfo(np.float64).eps
 _DEFAULT_REGOLITH_SOURCES: dict[str, bool] = {
     "ejecta": True,
     "breccia_lens": True,
-    "central_peak": True,
     "diffusion": True,
     "slope_collapse": True,
 }
@@ -37,13 +36,13 @@ def _normalize_regolith_sources(
     if value is None or value is True:
         return dict(_DEFAULT_REGOLITH_SOURCES)
     if value is False:
-        return {k: False for k in valid}
+        return dict.fromkeys(valid, False)
     if isinstance(value, str):
         key = value.strip().lower()
         if key == "all":
             return dict(_DEFAULT_REGOLITH_SOURCES)
         if key == "none":
-            return {k: False for k in valid}
+            return dict.fromkeys(valid, False)
         if key not in _DEFAULT_REGOLITH_SOURCES:
             raise ValueError(f"Unknown regolith source {value!r}. Valid sources are: {', '.join(valid)}")
         return {k: (k == key) for k in valid}
@@ -65,9 +64,8 @@ def _normalize_regolith_sources(
                 raise ValueError(f"Unknown regolith source {item!r}. Valid sources are: {', '.join(valid)}")
             selected.add(item)
         return {k: (k in selected) for k in valid}
-    raise TypeError(
-        "regolith_sources must be None, bool, str, a sequence/set of source names, or a dict[str, bool]"
-    )
+    raise TypeError("regolith_sources must be None, bool, str, a sequence/set of source names, or a dict[str, bool]")
+
 
 if TYPE_CHECKING:
     from cratermaker.components.morphology import Morphology
@@ -666,9 +664,9 @@ class Morphology(ComponentBase):
         Raises
         ------
         KeyError
-            If the specified morphology model name is not found in the registry.
+            If the specified morphology component name not found in the registry.
         TypeError
-            If the specified morphology model is not a string or a subclass of Morphology.
+            If the specified morphology component type is not a string or a subclass of Morphology.
         """
         # Call the base class version of make and pass the morphology argument as the component argument
         if morphology is None:
@@ -729,6 +727,9 @@ class Morphology(ComponentBase):
             craters = [Crater.maker(diameter=20.0e3), Crater.maker(diameter=20.0e3)]
             morphology.emplace(craters)
         """
+        subpixel_time_start = kwargs.pop("subpixel_time_start", None)
+        subpixel_time_end = kwargs.pop("subpixel_time_end", None)
+
         if craters is None:
             craters = [self.Crater.maker(**kwargs)]
         elif isinstance(craters, (list | tuple)) and len(craters) > 0:
@@ -769,7 +770,7 @@ class Morphology(ComponentBase):
             ):
                 self._enqueue_crater(c)
 
-        self._process_queue(**kwargs)
+        self._process_queue(time_start=subpixel_time_start, time_end=subpixel_time_end, **kwargs)
 
         return craters
 
@@ -862,7 +863,12 @@ class Morphology(ComponentBase):
             self._init_queue_manager()
         self._queue_manager.push(crater)
 
-    def _process_queue(self, **kwargs) -> None:
+    def _process_queue(
+        self,
+        time_start: float | None = None,
+        time_end: float | None = None,
+        **kwargs,
+    ) -> None:
         """
         Process all queued craters in the order they were added, forming non-overlapping batches and applying each to the surface.
 
@@ -874,7 +880,10 @@ class Morphology(ComponentBase):
         if not hasattr(self, "_queue_manager"):
             raise RuntimeError("Queue manager has not been initialized. Call _init_queue_manager first.")
 
+        cursor_time: float | None = float(time_start) if time_start is not None else None
+
         def _batch_process(pbar=None):
+            nonlocal cursor_time
             tally_cadence = 2000
             nacumulated = 0
             while not self._queue_manager.is_empty:
@@ -885,15 +894,22 @@ class Morphology(ComponentBase):
                         pbar.update(prev_len - len(self._queue_manager._queue))
                     continue
 
+                timevals = [float(crater.time) for crater in batch if crater.time is not None]
+                if self.do_subpixel_degradation and timevals:
+                    maxtime = max(timevals)
+                    if cursor_time is None:
+                        cursor_time = maxtime
+                    elif cursor_time > maxtime:
+                        self.compute_subpixel_degradation(time_start=cursor_time, time_end=maxtime, **kwargs)
+                        cursor_time = maxtime
+
                 self.form_craters(batch, **kwargs)
-                if self.do_subpixel_degradation and len(batch) > 1:
-                    # If the craters have time values attached to them, we can perform subpixel degradation between time values
-                    timevals = [crater.time for crater in batch if crater.time is not None]
-                    if len(timevals) > 1:
-                        maxtime = max(timevals)
-                        mintime = min(timevals)
-                        if maxtime > mintime:
-                            self.compute_subpixel_degradation(time_start=maxtime, time_end=mintime, **kwargs)
+
+                if self.do_subpixel_degradation and timevals:
+                    mintime = min(timevals)
+                    if cursor_time is not None and cursor_time > mintime:
+                        self.compute_subpixel_degradation(time_start=cursor_time, time_end=mintime, **kwargs)
+                        cursor_time = mintime
 
                 self._queue_manager.pop_batch(batch)
                 if pbar is not None:
@@ -920,6 +936,9 @@ class Morphology(ComponentBase):
             _batch_process()
 
         if self.do_subpixel_degradation:
+            if time_end is not None and cursor_time is not None and cursor_time > float(time_end):
+                self.compute_subpixel_degradation(time_start=cursor_time, time_end=float(time_end), **kwargs)
+                cursor_time = float(time_end)
             self.apply_subpixel_degradation(**kwargs)
         if self.save_observed:
             self.counting.tally(**kwargs)
@@ -1041,9 +1060,7 @@ class Morphology(ComponentBase):
         return dict(self._regolith_sources)
 
     @regolith_sources.setter
-    def regolith_sources(
-        self, value: Mapping[str, bool] | Sequence[str] | set[str] | str | bool | None
-    ) -> None:
+    def regolith_sources(self, value: Mapping[str, bool] | Sequence[str] | set[str] | str | bool | None) -> None:
         self._regolith_sources = _normalize_regolith_sources(value)
 
     @parameter
@@ -1186,6 +1203,38 @@ class Morphology(ComponentBase):
             list of Crater
                 The next batch of craters that can be processed simultaneously without overlap.
             """
+            # Pre-extract crater_region in parallel via Rust Rayon for a small lookahead window at the front of the queue.
+            if len(self._queue) >= 4:
+                to_extract: list[Crater] = []
+                locs: list[tuple[float, float]] = []
+                radii: list[float] = []
+                surface = None
+                for idx_q, c in enumerate(self._queue):
+                    if idx_q >= 32:
+                        break
+                    if (
+                        getattr(c, "_has_initialized_surface_data", False)
+                        and c._var._crater_region is None
+                        and c._var._emplaceable is None
+                    ):
+                        morph = c.morphology
+                        if surface is None:
+                            surface = morph.surface
+                        min_t = surface.smallest_length
+                        rad = max(
+                            morph.rmax(c, minimum_thickness=min_t, feature="crater"),
+                            morph.rmax(c, minimum_thickness=min_t, feature="ejecta"),
+                        )
+                        to_extract.append(c)
+                        locs.append(c.location)
+                        radii.append(float(rad))
+                if surface is not None and len(to_extract) >= 2 and hasattr(surface, "_extract_regions_batch"):
+                    regions = surface._extract_regions_batch(locs, radii)
+                    for c, reg in zip(to_extract, regions, strict=True):
+                        c._var._crater_region = reg
+                        if reg is None:
+                            c._var._emplaceable = False
+
             # Drop any leading non-emplaceable craters immediately
             while self._queue and not self._queue[0].emplaceable:
                 dropped = self._queue.popleft()

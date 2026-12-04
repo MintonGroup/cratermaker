@@ -39,7 +39,7 @@ use crate::ArrayResult;
 use crate::morphology::form_crater::CraterRegionView;
 use crate::morphology::{smootherstep, standard_normal};
 use crate::surface::{slope_limited_envelope, turbulence_noise};
-use numpy::ndarray::prelude::*;
+use ndarray::prelude::*;
 use rand::prelude::*;
 use rand_chacha::ChaCha8Rng;
 

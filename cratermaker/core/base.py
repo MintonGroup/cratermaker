@@ -4,7 +4,9 @@ import importlib
 import pkgutil
 import re
 import shutil
-from abc import ABC
+import tempfile
+import weakref
+from abc import ABC, ABCMeta
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -16,12 +18,20 @@ from numpy.typing import ArrayLike
 from pyvista import Plotter
 from tqdm import tqdm
 
-from cratermaker.utils.general_utils import parameter
+from cratermaker.utils.general_utils import _warn_deprecated, _warn_deprecated_maker, parameter
 
 # Path objects already produced by the simdir setter, keyed by id(). Components pass their parent's simdir along by reference (e.g. a
 # Simulation's simdir is shared with every crater, projectile, and local surface view), so an identity check lets the setter skip all
 # filesystem work for a value that has already been vetted. Holding a strong reference prevents an id() from being reused.
 _RESOLVED_SIMDIRS: dict[int, Path] = {}
+# Resolved Paths of managed temporary sim_dirs (created when sim_dir=None) so child components know the run is ephemeral.
+_TEMP_SIMDIRS: set[Path] = set()
+
+
+def _cleanup_temp_simdir(path: Path) -> None:
+    """Remove a managed temporary ``sim_dir`` quietly without emitting ``ResourceWarning``."""
+    _TEMP_SIMDIRS.discard(path)
+    shutil.rmtree(path, ignore_errors=True)
 
 
 @dataclass
@@ -40,7 +50,7 @@ class CommonArgs:
     """The random number seed."""
     rng_state: dict | None
     """The current state of the random number generator."""
-    ask_overwrite: bool = True
+    ask_overwrite: bool = False
     """Flag indicating whether to prompt the user before overwriting a file."""
 
 
@@ -67,23 +77,43 @@ class CratermakerBase:
     def __init__(
         self,
         simdir: str | Path | None = None,
+        sim_dir: str | Path | None = None,
         rng: Generator | None = None,
         rng_seed: int | None = None,
+        seed: int | None = None,
         rng_state: dict | None = None,
         ask_overwrite: bool | None = None,
         **kwargs,
     ):
-        object.__setattr__(self, "_user_defined", set())
+        if sim_dir is not None and simdir is not None:
+            if Path(sim_dir).resolve() != Path(simdir).resolve():
+                raise ValueError("Specify only one of 'sim_dir' or 'simdir', not both.")
+        elif simdir is not None:
+            _warn_deprecated("simdir", "sim_dir", external_only=True)
+        if sim_dir is not None:
+            simdir = sim_dir
+        if seed is not None and rng_seed is not None and seed != rng_seed:
+            raise ValueError("Specify only one of 'seed' or 'rng_seed', not both.")
+        elif rng_seed is not None and seed is None:
+            _warn_deprecated("rng_seed", "seed", external_only=True)
+        if seed is not None:
+            rng_seed = seed
+
+        if "_user_defined" not in self.__dict__:
+            object.__setattr__(self, "_user_defined", set())
         object.__setattr__(self, "_rng", None)
         object.__setattr__(self, "_rng_seed", None)
         object.__setattr__(self, "_rng_state", None)
         object.__setattr__(self, "_simdir", None)
+        object.__setattr__(self, "_temp_dir", None)
         object.__setattr__(self, "_output_dir_name", None)
+        object.__setattr__(self, "_legacy_output_dir_name", None)
         object.__setattr__(self, "_output_file_pattern", [])
         object.__setattr__(self, "_output_file_prefix", None)
         object.__setattr__(self, "_output_file_extension", "nc")
         object.__setattr__(self, "_output_image_file_extension", "png")
-        object.__setattr__(self, "_export_dir_name", "export")
+        object.__setattr__(self, "_plot_dir_name", "plots")
+        object.__setattr__(self, "_export_dir_name", "exports")
         object.__setattr__(self, "_ask_overwrite", None)
         object.__setattr__(self, "_save_actions", [])
         object.__setattr__(self, "_driver_to_extension_map", {})
@@ -309,19 +339,16 @@ class CratermakerBase:
         """
         if self.output_dir is None or not self.output_file_pattern:
             return []
-        if not self.output_dir.exists():
-            return []
         output_file_list = []
-        for pattern in self.output_file_pattern:
-            output_file_list.extend(self.output_dir.glob(pattern))
+        if self.output_dir.exists():
+            for pattern in self.output_file_pattern:
+                output_file_list.extend(self.output_dir.glob(pattern))
 
-        # Add surface image files to the list
-        output_file_list.extend(list(self.plot_dir.glob(f"*.{self.output_image_file_extension}")))
+        # Add image files to the list if the plots directory exists
+        if self.plot_dir is not None and self.plot_dir.exists():
+            output_file_list.extend(list(self.plot_dir.glob(f"*.{self.output_image_file_extension}")))
 
-        if output_file_list:
-            return output_file_list
-        else:
-            return []
+        return output_file_list
 
     def get_time_variables(self, interval: int | None = None, **kwargs) -> tuple[xr.DataArray, ...] | xr.DataArray | None:
         """
@@ -603,10 +630,28 @@ class CratermakerBase:
     @ask_overwrite.setter
     def ask_overwrite(self, value):
         if value is None:
-            value = True
+            value = False
         if not isinstance(value, bool):
             raise TypeError("ask_overwrite must be a bool")
         self._ask_overwrite = value
+
+    @property
+    def sim_dir(self) -> Path:
+        """Alias for :py:attr:`simdir`."""
+        return self.simdir
+
+    @sim_dir.setter
+    def sim_dir(self, value) -> None:
+        self.simdir = value
+
+    @property
+    def seed(self) -> int | None:
+        """Alias for :py:attr:`rng_seed`."""
+        return self.rng_seed
+
+    @seed.setter
+    def seed(self, value) -> None:
+        self.rng_seed = value
 
     @parameter
     def simdir(self):
@@ -616,8 +661,15 @@ class CratermakerBase:
         Returns
         -------
         Path
-            The initialized simulation directory as a Path object. Will be a relative path if possible, otherwise will be absolute. If it doesn't exist, it will be created.
+            The initialized simulation directory as a Path object. Will be a relative path if possible, otherwise will be absolute. If ``sim_dir`` was omitted (``None``), a managed temporary directory is created lazily so the current working directory is never polluted.
         """
+        if self._simdir is None:
+            p = Path(tempfile.mkdtemp(prefix="cratermaker_")).resolve()
+            finalizer = weakref.finalize(self, _cleanup_temp_simdir, p)
+            object.__setattr__(self, "_temp_dir", finalizer)
+            object.__setattr__(self, "_simdir", p)
+            _TEMP_SIMDIRS.add(p)
+            _RESOLVED_SIMDIRS[id(p)] = p
         return self._simdir
 
     @simdir.setter
@@ -627,8 +679,12 @@ class CratermakerBase:
             self._simdir = value
             return
 
+        if value is None:
+            self._simdir = None
+            return
+
         try:
-            p = Path.cwd() if value is None else Path(value)
+            p = Path(value)
         except TypeError as e:
             raise TypeError("simdir must be a path-like object (str, Path, or None)") from e
         p.mkdir(parents=True, exist_ok=True)
@@ -642,49 +698,64 @@ class CratermakerBase:
         return
 
     @property
+    def _is_temp_simdir(self) -> bool:
+        """Whether this component is using an ephemeral managed temporary ``sim_dir``."""
+        if getattr(self, "_temp_dir", None) is not None:
+            return True
+        if self._simdir is None:
+            return True
+        return self._simdir.resolve() in _TEMP_SIMDIRS
+
+    @property
+    def data_dir(self) -> Path:
+        """
+        The unified directory for machine-managed simulation data (``<sim_dir>/data``).
+
+        Created lazily when data files are written.
+        """
+        return self.simdir / "data"
+
+    @property
     def output_dir(self) -> Path | None:
         """
-        The output directory for a component. If None, the component does not have an output directory set.
+        The data directory for this component (``<sim_dir>/data`` by default).
+
+        Falls back to a legacy component subdirectory (e.g. ``<sim_dir>/surface`` or ``<sim_dir>/counting``)
+        when loading an older simulation whose ``data/`` directory does not yet exist. Created lazily when written.
         """
         if self._output_dir_name is None:
             return None
-        output_dir = self.simdir / self._output_dir_name
-        if not output_dir.exists():
-            try:
-                output_dir.mkdir(parents=True, exist_ok=True)
-            except Exception as e:
-                raise RuntimeError(f"Could not create output directory at {output_dir}") from e
-        return output_dir
+        target = self.simdir / self._output_dir_name
+        legacy_name = getattr(self, "_legacy_output_dir_name", None)
+        if not target.exists() and legacy_name is not None:
+            legacy = self.simdir / legacy_name
+            if legacy.exists():
+                return legacy
+        return target
 
     @property
     def export_dir(self) -> Path | None:
         """
-        The export directory for a component. If None, the component does not have an export directory set.
+        The directory for user-facing exported files (``<sim_dir>/exports`` when ``sim_dir`` is set, or the current working directory when ``sim_dir=None``).
+
+        Created lazily when files are exported.
         """
         if self._export_dir_name is None:
             return None
-        export_dir = self.simdir / self._export_dir_name
-        if not export_dir.exists():
-            try:
-                export_dir.mkdir(parents=True, exist_ok=True)
-            except Exception as e:
-                raise RuntimeError(f"Could not create export directory at {export_dir}") from e
-        return export_dir
+        if self._is_temp_simdir:
+            return Path.cwd()
+        return self.simdir / self._export_dir_name
 
     @property
-    def plot_dir(self) -> Path:
+    def plot_dir(self) -> Path | None:
         """
-        The directory for plots.
+        The unified directory for saved plots and animations (``<sim_dir>/plots``).
+
+        Created lazily when plots are saved.
         """
-        if self._output_dir_name is None:
+        if self._plot_dir_name is None:
             return None
-        plot_dir = self.simdir / f"{self._output_dir_name}_images"
-        if not plot_dir.exists():
-            try:
-                plot_dir.mkdir(parents=True, exist_ok=True)
-            except Exception as e:
-                raise RuntimeError(f"Could not create output directory at {plot_dir}") from e
-        return plot_dir
+        return self.simdir / self._plot_dir_name
 
     @property
     def output_image_file_extension(self) -> str:
@@ -830,7 +901,16 @@ class CratermakerBase:
         return list(self._driver_to_extension_map.values())
 
 
-class ComponentBase(CratermakerBase, ABC):
+class _ComponentMeta(ABCMeta):
+    """Metaclass that lets base component classes dispatch directly via ``Component(...)``."""
+
+    def __call__(cls, *args: Any, **kwargs: Any):
+        if "_registry" in cls.__dict__ and cls._registry and cls.__dict__.get("_dispatch_via_maker", True):
+            return cls.maker(*args, **kwargs)
+        return super().__call__(*args, **kwargs)
+
+
+class ComponentBase(CratermakerBase, ABC, metaclass=_ComponentMeta):
     """
     Base class for components of the Cratermaker project.
 
@@ -880,10 +960,11 @@ class ComponentBase(CratermakerBase, ABC):
         Raises
         ------
         KeyError
-            If the specified component model name is not found in the registry.
+            If the specified component name is not found in the registry.
         TypeError
-            If the specified component model is not a string or a subclass of component.
+            If the specified component type is not a string or a subclass of the component's base class.
         """
+        _warn_deprecated_maker(cls)
         if component is None:
             component = cls.available()[0]  # Default to the first available component
         if isinstance(component, str):

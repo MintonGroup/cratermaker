@@ -25,7 +25,7 @@ Usage example
 
     from cratermaker import Simulation
     sim = Simulation()
-    crater = sim.Crater.maker(diameter=100e3)
+    crater = sim.crater(diameter=100e3)
     print(crater)
 
 ***********

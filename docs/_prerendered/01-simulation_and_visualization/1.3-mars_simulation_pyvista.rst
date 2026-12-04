@@ -28,7 +28,7 @@ This example demonstrates how to use the HiResLocal Surface to run a crater popu
 For this example, the simulation uses the default Mars configuration and runs for 1 billion years on a local region with a radius of 20 km and resolution of 40 m/pix.  We then visualize the surface using PyVista and a Mars-like colormap.
 We also pass an option that will automatically generate hillshade plots each time the surface is saved. You can also set ``plot_style`` to "map" to generate colormapped elevation plots instead of hillshade plots.
 
-.. GENERATED FROM PYTHON SOURCE LINES 14-55
+.. GENERATED FROM PYTHON SOURCE LINES 14-52
 
 
 
@@ -69,7 +69,7 @@ We also pass an option that will automatically generate hillshade plots each tim
     Radius of local region: 20.00 km
     Local region pixel size: 40.00 m
     Generated 785349 points in the local region.
-    Generated 117801 points in the superdomain region.
+    Generated 86235 points in the superdomain region.
 
     <IPython.core.display.Image object>
 
@@ -88,21 +88,18 @@ We also pass an option that will automatically generate hillshade plots each tim
 
     simdir = "simdata-1_3"
 
-    # Note, that for these examples we pass ask_overwrite=False and reset=True to the Simulation constructor. This will suppress
-    # prompts that ask the user if they want to overwrite existing files, which would prevent these examples from running on their
-    # own when building the documentation pages. Alternatively, calling cm.cleanup(simdir) will remove all pre-existing output files.
+    # We pass overwrite=True so re-running the example cleanly replaces previous output.
 
     # Run a simple Mars sim
     sim = Simulation(
         target="Mars",
         surface="hireslocal",
         local_location=(0, 0),
-        pix=40.0,
+        resolution=40.0,
         local_radius=20.0e3,
-        rng_seed=86186233405,  # This will ensure we get the same crater population each time we run the example
-        simdir=simdir,
-        ask_overwrite=False,
-        reset=True,
+        seed=86186233405,  # This will ensure we get the same crater population each time we run the example
+        sim_dir=simdir,
+        overwrite=True,
     )
     # This will automatically generate a hillshade plot every time the simulation is saved. All components of Cratermaker have a save_actions property that can be used to specify actions to be performed when the save function is called. This is useful for automatically generating plots or other outputs at specified intervals during the simulation.
     sim.save_actions = [
@@ -126,7 +123,7 @@ We also pass an option that will automatically generate hillshade plots each tim
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (8 minutes 59.883 seconds)
+   **Total running time of the script:** (1 minutes 13.730 seconds)
 
 
 .. _sphx_glr_download_auto_examples_01-simulation_and_visualization_1.3-mars_simulation_pyvista.py:

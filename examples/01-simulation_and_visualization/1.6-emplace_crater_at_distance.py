@@ -12,18 +12,15 @@ import cratermaker as cm
 
 simdir = "simdata-1_6"
 
-# Note, that for these examples we pass ask_overwrite=False and reset=True to the Simulation constructor. This will suppress
-# prompts that ask the user if they want to overwrite existing files, which would prevent these examples from running on their
-# own when building the documentation pages. Alternatively, calling cm.cleanup(simdir) will remove all pre-existing output files.
+# We pass overwrite=True so re-running the example cleanly replaces previous output.
 sim = cm.Simulation(
     surface="hireslocal",
-    simdir=simdir,
+    sim_dir=simdir,
     local_location=(0, 0),
-    pix=4.0,
+    resolution=4.0,
     local_radius=2000.0,
     save_observed=False,
-    ask_overwrite=False,
-    reset=True,
+    overwrite=True,
 )
 
 # Emplace craters in a spiral pattern with craters getting slightly larger as they get farther from the center

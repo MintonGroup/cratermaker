@@ -3,7 +3,7 @@ pub mod storage;
 use crate::ArrayResult;
 use crate::crater::Crater;
 use crate::surface::{LocalSurfaceView, fit_reference_plane};
-use numpy::ndarray::prelude::*;
+use ndarray::prelude::*;
 use rayon::prelude::*;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};

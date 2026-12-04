@@ -35,8 +35,8 @@ All other parameters are optional, and if not specified, will be determined by t
 .. ipython:: python
 
     from cratermaker import Simulation
-    sim = Simulation(gridlevel=0, ask_overwrite=False, reset=True)
-    crater = sim.Crater.maker(diameter=100.0)
+    sim = Simulation(grid_level=0, overwrite=True)
+    crater = sim.crater(diameter=100.0)
     print(crater)
 
 As we can see, the Crater object contains values for the transient crater diameter, projectile properties, including size, mass, and impact velocity, angle and direction. It also contains a set of location coordinates on the target body, and a string value of the morphology type indicating that this is a simple crater. 
@@ -50,8 +50,8 @@ You can also create a crater by specifying the projectile size, which will then 
 .. ipython:: python
 
     from cratermaker import Simulation
-    sim = Simulation(target="Europa", gridlevel=0, ask_overwrite=False, reset=True) 
-    crater = sim.Crater.maker(projectile_diameter=1500)
+    sim = Simulation(target="Europa", grid_level=0, overwrite=True) 
+    crater = sim.crater(projectile_diameter=1500)
     print(crater)
 
 Because we chose Europa as a target, the default projectile population is "comets" instead of "asteroids."
@@ -77,7 +77,7 @@ Suppose we wish to create a crater with a 10 km transient diameter on Europa, bu
 
 .. ipython:: python
 
-    crater = sim.Crater.maker(
+    crater = sim.crater(
         transient_diameter=10e3,
         projectile_density=900,        
         projectile_velocity=30e3,
@@ -90,8 +90,8 @@ We can specify the projectile angle from a combination of the vertical velocity 
 
 .. ipython:: python
 
-    sim = Simulation(target="Mercury", gridlevel=0, ask_overwrite=False, reset=True) 
-    crater = sim.Crater.maker(
+    sim = Simulation(target="Mercury", grid_level=0, overwrite=True) 
+    crater = sim.crater(
         projectile_diameter=3000.0,
         projectile_velocity=35.0e3,
         projectile_vertical_velocity=20e3,
@@ -113,9 +113,8 @@ The following example uses a custom-defined :ref:`Target <ug-target>` object. He
         target_mass=1e19,                     
         target_material="Ice",
         transition_scale_type="ice",
-        ask_overwrite=False,
-        reset=True,
-        gridlevel=0, # Setting this to 0 makes a very lightweight Surface object for situations when we aren't modeling topography explicitly
+                overwrite=True,
+        grid_level=0, # Setting this to 0 makes a very lightweight Surface object for situations when we aren't modeling topography explicitly
     )
     print(sim.target)
 
@@ -124,7 +123,7 @@ Next we will use the |Crater.maker| method associated with the Simulation to cre
 .. ipython:: python
     :okwarning:
 
-    crater = sim.Crater.maker(
+    crater = sim.crater(
         projectile_density=2800,       
         projectile_diameter=500,       
         projectile_velocity=5000,     

@@ -5,6 +5,7 @@ def process_component_docstring(app, what, name, obj, options, lines):
     from cratermaker.components.production import Production
     from cratermaker.components.projectile import Projectile
     from cratermaker.components.scaling import Scaling
+    from cratermaker.components.subsurface import Subsurface
     from cratermaker.components.surface import Surface
     from cratermaker.components.target import Target
 
@@ -17,6 +18,7 @@ def process_component_docstring(app, what, name, obj, options, lines):
         "Target": Target,
         "Counting": Counting,
         "Crater": Crater,
+        "Subsurface": Subsurface,
     }
 
     if name.endswith(".maker"):

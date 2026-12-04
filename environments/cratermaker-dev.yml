@@ -3,32 +3,33 @@ channels:
   - conda-forge
   - defaults
 dependencies:
-  - dask >= 2026.1.2
-  - xarray >= 2026.1.0
-  - uxarray >= 2025.12.0
-  - distributed
-  - bottleneck
-  - h5netcdf
-  - h5py
-  - vtk >= 9.6
-  - scipy
-  - matplotlib
-  - tqdm
-  - pyogrio
-  - trimesh
-  - datashader >= 0.18.2
-  - geoviews >= 1.15.1
-  - geopandas >= 1.1.4
-  - spatialpandas>=0.5.0
-  - cartopy>0.23
-  - pyproj>=3.8.0
-  - healpix
-  - PyYAML >= 6
-  - astropy >= 7
-  - pytest
+  - python >= 3.12
   - pip >= 24.2
-  - sphinx < 9
-  - sphinx-autosummary-accessors
+  - maturin >= 1.8, < 2.0
+  # Core runtime dependencies (synced with pyproject.toml)
+  - astropy >= 7.0
+  - craterstats >= 3.6.3
+  - geopandas >= 1.1.4
+  - h5netcdf >= 1.4
+  - h5py >= 3.12
+  - matplotlib >= 3.9
+  - numba >= 0.60
+  - numpy >= 2.0
+  - pandas >= 2.2
+  - pyproj >= 3.8.0
+  - pyvista >= 0.44
+  - PyYAML >= 6.0
+  - rasterio >= 1.5.0
+  - scipy >= 1.14
+  - shapely >= 2.0
+  - tqdm >= 4.66
+  - uxarray >= 2025.12.0
+  - vtk >= 9.6
+  - xarray >= 2026.1.0
+  # Testing
+  - pytest >= 8.0
+  # Documentation
+  - sphinx
   - sphinx-book-theme >= 0.3.0
   - sphinx-copybutton
   - sphinx-design
@@ -39,14 +40,11 @@ dependencies:
   - sphinxcontrib-video
   - ipython
   - ipykernel
-  - pyvista
   - ipywidgets
   - jupyter-server-proxy
   - nest-asyncio
-  - trame-client>=2.12.7
+  - trame-client >= 2.12.7
   - trame-server >= 2.11.7, != 3.7.*, != 3.8.0
-  - trame-vtk>=2.11.15
-  - trame-vuetify>=2.3.1
-  - trame>=2.5.2
-  - rasterio>=1.5.0
-  - craterstats >= 3.6.3
+  - trame-vtk >= 2.11.15
+  - trame-vuetify >= 2.3.1
+  - trame >= 2.5.2
