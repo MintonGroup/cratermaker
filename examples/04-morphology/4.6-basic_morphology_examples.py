@@ -20,7 +20,7 @@ pixels_per_radius = 500
 # diameter of the lunar scaling model.
 examples = {
     "Simple": 4e3,
-    "Transitional": Scaling.maker(target="Moon").transition_nominal,
+    "Transitional": Scaling(target="Moon").transition_nominal,
     "Complex": 100e3,
     "Multiring basin": 700e3,
 }
@@ -30,12 +30,11 @@ for ax, (name, diameter) in zip(axes.flat, examples.items(), strict=True):
     sim = Simulation(
         surface="hireslocal",
         morphology="basicmoon",
-        simdir=f"simdata-4.6/{name.lower().replace(' ', '_')}",
+        sim_dir=f"simdata-4.6/{name.lower().replace(' ', '_')}",
         local_radius=diameter,
-        pix=diameter / pixels_per_radius,
-        rng_seed=4600,
-        reset=True,
-        ask_overwrite=False,
+        resolution=diameter / pixels_per_radius,
+        seed=4600,
+        overwrite=True,
     )
     if name == "Transitional":
         sim.emplace(diameter=diameter, location=(0, 0), morphology_type="transitional")

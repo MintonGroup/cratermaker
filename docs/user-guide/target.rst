@@ -27,7 +27,7 @@ The Target class contains basic information about a celestial body on which crat
     :okwarning:
 
     from cratermaker import Target
-    target = Target.maker("Mars")
+    target = Target("Mars")
     print(target)
 
 .. _ug-target-examples:
@@ -43,7 +43,7 @@ Below are examples of how to use the Target class to explore planetary propertie
     :okwarning:
 
     from cratermaker import Target
-    moon = Target.maker("Moon")
+    moon = Target("Moon")
     print(moon)
 
 **Example 2: Viewing the Target catalogue**
@@ -53,7 +53,7 @@ Below are examples of how to use the Target class to explore planetary propertie
 
     from cratermaker import Target
     # Access the target catalogue options 
-    catalogue = Target.maker().catalogue
+    catalogue = Target().catalogue
 
     # Print available targets
     print(f"Available targets:\n{catalogue}")

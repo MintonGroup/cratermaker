@@ -26,12 +26,16 @@
 Morphology
 ==========
 
-The Morphology component is used to alter the topography of a :ref:`Surface <ug-surface>` object using a :ref:`Crater <ug-crater>` object. The morphology model determines how crater geometry and ejecta are emplaced. Two models are available: "basicmoon", an axisymmetric model of lunar craters, and "realmoon", which adds the irregular shapes and textures of real fresh lunar craters (see :ref:`ug-realmoon`). Like other components, a :py:class:`~cratermaker.components.morphology.Morphology` model is generated using the :py:meth:`Morphology.maker() <cratermaker.components.morphology.Morphology.maker>` method:
+The Morphology component is used to alter the topography of a :ref:`Surface <ug-surface>` object using a :ref:`Crater <ug-crater>` object. The morphology model determines how crater geometry and ejecta are emplaced. Two models are available: ``"realmoon"`` (default, with ``dorays=True``), which adds the irregular shapes, terraces, central peaks, and textures of real fresh lunar craters (see :ref:`ug-realmoon`), and ``"basicmoon"`` (with ``dorays=False``), an axisymmetric model of lunar craters. Like other components, a :py:class:`~cratermaker.components.morphology.Morphology` model is generated using the :py:meth:`Morphology.maker() <cratermaker.components.morphology.Morphology.maker>` method:
+
+.. warning::
+
+    Both ``"basicmoon"`` and ``"realmoon"`` morphometry, ejecta blanket scaling, and diffusive degradation parameters are calibrated with **lunar data** and may not be accurate on other planetary bodies without adjustment.
 
 .. ipython:: python
 
     from cratermaker import Simulation
-    sim = Simulation(gridlevel=4, morphology="basicmoon", ask_overwrite=False, reset=True)
+    sim = Simulation(grid_level=4, morphology="basicmoon", overwrite=True)
     print(sim.morphology)
 
 Crater Emplacement
@@ -41,7 +45,7 @@ The main purpose of a Morphology model is to emplace craters on a surface. This 
 
 .. ipython:: python
 
-    crater = sim.Crater.maker(diameter=25e3)
+    crater = sim.crater(diameter=25e3)
     sim.emplace(crater)
 
 Internally, a morphology model maintains a queue of craters that can be processed in parallel batches, provided they do not affect overlapping regions of the surface mesh. This allows for physically plausible yet efficient crater emplacement across geologic timescales.
@@ -55,7 +59,7 @@ You can enqueue multiple craters using :py:meth:`~cratermaker.components.morphol
 
 .. ipython:: python
 
-    craters = [sim.Crater.maker(diameter=d) for d in (5e3, 10e3, 15e3)]
+    craters = [sim.crater(diameter=d) for d in (5e3, 10e3, 15e3)]
     sim.emplace(craters)
 
 .. _ug-basicmoon:
@@ -78,8 +82,8 @@ Real craters are not axisymmetric. Their rims are polygonal, their walls are ter
 
 .. ipython:: python
 
-    sim = Simulation(gridlevel=4, morphology="realmoon", ask_overwrite=False, reset=True)
-    crater = sim.Crater.maker(diameter=60e3)
+    sim = Simulation(grid_level=4, morphology="realmoon", overwrite=True)
+    crater = sim.crater(diameter=60e3)
     print(crater.morphology_type, crater.peak_height, crater.peak_width)
 
 A realmoon crater is built from three parts:

@@ -18,7 +18,7 @@ from matplotlib import ticker
 
 from cratermaker import Production
 
-production = Production.maker("neukum", version="Projectile")
+production = Production("neukum", version="Projectile")
 Dvals = np.logspace(-2, 7, num=1000)
 Nvals = production.function(diameter=Dvals, age=1000.0)
 

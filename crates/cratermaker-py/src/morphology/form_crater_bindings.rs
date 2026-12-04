@@ -1,19 +1,18 @@
 //! Python-facing plumbing shared by the morphology models' `form_craters` bindings.
 //!
-//! Each model's binding converts its crater objects into [`CraterProfile`]s and calls [`run_form_craters`], which reads each
-//! crater's region geometry from its Python `LocalSurface`, gathers the region's values from the global surface arrays, forms
-//! the craters in parallel with the GIL released, and writes the results back into the global arrays in place.
+//! Extracts Python `LocalSurface` views and global NumPy buffers, then delegates the entire
+//! overlap validation, gather/scatter, and Rayon-parallel crater formation batch to
+//! [`cratermaker_components::morphology::form_crater::form_craters_batch`] with the GIL released.
 
+use crate::subsurface::PyCompositionStack;
+use cratermaker_components::morphology::basicmoon::{DegradationParams, RayParams};
 use cratermaker_components::morphology::form_crater::{
-    CraterProfile, CraterRegionView, CraterSurfaceState, FormCraterOptions, RegolithSources,
-    form_crater,
+    CraterProfile, CraterRegionView, form_craters_batch, parse_regolith_sources,
 };
-use numpy::ndarray::Array1;
+use cratermaker_components::subsurface::composition::CraterEventInfo;
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use rayon::prelude::*;
-use std::cell::RefCell;
 use std::collections::HashMap;
 
 /// The geometry of a Python `LocalSurface` that crater formation needs.
@@ -70,6 +69,7 @@ impl<'py> PyCraterRegion<'py> {
         })
     }
 
+    /// Borrow all region arrays as a Python-agnostic [`CraterRegionView`].
     pub fn as_view(&self) -> CraterRegionView<'_> {
         CraterRegionView {
             face_area: self.face_area.as_array(),
@@ -94,107 +94,81 @@ impl<'py> PyCraterRegion<'py> {
     }
 }
 
-/// Converts global indices to `usize`, checking that each is within `[0, n_total)`.
-fn checked_indices(
-    indices: &PyReadonlyArray1<'_, i64>,
-    n_total: usize,
-    what: &str,
-) -> PyResult<Vec<usize>> {
-    indices
-        .as_array()
-        .iter()
-        .map(|&i| {
-            if i >= 0 && (i as usize) < n_total {
-                Ok(i as usize)
-            } else {
-                Err(PyValueError::new_err(format!(
-                    "{what} index {i} is out of range [0, {n_total})"
-                )))
-            }
-        })
-        .collect()
-}
-
-thread_local! {
-    /// Reusable marks over global face or node indices for the overlap check. Always left all-false between uses.
-    static OVERLAP_MARKS: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Checks that no index appears in more than one of the lists.
-fn check_disjoint(lists: &[Vec<usize>], n_total: usize, what: &str) -> PyResult<()> {
-    if lists.len() < 2 {
-        return Ok(());
-    }
-    OVERLAP_MARKS.with(|cell| {
-        let mut marks = cell.borrow_mut();
-        if marks.len() < n_total {
-            marks.resize(n_total, false);
-        }
-        let mut overlap = None;
-        'outer: for (k, list) in lists.iter().enumerate() {
-            for &i in list {
-                if marks[i] {
-                    overlap = Some((k, i));
-                    break 'outer;
-                }
-                marks[i] = true;
-            }
-        }
-        for list in lists {
-            for &i in list {
-                marks[i] = false;
-            }
-        }
-        match overlap {
-            Some((k, i)) => Err(PyValueError::new_err(format!(
-                "the regions of the craters in a batch must not overlap, but {what} {i} of crater {k} belongs to an earlier crater"
-            ))),
-            None => Ok(()),
-        }
-    })
-}
-
-/// Forms a batch of craters with non-overlapping regions, updating the global surface arrays in place.
-///
-/// The craters are formed in parallel with the GIL released. Each crater only reads and writes the faces and nodes of its own
-/// region, and the regions are checked to be disjoint, so the result is the same as forming them one after another.
-///
-/// # Arguments
-///
-/// * `py` - Python interpreter token.
-/// * `models` - The morphology model's crater profile for each crater.
-/// * `regions` - The Python `LocalSurface` each crater is formed on.
-/// * `face_indices`, `node_indices` - Global indices of each region's faces and nodes.
-/// * `ray_seeds` - The ray pattern seed of each crater, or `None` for ejecta without rays.
-/// * `face_elevation`, `node_elevation`, `regolith_thickness` - The global surface arrays, updated in place.
-/// * `conserve_volume` - Scale each crater's ejecta so that its volume matches the excavated volume.
-/// * `critical_slope` - Critical slope (rise over run) for slope collapse, or `None` to skip slope collapse.
-///
-/// # Returns
-///
-/// `(excavated_volume, conservation_factor)` for each crater, where `conservation_factor` is `None` if the crater was not formed
-/// because its excavated volume was not negative.
-/// Converts an optional Python `dict[str, bool]` of regolith sources into [`RegolithSources`].
-pub fn parse_regolith_sources(sources: Option<HashMap<String, bool>>) -> PyResult<RegolithSources> {
-    let mut out = RegolithSources::default();
-    if let Some(map) = sources {
-        for (key, value) in map {
+pub fn parse_degradation_params(
+    fe: Option<f64>,
+    params: Option<&HashMap<String, f64>>,
+) -> PyResult<DegradationParams> {
+    let mut out = DegradationParams::default();
+    if let Some(map) = params {
+        for (key, &val) in map {
             match key.as_str() {
-                "ejecta" => out.ejecta = value,
-                "breccia_lens" => out.breccia_lens = value,
-                "diffusion" => out.diffusion = value,
-                "slope_collapse" => out.slope_collapse = value,
+                "fe" => out.fe = val,
+                "rb" | "deg_rb" => out.rb = val,
+                "psi_1" | "deg_psi_1" => out.psi_1 = val,
+                "psi_2" | "deg_psi_2" => out.psi_2 = val,
+                "delta" | "deg_delta" => out.delta = val,
+                "kv1" | "deg_kv1" => out.kv1 = val,
+                "neq1" | "deg_neq1" => out.neq1 = val,
+                "eta" | "deg_eta" => out.eta = val,
+                "gamma" | "deg_gamma" => out.gamma = val,
+                "beta" | "deg_beta" => out.beta = val,
+                "kd1" | "deg_kd1" => out.kd1 = Some(val),
                 other => {
                     return Err(PyValueError::new_err(format!(
-                        "Unknown regolith source '{other}'. Valid sources are: ejecta, breccia_lens, diffusion, slope_collapse"
+                        "Unknown degradation parameter '{other}'"
                     )));
                 }
             }
         }
     }
+    if let Some(fe_val) = fe {
+        out.fe = fe_val;
+    }
+    out.validate().map_err(PyValueError::new_err)?;
     Ok(out)
 }
 
+pub fn parse_ray_params(params: Option<&HashMap<String, f64>>) -> PyResult<RayParams> {
+    let mut out = RayParams::default();
+    if let Some(map) = params {
+        for (key, &val) in map {
+            match key.as_str() {
+                "nmax" | "ray_nmax" => {
+                    if !(val.is_finite() && val >= 1.0) {
+                        return Err(PyValueError::new_err("ray_nmax must be >= 1"));
+                    }
+                    out.nmax = val.round() as usize;
+                }
+                "npatt" | "ray_npatt" => {
+                    if !(val.is_finite() && val >= 1.0) {
+                        return Err(PyValueError::new_err("ray_npatt must be >= 1"));
+                    }
+                    out.npatt = val.round() as usize;
+                }
+                "reduction" | "ray_reduction" => out.reduction = val,
+                "p" | "ray_p" => out.p = val,
+                "q" | "ray_q" => {
+                    if !(val.is_finite() && val >= 1.0) {
+                        return Err(PyValueError::new_err("ray_q must be >= 1"));
+                    }
+                    out.q = val.round() as i32;
+                }
+                other => {
+                    return Err(PyValueError::new_err(format!(
+                        "Unknown ray parameter '{other}'"
+                    )));
+                }
+            }
+        }
+    }
+    out.validate().map_err(PyValueError::new_err)?;
+    Ok(out)
+}
+
+/// Forms a batch of craters with non-overlapping regions, updating the global surface arrays in place.
+///
+/// The craters are formed in parallel with the GIL released via
+/// [`cratermaker_components::morphology::form_crater::form_craters_batch`].
 #[allow(clippy::too_many_arguments)]
 pub fn run_form_craters<'py, P: CraterProfile>(
     py: Python<'py>,
@@ -203,30 +177,31 @@ pub fn run_form_craters<'py, P: CraterProfile>(
     face_indices: &[PyReadonlyArray1<'py, i64>],
     node_indices: &[PyReadonlyArray1<'py, i64>],
     ray_seeds: &[Option<u64>],
+    ray_rotations: Option<&[f64]>,
     face_elevation: &Bound<'py, PyArray1<f64>>,
     node_elevation: &Bound<'py, PyArray1<f64>>,
     regolith_thickness: &Bound<'py, PyArray1<f64>>,
     conserve_volume: bool,
     critical_slope: Option<f64>,
     regolith_sources: Option<HashMap<String, bool>>,
+    mut composition: Option<PyRefMut<'py, PyCompositionStack>>,
+    crater_events: Option<&[CraterEventInfo]>,
+    fe: Option<f64>,
+    degradation_params: Option<HashMap<String, f64>>,
+    ray_params: Option<HashMap<String, f64>>,
+    ejecta_soften_factor: Option<f64>,
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
-    let regolith_sources = parse_regolith_sources(regolith_sources)?;
-    let n = models.len();
-    if regions.len() != n
-        || face_indices.len() != n
-        || node_indices.len() != n
-        || ray_seeds.len() != n
-    {
-        return Err(PyValueError::new_err(
-            "craters, regions, face_indices, node_indices, and ray_seeds must all have the same length",
-        ));
-    }
-
+    let deg = parse_degradation_params(fe, degradation_params.as_ref())?;
+    let ray = parse_ray_params(ray_params.as_ref())?;
+    let regolith_sources =
+        parse_regolith_sources(regolith_sources.as_ref()).map_err(PyValueError::new_err)?;
     let regions_py: Vec<PyCraterRegion> = regions
         .iter()
         .map(PyCraterRegion::from_py)
         .collect::<PyResult<_>>()?;
     let views: Vec<CraterRegionView> = regions_py.iter().map(|r| r.as_view()).collect();
+    let fi_views: Vec<_> = face_indices.iter().map(|a| a.as_array()).collect();
+    let ni_views: Vec<_> = node_indices.iter().map(|a| a.as_array()).collect();
 
     let mut face_elevation = face_elevation.readwrite();
     let mut node_elevation = node_elevation.readwrite();
@@ -234,63 +209,28 @@ pub fn run_form_craters<'py, P: CraterProfile>(
     let face_global = face_elevation.as_slice_mut()?;
     let node_global = node_elevation.as_slice_mut()?;
     let regolith_global = regolith_thickness.as_slice_mut()?;
-    if regolith_global.len() != face_global.len() {
-        return Err(PyValueError::new_err(
-            "regolith_thickness must have one value per face",
-        ));
-    }
+    let comp_ref = composition.as_deref_mut().map(|c| &mut c.inner);
 
-    let faces: Vec<Vec<usize>> = face_indices
-        .iter()
-        .map(|idx| checked_indices(idx, face_global.len(), "face"))
-        .collect::<PyResult<_>>()?;
-    let nodes: Vec<Vec<usize>> = node_indices
-        .iter()
-        .map(|idx| checked_indices(idx, node_global.len(), "node"))
-        .collect::<PyResult<_>>()?;
-    check_disjoint(&faces, face_global.len(), "face")?;
-    check_disjoint(&nodes, node_global.len(), "node")?;
-
-    let mut states: Vec<CraterSurfaceState> = faces
-        .iter()
-        .zip(nodes.iter())
-        .map(|(f, nd)| CraterSurfaceState {
-            face_elevation: Array1::from_iter(f.iter().map(|&i| face_global[i])),
-            node_elevation: Array1::from_iter(nd.iter().map(|&i| node_global[i])),
-            regolith_thickness: Array1::from_iter(f.iter().map(|&i| regolith_global[i])),
-        })
-        .collect();
-    let options: Vec<FormCraterOptions> = ray_seeds
-        .iter()
-        .map(|&ray_seed| FormCraterOptions {
+    py.detach(|| {
+        form_craters_batch(
+            models,
+            &views,
+            &fi_views,
+            &ni_views,
+            ray_seeds,
+            ray_rotations,
+            face_global,
+            node_global,
+            regolith_global,
             conserve_volume,
-            ray_seed,
             critical_slope,
             regolith_sources,
-        })
-        .collect();
-
-    let outcomes = py
-        .detach(|| {
-            states
-                .par_iter_mut()
-                .enumerate()
-                .map(|(k, state)| form_crater(&models[k], &views[k], state, &options[k]))
-                .collect::<Result<Vec<_>, String>>()
-        })
-        .map_err(PyValueError::new_err)?;
-
-    for ((state, f), nd) in states.iter().zip(faces.iter()).zip(nodes.iter()) {
-        for (i, &g) in f.iter().enumerate() {
-            face_global[g] = state.face_elevation[i];
-            regolith_global[g] = state.regolith_thickness[i];
-        }
-        for (i, &g) in nd.iter().enumerate() {
-            node_global[g] = state.node_elevation[i];
-        }
-    }
-    Ok(outcomes
-        .iter()
-        .map(|o| (o.excavated_volume, o.conservation_factor))
-        .collect())
+            comp_ref,
+            crater_events,
+            Some(deg),
+            Some(ray),
+            ejecta_soften_factor,
+        )
+    })
+    .map_err(PyValueError::new_err)
 }

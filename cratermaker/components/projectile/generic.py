@@ -9,6 +9,8 @@ from cratermaker.constants import FloatLike
 
 @Projectile.register("generic")
 class GenericProjectiles(Projectile):
+    """Projectile model for user-specified generic impactor populations."""
+
     def __init__(
         self,
         monte_carlo: bool = True,

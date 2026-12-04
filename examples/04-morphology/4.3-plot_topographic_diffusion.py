@@ -21,9 +21,7 @@ fig, ax = plt.subplots(layout="constrained")
 
 simdir = "simdata-4_3"
 
-# Note, that for these examples we pass ask_overwrite=False and reset=True to the Simulation constructor. This will suppress
-# prompts that ask the user if they want to overwrite existing files, which would prevent these examples from running on their
-# own when building the documentation pages. Alternatively, calling cm.cleanup(simdir) will remove all pre-existing output files.
+# We pass overwrite=True so re-running the example cleanly replaces previous output.
 
 
 def analytical_elevation(r, h0, sigma, kappa, t):
@@ -48,14 +46,13 @@ nsteps = 10
 total_time = 10.0  # total simulated time in arbitrary units
 dt = total_time / nsteps
 
-surface = Surface.maker(
+surface = Surface(
     "hireslocal",
     local_location=local_location,
-    pix=pix,
+    resolution=pix,
     local_radius=local_radius,
     superdomain_scale_factor=superdomain_scale_factor,
-    simdir=simdir,
-    ask_overwrite=False,
+    sim_dir=simdir,
     reset=True,
 )
 

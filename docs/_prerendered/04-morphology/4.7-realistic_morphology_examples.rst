@@ -29,7 +29,7 @@ Each crater is emplaced at the center of its own simulation using the "hiresloca
 
 The "realmoon" model starts from the "basicmoon" crater (compare with the previous example) and warps it by an irregular rim outline, then adds a random field of terraces, slumps, and floor, wall, and ejecta texture. The outline and the field are drawn from an empirical model of fresh lunar craters (the H-field model), which depends on morphology type and size. Central peaks are built on the surface from a patchy population of columns whose flanks collapse to the critical slope (the angle of repose). Above about 200 km in diameter, central peaks open into peak rings, and multiring basins also get an outer ring scarp, set by the crater's ``scarp_radius``, ``scarp_height``, and ``scarp_width``. The resolution the field is drawn to can be set with the ``hfield_pix`` option, and a different H-field model can be loaded with the ``hfield_model_file`` option.
 
-.. GENERATED FROM PYTHON SOURCE LINES 13-49
+.. GENERATED FROM PYTHON SOURCE LINES 13-48
 
 
 
@@ -39,41 +39,8 @@ The "realmoon" model starts from the "basicmoon" crater (compare with the previo
    :class: sphx-glr-single-img
 
 
-.. rst-class:: sphx-glr-script-out
-
- .. code-block:: none
-
-    Creating a new grid
-    Center of local region: (0.0, 0.0)
-    Radius of local region: 4.000 km
-    Local region pixel size: 8.000 m
-    Generated 785349 points in the local region.
-    Generated 88842 points in the superdomain region.
-    Creating a new grid
-    Center of local region: (0.0, 0.0)
-    Radius of local region: 14.38 km
-    Local region pixel size: 28.77 m
-    Generated 785349 points in the local region.
-    Generated 92950 points in the superdomain region.
-    Creating a new grid
-    Center of local region: (0.0, 0.0)
-    Radius of local region: 100.0 km
-    Local region pixel size: 200.0 m
-    Generated 785349 points in the local region.
-    Generated 98876 points in the superdomain region.
-    Creating a new grid
-    Center of local region: (0.0, 0.0)
-    Radius of local region: 700.0 km
-    Local region pixel size: 1.400 km
-    Generated 785349 points in the local region.
-    Generated 97943 points in the superdomain region.
 
 
-
-
-
-
-|
 
 .. code-block:: Python
 
@@ -89,7 +56,7 @@ The "realmoon" model starts from the "basicmoon" crater (compare with the previo
     # diameter of the lunar scaling model.
     examples = {
         "Simple": 4e3,
-        "Transitional": Scaling.maker(target="Moon").transition_nominal,
+        "Transitional": Scaling(target="Moon").transition_nominal,
         "Complex": 100e3,
         "Multiring basin": 700e3,
     }
@@ -99,12 +66,11 @@ The "realmoon" model starts from the "basicmoon" crater (compare with the previo
         sim = Simulation(
             surface="hireslocal",
             morphology="realmoon",
-            simdir=f"simdata-4.7/{name.lower().replace(' ', '_')}",
+            sim_dir=f"simdata-4.7/{name.lower().replace(' ', '_')}",
             local_radius=diameter,
-            pix=diameter / pixels_per_radius,
-            rng_seed=4600,
-            reset=True,
-            ask_overwrite=False,
+            resolution=diameter / pixels_per_radius,
+            seed=4600,
+            overwrite=True,
         )
         if name == "Transitional":
             sim.emplace(diameter=diameter, location=(0, 0), morphology_type="transitional")
@@ -117,7 +83,7 @@ The "realmoon" model starts from the "basicmoon" crater (compare with the previo
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (1 minutes 57.222 seconds)
+   **Total running time of the script:** (0 minutes 48.988 seconds)
 
 
 .. _sphx_glr_download_auto_examples_04-morphology_4.7-realistic_morphology_examples.py:

@@ -1,0 +1,665 @@
+{
+ "AgeDistributionPlot": [
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.utils.plotting_utils",
+   "module_short": "cratermaker.utils.plotting_utils",
+   "name": "AgeDistributionPlot"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.utils",
+   "module_short": "cratermaker.utils",
+   "name": "AgeDistributionPlot"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "AgeDistributionPlot"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.utils.plotting_utils",
+   "module_short": "cratermaker.utils.plotting_utils",
+   "name": "AnalysisPlot"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.utils",
+   "module_short": "cratermaker.utils",
+   "name": "AnalysisPlot"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "AnalysisPlot"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.utils.plotting_utils",
+   "module_short": "cratermaker.utils.plotting_utils",
+   "name": "AgeDistributionPlot"
+  }
+ ],
+ "ax_depth": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib.axes._axes",
+   "module_short": "matplotlib.axes",
+   "name": "Axes"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib.axes",
+   "module_short": "matplotlib.axes",
+   "name": "Axes"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib",
+   "module_short": "matplotlib",
+   "name": "Axes"
+  }
+ ],
+ "ax_onset": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib.axes._axes",
+   "module_short": "matplotlib.axes",
+   "name": "Axes"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib.axes",
+   "module_short": "matplotlib.axes",
+   "name": "Axes"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib",
+   "module_short": "matplotlib",
+   "name": "Axes"
+  }
+ ],
+ "cm.Simulation": [
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.core.simulation",
+   "module_short": "cratermaker.core.simulation",
+   "name": "Simulation"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "Simulation"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "Simulation"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.core.base",
+   "module_short": "cratermaker.core.base",
+   "name": "CratermakerBase"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "CratermakerBase"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "CratermakerBase"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "Simulation"
+  }
+ ],
+ "color": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "str"
+  }
+ ],
+ "d": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "float"
+  }
+ ],
+ "depth_results": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "dict"
+  }
+ ],
+ "depth_styles": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "list"
+  }
+ ],
+ "fig": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib.figure",
+   "module_short": "matplotlib.figure",
+   "name": "Figure"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib",
+   "module_short": "matplotlib",
+   "name": "Figure"
+  }
+ ],
+ "label": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "str"
+  }
+ ],
+ "lw": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "float"
+  }
+ ],
+ "np.exp": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "ufunc"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "exp"
+  }
+ ],
+ "np.ndarray": [
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "ndarray"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "ndarray"
+  }
+ ],
+ "np.pi": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "float"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "pi"
+  }
+ ],
+ "np.sqrt": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "ufunc"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "sqrt"
+  }
+ ],
+ "np.sum": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "_ArrayFunctionDispatcher"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "sum"
+  }
+ ],
+ "np.trapezoid": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "_ArrayFunctionDispatcher"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "trapezoid"
+  }
+ ],
+ "np.zeros_like": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "_ArrayFunctionDispatcher"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "zeros_like"
+  }
+ ],
+ "onset": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "float"
+  }
+ ],
+ "onset_results": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "dict"
+  }
+ ],
+ "onset_styles": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "list"
+  }
+ ],
+ "onset_values": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "tuple"
+  }
+ ],
+ "p_depth": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.utils.plotting_utils",
+   "module_short": "cratermaker.utils.plotting_utils",
+   "name": "AgeDistributionPlot"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.utils",
+   "module_short": "cratermaker.utils",
+   "name": "AgeDistributionPlot"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "AgeDistributionPlot"
+  }
+ ],
+ "p_depth.add_distribution": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.utils.plotting_utils",
+   "module_short": "cratermaker.utils.plotting_utils",
+   "name": "AgeDistributionPlot.add_distribution"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.utils",
+   "module_short": "cratermaker.utils",
+   "name": "AgeDistributionPlot.add_distribution"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "AgeDistributionPlot.add_distribution"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.utils.plotting_utils",
+   "module_short": "cratermaker.utils.plotting_utils",
+   "name": "AnalysisPlot.add_distribution"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.utils",
+   "module_short": "cratermaker.utils",
+   "name": "AnalysisPlot.add_distribution"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "AnalysisPlot.add_distribution"
+  }
+ ],
+ "p_depth.add_reference_age": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.utils.plotting_utils",
+   "module_short": "cratermaker.utils.plotting_utils",
+   "name": "AgeDistributionPlot.add_reference_age"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.utils",
+   "module_short": "cratermaker.utils",
+   "name": "AgeDistributionPlot.add_reference_age"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "AgeDistributionPlot.add_reference_age"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.utils.plotting_utils",
+   "module_short": "cratermaker.utils.plotting_utils",
+   "name": "AnalysisPlot.add_reference_age"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.utils",
+   "module_short": "cratermaker.utils",
+   "name": "AnalysisPlot.add_reference_age"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "AnalysisPlot.add_reference_age"
+  }
+ ],
+ "p_onset": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.utils.plotting_utils",
+   "module_short": "cratermaker.utils.plotting_utils",
+   "name": "AgeDistributionPlot"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.utils",
+   "module_short": "cratermaker.utils",
+   "name": "AgeDistributionPlot"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "AgeDistributionPlot"
+  }
+ ],
+ "p_onset.add_distribution": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.utils.plotting_utils",
+   "module_short": "cratermaker.utils.plotting_utils",
+   "name": "AgeDistributionPlot.add_distribution"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.utils",
+   "module_short": "cratermaker.utils",
+   "name": "AgeDistributionPlot.add_distribution"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "AgeDistributionPlot.add_distribution"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.utils.plotting_utils",
+   "module_short": "cratermaker.utils.plotting_utils",
+   "name": "AnalysisPlot.add_distribution"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.utils",
+   "module_short": "cratermaker.utils",
+   "name": "AnalysisPlot.add_distribution"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "AnalysisPlot.add_distribution"
+  }
+ ],
+ "p_onset.add_reference_age": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.utils.plotting_utils",
+   "module_short": "cratermaker.utils.plotting_utils",
+   "name": "AgeDistributionPlot.add_reference_age"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.utils",
+   "module_short": "cratermaker.utils",
+   "name": "AgeDistributionPlot.add_reference_age"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "AgeDistributionPlot.add_reference_age"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.utils.plotting_utils",
+   "module_short": "cratermaker.utils.plotting_utils",
+   "name": "AnalysisPlot.add_reference_age"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.utils",
+   "module_short": "cratermaker.utils",
+   "name": "AnalysisPlot.add_reference_age"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "AnalysisPlot.add_reference_age"
+  }
+ ],
+ "plt.show": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "function"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib.pyplot",
+   "module_short": "matplotlib.pyplot",
+   "name": "show"
+  }
+ ],
+ "plt.subplots": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "function"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib.pyplot",
+   "module_short": "matplotlib.pyplot",
+   "name": "subplots"
+  }
+ ],
+ "r": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "dict"
+  }
+ ],
+ "run_glass_ensemble": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "function"
+  }
+ ],
+ "tempfile.TemporaryDirectory": [
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "tempfile",
+   "module_short": "tempfile",
+   "name": "TemporaryDirectory"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "tempfile",
+   "module_short": "tempfile",
+   "name": "TemporaryDirectory"
+  }
+ ],
+ "young_frac": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "float"
+  }
+ ]
+}

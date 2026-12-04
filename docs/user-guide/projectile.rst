@@ -31,7 +31,7 @@ Creating a Projectile
 
     from cratermaker import Simulation
 
-    sim = Simulation(target="Io", gridlevel=4, ask_overwrite=False, reset=True)
+    sim = Simulation(target="Io", grid_level=4, overwrite=True)
     print(sim.projectile)
 
 If no projectile parameters are specified, Cratermaker will use a default projectile population suitable for the specified target. For Io, an outer solar system body, this is the comet population.
@@ -44,14 +44,14 @@ You can specify projectile properties manually using keyword arguments.
 
     sim = Simulation(
         projectile="generic",
-        sample=False,
+        monte_carlo=False,
         projectile_velocity=22000.0,   # meters/second
         projectile_angle=45.0,         # degrees
-        projectile_direction=90.0,     
+        projectile_direction=90.0,
         projectile_density=3000.0,     # kg/m³
         target="Moon",
-        ask_overwrite=False, 
-        reset=True
+        grid_level=4,
+        overwrite=True,
     )
     print(sim.projectile)
 

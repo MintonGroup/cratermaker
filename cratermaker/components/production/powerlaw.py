@@ -35,10 +35,10 @@ class PowerLawProduction(Production):
             The type of generator to use. This can be either "crater" or "projectile". Default is "crater".
         N1_coef : float, optional
             The coefficient for the power law production function (value of N>1 m diameter per 1 My per m²).
-            Default is 7.9.e-3 (lunar craters) or 2.2e-8 (lunar projectiles) based on fits to the NPF on the Moon.
+            Default is 7.883e-3 (lunar craters) or 7.989e-7 (lunar projectiles) based on fits to the NPF on the Moon.
         slope : float, optional
             The slope of the power law production function.
-            Default is -3.33 (lunar craters) or -2.26 (lunar projectiles) based on fits to the NPF on the Moon.
+            Default is -3.328 (lunar craters) or -2.634 (lunar projectiles) based on fits to the NPF on the Moon.
         rng : numpy.random.Generator | None
             |rng|
         rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional

@@ -141,7 +141,7 @@ Icosphere
     :width: 600px
     :class: dark-light
 
-The default Surface is "icosphere," which consists of a uniform grid configuration with polygonal faces that are be subdivided by the input value for the `gridlevel` argument. The number of faces and nodes of the icosphere is determined by the formulas :math:`N_{face} = 10\times4^{gridlevel}+2` and :math:`N_{node} = 20\times4^{gridlevel}`. The Surface object contains an attribute called `pix`, which is the value of the "effective pixel size" in meters, where :math:`pix=\sqrt{\left<Area_{face}\right>}`. The following table shows the relationship between the grid level, the number of faces and nodes, and the effective pixel size for a default target of the Moon:
+The default Surface is "icosphere," which consists of a uniform grid configuration with polygonal faces that are be subdivided by the input value for the `gridlevel` argument. The number of faces and nodes of the icosphere is determined by the formulas :math:`N_{face} = 10\times4^{gridlevel}+2` and :math:`N_{node} = 20\times4^{gridlevel}`. The Surface object contains an attribute called `pix`, which is the value of the "effective pixel size" in meters, where :math:`resolution=\sqrt{\left<Area_{face}\right>}`. The following table shows the relationship between the grid level, the number of faces and nodes, and the effective pixel size for a default target of the Moon:
  
 
 .. csv-table::
@@ -162,7 +162,7 @@ Though it is limited to a few resolutions, the icosphere surface will have the m
     :okwarning:
 
     from cratermaker import Surface
-    surface=Surface.maker()
+    surface=Surface()
     print(surface)
 
 
@@ -172,7 +172,7 @@ This is equivalent to (and reuses the cached grid already on disk):
 .. ipython:: python
     :okwarning:
 
-    surface=Surface.maker(surface='icosphere', gridlevel=8, target='Moon')
+    surface=Surface(surface='icosphere', grid_level=8, target='Moon')
     print(surface)
 
 .. ipython:: python
@@ -198,7 +198,7 @@ While the :py:class:`"icosphere" <cratermaker.components.surface.icosphere.Icosp
 .. ipython:: python
     :okwarning:
 
-    surface=Surface.maker(surface="arbitrary_resolution", target='Mercury', pix=50e3)
+    surface=Surface(surface="arbitrary_resolution", target='Mercury', resolution=50e3)
     print(surface)
 
 .. ipython:: python
@@ -238,7 +238,7 @@ For instance, suppose we want to generate a high resolution local grid on the Mo
 .. ipython:: python
     :okwarning:
 
-    surface=Surface.maker("hireslocal", pix=100.0, local_radius=5e3, local_location=(0, 0), superdomain_scale_factor=10000)
+    surface=Surface("hireslocal", resolution=100.0, local_radius=5e3, local_location=(0, 0), superdomain_scale_factor=10000)
     print(surface)
 
 .. ipython:: python
@@ -342,7 +342,7 @@ For instance, suppose we'd like to extract a 16 km radius region at the south po
 .. ipython:: python
     :okwarning:
 
-    surface=Surface.maker()
+    surface=Surface()
     print(surface)
     region=surface.extract_region(location=(0,-90),region_radius=16e3)
     print(region)
@@ -351,7 +351,7 @@ For instance, suppose we'd like to extract a 16 km radius region at the south po
 As we can see, this selects only 33 of the full 655362 faces, which is a significant reduction in the number of faces and nodes that need to be processed. All faces with their centers interior to circle defined by location and region_radius are included, as well as their associated edges and nodes (highlighted in the diagram above). In addition, the region will also contain a "buffer" of all faces that surround the outermost border of the local region, such that any operations that require neighboring faces across included edges or nodes can have access to them. 
 
 .. note::
-    The :py:class:`"hireslocal" <cratermaker.components.surface.hireslocal.HiResLocalSurface>` Surface type contains a built-in attribute called `local`, which represents the high resolution region of the surface. In addition, when :py:meth:`~cratermaker.components.surface.Surface.extract_region` is called on a "hireslocal" surface, it will return a special :py:class:`~cratermaker.components.surface.LocalHiResLocalSurface` object that contains within it an additional object called `local_overlap`. This is a view of only the portion of the extracted region that overlaps the high resolution region (or None if there is no overlap).
+    The :py:class:`"hireslocal" <cratermaker.components.surface.hireslocal.HiResLocalSurface>` Surface type contains a built-in attribute called `local`, which represents the high resolution region of the surface. In addition, when :py:meth:`~cratermaker.components.surface.Surface.extract_region` is called on a "hireslocal" surface, it will return a special :py:class:`~cratermaker.components.surface.hireslocal.LocalHiResLocalSurface` object that contains within it an additional object called `local_overlap`. This is a view of only the portion of the extracted region that overlaps the high resolution region (or None if there is no overlap).
 
 .. _ug-surface-using:
 
@@ -500,8 +500,8 @@ In practice, you will often inspect a |Surface| that belongs to a :ref:`Simulati
 
     from cratermaker import Simulation
 
-    sim = Simulation(gridlevel=5, rng_seed=42, ask_overwrite=False, quiet=True)
-    sim.run(age=3800, ninterval=2)
+    sim = Simulation(grid_level=5, seed=42, quiet=True)
+    sim.run(age=3800, n_intervals=2)
 
     surf = sim.surface
     print("Dense variables:", list(surf.uxds.data_vars))

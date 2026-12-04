@@ -10,13 +10,13 @@ The Morphology class is an operations class for computing the morphology of a cr
 Available Implementations
 *************************
 
-+-------------+----------------+---------------------------------------------+
-| Class       | Argument name  | Example Usage                               |
-+=============+================+=============================================+
-| |BasicMoon| | "basicmoon"    | morphology = Morphology.maker("basicmoon")  |
-+-------------+----------------+---------------------------------------------+
-| |RealMoon|  | "realmoon"     | morphology = Morphology.maker("realmoon")   |
-+-------------+----------------+---------------------------------------------+
++-------------+----------------+---------------------------------------+
+| Class       | Argument name  | Example Usage                         |
++=============+================+=======================================+
+| |BasicMoon| | "basicmoon"    | morphology = Morphology("basicmoon")  |
++-------------+----------------+---------------------------------------+
+| |RealMoon|  | "realmoon"     | morphology = Morphology("realmoon")   |
++-------------+----------------+---------------------------------------+
 
 .. autoclass:: cratermaker.components.morphology.Morphology
    :members:

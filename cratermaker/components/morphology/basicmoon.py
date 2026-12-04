@@ -15,8 +15,8 @@ from cratermaker.bindings import basicmoon_bindings
 from cratermaker.components.crater import Crater, CraterFixed
 from cratermaker.components.morphology import Morphology, MorphologyCrater, MorphologyCraterVariable
 from cratermaker.components.surface import Surface
-from cratermaker.constants import FloatLike
-from cratermaker.utils.general_utils import format_large_units, parameter
+from cratermaker.constants import FloatLike, PairOfFloats
+from cratermaker.utils.general_utils import format_large_units, parameter, validate_and_normalize_location
 
 _EJPROFILE = -3.0
 _FRAC_EJRIM = 0.3
@@ -673,11 +673,90 @@ class BasicMoonCrater(MorphologyCrater):
 
         if morphology is None and isinstance(crater, MorphologyCrater):
             morphology = crater.morphology
-        morphology = Morphology.maker(morphology, **kwargs)
+        if not isinstance(morphology, Morphology):
+            morphology = Morphology.maker(morphology, **kwargs)
         crater = super().maker(crater=crater, morphology=morphology, monte_carlo=monte_carlo, **kwargs)
         monte_carlo = monte_carlo if monte_carlo is not None else morphology.scaling.monte_carlo
         compute_nominal = not monte_carlo
         rng = morphology.rng
+
+        # Fast path: when no explicit morphometry overrides are passed and the standard BasicMoon volume solver is used,
+        # sample all morphometric parameters and solve ejecta volume balance in a single Rust call.
+        if (
+            floor_elevation is None
+            and floor_radius is None
+            and wall_curvature is None
+            and floor_blend is None
+            and rim_width is None
+            and rim_height is None
+            and frac_ejrim is None
+            and ejprofile is None
+            and peak_height is None
+            and peak_width is None
+            and peak_ring_radius is None
+            and floor_tilt is None
+            and floor_tilt_bearing is None
+            and scarp_radius is None
+            and scarp_height is None
+            and scarp_width is None
+            and type(morphology).estimate_volume is BasicMoonMorphology.estimate_volume
+        ):
+            ej_trunc = 20.0 if morphology.ejecta_truncation is None else float(morphology.ejecta_truncation)
+            seed = 0 if compute_nominal else int(rng.integers(0, 2**63))
+            (
+                rim_height,
+                rim_width,
+                floor_elevation,
+                floor_radius,
+                wall_curvature,
+                floor_blend,
+                frac_ejrim,
+                ejprofile,
+                peak_height,
+                peak_width,
+                peak_ring_radius,
+                floor_tilt,
+                floor_tilt_bearing,
+                scarp_radius,
+                scarp_height,
+                scarp_width,
+            ) = basicmoon_bindings.sample_basicmoon_morphometry(
+                float(crater.diameter),
+                str(crater.morphology_type),
+                float(morphology.valid_diameter_range[0]),
+                float(morphology.valid_diameter_range[1]),
+                bool(compute_nominal),
+                bool(conserve_volume),
+                bool(type(morphology).peak_in_profile),
+                ej_trunc,
+                seed,
+            )
+            kwargs.update(
+                rim_height=rim_height,
+                rim_width=rim_width,
+                floor_elevation=floor_elevation,
+                floor_radius=floor_radius,
+                wall_curvature=wall_curvature,
+                floor_blend=floor_blend,
+                frac_ejrim=frac_ejrim,
+                ejprofile=ejprofile,
+                peak_height=peak_height,
+                peak_width=peak_width,
+                peak_ring_radius=peak_ring_radius,
+                peak_center_distance=0.0 if peak_center_distance is None else peak_center_distance,
+                peak_center_bearing=0.0 if peak_center_bearing is None else peak_center_bearing,
+                peak_elongation=1.0 if peak_elongation is None else peak_elongation,
+                peak_elongation_bearing=0.0 if peak_elongation_bearing is None else peak_elongation_bearing,
+                peak_seed=0 if peak_seed is None else int(peak_seed),
+                hfield_seed=None if hfield_seed is None else int(hfield_seed),
+                ray_seed=None if ray_seed is None else int(ray_seed),
+                floor_tilt=floor_tilt,
+                floor_tilt_bearing=floor_tilt_bearing,
+                scarp_radius=scarp_radius,
+                scarp_height=scarp_height,
+                scarp_width=scarp_width,
+            )
+            return cls(crater=crater, morphology=morphology, **kwargs)
 
         # The following are derived based on fitting profiles to fresh craters (Minton et al. 2026 in prep). The floor elevation,
         # rim height, rim width, floor radius, wall curvature and floor blend relations are the fits of the ringless baseline
@@ -947,26 +1026,13 @@ class BasicMoonCrater(MorphologyCrater):
             ej_ref = min(max(params.ejprofile, _EJPROFILE_LIMIT), _EJPROFILE_MAX)
             ln_p0 = math.log(-ej_ref - 2.0)
 
-            # The quadrature points of the volume of the crater part do not depend on the rim thickness, so they are set up once
-            # (with the default volume estimate; a morphology that overrides it is called for each rim thickness)
-            quadrature = None
-            if type(morphology).estimate_volume is BasicMoonMorphology.estimate_volume:
-                rmax = (20 if morphology.ejecta_truncation is None else morphology.ejecta_truncation) * params.radius
-                edges = BasicMoonMorphology._volume_quadrature_edges(params, True, False, rmax)
-                if edges is not None:
-                    quadrature = _gauss_legendre_points(edges)
-
             def crater_volumes(fracs: NDArray[np.float64]) -> list[float]:
-                """The volume of the crater part (negative where it excavates) for each rim thickness, in one call."""
-                if quadrature is None:
-                    volumes = []
-                    for f in fracs:
-                        params.frac_ejrim = f
-                        volumes.append(morphology.estimate_volume(params, include_crater=True, include_ejecta=False))
-                    return volumes
-                r, w = quadrature
-                integrands = basicmoon_bindings.volume_integrand_fracs(r, params, np.asarray(fracs, dtype=np.float64), True, False)
-                return [float(2 * np.pi * np.sum(w * row)) for row in integrands]
+                """The volume of the crater part (negative where it excavates) for each rim thickness."""
+                volumes = []
+                for f in fracs:
+                    params.frac_ejrim = f
+                    volumes.append(morphology.estimate_volume(params, include_crater=True, include_ejecta=False))
+                return volumes
 
             def candidate(frac_ejrim, excavated):
                 """
@@ -1200,7 +1266,25 @@ class BasicMoonMorphology(Morphology):
         self,
         surface: Surface | str | None = None,
         ejecta_truncation: FloatLike | None = None,
-        dorays: bool = False,
+        dorays: bool | None = None,
+        do_rays: bool | None = None,
+        fe: FloatLike | None = None,
+        deg_rb: FloatLike | None = None,
+        deg_psi_1: FloatLike | None = None,
+        deg_psi_2: FloatLike | None = None,
+        deg_delta: FloatLike | None = None,
+        deg_kv1: FloatLike | None = None,
+        deg_neq1: FloatLike | None = None,
+        deg_eta: FloatLike | None = None,
+        deg_gamma: FloatLike | None = None,
+        deg_beta: FloatLike | None = None,
+        deg_kd1: FloatLike | None = None,
+        ejecta_soften_factor: FloatLike | None = None,
+        ray_nmax: int | None = None,
+        ray_npatt: int | None = None,
+        ray_reduction: FloatLike | None = None,
+        ray_p: FloatLike | None = None,
+        ray_q: int | None = None,
         rng: Generator | None = None,
         rng_seed: int | None = None,
         rng_state: dict | None = None,
@@ -1216,8 +1300,8 @@ class BasicMoonMorphology(Morphology):
         ejecta_truncation : float, optional
             The relative distance from the rim of the crater to truncate the ejecta blanket, default is None, which will compute a
             truncation distance based on where the ejecta thickness reaches a small value.
-        dorays : bool, optional
-            A flag to determine if the ray pattern should be used instead of the homogeneous ejecta blanket, default is False.
+        do_rays : bool, optional
+            A flag to determine if the ray pattern should be used instead of the homogeneous ejecta blanket (alias: ``dorays``). Default is False.
         rng : numpy.random.Generator | None
             |rng|
         rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
@@ -1227,13 +1311,67 @@ class BasicMoonMorphology(Morphology):
         **kwargs : Any
             |kwargs|
         """
+        if do_rays is not None and dorays is not None and do_rays != dorays:
+            raise ValueError("Specify only one of 'do_rays' or 'dorays', not both.")
+        elif dorays is not None and do_rays is None:
+            from cratermaker.utils.general_utils import _warn_deprecated
+
+            _warn_deprecated("dorays", "do_rays", external_only=True)
+        rays_val = do_rays if do_rays is not None else (dorays if dorays is not None else False)
         object.__setattr__(self, "_ejecta_truncation", None)
+        object.__setattr__(self, "_fe", float(basicmoon_bindings.DEFAULT_DEGRADATION_FE))
+        object.__setattr__(self, "_deg_rb", float(basicmoon_bindings.DEFAULT_DEG_RB))
+        object.__setattr__(self, "_deg_psi_1", float(basicmoon_bindings.DEFAULT_DEG_PSI_1))
+        object.__setattr__(self, "_deg_psi_2", float(basicmoon_bindings.DEFAULT_DEG_PSI_2))
+        object.__setattr__(self, "_deg_delta", float(basicmoon_bindings.DEFAULT_DEG_DELTA))
+        object.__setattr__(self, "_deg_kv1", float(basicmoon_bindings.DEFAULT_DEG_KV1))
+        object.__setattr__(self, "_deg_neq1", float(basicmoon_bindings.DEFAULT_DEG_NEQ1))
+        object.__setattr__(self, "_deg_eta", float(basicmoon_bindings.DEFAULT_DEG_ETA))
+        object.__setattr__(self, "_deg_gamma", float(basicmoon_bindings.DEFAULT_DEG_GAMMA))
+        object.__setattr__(self, "_deg_beta", float(basicmoon_bindings.DEFAULT_DEG_BETA))
+        object.__setattr__(self, "_deg_kd1", None)
+        object.__setattr__(self, "_ejecta_soften_factor", float(basicmoon_bindings.DEFAULT_EJECTA_SOFTEN_FACTOR))
+        object.__setattr__(self, "_ray_nmax", int(basicmoon_bindings.DEFAULT_RAY_NMAX))
+        object.__setattr__(self, "_ray_npatt", int(basicmoon_bindings.DEFAULT_RAY_NPATT))
+        object.__setattr__(self, "_ray_reduction", float(basicmoon_bindings.DEFAULT_RAY_REDUCTION))
+        object.__setattr__(self, "_ray_p", float(basicmoon_bindings.DEFAULT_RAY_P))
+        object.__setattr__(self, "_ray_q", int(basicmoon_bindings.DEFAULT_RAY_Q))
         object.__setattr__(self, "_node", None)
         self.ejecta_truncation = ejecta_truncation
-        self.dorays = dorays
+        self.dorays = rays_val
+        for name, val in (
+            ("fe", fe),
+            ("deg_rb", deg_rb),
+            ("deg_psi_1", deg_psi_1),
+            ("deg_psi_2", deg_psi_2),
+            ("deg_delta", deg_delta),
+            ("deg_kv1", deg_kv1),
+            ("deg_neq1", deg_neq1),
+            ("deg_eta", deg_eta),
+            ("deg_gamma", deg_gamma),
+            ("deg_beta", deg_beta),
+            ("deg_kd1", deg_kd1),
+            ("ejecta_soften_factor", ejecta_soften_factor),
+            ("ray_nmax", ray_nmax),
+            ("ray_npatt", ray_npatt),
+            ("ray_reduction", ray_reduction),
+            ("ray_p", ray_p),
+            ("ray_q", ray_q),
+        ):
+            if val is not None:
+                setattr(self, name, val)
 
         super().__init__(surface=surface, rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
         return
+
+    @property
+    def do_rays(self) -> bool:
+        """Alias for :py:attr:`dorays`."""
+        return self.dorays
+
+    @do_rays.setter
+    def do_rays(self, value: bool) -> None:
+        self.dorays = value
 
     def __str__(self) -> str:
         str_repr = super().__str__()
@@ -1346,7 +1484,10 @@ class BasicMoonMorphology(Morphology):
         if not formed:
             return
 
+        self._finalize_prepared_craters(formed)
+
         surface = regions[0].surface
+        surface._prepare_regions_batch(regions)
         if "regolith_thickness" not in surface.uxds.data_vars:
             if "ejecta_thickness" in surface.uxds.data_vars:
                 surface._uxds = surface._uxds.rename({"ejecta_thickness": "regolith_thickness"})
@@ -1361,30 +1502,110 @@ class BasicMoonMorphology(Morphology):
                 indices = np.arange(n_total)[indices]
             return np.ascontiguousarray(indices, dtype=np.int64)
 
+        subsurface = getattr(surface, "_subsurface", None)
+        comp_stack = (
+            subsurface._composition._stack
+            if subsurface is not None
+            and subsurface._composition is not None
+            and subsurface._composition.n_materials > 0
+            else None
+        )
+
+        crater_ages = None
+        crater_melt_fractions = None
+        crater_distances_from_local = None
+        crater_projectile_diameters = None
+        crater_impact_velocities = None
+        crater_names = None
+        g_target = None
+        if comp_stack is not None:
+            crater_ages = [float(c.time) if c.time is not None else None for c in formed]
+            crater_names = [str(c.name) if getattr(c, "name", None) is not None else None for c in formed]
+            g_target = float(getattr(getattr(surface, "target", None), "gravity", 1.62))
+            if comp_stack.has_glass_production:
+                crater_projectile_diameters = [
+                    float(c.projectile_diameter) if c.projectile_diameter is not None else 0.05 * float(c.diameter)
+                    for c in formed
+                ]
+                crater_impact_velocities = [
+                    float(c.projectile_velocity) if c.projectile_velocity is not None else 18.3e3
+                    for c in formed
+                ]
+                e_melt = subsurface._composition._glass_melt_energy or 3.4e6
+                crater_melt_fractions = [
+                    min(1.0, max(0.0, 2.9 * (e_melt**-0.85) * (di**0.66) * (g_target**0.66) * (vi**0.37)))
+                    for di, vi in zip(crater_projectile_diameters, crater_impact_velocities, strict=False)
+                ]
+                local_loc = getattr(surface, "local_location", None)
+                if local_loc is not None and formed:
+                    dists = surface.compute_distances(
+                        np.asarray([c.location for c in formed], dtype=np.float64),
+                        local_loc,
+                    )
+                    crater_distances_from_local = [float(d) for d in np.atleast_1d(dists)]
+
+        ray_rotations = [
+            self._resolve_ray_rotation_rad(c, rseed, surface) for c, rseed in zip(formed, ray_seeds, strict=True)
+        ]
+
         results = self._form_craters_binding(
             craters=formed,
             regions=regions,
             face_indices=[_global_indices(region.face_indices, surface.n_face) for region in regions],
             node_indices=[_global_indices(region.node_indices, surface.n_node) for region in regions],
             ray_seeds=ray_seeds,
+            ray_rotations=ray_rotations,
             face_elevation=variables["face_elevation"].data,
             node_elevation=variables["node_elevation"].data,
             regolith_thickness=variables["regolith_thickness"].data,
             conserve_volume=kwargs.get("conserve_volume", self.conserve_volume),
             critical_slope=float(np.tan(np.deg2rad(self._CRITICAL_SLOPE_ANGLE))) if self.do_slope_collapse else None,
             regolith_sources=self.regolith_sources,
+            composition=comp_stack,
+            crater_ages=crater_ages,
+            crater_melt_fractions=crater_melt_fractions,
+            crater_distances_from_local=crater_distances_from_local,
+            crater_projectile_diameters=crater_projectile_diameters,
+            crater_impact_velocities=crater_impact_velocities,
+            gravity=g_target,
+            crater_names=crater_names,
+            fe=self.fe,
+            degradation_params=self._degradation_params_dict(),
+            ray_params=self._ray_params_dict(),
+            ejecta_soften_factor=self.ejecta_soften_factor,
         )
 
-        for crater, region, (excavated_volume, conservation_factor) in zip(formed, regions, results, strict=True):
+        _retry_depth = int(kwargs.pop("_volume_retry_depth", 0))
+        _max_volume_retries = 5
+
+        for crater, _region, (excavated_volume, conservation_factor) in zip(formed, regions, results, strict=True):
             # A crater that removes no net volume on the mesh is not formed, and is not recorded. This is expected of a crater the
-            # mesh barely resolves; for one it resolves (as a crater formed on a ridge, whose shape relative to its reference plane
-            # stands above much of the surface), it is reported
+            # mesh barely resolves; for a well-resolved crater, silently redraw fresh morphometry/H-field parameters before giving up.
             if conservation_factor is None and crater.diameter >= _SKIP_WARNING_FACES * math.sqrt(
                 self.surface.face_area[crater.face_index]
             ):
+                if _retry_depth < _max_volume_retries:
+                    redraw_kwargs: dict[str, Any] = {
+                        "diameter": crater.diameter,
+                        "location": crater.location,
+                        "time": crater.time,
+                        "morphology_type": crater.morphology_type,
+                        "morphology": self,
+                    }
+                    if getattr(crater, "name", None) is not None:
+                        redraw_kwargs["name"] = crater.name
+                    if getattr(crater, "projectile_velocity", None) is not None:
+                        redraw_kwargs["projectile_velocity"] = crater.projectile_velocity
+                    if getattr(crater, "projectile_angle", None) is not None:
+                        redraw_kwargs["angle"] = crater.projectile_angle
+                    crater.reset()
+                    redrawn = self.Crater.maker(**redraw_kwargs)
+                    self.form_craters([redrawn], _volume_retry_depth=_retry_depth + 1, **kwargs)
+                    continue
                 warnings.warn(
-                    f"A crater {crater.diameter / 1e3:.3g} km across at {crater.location} was not formed: its shape relative to "
-                    f"its reference plane removes no net volume ({excavated_volume:.3g} m3), so its ejecta could not balance it",
+                    f"A crater {crater.diameter / 1e3:.3g} km across at {crater.location} was not formed after "
+                    f"{_max_volume_retries} retries: its shape relative to its reference plane removes no net volume "
+                    f"({excavated_volume:.3g} m3), so its ejecta could not balance it",
                     stacklevel=2,
                 )
             if conservation_factor is not None:
@@ -1410,6 +1631,10 @@ class BasicMoonMorphology(Morphology):
         crater : BasicMoonCrater
             The crater about to be formed.
         """
+        return
+
+    def _finalize_prepared_craters(self, craters: list[BasicMoonCrater]) -> None:
+        """Finalize any batched crater preparations (e.g., parallel texture finishing) before Rust `form_craters`."""
         return
 
     def crater_profile(
@@ -1440,7 +1665,7 @@ class BasicMoonMorphology(Morphology):
         crater_cls : type[Crater], optional
             The class of the crater type used. If the crater object doesn't match, then it is cast as this type. Default is BasicMoonCrater.
         profile_func: Callable, optional
-            The backend function used to draw the crater profile. Default is bhe basicmoon_profile from the basicmoon_bindings Rust library.
+            The backend function used to draw the crater profile. Default is the basicmoon_profile from the basicmoon_bindings Rust library.
         include_crater : bool, optional
             Draws the crater profile without the ejecta. Default is True.
         include_ejecta : bool, optional
@@ -1512,7 +1737,7 @@ class BasicMoonMorphology(Morphology):
         crater_cls : type[Crater], optional
             The class of the crater type used. If the crater object doesn't match, then it is cast as this type. Default is BasicMoonCrater.
         profile_func: Callable, optional
-            The backend function used to draw the crater profile. Default is bhe basicmoon_profile from the basicmoon_bindings Rust library.
+            The backend function used to draw the crater profile. Default is the basicmoon_profile from the basicmoon_bindings Rust library.
         kwargs : Any
             |kwargs|
 
@@ -1537,6 +1762,49 @@ class BasicMoonMorphology(Morphology):
             include_ejecta=True,
             **kwargs,
         )
+
+    def _resolve_ray_rotation_rad(
+        self,
+        crater: BasicMoonCrater,
+        ray_seed: int | None,
+        surface: Surface | None = None,
+    ) -> float:
+        """Return clockwise ray rotation in radians from explicit `ray_rotation` or `ray_target`."""
+        if getattr(crater, "ray_rotation", None) is not None:
+            return math.radians(float(crater.ray_rotation)) % (2.0 * math.pi)
+        ray_target = getattr(crater, "ray_target", None)
+        if ray_target is None or ray_seed is None:
+            return 0.0
+        surf = surface if surface is not None else self.surface
+        if surf is None or crater.location is None:
+            return 0.0
+        target_loc = validate_and_normalize_location(ray_target)
+        target_arr = np.asarray(target_loc, dtype=np.float64)
+        r_target = float(np.atleast_1d(surf.compute_distances(target_arr, crater.location))[0])
+        b_target_deg = float(np.atleast_1d(surf.compute_bearings(target_arr, crater.location))[0])
+        r_eval = float(np.clip(r_target, 2.5 * float(crater.radius), 0.95 * float(self.fe) * float(crater.radius)))
+
+        ray_params = self._ray_params_dict()
+        coarse_phi = np.linspace(0.0, 2.0 * np.pi, 3600, endpoint=False, dtype=np.float64)
+        coarse_r = np.full_like(coarse_phi, r_eval)
+        coarse_int = np.asarray(
+            basicmoon_bindings.ray_intensity(
+                coarse_r, coarse_phi, float(crater.diameter), int(ray_seed), fe=self.fe, ray_params=ray_params
+            ),
+            dtype=np.float64,
+        )
+        phi0 = float(coarse_phi[int(np.argmax(coarse_int))])
+
+        fine_phi = (phi0 + np.linspace(-0.002, 0.002, 201, dtype=np.float64)) % (2.0 * np.pi)
+        fine_r = np.full_like(fine_phi, r_eval)
+        fine_int = np.asarray(
+            basicmoon_bindings.ray_intensity(
+                fine_r, fine_phi, float(crater.diameter), int(ray_seed), fe=self.fe, ray_params=ray_params
+            ),
+            dtype=np.float64,
+        )
+        phi_peak = float(fine_phi[int(np.argmax(fine_int))])
+        return (math.radians(b_target_deg) - phi_peak) % (2.0 * math.pi)
 
     def ejecta_distribution(
         self, crater, radial_distances: ArrayLike, bearings: ArrayLike
@@ -1568,12 +1836,15 @@ class BasicMoonMorphology(Morphology):
             crater = self.Crater.maker(crater=crater)
         thickness = self.ejecta_profile(crater, radial_distances, bearings=bearings)
         radial_distances = np.ravel(radial_distances)
-        bearings = np.ravel(np.radians(bearings))
+        seed = crater.ray_seed if crater.ray_seed is not None else int(self.rng.integers(0, 2**32 - 1))
+        rot_rad = self._resolve_ray_rotation_rad(crater, seed, self.surface)
+        bearings = (np.ravel(np.radians(bearings)) - rot_rad) % (2.0 * np.pi)
         intensity = basicmoon_bindings.ray_intensity(
             radial_distances=radial_distances,
             bearings=bearings,
             crater_diameter=crater.diameter,
-            seed=crater.ray_seed if crater.ray_seed is not None else self.rng.integers(0, 2**32 - 1),
+            seed=seed,
+            fe=self.fe,
         )
         thickness = np.array(thickness, dtype=np.float64)
         intensity = np.array(intensity, dtype=np.float64)
@@ -1605,16 +1876,54 @@ class BasicMoonMorphology(Morphology):
         if not isinstance(crater, self._CraterType):
             crater = self.Crater.maker(crater=crater)
         radial_distances = np.ravel(radial_distances)
-        bearings = np.ravel(np.radians(bearings))
+        seed = crater.ray_seed if crater.ray_seed is not None else int(self.rng.integers(0, 2**32 - 1))
+        rot_rad = self._resolve_ray_rotation_rad(crater, seed, self.surface)
+        bearings = (np.ravel(np.radians(bearings)) - rot_rad) % (2.0 * np.pi)
         intensity = basicmoon_bindings.ray_intensity(
             radial_distances,
             bearings,
             crater.diameter,
-            seed=crater.ray_seed if crater.ray_seed is not None else self.rng.integers(0, 2**32 - 1),
+            seed=seed,
+            fe=self.fe,
+            ray_params=self._ray_params_dict(),
         )
         intensity = np.array(intensity, dtype=np.float64)
         intensity = np.reshape(intensity, radial_distances.shape)
         return intensity
+
+    def _get_subpixel_degradation_cache(
+        self,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], list[NDArray[np.int64]]]:
+        """Return cached per-bin subpixel degradation rates, minimum face areas, and contiguous bin index arrays."""
+        face_bin_indices = self.surface.face_bin_indices
+        deg_params = self._degradation_params_dict()
+        fe = float(self.fe)
+        cache_key = (id(self.production), id(self.surface), len(face_bin_indices), tuple(deg_params.items()))
+        cache = getattr(self, "_subpixel_cache", None)
+        if cache is not None and cache[0] == cache_key:
+            return cache[1], cache[2], cache[3]
+
+        dc_min = 1e-8  # Minimum crater size for subpixel degradation calculation.
+        bin_indices = [np.ascontiguousarray(idx, dtype=np.int64) for idx in face_bin_indices]
+        face_area = self.surface.face_area
+        bin_min_areas = np.array([float(np.min(face_area[idx])) for idx in bin_indices], dtype=np.float64)
+
+        base_rates = np.empty(len(bin_indices), dtype=np.float64)
+        for i, dc_max in enumerate(self.surface.face_bin_max_sizes):
+            diameters, wt_kernel = basicmoon_bindings.subpixel_degradation_quadrature(
+                dc_min, float(dc_max), fe=fe, degradation_params=deg_params
+            )
+            if diameters.size == 0:
+                base_rates[i] = 0.0
+            else:
+                csfd_vals = np.asarray(self.production.csfd(diameters, validate_inputs=False), dtype=np.float64).reshape(
+                    diameters.shape
+                )
+                base_rates[i] = float(np.dot(wt_kernel, csfd_vals))
+
+        self._subpixel_cache = (cache_key, base_rates, bin_min_areas, bin_indices)
+        self._Kdiff_bins = np.zeros(len(bin_indices), dtype=np.float64)
+        return base_rates, bin_min_areas, bin_indices
 
     def compute_subpixel_degradation(
         self,
@@ -1635,42 +1944,32 @@ class BasicMoonMorphology(Morphology):
             The time of the surface at the end of the degradation.
             |kwargs|
         """
-        dc_min = 1e-8  # Minimum crater size for subpixel degradation calculation.
-
         if time_end >= time_start:
             raise ValueError("time_end must be less than time_start.")
         if self.production is None:
             raise RuntimeError("Production model must be set in the Morphology object to compute subpixel degradation.")
 
-        if not hasattr(self, "_Kdiff"):
-            self._Kdiff = np.zeros_like(self.surface.face_elevation)
+        base_rates, bin_min_areas, _ = self._get_subpixel_degradation_cache()
+        chron = float(
+            np.asarray(self.production.chronology(time_start=time_start, time_end=time_end, validate_inputs=False)).item()
+        )
+        self._Kdiff_bins += base_rates * chron
 
-        def _subpixel_degradation(diameter):
-            fe = 100.0
-            k = self.degradation_function(diameter, fe)
-            n = np.asarray(
-                self.production.function(
-                    diameter=diameter,
-                    time_start=time_start,
-                    time_end=time_end,
-                    validate_inputs=False,
-                )
-            ).reshape(diameter.shape)
-            degradation_region_area = np.pi * (diameter / 2) ** 2 * fe
-            return k * n * degradation_region_area
+        # Hybrid Minton et al. (2019) -> Costello et al. (2018, 2020) Poisson overturning on subsurface stacks
+        subsurface = getattr(self.surface, "_subsurface", None)
+        if subsurface is not None and getattr(subsurface, "_composition", None) is not None:
+            subsurface._composition.apply_subpixel_poisson_mixing(
+                production=self.production,
+                time_start=time_start,
+                time_end=time_end,
+                rng=self.rng,
+                degradation_function=self.degradation_function,
+                fe=self.fe,
+            )
 
-        for face_indices, dc_max in zip(self.surface.face_bin_indices, self.surface.face_bin_max_sizes, strict=False):
-            # The integrand spans many orders of magnitude in diameter, so integrate in log(D) with a composite Gauss-Legendre rule
-            # (two 8-point subintervals per decade). All points are evaluated in a single vectorized call.
-            n_intervals = max(1, math.ceil(2 * math.log10(dc_max / dc_min)))
-            log_d, weights = _gauss_legendre_points(np.linspace(math.log(dc_min), math.log(dc_max), n_intervals + 1))
-            diameters = np.exp(log_d)
-            delta_kdiff = np.sum(weights * diameters * _subpixel_degradation(diameters))
-            self._Kdiff[face_indices] += delta_kdiff
-
-        # If any Kdiff values reaches a threshold where a meaningful amount of diffusion will occur on the surface, then go ahead and apply it.
+        # If any Kdiff value reaches a threshold where a meaningful amount of diffusion will occur on the surface, then go ahead and apply it.
         # Otherwise, degradation will continue to accumulate until the next batch of craters is processed.
-        if np.any(self._Kdiff / self.surface.face_area > 1):
+        if np.any(self._Kdiff_bins > bin_min_areas):
             self.apply_subpixel_degradation()
             if self.save_observed:
                 self.counting.tally(**kwargs)
@@ -1684,11 +1983,13 @@ class BasicMoonMorphology(Morphology):
         This method is called after all craters have been processed and is used to
         apply the accumulated degradation effects.
         """
-        if not hasattr(self, "_Kdiff"):
+        if not hasattr(self, "_Kdiff_bins") or not np.any(self._Kdiff_bins > 0.0):
             return
 
-        self.surface.apply_diffusion(self._Kdiff, track_regolith=self.regolith_sources["diffusion"])
-        self._Kdiff = np.zeros_like(self.surface.face_elevation)
+        _, _, bin_indices = self._get_subpixel_degradation_cache()
+        kdiff = basicmoon_bindings.expand_bin_kdiff(self.surface.n_face, bin_indices, self._Kdiff_bins)
+        self.surface.apply_diffusion(kdiff, track_regolith=self.regolith_sources["diffusion"])
+        self._Kdiff_bins.fill(0.0)
         return
 
     def rmax(
@@ -1726,7 +2027,7 @@ class BasicMoonMorphology(Morphology):
         upper_limit = self.ejecta_truncation * crater.radius if self.ejecta_truncation else np.pi * self.surface.target.radius
 
         # The profile crossing is found with a compiled port of scipy.optimize.brentq
-        return float(
+        r_ext = float(
             basicmoon_bindings.rmax(
                 crater=crater,
                 minimum_thickness=float(minimum_thickness),
@@ -1735,6 +2036,31 @@ class BasicMoonMorphology(Morphology):
                 upper_limit=float(upper_limit),
             )
         )
+        if feature == "ejecta" and self.surface is not None:
+            # Distal secondary-crater degradation (Minton et al., 2019) extends to DEGRADATION_FE = 100 R.
+            # Extend the extracted region to 100 R (capped by upper_limit) whenever the crater's degradation
+            # diffusivity is non-negligible compared to the mesh's minimum face area, so distal rays are
+            # not clipped short by the r^-3 ejecta thickness cutoff while keeping tiny near-pixel craters fast.
+            min_face_area = getattr(self, "_min_face_area", None)
+            if min_face_area is None:
+                fa = getattr(self.surface, "face_area", None)
+                if fa is not None and len(fa) > 0:
+                    min_face_area = float(np.min(fa))
+                    object.__setattr__(self, "_min_face_area", min_face_area)
+                else:
+                    pix = getattr(self.surface, "pix", None)
+                    if pix is not None and pix > 0:
+                        min_face_area = float(pix) ** 2
+            if min_face_area is not None:
+                fe = float(self.fe)
+                kd = basicmoon_bindings.degradation_function(
+                    float(crater.diameter), fe=fe, degradation_params=self._degradation_params_dict()
+                )
+                if kd >= 5e-6 * min_face_area:
+                    r_deg = min(fe * float(crater.radius), float(upper_limit))
+                    if r_deg > r_ext:
+                        r_ext = r_deg
+        return r_ext
 
     def estimate_volume(
         self,
@@ -1846,7 +2172,7 @@ class BasicMoonMorphology(Morphology):
     def degradation_function(
         self,
         diameter: FloatLike,
-        fe: FloatLike = 100.0,
+        fe: FloatLike | None = None,
     ) -> float:
         """
         Computes the degradation function, which defines the topographic degradation that each crater contributes to the surface.
@@ -1858,7 +2184,7 @@ class BasicMoonMorphology(Morphology):
         diameter : FloatLike
             The final diameter of the crater in meters.
         fe : FloatLike, optional
-            The degradation function size factor, which is a scaling factor for the degradation function. Default is 100.0.
+            The degradation function size factor (in crater radii). Defaults to ``self.fe``.
 
         Returns
         -------
@@ -1871,10 +2197,14 @@ class BasicMoonMorphology(Morphology):
         .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., (2019). The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
         .. [#] Riedel, C., Minton, D.A., Michael, G., Orgel, C., Bogert, C.H. van der, Hiesinger, H., 2020. Degradation of Small Simple and Large Complex Lunar Craters: Not a Simple Scale Dependence. Journal of Geophysical Research: Planets 125, e2019JE006273. `doi:10.1029/2019JE006273 <https://doi.org/10.1029/2019JE006273>`_
         """
+        fe_val = float(self.fe if fe is None else fe)
+        deg_params = self._degradation_params_dict(fe=fe_val)
         if np.ndim(diameter) == 0:
-            return basicmoon_bindings.degradation_function(float(diameter), float(fe))
+            return basicmoon_bindings.degradation_function(float(diameter), fe=fe_val, degradation_params=deg_params)
         diameter = np.asarray(diameter, dtype=np.float64)
-        degradation = basicmoon_bindings.degradation_function_array(np.ascontiguousarray(diameter.ravel()), float(fe))
+        degradation = basicmoon_bindings.degradation_function_array(
+            np.ascontiguousarray(diameter.ravel()), fe=fe_val, degradation_params=deg_params
+        )
         return degradation.reshape(diameter.shape)
 
     @staticmethod
@@ -1917,6 +2247,315 @@ class BasicMoonMorphology(Morphology):
             self._ejecta_truncation = float(value)
         else:
             self._ejecta_truncation = None
+
+    def _degradation_params_dict(self, fe: float | None = None) -> dict[str, float]:
+        params = {
+            "fe": float(self._fe if fe is None else fe),
+            "rb": float(self._deg_rb),
+            "psi_1": float(self._deg_psi_1),
+            "psi_2": float(self._deg_psi_2),
+            "delta": float(self._deg_delta),
+            "kv1": float(self._deg_kv1),
+            "neq1": float(self._deg_neq1),
+            "eta": float(self._deg_eta),
+            "gamma": float(self._deg_gamma),
+            "beta": float(self._deg_beta),
+        }
+        if self._deg_kd1 is not None:
+            params["kd1"] = float(self._deg_kd1)
+        return params
+
+    def _ray_params_dict(self) -> dict[str, float]:
+        return {
+            "nmax": float(self._ray_nmax),
+            "npatt": float(self._ray_npatt),
+            "reduction": float(self._ray_reduction),
+            "p": float(self._ray_p),
+            "q": float(self._ray_q),
+        }
+
+    def _invalidate_subpixel_cache(self) -> None:
+        if hasattr(self, "_subpixel_cache"):
+            self._subpixel_cache = None
+
+    @parameter
+    def fe(self) -> float:
+        """
+        Distal degradation and ray extent factor (in crater radii ``R``, Minton et al. 2019).
+
+        Controls the outer extent of rays and distal degradation, the normalization of ``ray_patterns``,
+        ``degradation_function``, subpixel degradation quadrature, and ``HiResLocalSurface`` superdomain sizing.
+        """
+        return self._fe
+
+    @fe.setter
+    def fe(self, value: FloatLike) -> None:
+        if not isinstance(value, FloatLike) or isinstance(value, bool):
+            raise TypeError("fe must be a numeric value")
+        val = float(value)
+        if not (np.isfinite(val) and val > 1.0):
+            raise ValueError("fe must be finite and greater than 1.0")
+        self._fe = val
+        self._invalidate_subpixel_cache()
+
+    @parameter
+    def deg_rb(self) -> float:
+        """Breakpoint radius $r_b$ (m) between mare-scale and highlands-scale degradation power laws."""
+        return self._deg_rb
+
+    @deg_rb.setter
+    def deg_rb(self, value: FloatLike) -> None:
+        if not isinstance(value, FloatLike) or isinstance(value, bool):
+            raise TypeError("deg_rb must be a numeric value")
+        val = float(value)
+        if not (np.isfinite(val) and val > 0.0):
+            raise ValueError("deg_rb must be finite and positive")
+        self._deg_rb = val
+        self._invalidate_subpixel_cache()
+
+    @parameter
+    def deg_psi_1(self) -> float:
+        """Mare-scale (small-crater) degradation power-law slope $\\psi_1$."""
+        return self._deg_psi_1
+
+    @deg_psi_1.setter
+    def deg_psi_1(self, value: FloatLike) -> None:
+        if not isinstance(value, FloatLike) or isinstance(value, bool):
+            raise TypeError("deg_psi_1 must be a numeric value")
+        val = float(value)
+        if not np.isfinite(val):
+            raise ValueError("deg_psi_1 must be finite")
+        self._deg_psi_1 = val
+        self._invalidate_subpixel_cache()
+
+    @parameter
+    def deg_psi_2(self) -> float:
+        """Highlands-scale (large-crater) degradation power-law slope $\\psi_2$."""
+        return self._deg_psi_2
+
+    @deg_psi_2.setter
+    def deg_psi_2(self, value: FloatLike) -> None:
+        if not isinstance(value, FloatLike) or isinstance(value, bool):
+            raise TypeError("deg_psi_2 must be a numeric value")
+        val = float(value)
+        if not np.isfinite(val):
+            raise ValueError("deg_psi_2 must be finite")
+        self._deg_psi_2 = val
+        self._invalidate_subpixel_cache()
+
+    @parameter
+    def deg_delta(self) -> float:
+        """Smoothing width $\\Delta$ of the broken power-law degradation function."""
+        return self._deg_delta
+
+    @deg_delta.setter
+    def deg_delta(self, value: FloatLike) -> None:
+        if not isinstance(value, FloatLike) or isinstance(value, bool):
+            raise TypeError("deg_delta must be a numeric value")
+        val = float(value)
+        if not (np.isfinite(val) and val > 0.0):
+            raise ValueError("deg_delta must be finite and positive")
+        self._deg_delta = val
+        self._invalidate_subpixel_cache()
+
+    @parameter
+    def deg_kv1(self) -> float:
+        """Calibrated visibility threshold coefficient $K_{v,1}$ in Minton et al. (2019) Eq. 32."""
+        return self._deg_kv1
+
+    @deg_kv1.setter
+    def deg_kv1(self, value: FloatLike) -> None:
+        if not isinstance(value, FloatLike) or isinstance(value, bool):
+            raise TypeError("deg_kv1 must be a numeric value")
+        val = float(value)
+        if not (np.isfinite(val) and val > 0.0):
+            raise ValueError("deg_kv1 must be finite and positive")
+        self._deg_kv1 = val
+        self._invalidate_subpixel_cache()
+
+    @parameter
+    def deg_neq1(self) -> float:
+        """Mare equilibrium density normalization $N_{eq,1}$ in Minton et al. (2019) Eq. 32."""
+        return self._deg_neq1
+
+    @deg_neq1.setter
+    def deg_neq1(self, value: FloatLike) -> None:
+        if not isinstance(value, FloatLike) or isinstance(value, bool):
+            raise TypeError("deg_neq1 must be a numeric value")
+        val = float(value)
+        if not (np.isfinite(val) and val > 0.0):
+            raise ValueError("deg_neq1 must be finite and positive")
+        self._deg_neq1 = val
+        self._invalidate_subpixel_cache()
+
+    @parameter
+    def deg_eta(self) -> float:
+        """Production function slope $\\eta$ in Minton et al. (2019) Eq. 32."""
+        return self._deg_eta
+
+    @deg_eta.setter
+    def deg_eta(self, value: FloatLike) -> None:
+        if not isinstance(value, FloatLike) or isinstance(value, bool):
+            raise TypeError("deg_eta must be a numeric value")
+        val = float(value)
+        if not (np.isfinite(val) and val > 2.0):
+            raise ValueError("deg_eta must be finite and greater than 2.0")
+        self._deg_eta = val
+        self._invalidate_subpixel_cache()
+
+    @parameter
+    def deg_gamma(self) -> float:
+        """Visibility power-law exponent $\\gamma$ in Minton et al. (2019) Eq. 32."""
+        return self._deg_gamma
+
+    @deg_gamma.setter
+    def deg_gamma(self, value: FloatLike) -> None:
+        if not isinstance(value, FloatLike) or isinstance(value, bool):
+            raise TypeError("deg_gamma must be a numeric value")
+        val = float(value)
+        if not (np.isfinite(val) and val > 0.0):
+            raise ValueError("deg_gamma must be finite and positive")
+        self._deg_gamma = val
+        self._invalidate_subpixel_cache()
+
+    @parameter
+    def deg_beta(self) -> float:
+        """Crater-to-degradation scaling exponent $\\beta$ in Minton et al. (2019) Eq. 32."""
+        return self._deg_beta
+
+    @deg_beta.setter
+    def deg_beta(self, value: FloatLike) -> None:
+        if not isinstance(value, FloatLike) or isinstance(value, bool):
+            raise TypeError("deg_beta must be a numeric value")
+        val = float(value)
+        if not (np.isfinite(val) and val > 0.0):
+            raise ValueError("deg_beta must be finite and positive")
+        self._deg_beta = val
+        self._invalidate_subpixel_cache()
+
+    @parameter
+    def deg_kd1(self) -> float:
+        r"""Small-crater degradation coefficient $K_{d,1}$ (Minton et al. 2019 Eq. 11 & Eq. 32).
+
+        If not explicitly set (or reset to ``None``), computed dynamically from
+        ``(deg_kv1, fe, deg_neq1, deg_eta, deg_gamma, deg_beta)`` via Minton et al. (2019) Eq. 32.
+        When set explicitly (e.g., ``3.127e-3`` for Ray Model 2 with ``fe=10`` in Fig. 18),
+        overrides Eq. 32 directly so $K_d(r) \to K_{d,1} r^{\psi_1}$ as $r \to 0$.
+        """
+        if self._deg_kd1 is not None:
+            return self._deg_kd1
+        return float(
+            self._deg_kv1
+            * (
+                math.pi
+                * (self._fe**2)
+                * self._deg_neq1
+                * (
+                    self._deg_gamma
+                    * self._deg_beta
+                    / ((self._deg_eta - 2.0) * (self._deg_beta + self._deg_gamma - self._deg_eta))
+                )
+            )
+            ** (-self._deg_gamma / (self._deg_eta - self._deg_beta))
+        )
+
+    @deg_kd1.setter
+    def deg_kd1(self, value: FloatLike | None) -> None:
+        if value is None:
+            self._deg_kd1 = None
+            self._invalidate_subpixel_cache()
+            return
+        if not isinstance(value, FloatLike) or isinstance(value, bool):
+            raise TypeError("deg_kd1 must be a numeric value or None")
+        val = float(value)
+        if not (np.isfinite(val) and val > 0.0):
+            raise ValueError("deg_kd1 must be finite and positive")
+        self._deg_kd1 = val
+        self._invalidate_subpixel_cache()
+
+    @parameter
+    def ejecta_soften_factor(self) -> float:
+        """Scaling factor for ejecta burial degradation ($k = \\text{ejecta\\_soften\\_factor} \\cdot t^2$)."""
+        return self._ejecta_soften_factor
+
+    @ejecta_soften_factor.setter
+    def ejecta_soften_factor(self, value: FloatLike) -> None:
+        if not isinstance(value, FloatLike) or isinstance(value, bool):
+            raise TypeError("ejecta_soften_factor must be a numeric value")
+        val = float(value)
+        if not (np.isfinite(val) and val >= 0.0):
+            raise ValueError("ejecta_soften_factor must be finite and non-negative")
+        self._ejecta_soften_factor = val
+
+    @parameter
+    def ray_nmax(self) -> int:
+        """Base ray count offset for the CTEM / Blevins et al. (2025) layered ray pattern model."""
+        return self._ray_nmax
+
+    @ray_nmax.setter
+    def ray_nmax(self, value: int) -> None:
+        if not isinstance(value, (int, np.integer)) or isinstance(value, bool):
+            raise TypeError("ray_nmax must be an integer")
+        val = int(value)
+        if val < 1:
+            raise ValueError("ray_nmax must be >= 1")
+        self._ray_nmax = val
+
+    @parameter
+    def ray_npatt(self) -> int:
+        """Number of overlaid ray pattern layers."""
+        return self._ray_npatt
+
+    @ray_npatt.setter
+    def ray_npatt(self, value: int) -> None:
+        if not isinstance(value, (int, np.integer)) or isinstance(value, bool):
+            raise TypeError("ray_npatt must be an integer")
+        val = int(value)
+        if val < 1:
+            raise ValueError("ray_npatt must be >= 1")
+        self._ray_npatt = val
+
+    @parameter
+    def ray_reduction(self) -> float:
+        """Geometric weight reduction factor per overlaid ray pattern layer in ``(0, 1]``."""
+        return self._ray_reduction
+
+    @ray_reduction.setter
+    def ray_reduction(self, value: FloatLike) -> None:
+        if not isinstance(value, FloatLike) or isinstance(value, bool):
+            raise TypeError("ray_reduction must be a numeric value")
+        val = float(value)
+        if not (np.isfinite(val) and 0.0 < val <= 1.0):
+            raise ValueError("ray_reduction must be finite and in (0, 1]")
+        self._ray_reduction = val
+
+    @parameter
+    def ray_p(self) -> float:
+        """Ray-length rank power exponent $p$ in the CTEM ray pattern model."""
+        return self._ray_p
+
+    @ray_p.setter
+    def ray_p(self, value: FloatLike) -> None:
+        if not isinstance(value, FloatLike) or isinstance(value, bool):
+            raise TypeError("ray_p must be a numeric value")
+        val = float(value)
+        if not (np.isfinite(val) and val > 0.0):
+            raise ValueError("ray_p must be finite and positive")
+        self._ray_p = val
+
+    @parameter
+    def ray_q(self) -> int:
+        """Distal degradation radial rise exponent $q$ in Minton et al. (2019) Eq. 42."""
+        return self._ray_q
+
+    @ray_q.setter
+    def ray_q(self, value: int) -> None:
+        if not isinstance(value, (int, np.integer)) or isinstance(value, bool):
+            raise TypeError("ray_q must be an integer")
+        val = int(value)
+        if val < 1:
+            raise ValueError("ray_q must be >= 1")
+        self._ray_q = val
 
     @parameter
     def dorays(self) -> bool:

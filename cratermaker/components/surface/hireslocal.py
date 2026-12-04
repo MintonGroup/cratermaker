@@ -54,16 +54,29 @@ class HiResLocalSurface(Surface):
 
     def __init__(
         self,
-        pix: FloatLike,
-        local_radius: FloatLike,
+        pix: FloatLike | None = None,
+        local_radius: FloatLike = None,
         local_location: PairOfFloats | None = None,
+        resolution: FloatLike | None = None,
         superdomain_scale_factor: FloatLike | None = None,
+        superdomain_function_slope: FloatLike | None = None,
+        superdomain_function_exponent: FloatLike | None = None,
         target: Target | str | None = None,
         reset: bool = True,
         regrid: bool = False,
         simdir: str | Path | None = None,
         **kwargs: Any,
     ):
+        from cratermaker.utils.general_utils import _warn_deprecated, coerce_length
+
+        if resolution is not None and pix is not None and resolution != pix:
+            raise ValueError("Specify only one of 'resolution' or 'pix', not both.")
+        elif pix is not None and resolution is None:
+            _warn_deprecated("pix", "resolution", external_only=True)
+        if resolution is not None:
+            pix = resolution
+        pix = coerce_length(pix)
+        local_radius = coerce_length(local_radius)
         object.__setattr__(self, "_local", None)
         object.__setattr__(self, "_superdomain_scale_factor", None)
         object.__setattr__(self, "_superdomain_function_slope", None)
@@ -76,6 +89,10 @@ class HiResLocalSurface(Surface):
         if local_location is None:
             local_location = (0.0, 0.0)
         self.local_location = local_location
+        if superdomain_function_slope is not None:
+            self.superdomain_function_slope = superdomain_function_slope
+        if superdomain_function_exponent is not None:
+            self.superdomain_function_exponent = superdomain_function_exponent
         if superdomain_scale_factor is not None:
             if superdomain_scale_factor < 0:
                 self.set_superdomain(reset=reset, regrid=regrid, **kwargs)
@@ -177,6 +194,16 @@ class HiResLocalSurface(Surface):
 
         return LocalHiResLocalSurface(local, **vars(self.common_args))
 
+    def _extract_regions_batch(
+        self,
+        locations: list[tuple[float, float]],
+        region_radii: list[float],
+    ) -> list[LocalHiResLocalSurface | None]:
+        """Extract a batch of ``LocalHiResLocalSurface`` views in parallel via Rust ``build_region_indices_batch``."""
+        locals_list = super()._extract_regions_batch(locations=locations, region_radii=region_radii)
+        common = vars(self.common_args)
+        return [LocalHiResLocalSurface(loc, **common) if loc is not None else None for loc in locals_list]
+
     def save(
         self,
         interval: int = 0,
@@ -251,6 +278,7 @@ class HiResLocalSurface(Surface):
         filename: str | Path | None = None,
         plot_style: Literal["map", "hillshade"] = "map",
         variable_name: str | None = None,
+        variable: Any | None = None,
         interval: int | None = None,
         cmap: str | None = None,
         label: str | None = None,
@@ -307,6 +335,7 @@ class HiResLocalSurface(Surface):
                 filename=filename,
                 plot_style=plot_style,
                 variable_name=variable_name,
+                variable=variable,
                 interval=interval,
                 cmap=cmap,
                 label=label,
@@ -326,6 +355,7 @@ class HiResLocalSurface(Surface):
                 filename=filename,
                 plot_style=plot_style,
                 variable_name=variable_name,
+                variable=variable,
                 interval=interval,
                 cmap=cmap,
                 label=label,
@@ -466,6 +496,24 @@ class HiResLocalSurface(Surface):
         morphology = Morphology.maker(morphology, surface=self, target=self.target, **kwargs)
         # The ejecta reach is that of the nominal basicmoon crater, with the simulation's scaling (and so its projectiles), and
         # a generator of its own, so that the grid does not depend on the simulation's random draws
+        deg_forward = {
+            k: getattr(morphology, k)
+            for k in (
+                "fe",
+                "deg_rb",
+                "deg_psi_1",
+                "deg_psi_2",
+                "deg_delta",
+                "deg_kv1",
+                "deg_neq1",
+                "deg_eta",
+                "deg_gamma",
+                "deg_beta",
+            )
+            if hasattr(morphology, k)
+        }
+        if getattr(morphology, "_deg_kd1", None) is not None:
+            deg_forward["deg_kd1"] = morphology.deg_kd1
         sizing = Morphology.maker(
             "basicmoon",
             surface=self,
@@ -474,6 +522,7 @@ class HiResLocalSurface(Surface):
             simdir=self.simdir,
             rng_seed=0,
             do_subpixel_degradation=False,
+            **deg_forward,
         )
 
         # Disable MC scaling so that the superdomain scaling is always the same for a given set of surface parameters.
@@ -510,12 +559,12 @@ class HiResLocalSurface(Surface):
 
         try:
             popt = curve_fit(plaw, dvals, sdvals, p0=[1.0, 1.0])[0]
-            self._superdomain_function_slope = popt[0]
-            self._superdomain_function_exponent = popt[1]
+            self.superdomain_function_slope = popt[0]
+            self.superdomain_function_exponent = popt[1]
         except Exception:
             print("Could not fit superdomain function, using default values.")
-            self._superdomain_function_slope = 1.0
-            self._superdomain_function_exponent = 1.0
+            self.superdomain_function_slope = 1.0
+            self.superdomain_function_exponent = 1.0
         self.superdomain_scale_factor = self.superdomain_function(antipode_distance)
 
         morphology.scaling.monte_carlo = monte_carlo_orig
@@ -608,7 +657,7 @@ class HiResLocalSurface(Surface):
             theta = (n + 0.5) * delta
             return np.column_stack([cos_lat * np.sin(lon), np.sin(lat), cos_lat * np.cos(lon)]), theta
 
-        def _exterior_distribution(theta):
+        def _exterior_distribution(theta, ring_idx):
             r = self.radius
             arc_distance = r * theta
             pix_local = self.superdomain_function(arc_distance)
@@ -621,7 +670,10 @@ class HiResLocalSurface(Surface):
             cos_theta = np.cos(theta)
 
             n_phi = max(1, int(round(2 * np.pi * r * sin_theta / pix_local)))
-            phi = np.linspace(0, 2 * np.pi, n_phi, endpoint=False)
+            # Stagger alternating rings by half an azimuthal step so adjacent rings do not
+            # form cocircular rectangles that alternate between quads and triangles in the dual mesh.
+            phi_offset = (np.pi / n_phi) if (ring_idx % 2 == 1) else 0.0
+            phi = (np.linspace(0, 2 * np.pi, n_phi, endpoint=False) + phi_offset) % (2 * np.pi)
 
             x = sin_theta * np.cos(phi)
             y = sin_theta * np.sin(phi)
@@ -640,9 +692,11 @@ class HiResLocalSurface(Surface):
         print(f"Generated {len(interior_points)} points in the local region.")
 
         exterior_points = []
+        ring_idx = 0
         while theta < np.pi:
-            new_points, theta = _exterior_distribution(theta)
+            new_points, theta = _exterior_distribution(theta, ring_idx)
             exterior_points.extend(new_points)
+            ring_idx += 1
         print(f"Generated {len(exterior_points)} points in the superdomain region.")
         points = np.concatenate((interior_points, np.array(exterior_points)))
         # decimals = max(12, -int(np.floor(np.log10(self.pix / self.radius))))
@@ -665,13 +719,16 @@ class HiResLocalSurface(Surface):
                     face_indices = grid_data["face_indices"]
                     node_indices = grid_data["node_indices"]
                     edge_indices = grid_data["edge_indices"]
-                    meta_ok = True
-                    if "grid_id" in grid_data and str(grid_data["grid_id"].item()) != self._id:
-                        meta_ok = False
-                    if "n_face" in grid_data and int(grid_data["n_face"].item()) != self.n_face:
-                        meta_ok = False
-                    if "n_node" in grid_data and int(grid_data["n_node"].item()) != self.n_node:
-                        meta_ok = False
+                    meta_ok = (
+                        "grid_id" in grid_data
+                        and "n_face" in grid_data
+                        and "n_node" in grid_data
+                        and "n_edge" in grid_data
+                        and str(grid_data["grid_id"].item()) == self._id
+                        and int(grid_data["n_face"].item()) == self.n_face
+                        and int(grid_data["n_node"].item()) == self.n_node
+                        and int(grid_data["n_edge"].item()) == self.n_edge
+                    )
                     bounds_ok = (
                         face_indices.size > 0
                         and node_indices.size > 0
@@ -681,6 +738,7 @@ class HiResLocalSurface(Surface):
                         and int(node_indices.min()) >= 0
                         and int(node_indices.max()) < self.n_node
                         and int(edge_indices.min()) >= 0
+                        and int(edge_indices.max()) < self.n_edge
                     )
                     if meta_ok and bounds_ok:
                         self._local = LocalHiResLocalSurface(
@@ -750,6 +808,7 @@ class HiResLocalSurface(Surface):
         if self._local is None:
             self._local = self.extract_region(location=self.local_location, region_radius=self.local_radius)
             self.local.grid_file.unlink(missing_ok=True)
+            self.local_grid_indices_file.parent.mkdir(parents=True, exist_ok=True)
             self.local_grid_indices_file.unlink(missing_ok=True)
             np.savez_compressed(
                 file=self.local_grid_indices_file,
@@ -759,6 +818,7 @@ class HiResLocalSurface(Surface):
                 grid_id=np.array(self._id),
                 n_face=np.int64(self.n_face),
                 n_node=np.int64(self.n_node),
+                n_edge=np.int64(self.n_edge),
                 allow_pickle=False,
             )
             self._set_local_identifiers()
@@ -838,7 +898,7 @@ class HiResLocalSurface(Surface):
         """
         return self.output_dir / f"local_{self._grid_file_prefix}_indices.{self._local_grid_indices_file_extension}"
 
-    @property
+    @parameter
     def superdomain_function_slope(self):
         if self._superdomain_function_slope is None:
             d0 = self.local_radius
@@ -848,11 +908,19 @@ class HiResLocalSurface(Surface):
             self._superdomain_function_slope = (pix_hi - pix_lo) / (d1 - d0)
         return self._superdomain_function_slope
 
-    @property
+    @superdomain_function_slope.setter
+    def superdomain_function_slope(self, value: FloatLike):
+        self._superdomain_function_slope = float(value)
+
+    @parameter
     def superdomain_function_exponent(self):
         if self._superdomain_function_exponent is None:
             self._superdomain_function_exponent = 1.0
         return self._superdomain_function_exponent
+
+    @superdomain_function_exponent.setter
+    def superdomain_function_exponent(self, value: FloatLike):
+        self._superdomain_function_exponent = float(value)
 
     @parameter
     def superdomain_scale_factor(self):

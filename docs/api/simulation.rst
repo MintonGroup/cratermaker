@@ -22,18 +22,17 @@ Usage example
 .. code-block:: python
 
     from cratermaker import Simulation
-    sim = Simulation(simdir="ceres_local_sim",
+    sim = Simulation(sim_dir="ceres_local_sim",
                      target="Ceres", 
                      surface="hireslocal", 
-                     pix=50, 
+                     resolution=50, 
                      local_radius=50e3, 
                      local_location=(58.2,25.4), 
                      projectile="generic", 
                      sample=True, 
                      projectile_mean_velocity=5e3, 
                      projectile_density=1500.0,
-                     ask_overwrite=False,
-                     reset=True,
+                     overwrite=True,
                      )
     print(sim)
 

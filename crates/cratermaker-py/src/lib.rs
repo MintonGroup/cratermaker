@@ -1,6 +1,14 @@
+//! PyO3/NumPy Python extension bindings for Cratermaker.
+//!
+//! This crate is a thin FFI layer that marshals Python and NumPy objects to and from
+//! the pure-Rust `cratermaker-components` library, releasing the GIL around heavy
+//! parallel kernels via `py.detach`.
+
+pub mod convert;
 pub mod counting;
 pub mod morphology;
 pub mod scaling;
+pub mod subsurface;
 pub mod surface;
 
 #[cfg(not(target_env = "msvc"))]
@@ -33,15 +41,62 @@ mod cratermaker {
         #[pymodule_export]
         use crate::morphology::basicmoon_bindings::{
             basicmoon_profile, crater_profile_function, degradation_function,
-            degradation_function_array, ejecta_profile_function, form_craters, ray_intensity, rmax,
-            volume_integrand, volume_integrand_fracs, solve_ejecta_volume_balance,
+            degradation_function_array, ejecta_profile_function, expand_bin_kdiff, form_craters,
+            ray_intensity, rmax, sample_basicmoon_morphometry, solve_ejecta_volume_balance,
+            subpixel_degradation_quadrature, volume_integrand, volume_integrand_fracs,
         };
+        #[pymodule_export]
+        const DEFAULT_DEGRADATION_FE: f64 =
+            cratermaker_components::morphology::basicmoon::DEFAULT_DEGRADATION_FE;
+        #[pymodule_export]
+        const DEFAULT_EJECTA_SOFTEN_FACTOR: f64 =
+            cratermaker_components::morphology::basicmoon::DEFAULT_EJECTA_SOFTEN_FACTOR;
+        #[pymodule_export]
+        const DEFAULT_DEG_RB: f64 = cratermaker_components::morphology::basicmoon::DEFAULT_DEG_RB;
+        #[pymodule_export]
+        const DEFAULT_DEG_PSI_1: f64 =
+            cratermaker_components::morphology::basicmoon::DEFAULT_DEG_PSI_1;
+        #[pymodule_export]
+        const DEFAULT_DEG_PSI_2: f64 =
+            cratermaker_components::morphology::basicmoon::DEFAULT_DEG_PSI_2;
+        #[pymodule_export]
+        const DEFAULT_DEG_DELTA: f64 =
+            cratermaker_components::morphology::basicmoon::DEFAULT_DEG_DELTA;
+        #[pymodule_export]
+        const DEFAULT_DEG_KV1: f64 = cratermaker_components::morphology::basicmoon::DEFAULT_DEG_KV1;
+        #[pymodule_export]
+        const DEFAULT_DEG_NEQ1: f64 =
+            cratermaker_components::morphology::basicmoon::DEFAULT_DEG_NEQ1;
+        #[pymodule_export]
+        const DEFAULT_DEG_ETA: f64 = cratermaker_components::morphology::basicmoon::DEFAULT_DEG_ETA;
+        #[pymodule_export]
+        const DEFAULT_DEG_GAMMA: f64 =
+            cratermaker_components::morphology::basicmoon::DEFAULT_DEG_GAMMA;
+        #[pymodule_export]
+        const DEFAULT_DEG_BETA: f64 =
+            cratermaker_components::morphology::basicmoon::DEFAULT_DEG_BETA;
+        #[pymodule_export]
+        const DEFAULT_RAY_NMAX: usize =
+            cratermaker_components::morphology::basicmoon::DEFAULT_RAY_NMAX;
+        #[pymodule_export]
+        const DEFAULT_RAY_NPATT: usize =
+            cratermaker_components::morphology::basicmoon::DEFAULT_RAY_NPATT;
+        #[pymodule_export]
+        const DEFAULT_RAY_REDUCTION: f64 =
+            cratermaker_components::morphology::basicmoon::DEFAULT_RAY_REDUCTION;
+        #[pymodule_export]
+        const DEFAULT_RAY_P: f64 = cratermaker_components::morphology::basicmoon::DEFAULT_RAY_P;
+        #[pymodule_export]
+        const DEFAULT_RAY_Q: i32 = cratermaker_components::morphology::basicmoon::DEFAULT_RAY_Q;
     }
 
     #[pymodule]
     mod realmoon_bindings {
         #[pymodule_export]
-        use crate::morphology::realmoon_bindings::{central_peak, finish_texture, form_craters, realmoon_profile};
+        use crate::morphology::realmoon_bindings::{
+            PyHfieldModel, central_peak, finish_texture, finish_textures_batch, form_craters,
+            realmoon_profile,
+        };
     }
 
     #[pymodule]
@@ -51,11 +106,25 @@ mod cratermaker {
     }
 
     #[pymodule]
+    mod subsurface_bindings {
+        #[pymodule_export]
+        use crate::subsurface::PyCompositionStack;
+        #[pymodule_export]
+        const SEC_MAX_FRAC: f64 = cratermaker_components::subsurface::SEC_MAX_FRAC;
+        #[pymodule_export]
+        const SEC_D_MIN: f64 = cratermaker_components::subsurface::SEC_D_MIN;
+        #[pymodule_export]
+        const SEC_H_RATIO: f64 = cratermaker_components::subsurface::SEC_H_RATIO;
+        #[pymodule_export]
+        const SEC_KP1: f64 = cratermaker_components::subsurface::SEC_KP1;
+    }
+
+    #[pymodule]
     mod surface_bindings {
         #[pymodule_export]
         use crate::surface::meshgen_bindings::{
-            PySphericalKDTree, build_icosphere_voronoi, distribute_points_deserno,
-            merge_coincident_nodes,
+            PySphericalKDTree, build_icosphere_voronoi, build_spherical_voronoi_from_hull,
+            distribute_points_deserno, merge_coincident_nodes,
         };
         #[pymodule_export]
         use crate::surface::ragged_bindings::PyRaggedFaceData;
@@ -63,11 +132,13 @@ mod cratermaker {
         use crate::surface::storage_bindings::PySurfaceStore;
         #[pymodule_export]
         use crate::surface::surface_bindings::{
-            apply_diffusion, build_local_connectivity, build_region_indices, compute_bearings,
-            compute_distances, compute_distances_and_bearings, compute_edge_distances,
+            apply_diffusion, build_local_connectivity, build_region_indices,
+            build_region_indices_batch, compute_bearings, compute_distances,
+            compute_distances_and_bearings, compute_edge_distances,
             compute_location_from_distance_bearing, compute_radial_gradient, compute_slope,
-            interpolate_node_elevation_from_faces, reference_surface, remap_connectivity_to_local,
-            reset_radial_distances, slope_collapse, slope_collapse_field, turbulence_noise,
+            interpolate_node_elevation_from_faces, prepare_regions_batch, reference_surface,
+            remap_connectivity_to_local, reset_radial_distances, slope_collapse,
+            slope_collapse_field, turbulence_noise,
         };
     }
 }

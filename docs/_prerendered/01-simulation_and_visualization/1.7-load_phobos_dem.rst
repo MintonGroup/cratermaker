@@ -25,7 +25,7 @@ Load a DEM of Phobos
 
 This example shows how to load arbitrary DEM data onto a surface. The :py:meth:`~cratermaker.components.surface.Surface.update_elevation` method accepts a URL or a path to any raster file that can be read by rasterio (such as a GeoTIFF), and interpolates its elevation values onto the surface mesh.
 
-.. GENERATED FROM PYTHON SOURCE LINES 10-30
+.. GENERATED FROM PYTHON SOURCE LINES 10-27
 
 
 
@@ -55,12 +55,12 @@ This example shows how to load arbitrary DEM data onto a surface. The :py:meth:`
 
        .. offlineviewer:: images/sphx_glr_1.7-load_phobos_dem_001.vtksz
 
+
+
 .. rst-class:: sphx-glr-script-out
 
  .. code-block:: none
 
-    Creating a new grid
-    Generating a mesh with icosphere level 7.
     Applying 1 dataset to the mesh
         Reading https://planetarymaps.usgs.gov/mosaic/Phobos_ME_HRSC_DEM_Global_2ppd.tif (699x349px of 699x349px)
 
@@ -78,16 +78,13 @@ This example shows how to load arbitrary DEM data onto a surface. The :py:meth:`
 
     simdir = "simdata-1_7"
 
-    # Note, that for these examples we pass ask_overwrite=False and reset=True to the Simulation constructor. This will suppress
-    # prompts that ask the user if they want to overwrite existing files, which would prevent these examples from running on their
-    # own when building the documentation pages. Alternatively, calling cratermaker.cleanup(simdir) will remove all pre-existing output files.
+    # We pass overwrite=True so re-running the example cleanly replaces previous output.
     sim = Simulation(
         target="Phobos",
         surface="icosphere",
-        simdir=simdir,
-        gridlevel=7,
-        ask_overwrite=False,
-        reset=True,
+        sim_dir=simdir,
+        grid_level=7,
+        overwrite=True,
     )
 
     sim.surface.update_elevation("https://planetarymaps.usgs.gov/mosaic/Phobos_ME_HRSC_DEM_Global_2ppd.tif", overwrite=True)
@@ -97,7 +94,7 @@ This example shows how to load arbitrary DEM data onto a surface. The :py:meth:`
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 7.788 seconds)
+   **Total running time of the script:** (0 minutes 5.678 seconds)
 
 
 .. _sphx_glr_download_auto_examples_01-simulation_and_visualization_1.7-load_phobos_dem.py:

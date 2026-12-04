@@ -56,7 +56,7 @@ References
 .. [#] Drozd, R.J., Hohenberg, C.M., Morgan, C.J., Podosek, F.A., Wroge, M.L., 1977. Cosmic-ray exposure history at Taurus-Littrow, in: Proceedings of the Lunar Science Conference. pp. 3027–3043. `abstract <https://ui.adsabs.harvard.edu/abs/1977LPSC....8.3027D/abstract>`_
 .. [#] Bjonnes, E., Johnson, B.C., Broquet, A., Garrick‐Bethell, I., Andrews‐Hanna, J.C., Wakita, S., Kiefer, W.S., 2025. Evidence for an Early Formation of Serenitatis Basin at 4.25 Ga Shifts Lunar Chronology. Geophysical Research Letters 52, e2025GL116654. `doi:10.1029/2025GL116654 <https://doi.org/10.1029/2025GL116654>`_
 
-.. GENERATED FROM PYTHON SOURCE LINES 40-68
+.. GENERATED FROM PYTHON SOURCE LINES 40-65
 
 .. code-block:: Python
 
@@ -65,9 +65,7 @@ References
 
     simdir = "simdata-1_8"
 
-    # Note, that for these examples we pass ask_overwrite=False and reset=True to the Simulation constructor. This will suppress
-    # prompts that ask the user if they want to overwrite existing files, which would prevent these examples from running on their
-    # own when building the documentation pages. Alternatively, calling cm.cleanup(simdir) will remove all pre-existing output files.
+    # We pass overwrite=True so re-running the example cleanly replaces previous output.
 
 
     # Initialize a Moon simulation. We turn off saving the observed and emplaced craters to speed up the simulation for this example.
@@ -75,11 +73,10 @@ References
         target="Moon",
         save_observed=False,
         save_emplaced=False,
-        simdir=simdir,
-        ask_overwrite=False,
-        reset=True,
+        sim_dir=simdir,
+        overwrite=True,
         quasimc_file="qmc_input.csv",
-        rng_seed=30983488,
+        seed=30983488,
     )
 
     # When assigning Quasi-Monte Carlo craters, the size of the smallest Quasi-Monte Carlo crater will be used to set the largest Monte Carlo-generated crater. In our example test case, we have two small young craters (Tycho and Copernicus), so we need to ensure we don't artificially cut off our production population at the size of Tycho.
@@ -122,7 +119,7 @@ References
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 69-78
+.. GENERATED FROM PYTHON SOURCE LINES 66-75
 
 Quasi-Monte Carlo input values
 -------------------------------
@@ -137,7 +134,7 @@ Quasi-Monte Carlo input values
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (12 minutes 15.693 seconds)
+   **Total running time of the script:** (5 minutes 49.684 seconds)
 
 
 .. _sphx_glr_download_auto_examples_01-simulation_and_visualization_1.8-Moon_quasimc.py:

@@ -22,15 +22,13 @@ import cratermaker
 
 simdir = "simdata-1_4"
 
-# Note, that for these examples we pass ask_overwrite=False and reset=True to the Simulation constructor. This will suppress
-# prompts that ask the user if they want to overwrite existing files, which would prevent these examples from running on their
-# own when building the documentation pages. Alternatively, calling cm.cleanup(simdir) will remove all pre-existing output files.
+# We pass overwrite=True so re-running the example cleanly replaces previous output.
 
 
 # Run a lunar simulation for 3 Gy and export the global surface to GeoPackage
-sim = cratermaker.Simulation(simdir=simdir, ask_overwrite=False, reset=True, rng_seed=3124562342)
+sim = cratermaker.Simulation(sim_dir=simdir, overwrite=True, seed=3124562342)
 sim.run(age=3000)
-sim.export(driver="GPKG", ask_overwrite=False)
+sim.export(driver="GPKG")
 
 gdf = gpd.read_file(sim.surface.export_dir / "surface000001.gpkg")
 gdf.plot("face_elevation", cmap="Greys_r")
@@ -39,6 +37,6 @@ gdf.plot("face_elevation", cmap="Greys_r")
 # Extract a 1000 km radius region at the equator/prime meridian and export to GeoPackage
 local = sim.surface.extract_region(location=(0, 0), region_radius=1000e3)
 # Pass the interval number explicitly so that the file number matches the last frame of the simulation
-local.export(interval=sim.interval, driver="GPKG", ask_overwrite=False)
+local.export(interval=sim.interval, driver="GPKG")
 gdf = gpd.read_file(sim.surface.export_dir / "local_surface000001.gpkg")
 gdf.plot("face_elevation", cmap="Greys_r")

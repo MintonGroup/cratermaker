@@ -25,7 +25,7 @@
 Scaling
 =======
 
-Cratermaker's :py:class:`~cratermaker.components.scaling.Scaling` component provides tools to convert :py:class:`~cratermaker.components.projectile.Projectile` parameters (e.g., projectile diameter, velocity, angle, density), and |Target| properties (material type, target gravity, density) into a final crater diameter. It also categorizes craters by their morphology: **simple**, **transitional**, **complex**, or **multiring**. There are two scaling models available: "montecarlo" and "ctem". The "ctem" model closely resembles the model used in the CTEM code, a Fortran-based ancestor of Cratermaker. The "montecarlo" model is a newer non-deterministic model that includes the intrinsic variability in projectile to crater size scaling relationships. We have also included updated simple-to-complex transition diameter values from Schenk et al. (2021) [#]_ that incorporate data from Vesta and Ceres from the Dawn mission.   
+Cratermaker's :py:class:`~cratermaker.components.scaling.Scaling` component provides tools to convert :py:class:`~cratermaker.components.projectile.Projectile` parameters (e.g., projectile diameter, velocity, angle, density), and |Target| properties (material type, target gravity, density) into a final crater diameter. It also categorizes craters by their morphology: **simple**, **transitional**, **complex**, or **multiring**. There are two scaling models available: "montecarlo" and "ctem". The "ctem" model closely resembles the model used in the CTEM code, a Fortran-based ancestor of Cratermaker. The "montecarlo" model is a newer non-deterministic model that includes the intrinsic variability in projectile to crater size scaling relationships. We have also included updated simple-to-complex transition diameter values from Schenk et al. (2021) [#schenk2021]_ that incorporate data from Vesta and Ceres from the Dawn mission.   
 
 Setting up a Scaling object
 ---------------------------
@@ -36,7 +36,7 @@ As discussed in the :ref:`defaults <ug-defaults>` section, all Cratermaker compo
    :okwarning:
 
    from cratermaker import Scaling
-   scaling = Scaling.maker()
+   scaling = Scaling()
    print(scaling)
 
 We can see that default scaling model is "montecarlo" and that the Scaling object contains a :ref:`Target <ug-target>` (which defaults to "Moon") and a :ref:`Projectile <ug-projectile>` (which defaults to "asteroids"). The other properties, such as target and projectile densities, target material, and the scaling parameters, were set based on the specific target and projectile types that were chosen. We can explore what happens when we pass other options to the model:
@@ -45,7 +45,7 @@ We can see that default scaling model is "montecarlo" and that the Scaling objec
 .. ipython:: python
    :okwarning:
 
-   scaling = Scaling.maker("ctem", target="Mars", projectile="comets")
+   scaling = Scaling("ctem", target="Mars", projectile="comets")
    print(scaling)
 
 
@@ -56,9 +56,9 @@ You can also override the default materials that are associated with target bodi
 .. ipython:: python
    :okwarning:
 
-   print(Scaling.maker(target="Mars", material="sand"))
+   print(Scaling(target="Mars", material="sand"))
    print()
-   print(Scaling.maker(target="Mars", material="ice"))
+   print(Scaling(target="Mars", material="ice"))
 
 
 You can also adjust individual scaling parameters manually:
@@ -66,22 +66,22 @@ You can also adjust individual scaling parameters manually:
 .. ipython:: python
    :okwarning:
 
-   print(Scaling.maker(target="Moon", Ybar=1e7))
+   print(Scaling(target="Moon", Ybar=1e7))
 
 
-You are not limited to using pre-defined materials. For instance, you can specify your own materials with unique properties, but you must specify all of the parameters required by the given model. Both scaling models available in Cratermaker use the same set of required parameters (K1, mu, Ybar, and density), and these must all be set. See Richardson (2009) and Holsapple (1993) for details on the scaling model parameters. 
+You are not limited to using pre-defined materials. For instance, you can specify your own materials with unique properties, but you must specify all of the parameters required by the given model. Both scaling models available in Cratermaker use the same set of required parameters (K1, mu, Ybar, and density), and these must all be set. See Richardson (2009) [#richardson2009]_ and Holsapple (1993) [#holsapple1993]_ for details on the scaling model parameters. 
 
 .. ipython:: python
     :okwarning:
     
-    print(Scaling.maker(material="Flubber", K1=3.8, mu=0.1, Ybar=1e7, target_density=1500.0))
+    print(Scaling(material="Flubber", K1=3.8, mu=0.1, Ybar=1e7, target_density=1500.0))
 
 Using the Scaling object
 ------------------------
 
 Once you have a scaling object, you can use it to compute between projectile, transient, and final crater sizes. Any :ref:`Scaling <api-scaling>`  model will come with the following methods:
 
-.. currentmodule:: cratermaker.Scaling
+.. currentmodule:: cratermaker
 
 
 - :py:meth:`~cratermaker.components.scaling.Scaling.projectile_to_transient`: Takes the projectile diameter and returns the transient crater diameter.
@@ -93,7 +93,7 @@ Once you have a scaling object, you can use it to compute between projectile, tr
     :okwarning:
 
 
-    scaling = Scaling.maker()
+    scaling = Scaling()
     dt = scaling.projectile_to_transient(1000.0) 
     print(f"1 km projectile -> Transient crater: {dt*1e-3:.2f} km")
     df, mt = scaling.transient_to_final(dt) 
@@ -109,7 +109,7 @@ Because the scaling model is probabilistic, the results will vary slightly each 
 .. ipython:: python
     :okwarning:
 
-    scaling = Scaling.maker(rng_seed=3098351)
+    scaling = Scaling(seed=3098351)
     pd_in = 800.0
     dt = scaling.projectile_to_transient(pd_in) 
     df, mt_in = scaling.transient_to_final(dt) 
@@ -129,7 +129,9 @@ See more examples at  :ref:`gal-projectiles_and_scaling`
 References
 ----------
 
-.. [#] Schenk, P., Castillo-Rogez, J., Otto, K.A., Marchi, S., O'Brien, D., Bland, M., Hughson, K., Schmidt, B., Scully, J., Buczkowski, D., Krohn, K., Hoogenboom, T., Kramer, G., Bray, V., Neesemann, A., Hiesinger, H., Platz, T., De Sanctis, M.C., Schroeder, S., Le Corre, L., McFadden, L., Sykes, M., Raymond, C., Russell, C.T., 2021. Compositional control on impact crater formation on mid-sized planetary bodies: Dawn at Ceres and Vesta, Cassini at Saturn. Icarus 359, 114343. `doi:10.1016/j.icarus.2021.114343 <https://doi.org/10.1016/j.icarus.2021.114343>`_
+.. [#schenk2021] Schenk, P., Castillo-Rogez, J., Otto, K.A., Marchi, S., O'Brien, D., Bland, M., Hughson, K., Schmidt, B., Scully, J., Buczkowski, D., Krohn, K., Hoogenboom, T., Kramer, G., Bray, V., Neesemann, A., Hiesinger, H., Platz, T., De Sanctis, M.C., Schroeder, S., Le Corre, L., McFadden, L., Sykes, M., Raymond, C., Russell, C.T., 2021. Compositional control on impact crater formation on mid-sized planetary bodies: Dawn at Ceres and Vesta, Cassini at Saturn. Icarus 359, 114343. `doi:10.1016/j.icarus.2021.114343 <https://doi.org/10.1016/j.icarus.2021.114343>`_
+.. [#richardson2009] Richardson, J.E., 2009. Cratering saturation and equilibrium: A new model looks at an old problem. Icarus 204, 697-715. `doi:10.1016/j.icarus.2009.07.029 <https://doi.org/10.1016/j.icarus.2009.07.029>`_
+.. [#holsapple1993] Holsapple, K.A., 1993. The Scaling of Impact Processes in Planetary Sciences. Annual Review of Earth and Planetary Sciences 21, 333-373. `doi:10.1146/annurev.ea.21.050193.002001 <https://doi.org/10.1146/annurev.ea.21.050193.002001>`_
 
 .. ipython:: python
     :okwarning:

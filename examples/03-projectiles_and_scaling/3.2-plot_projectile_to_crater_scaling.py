@@ -36,7 +36,7 @@ color_index = 0
 label_color_map = {}
 
 for body in bodies:
-    scaling = Scaling.maker(target=body)
+    scaling = Scaling(target=body)
     crater_diams = []
     morphs = []
 

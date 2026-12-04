@@ -29,6 +29,7 @@ A `Simulation` instance can be initiated with keyword arguments specifying the v
 - :ref:`Surface <ug-surface>`
 - :ref:`Projectile <ug-projectile>`
 - :ref:`Counting <ug-counting>`
+- :ref:`Subsurface <ug-subsurface>` (opt-in)
 
 Any valid arguments for these components can be passed directly to the |Simulation| constructor, otherwise default values will be used (see the guide for :ref:`Default Behavior <ug-defaults>`).
 
@@ -58,7 +59,7 @@ The following example configures a simulation targeting the Moon and runs it for
     :okwarning:
 
     from cratermaker import Simulation
-    sim = Simulation(target="Moon", gridlevel=6, rng_seed=7636830)
+    sim = Simulation(target="Moon", grid_level=6, seed=7636830)
     sim.run(age=4000)
     print(f"Number of true emplaced craters: {sim.n_emplaced}")
     print(f"Number of observed craters: {sim.n_observed}")
@@ -91,7 +92,7 @@ In the example below, we demonstrate how a simulation with `time_interval=1000` 
     from cratermaker import Simulation
 
     # We'll pass a rng_seed value so that the example always gives the same answer, and we'll make a low resolution grid because we're just going to be sampling from the production function. 
-    sim = Simulation(rng_seed=2029821, gridlevel=5)
+    sim = Simulation(seed=2029821, grid_level=5)
 
     production = sim.production
     target = sim.target
@@ -138,7 +139,7 @@ To place 3 craters onto the surface, you could do the following:
 
 .. code-block:: python
 
-    craters = [sim.Crater.maker(diameter=d) for d in [100e3, 200e3, 300e3]]
+    craters = [sim.crater(diameter=d) for d in [100e3, 200e3, 300e3]]
     sim.emplace(craters)
 
 
@@ -168,7 +169,7 @@ The |Simulation| class has a |save_actions| parameter that can be set by any com
 .. ipython:: python
     :okwarning:
 
-    sim = Simulation(gridlevel=0)
+    sim = Simulation(grid_level=0)
     print(sim.save_actions)
 
 If you wanted to automatically export the crater count data to Spatial Crater Count (SCC) format that can be read in by Craterstats, you can use |add_save_action| to add an export command to the |Counting| component's save actions, like this:
@@ -191,10 +192,9 @@ You can also have multiple save actions that use the same method, but with diffe
     sim = Simulation(
         surface="hireslocal",
         local_location=(0, 0),
-        pix=10.0,
+        resolution=10.0,
         local_radius=2500.0,
-        ask_overwrite=False,
-        reset=True,
+                overwrite=True,
     )
     # Add an extra plot command on top of the default one for Simulation so that we plot both the standard hillshade but also one with the craters overlaid.
     sim.add_save_action({"plot": {"include_counting": True, "show": False, "save": True}})

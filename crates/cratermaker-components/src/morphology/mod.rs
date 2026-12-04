@@ -1,4 +1,5 @@
 pub mod basicmoon;
+pub mod morphometry;
 pub mod central_peak;
 pub mod form_crater;
 pub mod realmoon;
@@ -20,17 +21,15 @@ pub fn cosine_step(x: f64, x0: f64, x1: f64) -> f64 {
     0.5 * (1.0 - (std::f64::consts::PI * t).cos())
 }
 
-// The second-order smootherstep function of Ken Perlin.
-//
-//
+/// The second-order smootherstep function of Ken Perlin.
+///
 /// # Arguments
 ///
 /// * `x` - The parameter to smooth.
 ///
 /// # Returns
 ///
-/// * 0 for x<0 and 1 for x > 1 with a smooth and symmetric transition between them.
-///
+/// * 0 for `x < 0` and 1 for `x > 1` with a smooth and symmetric transition between them.
 #[inline]
 pub fn smootherstep(x: f64) -> f64 {
     if x <= 0.0 {
@@ -42,21 +41,19 @@ pub fn smootherstep(x: f64) -> f64 {
     }
 }
 
-// Blends two values across a single step transition boundary.
-//
-//
+/// Blends two values across a single step transition boundary.
+///
 /// # Arguments
 ///
 /// * `x` - The evaluation distance or coordinate.
-/// * `yinner` - The value returned deep inside the inner zone (where r <= xtransition - xwidth).
-/// * `youter` - The value returned deep in the outer zone (where r >= xtransition + xwidth).
+/// * `yinner` - The value returned deep inside the inner zone (where `x <= xtransition - xwidth`).
+/// * `youter` - The value returned deep in the outer zone (where `x >= xtransition + xwidth`).
 /// * `xtransition` - The location of the step transition boundary midpoint.
 /// * `xwidth` - Half-width of the transition zone across which interpolation occurs.
 ///
 /// # Returns
 ///
-/// * A smoothly blended value transition from yinner to youter using the second-order smootherstep function.
-///
+/// * A smoothly blended value transition from `yinner` to `youter` using the second-order smootherstep function.
 #[inline]
 pub fn blend_step(x: f64, yinner: f64, youter: f64, xtransition: f64, xwidth: f64) -> f64 {
     let t = (x - (xtransition - xwidth)) / (2.0 * xwidth);
@@ -64,11 +61,11 @@ pub fn blend_step(x: f64, yinner: f64, youter: f64, xtransition: f64, xwidth: f6
     (1.0 - phi) * yinner + phi * youter
 }
 
-// A smooth (C3) version of the positive part max(x, 0).
-//
-// Its derivative is the smootherstep function across [-w, w], so it is exactly 0 for x <= -w, exactly x for x >= w, and never
-// below max(x, 0) in between (it equals 0.15625 * w at x = 0).
-//
+/// A smooth (C3) version of the positive part `max(x, 0)`.
+///
+/// Its derivative is the smootherstep function across `[-w, w]`, so it is exactly 0 for `x <= -w`,
+/// exactly `x` for `x >= w`, and never below `max(x, 0)` in between (it equals `0.15625 * w` at `x = 0`).
+///
 /// # Arguments
 ///
 /// * `x` - The value to take the positive part of.
@@ -93,10 +90,10 @@ pub fn smooth_positive_part(x: f64, w: f64) -> f64 {
     }
 }
 
-// A smooth (C3) version of clamp(x, lo, hi), built from two smoothed positive parts.
-//
-// It is exactly `lo` for x <= lo - w, exactly `hi` for x >= hi + w, and exactly x for lo + w <= x <= hi - w.
-//
+/// A smooth (C3) version of `clamp(x, lo, hi)`, built from two smoothed positive parts.
+///
+/// It is exactly `lo` for `x <= lo - w`, exactly `hi` for `x >= hi + w`, and exactly `x` for `lo + w <= x <= hi - w`.
+///
 /// # Arguments
 ///
 /// * `x` - The value to clamp.

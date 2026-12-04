@@ -45,7 +45,7 @@ class Target(ComponentBase):
         ("Ganymede", 2631.20e3, 1.481479e23, "Ice", "ice"),
         ("Callisto", 2410.30e3, 1.075661e23, "Ice", "ice"),
         ("Metis", 21.50e3, 3.745711e16, "Ice", "ice"),
-        ("Amalthea", 83.50e3, 2.466176e18, "Soft Rock", "silicate"),
+        ("Amalthea", 83.50e3, 2.466176e18, "Ice", "ice"),
         ("Thebe", 49.30e3, 4.509836e17, "Ice", "ice"),
         ("Himalia", 85.00e3, 2.270680e18, "Ice", "ice"),
         ("Titan", 2575.50e3, 1.345181e23, "Ice", "ice"),
@@ -62,8 +62,8 @@ class Target(ComponentBase):
         ("Calypso", 10.30e3, 3.595883e15, "Ice", "ice"),
         ("Helene", 16.00e3, 7.127939e15, "Ice", "ice"),
         ("Hyperion", 133.00e3, 5.551144e18, "Ice", "ice"),
-        ("Iapetus", 734.50e3, 1.805732e21, "Soft Rock", "silicate"),
-        ("Phoebe", 106.60e3, 8.312482e18, "Soft Rock", "silicate"),
+        ("Iapetus", 734.50e3, 1.805732e21, "Ice", "ice"),
+        ("Phoebe", 106.60e3, 8.312482e18, "Ice", "ice"),
         ("Ariel", 578.90e3, 1.250019e21, "Ice", "ice"),
         ("Umbriel", 584.70e3, 1.279535e21, "Ice", "ice"),
         ("Titania", 788.90e3, 3.338178e21, "Ice", "ice"),
@@ -80,12 +80,12 @@ class Target(ComponentBase):
         ("Belinda", 34.00e3, 1.6e17, "Ice", "ice"),
         ("Puck", 77.00e3, 1.9e18, "Ice", "ice"),
         ("Triton", 1352.60e3, 2.140292e22, "Ice", "ice"),
-        ("Naiad", 29.00e3, 1.278037e17, "Soft Rock", "silicate"),
-        ("Thalassa", 40.00e3, 3.534453e17, "Soft Rock", "silicate"),
-        ("Despina", 74.00e3, 1.748947e18, "Soft Rock", "silicate"),
-        ("Galatea", 79.00e3, 2.845242e18, "Soft Rock", "silicate"),
-        ("Larissa", 96.00e3, 3.818228e18, "Soft Rock", "silicate"),
-        ("Proteus", 208.00e3, 3.865574e19, "Soft Rock", "silicate"),
+        ("Naiad", 29.00e3, 1.278037e17, "Ice", "ice"),
+        ("Thalassa", 40.00e3, 3.534453e17, "Ice", "ice"),
+        ("Despina", 74.00e3, 1.748947e18, "Ice", "ice"),
+        ("Galatea", 79.00e3, 2.845242e18, "Ice", "ice"),
+        ("Larissa", 96.00e3, 3.818228e18, "Ice", "ice"),
+        ("Proteus", 208.00e3, 3.865574e19, "Ice", "ice"),
         ("Nereid", 170.00e3, 2.1e19, "Ice", "ice"),
         ("Charon", 606.00e3, 1.589680e21, "Ice", "ice"),
         ("Pluto", 1188.30e3, 1.302498e22, "Ice", "ice"),
@@ -105,7 +105,7 @@ class Target(ComponentBase):
 
     def __init__(
         self,
-        name: str,
+        name: str | None = "Moon",
         radius: FloatLike | None = None,
         diameter: FloatLike | None = None,
         mass: FloatLike | None = None,
@@ -122,9 +122,9 @@ class Target(ComponentBase):
         name : str or None
             Name of the target body.
         radius : FloatLike or None
-            Radius of the target body in km.
+            Radius of the target body in meters.
         diameter : FloatLike or None
-            Diameter of the target body in km.
+            Diameter of the target body in meters.
         mass : FloatLike or None
             Mass of the target body in kg.
         transition_scale_type : str or None
@@ -150,6 +150,13 @@ class Target(ComponentBase):
         object.__setattr__(self, "_material", None)
         object.__setattr__(self, "_density", None)
 
+        from cratermaker.utils.general_utils import coerce_density, coerce_length, coerce_mass
+
+        radius = coerce_length(radius)
+        diameter = coerce_length(diameter)
+        mass = coerce_mass(mass)
+        density = coerce_density(density)
+
         # ensure that only either diamter of radius is passed
         size_values_set = sum(x is not None for x in [diameter, radius])
         if size_values_set > 1:
@@ -157,6 +164,8 @@ class Target(ComponentBase):
         if diameter is not None:
             radius = diameter / 2.0
 
+        if name is None:
+            name = "Moon"
         catalogue = kwargs.pop("catalogue", self.__class__._catalogue)
 
         # Set properties for the Target object based on the arguments passed to the function
@@ -394,7 +403,7 @@ class Target(ComponentBase):
         from cratermaker.utils.general_utils import format_large_units
 
         if self.__class__._catalogue is None:
-            return "This Projectile component does not have a catalogue."
+            return "This Target component does not have a catalogue."
         lines = []
         # Use the self.__class__._catalogue_header list to make the header
         header = "|".join([f"{h:<11}" for h in self.__class__._catalogue_header])
@@ -403,9 +412,9 @@ class Target(ComponentBase):
         for name, entry in self.__class__._catalogue.items():
             line = ""
             for k, v in entry.items():
-                if k == "target_radius":
+                if k == "radius":
                     val = format_large_units(v, quantity="length")
-                elif k == "target_mass":
+                elif k == "mass":
                     val = f"{v:.2e} kg"
                 else:
                     val = v

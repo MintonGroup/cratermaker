@@ -25,7 +25,7 @@ Compute the degradation state of a crater
 
 In this example, we will emplace a small simple crater on a HiResLocal surface, and then apply topographic diffusion to the surface in order to simulate diffusive degradation of the crater. We will then compare the applied diffusive degradation amount with the estimated degradation state of the crater using the DepthCount model, which uses depth-to-diameter as a proxy for degradation state. If the proxy is good, the values of degradation state computed by Cratermaker vs applied degradation should plot along a 1:1 line.
 
-.. GENERATED FROM PYTHON SOURCE LINES 9-66
+.. GENERATED FROM PYTHON SOURCE LINES 9-63
 
 
 
@@ -35,23 +35,8 @@ In this example, we will emplace a small simple crater on a HiResLocal surface, 
    :class: sphx-glr-single-img
 
 
-.. rst-class:: sphx-glr-script-out
-
- .. code-block:: none
-
-    Creating a new grid
-    Center of local region: (0.0, 0.0)
-    Radius of local region: 500.0 m
-    Local region pixel size: 1.000 m
-    Generated 785349 points in the local region.
-    Generated 55297 points in the superdomain region.
 
 
-
-
-
-
-|
 
 .. code-block:: Python
 
@@ -63,18 +48,15 @@ In this example, we will emplace a small simple crater on a HiResLocal surface, 
 
     simdir = "simdata-5_1"
 
-    # Note, that for these examples we pass ask_overwrite=False and reset=True to the Simulation constructor. This will suppress
-    # prompts that ask the user if they want to overwrite existing files, which would prevent these examples from running on their
-    # own when building the documentation pages. Alternatively, calling cm.cleanup(simdir) will remove all pre-existing output files.
+    # We pass overwrite=True so re-running the example cleanly replaces previous output.
 
     sim = Simulation(
         surface="hireslocal",
-        simdir=simdir,
+        sim_dir=simdir,
         local_location=(0, 0),
-        pix=1.0,
+        resolution=1.0,
         local_radius=500.0,
-        ask_overwrite=False,
-        reset=True,
+        overwrite=True,
     )
 
     # Make a 100 m crater
@@ -116,7 +98,7 @@ In this example, we will emplace a small simple crater on a HiResLocal surface, 
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 30.781 seconds)
+   **Total running time of the script:** (0 minutes 13.712 seconds)
 
 
 .. _sphx_glr_download_auto_examples_05-counting_5.1-degradation-state.py:

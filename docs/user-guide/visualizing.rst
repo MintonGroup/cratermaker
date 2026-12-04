@@ -34,7 +34,7 @@ The |sim.show3d| method is a fast way to get a fully three dimensional visualiza
 .. code-block:: python
 
     from cratermaker import Simulation
-    sim = Simulation(gridlevel=7)
+    sim = Simulation(grid_level=7)
     sim.emplace(diameter=500e3, location=(25,30))
     sim.show3d()
 
@@ -46,7 +46,7 @@ The |sim.show3d| method is a fast way to get a fully three dimensional visualiza
     from cratermaker import cleanup, Simulation
     import pyvista
     cleanup()
-    sim = Simulation(gridlevel=7)
+    sim = Simulation(sim_dir="simdata", grid_level=7, overwrite=True)
     sim.emplace(diameter=500e3, location=(25,30))
     sim.save()
 
@@ -57,7 +57,7 @@ The |sim.show3d| method is a fast way to get a fully three dimensional visualiza
     >>> # The pyvista-plot tool apparently doesn't recognize the show3d method, so we will just show how to do this manually with pyvista.
     >>> from cratermaker import Simulation
     >>> import pyvista as pv
-    >>> sim = Simulation(reset=False)
+    >>> sim = Simulation.load("simdata")
     >>> plotter = sim.pyvista_plotter()
     >>> plotter.show()
 
@@ -77,7 +77,7 @@ There are a number of different options for data to display by passing the "vari
     >>> # The pyvista-plot tool apparently doesn't recognize the show3d method, so we will just show how to do this manually with pyvista.
     >>> from cratermaker import Simulation
     >>> import pyvista as pv
-    >>> sim = Simulation(reset=False)
+    >>> sim = Simulation.load("simdata")
     >>> plotter = sim.pyvista_plotter(variable_name="regolith_thickness")
     >>> plotter.show()
 
@@ -88,11 +88,10 @@ When using as a standalone tool (not embedded in a website like here), you can b
 .. code-block:: python
 
     sim = Simulation(
-        simdir="quasimc",
-        rng_seed=230982307,
-        gridlevel=9,
-        ask_overwrite=False,
-        reset=True,
+        sim_dir="quasimc",
+        seed=230982307,
+        grid_level=9,
+                overwrite=True,
         quasimc_file="qmc_input.csv",
         save_observed=False,
         save_emplaced=False,
@@ -108,13 +107,13 @@ This high resolution simulation could take many hours to run, and it would be in
     from cratermaker import Simulation
 
     sim = Simulation(
-        simdir="quasimc",
+        sim_dir="quasimc",
         reset=False
     )
     sim.export(interval=None, driver="VTK")
 
 
-Notice that we don't have to supply any information about the grid, as these are stored in the old simulation's configuration data file "cratermaker.yaml".  Upon running this, the code will output VTK files for each interval and place them in the "export" folder. Alternatively, we can also just use the built-in method :py:meth:`~cratermaker.components.surface.Surface.to_vtk_mesh` that can convert the surface of any saved interval into a VTK mesh that can be imported directly into PyVista. 
+Notice that we don't have to supply any information about the grid, as these are stored in the old simulation's configuration data file "cratermaker.yaml".  Upon running this, the code will output VTK files for each interval and place them in the "exports" folder. Alternatively, we can also just use the built-in method :py:meth:`~cratermaker.components.surface.Surface.to_vtk_mesh` that can convert the surface of any saved interval into a VTK mesh that can be imported directly into PyVista. 
 
 Here I've included a script for generating a movie of the surface evolution of the Moon.  The CSV file used in this example is :download:`qmc_input.csv </_static/qmc_input.csv>`.
 
@@ -152,7 +151,7 @@ Here I've included a script for generating a movie of the surface evolution of t
 
 
     # Read in the Simulation data and iterate over all saved intervals
-    sim = Simulation(simdir=simname, reset=False)
+    sim = Simulation(sim_dir=simname, reset=False)
 
     firstflag = True
     for interval in tqdm(
@@ -225,8 +224,9 @@ Two dimensional plots of the surface can be made with the |sim.plot| method, whi
     sim = Simulation(
         surface="hireslocal",
         local_location=(0, 0),
-        pix=50.0,
+        resolution=50.0,
         local_radius=20.0e3,
+        seed=80982453,
     )
     sim.emplace(diameter=10e3, location=(0, 0))
     sim.plot(plot_style="hillshade", variable_name="regolith_thickness", show=False, save=True)
@@ -241,7 +241,7 @@ Two dimensional plots of the surface can be made with the |sim.plot| method, whi
    sim = Simulation(
        surface="hireslocal",
        local_location=(0, 0),
-       pix=50.0,
+       resolution=50.0,
        local_radius=20.0e3,
    )
    sim.emplace(diameter=10e3, location=(0, 0))
@@ -268,7 +268,7 @@ For instance, to export the surface mesh to a VTK file that can be opened up wit
 
 For a more sophisticated set of post-processing analysis tools, you can also export the surface mesh and data in other formats using |sim.export| using the "driver" option to control how to export the data. For instance, with the "vtk" driver, you can visualize Cratermaker data using `ParaView <https://www.paraview.org/>`__.
 
-The simulation will generate several files in a folder called ``surface``, including ``grid.nc`` and ``surf000000.nc``. When exported to vtk format, a file called ``surf000000.vtp`` will also be placed in the ``export`` folder. In this example, the simulation only contains one interval, so only one file is created (see :ref:`ug-Simulation` for how to run multi-interval simulations). 
+The simulation stores its mesh and time-varying surface fields in the ``surface`` folder (``surface/grid.nc`` and ``surface/surface.zarr``). When exported to VTK format, a file called ``surface000000.vtp`` is written to the ``export`` folder. In this example, the simulation only contains one interval, so only one file is created (see :ref:`ug-simulation` for how to run multi-interval simulations). 
 
 
 

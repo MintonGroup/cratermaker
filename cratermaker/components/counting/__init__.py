@@ -27,7 +27,9 @@ if TYPE_CHECKING:
     from matplotlib.axes import Axes
     from vtk import vtkPolyData
 
+    from cratermaker.components.production import Production
     from cratermaker.components.surface import LocalSurface, Surface
+    from cratermaker.utils.plotting_utils import SFDPlot, TimeSeriesPlot
 
 
 # The number of layers used for tagging faces with crater ids. This allows a single face to contain multiple crater ids
@@ -133,13 +135,17 @@ class Counting(ComponentBase):
         """
         from cratermaker.components.surface import Surface
 
+        if "sim_dir" not in kwargs and "simdir" not in kwargs and hasattr(surface, "simdir"):
+            kwargs["sim_dir"] = surface.simdir
+
         super().__init__(reset=reset, **kwargs)
 
         object.__setattr__(self, "_emplaced", [])
         object.__setattr__(self, "_observed", {})
         object.__setattr__(self, "_tagged_faces", {})
         object.__setattr__(self, "_has_superdomain_tags", False)
-        object.__setattr__(self, "_output_dir_name", "counting")
+        object.__setattr__(self, "_output_dir_name", "data")
+        object.__setattr__(self, "_legacy_output_dir_name", "counting")
         object.__setattr__(self, "_output_file_prefix", "craters")
         object.__setattr__(self, "_output_file_extension", "nc")
         object.__setattr__(self, "_shard_size", kwargs.pop("shard_size", 50))
@@ -592,45 +598,6 @@ class Counting(ComponentBase):
         # TODO: Replace with new version that doesn't use OpenBLAS
         return crater
 
-    def score_rim(
-        self,
-        crater: Crater,
-        quantile: float = 0.95,
-        gradmult: float = 1.0,
-        curvmult: float = 1.0,
-        heightmult: float = 1.0,
-        **kwargs: Any,
-    ) -> None:
-        """
-        Score the rim region of a crater on the surface.
-
-        Parameters
-        ----------
-        crater : Crater
-            The crater for which to score the rim region.
-        quantile : float, optional
-            The quantile of rim scores to consider. Default is 0.95.
-        gradmult : float, optional
-            Gradient multiplier for scoring. Default is 1.0.
-        curvmult : float, optional
-            Curvature multiplier for scoring. Default is 1.0.
-        heightmult : float, optional
-            Height multiplier for scoring. Default is 1.0.
-        **kwargs : Any
-            |kwargs|
-
-        Returns
-        -------
-        Updates the attached surface object with the rim score for this crater.
-        """
-        if not isinstance(crater, Crater):
-            raise TypeError("crater must be an instance of Crater")
-
-        region = crater.crater_region
-        region.compute_desloped_face_elevation()
-        region = counting_bindings.score_rim(region, crater, quantile, gradmult, curvmult, heightmult)
-        return region
-
     def tally(self, region: LocalSurface | None = None, quiet: bool = False, **kwargs: Any) -> None:
         """
         Tally the craters on the surface using the method of Minton et al. (2019) [#]_.
@@ -646,7 +613,7 @@ class Counting(ComponentBase):
 
         References
         ----------
-        .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., (2019). The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi: 10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
+        .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., (2019). The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
 
         """
         from cratermaker.components.surface import LocalSurface, Surface
@@ -1004,7 +971,7 @@ class Counting(ComponentBase):
         observed_color: str | None = "white",
         observed_original_color: str | None = None,
         emplaced_color: str | None = None,
-        plot_style: Literal["map", "hillshade"] = "map",
+        plot_style: Literal["map", "hillshade", "sfd", "csfd", "dsfd", "rplot", "relative", "hartmann", "density_vs_time"] = "map",
         variable_name: str | None = None,
         cmap: str | None = None,
         label: str | None = None,
@@ -1069,6 +1036,31 @@ class Counting(ComponentBase):
 
         from cratermaker.components.surface import LocalSurface
         from cratermaker.components.surface.hireslocal import HiResLocalSurface
+
+        style_lower = plot_style.lower()
+        if style_lower in ("sfd", "csfd", "dsfd", "rplot", "relative", "hartmann"):
+            y_axis = "cumulative" if style_lower == "sfd" else style_lower
+            return self.plot_sfd(
+                y_axis=y_axis,
+                interval=interval,
+                filename=filename,
+                title=label,
+                show=show,
+                save=save,
+                ax=ax,
+                close_when_done=close_when_done,
+                **kwargs,
+            )
+        if style_lower == "density_vs_time":
+            return self.plot_density_vs_time(
+                filename=filename,
+                title=label,
+                show=show,
+                save=save,
+                ax=ax,
+                close_when_done=close_when_done,
+                **kwargs,
+            )
 
         if close_when_done is None:
             close_when_done = save and not show
@@ -1178,12 +1170,619 @@ class Counting(ComponentBase):
         ax.set_ylim(ylim)
 
         if save:
+            Path(filename).parent.mkdir(parents=True, exist_ok=True)
             plt.savefig(filename, dpi=ax.figure.get_dpi())
         if show:
             plt.show()
         if close_when_done and (save or show):
             plt.close()
         return ax
+
+    @staticmethod
+    def _extract_diameters_from_columns(cols: dict[str, Any], use_measured_properties: bool = True) -> NDArray[np.float64]:
+        """Extract crater diameters in meters from a columnar Parquet dict or xarray Dataset."""
+        if not cols:
+            return np.empty(0, dtype=np.float64)
+        keys = set(cols.keys()) if isinstance(cols, dict) else set(cols.data_vars)
+
+        def _arr(name: str) -> NDArray[np.float64]:
+            v = cols[name]
+            return np.asarray(v.values if hasattr(v, "values") else v, dtype=np.float64).ravel()
+
+        if "radius" in keys:
+            d0 = 2.0 * _arr("radius")
+        elif "diameter" in keys:
+            d0 = _arr("diameter")
+        elif "semimajor_axis" in keys:
+            d0 = 2.0 * _arr("semimajor_axis")
+        else:
+            return np.empty(0, dtype=np.float64)
+
+        if use_measured_properties:
+            if "measured_radius" in keys:
+                dm = 2.0 * _arr("measured_radius")
+                d0 = np.where(np.isnan(dm), d0, dm)
+            elif "measured_diameter" in keys:
+                dm = _arr("measured_diameter")
+                d0 = np.where(np.isnan(dm), d0, dm)
+            elif "measured_semimajor_axis" in keys:
+                dm = 2.0 * _arr("measured_semimajor_axis")
+                d0 = np.where(np.isnan(dm), d0, dm)
+        return d0
+
+    @property
+    def counting_area(self) -> float:
+        """Effective crater counting area in m^2 (local region for HiResLocalSurface unless count_superdomain=True)."""
+        if (
+            not self.count_superdomain
+            and hasattr(self.surface, "local")
+            and self.surface.local is not None
+            and hasattr(self.surface.local, "area")
+        ):
+            return float(self.surface.local.area)
+        return float(self.surface.area)
+
+    @property
+    def completeness_diameter(self) -> float:
+        """Estimated mesh-tagging completeness diameter in meters based on finest face area and ``_MIN_FACE_FOR_COUNTING``."""
+        surf = (
+            self.surface.local
+            if (not self.count_superdomain and hasattr(self.surface, "local") and self.surface.local is not None)
+            else self.surface
+        )
+        min_face_area = float(np.min(surf.face_area))
+        return float(2.0 * np.sqrt(_MIN_FACE_FOR_COUNTING * min_face_area / np.pi))
+
+    def _filter_to_counting_region(
+        self,
+        diameters: NDArray[np.float64],
+        lons: NDArray[np.float64] | None,
+        lats: NDArray[np.float64] | None,
+    ) -> NDArray[np.float64]:
+        """Filter crater diameters to the local counting region for HiResLocalSurface when not counting superdomain."""
+        if (
+            self.count_superdomain
+            or lons is None
+            or lats is None
+            or not (hasattr(self.surface, "local_radius") and hasattr(self.surface, "local_location"))
+        ):
+            return diameters
+        if diameters.size == 0:
+            return diameters
+        dists = np.asarray(
+            self.surface.compute_distances(
+                reference_location=self.surface.local_location,
+                locations=np.column_stack((lons, lats)),
+            ),
+            dtype=np.float64,
+        )
+        return diameters[dists <= float(self.surface.local_radius)]
+
+    def get_diameters(
+        self,
+        crater_type: Literal["observed", "emplaced"] = "observed",
+        interval: int | None = None,
+        use_measured_properties: bool = True,
+        cumulative_emplaced: bool = True,
+        d_min: float | None = None,
+        d_max: float | None = None,
+    ) -> NDArray[np.float64]:
+        """
+        Return crater diameters in meters for the requested dataset and interval using fast columnar reads.
+
+        Parameters
+        ----------
+        crater_type : {"observed", "emplaced"}, default="observed"
+            Which crater population to extract.
+        interval : int, optional
+            Saved interval number. If None, uses the current in-memory state (or latest saved interval).
+        use_measured_properties : bool, default=True
+            Use measured diameters for observed craters when available.
+        cumulative_emplaced : bool, default=True
+            When ``crater_type="emplaced"``, accumulate emplaced craters across all saved intervals
+            up to ``interval`` (since per-interval emplaced lists are cleared between intervals).
+        d_min, d_max : float, optional
+            Optional lower and upper diameter filter bounds in meters.
+
+        Returns
+        -------
+        ndarray of float64
+            Crater diameters in meters.
+        """
+        if crater_type not in ("observed", "emplaced"):
+            raise ValueError("crater_type must be 'observed' or 'emplaced'.")
+
+        def _apply_bounds(arr: NDArray[np.float64]) -> NDArray[np.float64]:
+            arr = arr[np.isfinite(arr) & (arr > 0.0)]
+            if d_min is not None:
+                arr = arr[arr >= d_min]
+            if d_max is not None:
+                arr = arr[arr <= d_max]
+            return arr
+
+        if crater_type == "observed":
+            if interval is None and self.observed:
+                if use_measured_properties:
+                    d = np.fromiter(
+                        (c.measured_diameter if c.measured_diameter is not None else c.diameter for c in self.observed.values()),
+                        dtype=np.float64,
+                        count=len(self.observed),
+                    )
+                else:
+                    d = np.fromiter((c.diameter for c in self.observed.values()), dtype=np.float64, count=len(self.observed))
+                return _apply_bounds(d)
+
+            if self._has_parquet_store():
+                store = self._get_counting_store(create=False)
+                obs_ivs, _ = store.get_saved_interval_numbers()
+                if not obs_ivs:
+                    return np.empty(0, dtype=np.float64)
+                target = obs_ivs[-1] if interval is None else (obs_ivs[interval] if interval < 0 else interval)
+                if target not in obs_ivs:
+                    return np.empty(0, dtype=np.float64)
+                _, cols = store.load_observed(int(target))
+                return _apply_bounds(self._extract_diameters_from_columns(cols, use_measured_properties=use_measured_properties))
+
+            obs_ds, _ = self.read_saved_output(interval=interval if interval is not None else -1)
+            if isinstance(obs_ds, xr.Dataset) and len(obs_ds.data_vars) > 0:
+                ds0 = obs_ds.isel(interval=-1) if "interval" in obs_ds.dims else obs_ds
+                return _apply_bounds(self._extract_diameters_from_columns(ds0, use_measured_properties=use_measured_properties))
+            return np.empty(0, dtype=np.float64)
+
+        # crater_type == "emplaced"
+        chunks: list[NDArray[np.float64]] = []
+        if self._has_parquet_store():
+            store = self._get_counting_store(create=False)
+            _, emp_ivs = store.get_saved_interval_numbers()
+            if emp_ivs:
+                if interval is None:
+                    target_ivs = emp_ivs if cumulative_emplaced else [emp_ivs[-1]]
+                else:
+                    target = emp_ivs[interval] if interval < 0 else interval
+                    target_ivs = [iv for iv in emp_ivs if iv <= target] if cumulative_emplaced else ([target] if target in emp_ivs else [])
+                for iv in target_ivs:
+                    _, cols = store.load_emplaced(int(iv))
+                    if not cols:
+                        continue
+                    ed = self._extract_diameters_from_columns(cols, use_measured_properties=False)
+                    mask = np.isfinite(ed) & (ed > 0.0)
+                    if d_min is not None:
+                        mask &= ed >= d_min
+                    if d_max is not None:
+                        mask &= ed <= d_max
+                    if not np.any(mask):
+                        continue
+                    lons = np.asarray(cols["longitude"], dtype=np.float64)[mask] if "longitude" in cols else None
+                    lats = np.asarray(cols["latitude"], dtype=np.float64)[mask] if "latitude" in cols else None
+                    chunks.append(self._filter_to_counting_region(ed[mask], lons, lats))
+            if interval is None and self.emplaced and not (emp_ivs and len(self.emplaced) == 0):
+                # Include unsaved in-memory emplaced craters if not yet written to the store
+                pass
+        elif self.emplaced:
+            ed = np.fromiter((c.diameter for c in self.emplaced), dtype=np.float64, count=len(self.emplaced))
+            lons = np.fromiter((c.location[0] for c in self.emplaced), dtype=np.float64, count=len(self.emplaced))
+            lats = np.fromiter((c.location[1] for c in self.emplaced), dtype=np.float64, count=len(self.emplaced))
+            chunks.append(self._filter_to_counting_region(_apply_bounds(ed), lons[np.isfinite(ed) & (ed > 0.0)], lats[np.isfinite(ed) & (ed > 0.0)]))
+
+        if not chunks:
+            return np.empty(0, dtype=np.float64)
+        return _apply_bounds(np.concatenate(chunks))
+
+    def to_craterstats(
+        self,
+        crater_type: Literal["observed", "emplaced"] = "observed",
+        interval: int | None = None,
+        use_measured_properties: bool = True,
+        d_min: float | None = None,
+        d_max: float | None = None,
+    ) -> Any:
+        """
+        Convert crater counts directly to a ``craterstats.Cratercount`` instance (km / km^2 units).
+
+        Returns
+        -------
+        craterstats.Cratercount
+        """
+        import craterstats as cst
+
+        diam_km = (
+            self.get_diameters(
+                crater_type=crater_type,
+                interval=interval,
+                use_measured_properties=use_measured_properties,
+                d_min=d_min,
+                d_max=d_max,
+            )
+            * 1e-3
+        )
+        cc = cst.Cratercount()
+        cc.area = self.counting_area * 1e-6
+        cc.diam = diam_km
+        cc.fraction = np.ones_like(diam_km, dtype=np.float64)
+        cc.prebinned = False
+        cc.buffered = False
+        cc.filename = f"{crater_type}{interval:06d}" if interval is not None else crater_type
+        return cc
+
+    def sfd_plot(
+        self,
+        y_axis: str = "cumulative",
+        x_axis: Literal["diameter", "radius"] = "diameter",
+        units: Literal["auto", "m", "km"] = "auto",
+        interval: int | None = None,
+        ax: Axes | None = None,
+        figsize: tuple[float, float] = (6.2, 5.4),
+        dpi: int = 150,
+        production: Production | None = None,
+        elapsed_n1: float | None = None,
+        d_min: float | None = None,
+        d_max: float | None = None,
+        palette: dict[str, str] | None = None,
+    ) -> SFDPlot:
+        """
+        Create a composable, axis-validated :py:class:`~cratermaker.utils.plotting_utils.SFDPlot` bound to this Counting model.
+
+        Declare ``y_axis`` and ``x_axis`` upfront, then add/compare elements fluently via
+        ``.add_observed()``, ``.add_emplaced()``, ``.add_expected()``, ``.add_equilibrium()``,
+        ``.add_saturation()``, ``.add_completeness()``, and ``.finalize()``. Access ``.fig`` and
+        ``.ax`` at any point for direct Matplotlib customization.
+
+        Examples
+        --------
+        >>> p = counting.sfd_plot(y_axis="relative", units="auto", interval=354)
+        >>> p.add_observed("sash").add_observed("binned").add_equilibrium().finalize()
+        >>> p.ax.set_title("Custom R-plot")
+        """
+        from cratermaker.utils.plotting_utils import SFDPlot
+
+        return SFDPlot(
+            y_axis=y_axis,
+            x_axis=x_axis,
+            units=units,
+            ax=ax,
+            figsize=figsize,
+            dpi=dpi,
+            palette=palette,
+            counting=self,
+            interval=interval,
+            production=production,
+            elapsed_n1=elapsed_n1,
+            d_min=d_min,
+            d_max=d_max,
+        )
+
+    def plot_sfd(
+        self,
+        y_axis: str = "cumulative",
+        x_axis: Literal["diameter", "radius"] = "diameter",
+        units: Literal["auto", "m", "km"] = "auto",
+        interval: int | None = None,
+        *,
+        observed: bool | str | list[str] = True,
+        emplaced: bool | str | list[str] = False,
+        expected: bool = True,
+        equilibrium: bool | str | float = True,
+        saturation: bool = True,
+        completeness: bool | float = False,
+        isochrons: ArrayLike | None = None,
+        errors: bool | str = "gamma_log",
+        binning: str | None = None,
+        use_measured_properties: bool = True,
+        cumulative_emplaced: bool = True,
+        production: Production | None = None,
+        elapsed_n1: float | None = None,
+        time_start: float | None = None,
+        time_end: float = 0.0,
+        d_min: float | None = None,
+        d_max: float | None = None,
+        inline_labels: bool = False,
+        legend: bool = True,
+        xlim: tuple[float, float] | None = None,
+        ylim: tuple[float, float] | None = None,
+        title: str | None = None,
+        filename: str | Path | None = None,
+        show: bool = False,
+        save: bool = True,
+        ax: Axes | None = None,
+        close_when_done: bool | None = None,
+        figsize: tuple[float, float] = (6.2, 5.4),
+        dpi: int = 150,
+        palette: dict[str, str] | None = None,
+        return_plot: bool = False,
+        observed_kwargs: dict[str, Any] | None = None,
+        emplaced_kwargs: dict[str, Any] | None = None,
+        expected_kwargs: dict[str, Any] | None = None,
+        equilibrium_kwargs: dict[str, Any] | None = None,
+        saturation_kwargs: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> Axes | SFDPlot:
+        """
+        Generate a single-panel crater Size-Frequency Distribution (SFD) plot.
+
+        Defaults to the Bell & Robbins (2026) [#]_ cumulative step function with exact Gamma 1-sigma
+        log-error band and natural length ticks (``100 m``, ``1 km``). Pass a list of methods to
+        ``observed`` or ``emplaced`` (e.g. ``observed=["sash", "binned", "kde"]``) to compare
+        multiple estimators on the same axes.
+
+        Parameters
+        ----------
+        y_axis : {"cumulative", "differential", "relative", "hartmann"}, default="cumulative"
+            Y-axis SFD presentation (aliases ``"csfd"``, ``"dsfd"``, ``"rplot"`` also accepted).
+        x_axis : {"diameter", "radius"}, default="diameter"
+            X-axis size variable.
+        units : {"auto", "m", "km"}, default="auto"
+            Length/area unit system. ``"auto"`` uses natural length ticks (``100 m``, ``1 km``) and km-based densities.
+        interval : int, optional
+            Saved interval to plot. If None, uses the current state / latest saved interval.
+        observed : bool, str, or list of str, default=True
+            Observed crater estimator(s) to plot. ``True`` uses the presentation default (``"step"`` for cumulative,
+            ``"sash"`` for differential/relative, ``"binned"`` for hartmann). Pass a string or list of strings to
+            select or compare specific estimators.
+        emplaced : bool, str, or list of str, default=False
+            Emplaced crater estimator(s) to plot.
+        expected : bool, default=True
+            Plot the expected production curve if ``production`` is supplied.
+        equilibrium : bool, str, or float, default=True
+            Plot an equilibrium reference curve (``True`` -> ``"minton2019"``, or ``"trask1966"``, ``"hartmann1984"``, or float ``f_geom``).
+        saturation : bool, default=True
+            Plot Melosh (1989) [#]_ geometric saturation (automatically skipped on R-plots unless explicitly customized).
+        completeness : bool or float, default=False
+            Plot a vertical completeness line (``True`` uses ``self.completeness_diameter``, or pass a diameter in meters).
+        isochrons : array-like of float, optional
+            Ages in My at which to draw faint production isochrons (requires ``production``).
+        errors : bool or str, default="gamma_log"
+            Uncertainty estimator (``"gamma_log"``, ``"gamma_linear"``, ``"sqrt"``, or ``False``).
+        return_plot : bool, default=False
+            If True, return the :py:class:`~cratermaker.utils.plotting_utils.SFDPlot` object (with ``.fig`` and ``.ax``)
+            instead of only ``Axes``.
+
+        Returns
+        -------
+        matplotlib.axes.Axes or SFDPlot
+
+        References
+        ----------
+        .. [#] Bell, S.W., Robbins, S.J., 2026. The theory of cratering statistics: Significant improvements to existing methods for ages, slopes, and plots. ESS Open Archive. `doi:10.22541/essoar.15003583/v1 <https://doi.org/10.22541/essoar.15003583/v1>`_
+        .. [#] Melosh, H.J., 1989. Impact Cratering: A Geologic Process. Oxford University Press, New York. `ADS <https://ui.adsabs.harvard.edu/abs/1989icgp.book.....M/abstract>`_
+        """
+        if close_when_done is None:
+            close_when_done = save and not show and not return_plot and ax is None
+
+        p = self.sfd_plot(
+            y_axis=y_axis,
+            x_axis=x_axis,
+            units=units,
+            interval=interval,
+            ax=ax,
+            figsize=figsize,
+            dpi=dpi,
+            production=production,
+            elapsed_n1=elapsed_n1,
+            d_min=d_min,
+            d_max=d_max,
+            palette=palette,
+        )
+
+        show_err = bool(errors)
+        err_meth = "gamma_log" if errors is True else (errors if isinstance(errors, str) else None)
+
+        def _normalize_methods(spec: bool | str | list[str]) -> list[str]:
+            if spec is False or spec is None:
+                return []
+            if spec is True:
+                return ["auto"]
+            if isinstance(spec, str):
+                return [spec]
+            return list(spec)
+
+        obs_kw = dict(observed_kwargs or {})
+        for meth in _normalize_methods(observed):
+            p.add_observed(
+                method=meth,
+                use_measured_properties=use_measured_properties,
+                binning=binning,
+                error_method=err_meth,
+                show_errors=show_err,
+                **obs_kw,
+            )
+
+        emp_kw = dict(emplaced_kwargs or {})
+        for meth in _normalize_methods(emplaced):
+            p.add_emplaced(
+                method=meth,
+                cumulative_emplaced=cumulative_emplaced,
+                binning=binning,
+                error_method=err_meth,
+                **emp_kw,
+            )
+
+        if expected and production is not None:
+            p.add_expected(
+                production=production,
+                elapsed_n1=elapsed_n1,
+                time_start=time_start,
+                time_end=time_end,
+                **(expected_kwargs or {}),
+            )
+
+        if isochrons is not None and production is not None:
+            p.add_isochrons(ages_my=isochrons, production=production)
+
+        if equilibrium is not False and equilibrium is not None:
+            eq_model = "minton2019" if equilibrium is True else equilibrium
+            p.add_equilibrium(model=eq_model, inline_label=inline_labels, **(equilibrium_kwargs or {}))
+
+        if saturation and (p.y_axis != "relative" or saturation_kwargs):
+            p.add_saturation(inline_label=inline_labels, **(saturation_kwargs or {}))
+
+        if completeness is not False and completeness is not None:
+            comp_d = self.completeness_diameter if completeness is True else float(completeness)
+            p.add_completeness(diameter_m=comp_d)
+
+        p.finalize(xlim=xlim, ylim=ylim, legend=legend, title=title)
+
+        if save and ax is None:
+            if filename is None:
+                iv_suffix = f"{interval:06d}" if interval is not None else ""
+                filename = self.plot_dir / f"{self.output_file_prefix}_sfd_{p.y_axis}{iv_suffix}.{self.output_image_file_extension}"
+            p.save(filename, dpi=dpi)
+        if show and ax is None:
+            p.show()
+        if close_when_done:
+            p.close()
+
+        return p if return_plot else p.ax
+
+    def time_series_plot(
+        self,
+        x_axis: Literal["elapsed_time", "time", "elapsed_n1", "interval"] = "elapsed_time",
+        y_axis: Literal["cumulative", "neq1", "count"] = "cumulative",
+        *,
+        time_units: Literal["Gy", "My"] = "Gy",
+        density_units: Literal["km", "m"] = "km",
+        d_ref: float | None = None,
+        ax: Axes | None = None,
+        figsize: tuple[float, float] = (7.2, 4.4),
+        dpi: int = 150,
+        palette: dict[str, str] | None = None,
+    ) -> TimeSeriesPlot:
+        """Create a composable :py:class:`~cratermaker.utils.plotting_utils.TimeSeriesPlot` for crater density evolution."""
+        from cratermaker.utils.plotting_utils import TimeSeriesPlot
+
+        return TimeSeriesPlot(
+            x_axis=x_axis,
+            y_axis=y_axis,
+            time_units=time_units,
+            density_units=density_units,
+            d_ref_m=d_ref if d_ref is not None else self.completeness_diameter,
+            ax=ax,
+            figsize=figsize,
+            dpi=dpi,
+            palette=palette,
+        )
+
+    def plot_density_vs_time(
+        self,
+        d_ref: float | None = None,
+        *,
+        y_axis: Literal["cumulative", "neq1", "count"] = "neq1",
+        x_axis: Literal["elapsed_time", "time", "elapsed_n1", "interval"] = "elapsed_time",
+        time_units: Literal["Gy", "My"] = "Gy",
+        density_units: Literal["km", "m"] = "km",
+        intervals: list[int] | None = None,
+        current_interval: int | None = None,
+        equilibrium: bool | str | float = True,
+        use_measured_properties: bool = True,
+        xlim: tuple[float, float] | None = None,
+        ylim: tuple[float, float] | None = None,
+        title: str | None = None,
+        legend: bool = True,
+        filename: str | Path | None = None,
+        show: bool = False,
+        save: bool = True,
+        ax: Axes | None = None,
+        close_when_done: bool | None = None,
+        figsize: tuple[float, float] = (7.2, 4.4),
+        dpi: int = 150,
+        return_plot: bool = False,
+        **kwargs: Any,
+    ) -> Axes | TimeSeriesPlot:
+        """
+        Plot observed crater density (or equilibrium coefficient ``n_eq,1``) versus time across saved intervals.
+
+        Parameters
+        ----------
+        d_ref : float, optional
+            Threshold crater diameter in meters. Defaults to ``self.completeness_diameter``.
+        y_axis : {"cumulative", "neq1", "count"}, default="neq1"
+            Y-axis quantity: ``"cumulative"`` (``N(>d_ref)``), ``"neq1"`` (``n_>r * r^2``), or ``"count"``.
+        x_axis : {"elapsed_time", "time", "elapsed_n1", "interval"}, default="elapsed_time"
+            X-axis time coordinate.
+        current_interval : int, optional
+            Highlight a specific interval with a vertical marker (useful in animations).
+        equilibrium : bool, str, or float, default=True
+            Show a horizontal equilibrium reference line (when ``y_axis`` is ``"neq1"`` or ``"cumulative"``).
+        return_plot : bool, default=False
+            If True, return the :py:class:`~cratermaker.utils.plotting_utils.TimeSeriesPlot` object.
+        """
+        from cratermaker.utils.sfd_utils import EQUILIBRIUM_MODELS
+
+        if close_when_done is None:
+            close_when_done = save and not show and not return_plot and ax is None
+
+        d_thresh = float(d_ref) if d_ref is not None else self.completeness_diameter
+        area_m2 = self.counting_area
+        tda, _ = self.get_time_variables()
+        if tda.size == 0:
+            obs_ivs, _ = self.get_saved_interval_numbers()
+            ivs = list(obs_ivs or [])
+            x_vals = np.asarray(ivs, dtype=np.float64)
+        else:
+            ivs = [int(v) for v in np.asarray(tda.values).ravel()]
+            if intervals is not None:
+                iv_set = set(intervals)
+                keep = [i for i, iv in enumerate(ivs) if iv in iv_set]
+                ivs = [ivs[i] for i in keep]
+                tda = tda.isel(interval=keep)
+            if x_axis == "interval" or x_axis not in tda.coords:
+                x_vals = np.asarray(ivs, dtype=np.float64)
+            else:
+                x_vals = np.asarray(tda.coords[x_axis].values, dtype=np.float64)
+                if x_axis in ("elapsed_time", "time") and time_units == "Gy":
+                    x_vals = x_vals * 1e-3
+
+        counts = np.zeros(len(ivs), dtype=np.float64)
+        for i, iv in enumerate(ivs):
+            ds = self.get_diameters("observed", interval=iv, use_measured_properties=use_measured_properties, d_min=d_thresh)
+            counts[i] = float(ds.size)
+
+        if y_axis == "count":
+            y_vals = counts
+        elif y_axis == "neq1":
+            y_vals = (counts / area_m2) * ((0.5 * d_thresh) ** 2)
+        else:
+            area_u = area_m2 * (1e-6 if density_units == "km" else 1.0)
+            y_vals = counts / area_u
+
+        p = self.time_series_plot(
+            x_axis=x_axis,
+            y_axis=y_axis,
+            time_units=time_units,
+            density_units=density_units,
+            d_ref=d_thresh,
+            ax=ax,
+            figsize=figsize,
+            dpi=dpi,
+        )
+        p.add_series(x_vals, y_vals, label="Observed")
+
+        if equilibrium is not False and equilibrium is not None and y_axis in ("neq1", "cumulative"):
+            if equilibrium is True:
+                f_geom, eq_lbl = EQUILIBRIUM_MODELS["minton2019"]
+            elif isinstance(equilibrium, str):
+                f_geom, eq_lbl = EQUILIBRIUM_MODELS[equilibrium.strip().lower()]
+            else:
+                f_geom = float(equilibrium)
+                eq_lbl = f"Equilibrium ({100.0 * f_geom:.2g}% geom. sat.)"
+            eq_val = (0.385 * f_geom) if y_axis == "neq1" else (1.54 * f_geom * ((d_thresh * (1e-3 if density_units == "km" else 1.0)) ** -2))
+            p.add_equilibrium(eq_val, label=eq_lbl)
+
+        if current_interval is not None and current_interval in ivs:
+            idx = ivs.index(current_interval)
+            p.add_current_marker(float(x_vals[idx]), float(y_vals[idx]))
+
+        p.finalize(xlim=xlim, ylim=ylim, legend=legend, title=title)
+
+        if save and ax is None:
+            if filename is None:
+                filename = self.plot_dir / f"{self.output_file_prefix}_density_vs_time.{self.output_image_file_extension}"
+            p.save(filename, dpi=dpi)
+        if show and ax is None:
+            p.show()
+        if close_when_done:
+            p.close()
+
+        return p if return_plot else p.ax
 
     def pyvista_plotter(
         self,
@@ -1644,6 +2243,7 @@ class Counting(ComponentBase):
         if not format_has_layers and not self._overwrite_check(out_path):
             return
 
+        out_path.parent.mkdir(parents=True, exist_ok=True)
         print(f"Saving {crater_type} layer to vector file: '{out_path}'...")
         if driver.upper() == "ESRI SHAPEFILE" and hasattr(self.surface, "local") and self.surface.local is not None:
             self.surface.local.export_region_polygon(driver=driver)
@@ -1847,6 +2447,7 @@ class Counting(ComponentBase):
             output_file = Path(output_file)
         if not self._overwrite_check(output_file):
             return
+        output_file.parent.mkdir(parents=True, exist_ok=True)
         print(f"Saving crater data to VTK file: '{output_file}'...")
         poly_data = self.to_vtk_mesh(
             craters=craters,
@@ -1901,6 +2502,7 @@ class Counting(ComponentBase):
             output_file = Path(output_file)
         if not self._overwrite_check(output_file):
             return
+        output_file.parent.mkdir(parents=True, exist_ok=True)
         print(f"Saving crater data to CSV file: '{output_file}'...")
 
         # Fast columnar path for xarray Dataset (avoids materializing Python Crater objects)
@@ -2040,6 +2642,7 @@ class Counting(ComponentBase):
             output_file = Path(output_file)
         if not self._overwrite_check(output_file):
             return
+        output_file.parent.mkdir(parents=True, exist_ok=True)
         print(f"Saving crater data to {output_file}")
         with output_file.open(mode="w") as f:
             f.write(f"# Spatial crater count Cratermaker version {cratermaker_version}\n")
@@ -2278,7 +2881,7 @@ def csfd_geometric_saturation(diameter: FloatLike | ArrayLike) -> FloatLike | Ar
 
     References
     ----------
-    .. [#] Melosh, H.J., 1989. Impact cratering: A geologic process. Oxford University Press, New York, New York.
+    .. [#] Melosh, H.J., 1989. Impact Cratering: A Geologic Process. Oxford University Press, New York. `ADS <https://ui.adsabs.harvard.edu/abs/1989icgp.book.....M/abstract>`_
 
     """
     return 1.54 * diameter ** (-2)
@@ -2303,7 +2906,7 @@ def csfd_equilibrium(diameter: FloatLike | ArrayLike, f_geometric=0.0218) -> Flo
 
     References
     ----------
-    .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., (2019). The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi: 10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
+    .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., (2019). The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
 
     """
     return f_geometric * csfd_geometric_saturation(diameter)

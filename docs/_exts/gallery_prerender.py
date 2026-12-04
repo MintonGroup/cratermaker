@@ -324,6 +324,12 @@ def restore_prerendered_examples(app: Sphinx) -> None:
                     if target_rst.is_file():
                         normalized = normalize_rst_paths(target_rst.read_text(encoding="utf-8"))
                         target_rst.write_text(normalized, encoding="utf-8")
+            elif is_prerender and (filter_re is None or filter_re.search(str(rel_path))):
+                # Cache in _prerendered/ is missing or invalid: remove any stale .py.md5 in auto_examples/
+                # so Sphinx-Gallery actually re-executes the script instead of copying stale auto_examples/ back.
+                md5_target = target_dir / f"{fname}.md5"
+                if md5_target.is_file():
+                    md5_target.unlink()
             elif is_rtd:
                 logger.warning(
                     "Pre-rendered gallery cache is missing or out-of-date for '%s'. "

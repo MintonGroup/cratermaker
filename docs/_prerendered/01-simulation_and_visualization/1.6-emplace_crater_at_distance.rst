@@ -25,7 +25,7 @@ Emplace a crater a specific distance and bearing from the center of a HiResLocal
 
 This example shows how to emplace a crater at a specific distance and bearing from the center of a HiResLocalSurface using the new `relative_location` arguments that can be passed to the `emplace` method. This is useful to place a crater on a HiResLocalSurface at a specific location relative to the center without trying to figure out what lat,lon coordinates to use. In this example, we will emplace a sequence of craters in a spiral pattern. This is not meant to be a realistic planetary surface, but it looks pretty cool!
 
-.. GENERATED FROM PYTHON SOURCE LINES 10-43
+.. GENERATED FROM PYTHON SOURCE LINES 10-40
 
 
 
@@ -66,7 +66,7 @@ This example shows how to emplace a crater at a specific distance and bearing fr
     Radius of local region: 2.000 km
     Local region pixel size: 4.000 m
     Generated 785349 points in the local region.
-    Generated 86681 points in the superdomain region.
+    Generated 60161 points in the superdomain region.
 
 
 
@@ -82,18 +82,15 @@ This example shows how to emplace a crater at a specific distance and bearing fr
 
     simdir = "simdata-1_6"
 
-    # Note, that for these examples we pass ask_overwrite=False and reset=True to the Simulation constructor. This will suppress
-    # prompts that ask the user if they want to overwrite existing files, which would prevent these examples from running on their
-    # own when building the documentation pages. Alternatively, calling cm.cleanup(simdir) will remove all pre-existing output files.
+    # We pass overwrite=True so re-running the example cleanly replaces previous output.
     sim = cm.Simulation(
         surface="hireslocal",
-        simdir=simdir,
+        sim_dir=simdir,
         local_location=(0, 0),
-        pix=4.0,
+        resolution=4.0,
         local_radius=2000.0,
         save_observed=False,
-        ask_overwrite=False,
-        reset=True,
+        overwrite=True,
     )
 
     # Emplace craters in a spiral pattern with craters getting slightly larger as they get farther from the center
@@ -114,7 +111,7 @@ This example shows how to emplace a crater at a specific distance and bearing fr
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 29.043 seconds)
+   **Total running time of the script:** (0 minutes 25.064 seconds)
 
 
 .. _sphx_glr_download_auto_examples_01-simulation_and_visualization_1.6-emplace_crater_at_distance.py:

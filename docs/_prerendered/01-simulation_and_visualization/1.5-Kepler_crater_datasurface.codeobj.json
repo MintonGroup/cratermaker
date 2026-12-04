@@ -1,81 +1,81 @@
 {
- "Surface.maker": [
+ "Surface": [
   {
    "is_class": true,
    "is_explicit": false,
    "module": "cratermaker.components.surface",
    "module_short": "cratermaker.components.surface",
-   "name": "Surface.maker"
+   "name": "Surface"
   },
   {
    "is_class": true,
    "is_explicit": false,
    "module": "cratermaker.components",
    "module_short": "cratermaker.components",
-   "name": "Surface.maker"
+   "name": "Surface"
   },
   {
    "is_class": true,
    "is_explicit": false,
    "module": "cratermaker",
    "module_short": "cratermaker",
-   "name": "Surface.maker"
+   "name": "Surface"
   },
   {
    "is_class": true,
    "is_explicit": false,
    "module": "cratermaker.core.base",
    "module_short": "cratermaker.core.base",
-   "name": "ComponentBase.maker"
+   "name": "ComponentBase"
   },
   {
    "is_class": true,
    "is_explicit": false,
    "module": "cratermaker.core",
    "module_short": "cratermaker.core",
-   "name": "ComponentBase.maker"
+   "name": "ComponentBase"
   },
   {
    "is_class": true,
    "is_explicit": false,
    "module": "cratermaker",
    "module_short": "cratermaker",
-   "name": "ComponentBase.maker"
+   "name": "ComponentBase"
   },
   {
    "is_class": true,
    "is_explicit": false,
    "module": "cratermaker.core.base",
    "module_short": "cratermaker.core.base",
-   "name": "CratermakerBase.maker"
+   "name": "CratermakerBase"
   },
   {
    "is_class": true,
    "is_explicit": false,
    "module": "cratermaker.core",
    "module_short": "cratermaker.core",
-   "name": "CratermakerBase.maker"
+   "name": "CratermakerBase"
   },
   {
    "is_class": true,
    "is_explicit": false,
    "module": "cratermaker",
    "module_short": "cratermaker",
-   "name": "CratermakerBase.maker"
+   "name": "CratermakerBase"
   },
   {
    "is_class": true,
    "is_explicit": false,
    "module": "abc",
    "module_short": "abc",
-   "name": "ABC.maker"
+   "name": "ABC"
   },
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "cratermaker.Surface",
-   "module_short": "cratermaker.Surface",
-   "name": "maker"
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "Surface"
   }
  ],
  "simdir": [

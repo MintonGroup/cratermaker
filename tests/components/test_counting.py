@@ -12,10 +12,10 @@ local_radius = pix * 50
 superdomain_scale_factor = 10000
 surface_args = {
     "icosphere": {
-        "gridlevel": 6,
+        "grid_level": 6,
     },
     "hireslocal": {
-        "pix": pix,
+        "resolution": pix,
         "local_location": local_location,
         "local_radius": local_radius,
         "superdomain_scale_factor": superdomain_scale_factor,
@@ -32,9 +32,9 @@ class TestCounting(unittest.TestCase):
     def test_emplace(self):
         for surface_type, args in surface_args.items():
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
-                surface = Surface.maker(surface_type, simdir=simdir, target=target, ask_overwrite=False, reset=True, **args)
-                counting = Counting.maker(surface=surface)
-                morphology = Morphology.maker(counting=counting, ejecta_truncation=4.0)
+                surface = Surface(surface_type, sim_dir=simdir, target=target, reset=True, **args)
+                counting = Counting(surface=surface)
+                morphology = Morphology(counting=counting, ejecta_truncation=4.0)
                 morphology.emplace(**crater[surface_type])
                 self.assertEqual(counting.n_observed, 1, msg=f"Failed for surface type {surface_type}")
                 self.assertEqual(counting.n_emplaced, 1, msg=f"Failed for surface type {surface_type}")
@@ -45,9 +45,9 @@ class TestCounting(unittest.TestCase):
     def test_cookie_cutting(self):
         for surface_type, args in surface_args.items():
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
-                surface = Surface.maker(surface_type, simdir=simdir, target=target, ask_overwrite=False, reset=True, **args)
-                counting = Counting.maker(surface=surface)
-                morphology = Morphology.maker(counting=counting, ejecta_truncation=4.0)
+                surface = Surface(surface_type, sim_dir=simdir, target=target, reset=True, **args)
+                counting = Counting(surface=surface)
+                morphology = Morphology(counting=counting, ejecta_truncation=4.0)
                 diameter = crater[surface_type]["diameter"]
                 crater1 = Crater.maker(diameter=diameter, location=local_location)
                 crater2 = Crater.maker(diameter=2 * diameter, location=local_location)
@@ -67,25 +67,25 @@ class TestCounting(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             # Create a lightweight Surface for the Counting object
-            surface = Surface.maker(simdir=simdir, target=target, gridlevel=4, ask_overwrite=False, reset=True)
-            counting = Counting.maker(surface=surface)
+            surface = Surface(sim_dir=simdir, target=target, grid_level=4, reset=True)
+            counting = Counting(surface=surface)
             # The default counting model Crater type should be the base Crater, not derived from a MorphologyCrater
             self.assertTrue(issubclass(counting.Crater, Crater))
             self.assertFalse(issubclass(counting.Crater, MorphologyCrater))
 
             # Once it is associated with a Morphology model, the counting model's Crater type should match that of the morphology type
-            morphology = Morphology.maker(counting=counting, ejecta_truncation=4.0)
+            morphology = Morphology(counting=counting, ejecta_truncation=4.0)
             self.assertTrue(counting.Crater is morphology.Crater)
 
     def test_tally(self):
         # A fresh crater should survive a tally of the surface and of a local region
         surface_type = "hireslocal"
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
-            surface = Surface.maker(
-                surface_type, simdir=simdir, target=target, ask_overwrite=False, reset=True, **surface_args[surface_type]
+            surface = Surface(
+                surface_type, sim_dir=simdir, target=target, reset=True, **surface_args[surface_type]
             )
-            counting = Counting.maker(surface=surface)
-            morphology = Morphology.maker(counting=counting, ejecta_truncation=4.0)
+            counting = Counting(surface=surface)
+            morphology = Morphology(counting=counting, ejecta_truncation=4.0)
             morphology.emplace(**crater[surface_type])
             self.assertEqual(counting.n_observed, 1)
             counting.tally(quiet=True)
@@ -101,7 +101,7 @@ class TestCounting(unittest.TestCase):
         import numpy as np
         import xarray as xr
 
-        morphology = Morphology.maker("realmoon", rng_seed=17)
+        morphology = Morphology("realmoon", seed=17)
         c1 = morphology.Crater.maker(final_diameter=1200.0, location=(10.0, -20.0), morphology=morphology, conserve_volume=False)
         c2 = morphology.Crater.maker(
             final_diameter=45e3,
@@ -157,8 +157,8 @@ class TestCounting(unittest.TestCase):
         from unittest.mock import patch
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
-            surface = Surface.maker("icosphere", gridlevel=4, simdir=simdir, ask_overwrite=False)
-            morphology = Morphology.maker("realmoon", surface=surface, simdir=simdir, ask_overwrite=False, rng_seed=17)
+            surface = Surface("icosphere", grid_level=4, sim_dir=simdir)
+            morphology = Morphology("realmoon", surface=surface, sim_dir=simdir, seed=17)
             crater = morphology.Crater.maker(final_diameter=500e3, location=(25.0, 30.0), conserve_volume=False)
             ds = Counting.to_xarray([crater])
 
@@ -175,16 +175,15 @@ class TestCounting(unittest.TestCase):
         import numpy as np
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
-            surface = Surface.maker(
+            surface = Surface(
                 "hireslocal",
-                simdir=simdir,
+                sim_dir=simdir,
                 target=target,
-                ask_overwrite=False,
                 reset=True,
                 **surface_args["hireslocal"],
             )
-            counting = Counting.maker(surface=surface)
-            morphology = Morphology.maker("basicmoon", counting=counting, rng_seed=11)
+            counting = Counting(surface=surface)
+            morphology = Morphology("basicmoon", counting=counting, seed=11)
             # Place 4 equal-sized craters (R = 1000 m, tag radius = 1500 m) at 1100 m N/E/S/W of (0, 0):
             # all 4 tag regions overlap at (0, 0) while none cookie-cuts another.
             locs = surface.compute_location_from_distance_bearing(
@@ -215,19 +214,18 @@ class TestCounting(unittest.TestCase):
         """DepthCount recovers applied diffusion K on simple and peaked complex craters and removes craters once K >= Kv."""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             # 1. Simple crater (D = 500 m) diffusion & visibility removal test
-            surface = Surface.maker(
+            surface = Surface(
                 "hireslocal",
-                simdir=f"{simdir}/simple",
+                sim_dir=f"{simdir}/simple",
                 target=target,
-                pix=12.5,
+                resolution=12.5,
                 local_location=(0, 0),
                 local_radius=1200.0,
                 superdomain_scale_factor=10000,
-                ask_overwrite=False,
                 reset=True,
             )
-            counting = Counting.maker("depthcount", surface=surface)
-            morphology = Morphology.maker("basicmoon", counting=counting, rng_seed=42)
+            counting = Counting("depthcount", surface=surface)
+            morphology = Morphology("basicmoon", counting=counting, seed=42)
             c_simple = morphology.emplace(diameter=500.0, location=(0, 0), monte_carlo=False)[0]
             r2 = c_simple.radius**2
 
@@ -236,8 +234,8 @@ class TestCounting(unittest.TestCase):
             self.assertLess(k0 / r2, 0.015)
 
             kv = counting.visibility_function(c_simple)
-            self.assertGreater(kv / r2, 0.10)
-            self.assertLess(kv / r2, 0.22)
+            self.assertGreater(kv / r2, 0.15)
+            self.assertLess(kv / r2, 0.35)
             # Explicit Kv1 override remains supported
             self.assertAlmostEqual(counting.visibility_function(c_simple, Kv1=0.17), 0.17 * r2)
 
@@ -255,19 +253,18 @@ class TestCounting(unittest.TestCase):
             self.assertEqual(counting.n_observed, 0)
 
             # 2. Peaked complex crater (D = 80 km) — floor estimator must avoid the central peak so fresh K/r^2 ≈ 0
-            surface_c = Surface.maker(
+            surface_c = Surface(
                 "hireslocal",
-                simdir=f"{simdir}/complex",
+                sim_dir=f"{simdir}/complex",
                 target=target,
-                pix=2000.0,
+                resolution=2000.0,
                 local_location=(0, 0),
                 local_radius=180.0e3,
                 superdomain_scale_factor=100,
-                ask_overwrite=False,
                 reset=True,
             )
-            counting_c = Counting.maker("depthcount", surface=surface_c)
-            morphology_c = Morphology.maker("realmoon", counting=counting_c, rng_seed=99)
+            counting_c = Counting("depthcount", surface=surface_c)
+            morphology_c = Morphology("realmoon", counting=counting_c, seed=99)
             c_comp = morphology_c.emplace(diameter=80.0e3, location=(0, 0), monte_carlo=False)[0]
             self.assertGreater(c_comp.peak_height, 0.0)
             r2_c = c_comp.radius**2
@@ -294,19 +291,18 @@ class TestCounting(unittest.TestCase):
         import matplotlib.pyplot as plt
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
-            surface = Surface.maker(
+            surface = Surface(
                 "hireslocal",
-                simdir=simdir,
+                sim_dir=simdir,
                 target=target,
-                pix=100.0,
+                resolution=100.0,
                 local_location=(0, 0),
                 local_radius=3000.0,
                 superdomain_scale_factor=1000,
-                ask_overwrite=False,
                 reset=True,
             )
-            counting = Counting.maker("depthcount", surface=surface)
-            morphology = Morphology.maker("basicmoon", counting=counting, rng_seed=17)
+            counting = Counting("depthcount", surface=surface)
+            morphology = Morphology("basicmoon", counting=counting, seed=17)
 
             c_inner = morphology.emplace(diameter=1000.0, location=(0, 0), monte_carlo=False)[0]
             # Emplace a boundary crater whose rim overhangs the local region boundary
@@ -348,17 +344,16 @@ class TestCountingParquetStore(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             sim = Simulation(
-                simdir=simdir,
-                gridlevel=4,
+                sim_dir=simdir,
+                grid_level=4,
                 morphology="basicmoon",
-                rng_seed=123,
-                ask_overwrite=False,
+                seed=123,
                 save_actions=None,
                 save_observed=True,
                 save_emplaced=True,
-                reset=True,
+                overwrite=True,
             )
-            sim.run(age=3800.0, ninterval=3)
+            sim.run(age=4100.0, n_intervals=3)
 
             self.assertTrue(sim.counting.parquet_store_path.exists())
             obs_ivs, emp_ivs = sim.counting.get_saved_interval_numbers()
@@ -405,25 +400,24 @@ class TestCountingParquetStore(unittest.TestCase):
         import geopandas as gpd
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
-            surface = Surface.maker(
+            surface = Surface(
                 "hireslocal",
-                simdir=simdir,
+                sim_dir=simdir,
                 target=target,
-                pix=100.0,
+                resolution=100.0,
                 local_location=(0, 0),
                 local_radius=3000.0,
                 superdomain_scale_factor=1000,
-                ask_overwrite=False,
                 reset=True,
             )
-            counting = Counting.maker("depthcount", surface=surface)
-            morphology = Morphology.maker("basicmoon", counting=counting, rng_seed=23)
+            counting = Counting("depthcount", surface=surface)
+            morphology = Morphology("basicmoon", counting=counting, seed=23)
             morphology.emplace(diameter=1000.0, location=(0.0, 0.0), monte_carlo=False)
             morphology.emplace(diameter=900.0, relative_location={"distance": 1500.0, "bearing": 90.0}, monte_carlo=False)
             counting.save(interval=0)
 
             # Export multi-layer GPKG (observed + emplaced)
-            counting.export(driver="GPKG", crater_type="both", interval=0, ask_overwrite=False)
+            counting.export(driver="GPKG", crater_type="both", interval=0)
             gpkg_path = counting.export_dir / f"{counting.output_file_prefix}000000.gpkg"
             self.assertTrue(gpkg_path.exists())
             gdf_obs = gpd.read_file(gpkg_path, layer="observed")
@@ -434,7 +428,7 @@ class TestCountingParquetStore(unittest.TestCase):
             self.assertEqual(gdf_obs.crs, surface.crs)
 
             # Export ESRI Shapefile + hireslocal _AREA polygon
-            counting.export(driver="ESRI Shapefile", crater_type="observed", interval=0, ask_overwrite=False)
+            counting.export(driver="ESRI Shapefile", crater_type="observed", interval=0)
             shp_path = counting.export_dir / f"observed_{counting.output_file_prefix}000000.shp"
             area_path = surface.local.export_dir / "local_surface_AREA.shp"
             self.assertTrue(shp_path.exists())
