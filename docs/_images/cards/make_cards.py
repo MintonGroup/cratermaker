@@ -11,7 +11,8 @@ Each card is one function below. Image cards (rendered terrain) are a single tra
 used with ``:class-img-top: dark-light``. Plot cards (axes and text) are written as
 ``<name>_card_light.png`` and ``<name>_card_dark.png`` for the ``only-light``/``only-dark`` pairs.
 
-Composite cards (``gallery``) tile other cards' images and are rebuilt when those images change.
+Composite cards (``gallery``) tile existing images, such as the example gallery's output from a docs
+build, and are rebuilt when those images change.
 
 A card is skipped when its inputs are unchanged since it was last built: the source of its
 function, ``common.py``, and every tracked file of the cratermaker package (``cratermaker/``,
@@ -51,8 +52,9 @@ from common import (
 from cratermaker import Simulation
 
 CARDS = {}
-# Cards built from other cards' images: name -> the cards whose PNGs they read
-COMPOSITES: dict[str, tuple[str, ...]] = {}
+# Cards built from existing images: name -> {"light"/"dark": panels, each (image file, crop box or None)}
+Panel = tuple[Path, tuple[float, float, float, float] | None]
+COMPOSITES: dict[str, dict[str, tuple[Panel, ...]]] = {}
 
 
 def card(func):
@@ -60,11 +62,14 @@ def card(func):
     return func
 
 
-def composite(*sources: str):
-    """Register a card made from the PNGs of ``sources``; it is rebuilt when those images change."""
+def composite(light: tuple[Panel, ...], dark: tuple[Panel, ...]):
+    """Register a card tiled from existing images, with separate ``light`` and ``dark`` panels.
+
+    It is rebuilt when any of the images or crops change.
+    """
 
     def register(func):
-        COMPOSITES[func.__name__] = sources
+        COMPOSITES[func.__name__] = {"light": light, "dark": dark}
         return card(func)
 
     return register
@@ -467,27 +472,58 @@ def counting():
 # --------------------------------------------------------------------------- composite cards
 
 
-def card_image(name: str, mode: str) -> Path:
-    """The PNG of card ``name`` for ``mode``: its themed version for plot cards, else its single image."""
-    themed = out_path(name, mode)
-    return themed if themed.exists() else out_path(name)
+GALLERY_DIR = OUT_DIR.parents[1] / "auto_examples"  # written by the sphinx-gallery docs build
 
 
-@composite("visualizing", "production", "counting", "morphology")
+def gallery_image(section: str, image: str) -> Path:
+    return GALLERY_DIR / section / "images" / image
+
+
+SIM = "01-simulation_and_visualization"
+
+
+# Panels: (image, crop box as fractions (left, top, right, bottom) or None for the whole image).
+# The dark version uses the black-background PyVista renders, the light one the white-background plots.
+# The crops frame each globe and drop the PyVista time label and colorbar; keep them 4:3 in pixels.
+@composite(
+    light=(
+        (gallery_image("03-projectiles_and_scaling", "sphx_glr_3.1-plot_transition_diameter_001.png"), None),
+        (gallery_image("04-morphology", "sphx_glr_4.4-plot_ray_intensity_001.png"), None),
+        (gallery_image("04-morphology", "sphx_glr_4.7-realistic_morphology_examples_001.png"), None),
+        (gallery_image("02-production", "sphx_glr_2.1-plot_isochron_001.png"), None),
+    ),
+    dark=(
+        (gallery_image(SIM, "sphx_glr_1.8-Moon_quasimc_001.png"), (0.176, 0.176, 0.824, 0.824)),
+        (gallery_image(SIM, "sphx_glr_1.9-Paint_with_PDS_001.png"), (0.11, 0.06, 0.89, 0.84)),
+        (gallery_image(SIM, "sphx_glr_1.7-load_phobos_dem_001.png"), (0.216, 0.227, 0.776, 0.787)),
+        (gallery_image(SIM, "sphx_glr_1.5-Kepler_crater_datasurface_001.png"), None),
+    ),
+)
 def gallery():
-    """Front-page Example gallery icon: a 2x2 tile of user-guide cards spanning the gallery sections."""
+    """Front-page Example gallery icon: 2x2 tiles of example-gallery images (build the docs first)."""
     from PIL import Image
 
-    sources = COMPOSITES["gallery"]
-    for mode in ("light", "dark"):
-        tiles = [Image.open(card_image(name, mode)).convert("RGBA") for name in sources]
-        w, h = tiles[0].size
-        canvas = Image.new("RGBA", (2 * w, 2 * h), (0, 0, 0, 0))
-        for i, tile in enumerate(tiles):
-            canvas.paste(tile.resize((w, h)), ((i % 2) * w, (i // 2) * h))
-        path = out_path("gallery", mode)
-        canvas.save(path)
-        print(f"wrote {path}")
+    tile_w, tile_h = WINDOW_SIZE
+    for mode, panels in COMPOSITES["gallery"].items():
+        canvas = Image.new("RGB", (2 * tile_w, 2 * tile_h))
+        for i, (path, crop) in enumerate(panels):
+            if not path.exists():
+                raise FileNotFoundError(f"{path} not found: build the documentation (make -C docs html) first")
+            im = Image.open(path).convert("RGBA")
+            background = Image.new("RGBA", im.size, im.getpixel((0, 0)))  # each image's own background color
+            background.alpha_composite(im)
+            im = background.convert("RGB")
+            if crop is not None:
+                w, h = im.size
+                im = im.crop((round(crop[0] * w), round(crop[1] * h), round(crop[2] * w), round(crop[3] * h)))
+            # Fit inside the tile, padded with the image's background color
+            im.thumbnail((tile_w, tile_h), Image.Resampling.LANCZOS)
+            tile = Image.new("RGB", (tile_w, tile_h), im.getpixel((0, 0)))
+            tile.paste(im, ((tile_w - im.width) // 2, (tile_h - im.height) // 2))
+            canvas.paste(tile, ((i % 2) * tile_w, (i // 2) * tile_h))
+        save_path = out_path("gallery", mode)
+        canvas.save(save_path)
+        print(f"wrote {save_path}")
 
 
 # --------------------------------------------------------------------------- CLI
@@ -547,11 +583,10 @@ def card_hash(name: str, lib_hash: str) -> str:
     source = code_fingerprint(inspect.getsource(CARDS[name]), ".py")
     h = hashlib.sha256(source.encode())
     if name in COMPOSITES:
-        # Inputs are the source cards' images, not the library
-        for src in COMPOSITES[name]:
-            for mode in ("light", "dark"):
-                path = card_image(src, mode)
-                h.update(path.read_bytes() if path.exists() else b"missing")
+        # Inputs are the source images and their crops, not the library
+        for path, crop in (panel for panels in COMPOSITES[name].values() for panel in panels):
+            h.update(repr(crop).encode())
+            h.update(path.read_bytes() if path.exists() else b"missing")
     else:
         h.update(lib_hash.encode())
     return h.hexdigest()
