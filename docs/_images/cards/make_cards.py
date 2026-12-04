@@ -161,7 +161,7 @@ def surface():
 def visualizing():
     """Oblique 3D render of a mature cratered landscape."""
     radius = 250.0e3
-    sim = local_sim("visualizing", radius, extent=3.0, npix=500, reset=True)
+    sim = local_sim("visualizing", radius, extent=3.0, npix=250, reset=True)
     if sim.interval == 0:
         sim.run(age=4200)
     screenshot_3d(sim, "visualizing", distance=6.0 * radius, elevation_deg=30.0)

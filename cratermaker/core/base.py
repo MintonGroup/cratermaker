@@ -99,7 +99,8 @@ class CratermakerBase:
         if seed is not None:
             rng_seed = seed
 
-        object.__setattr__(self, "_user_defined", set())
+        if "_user_defined" not in self.__dict__:
+            object.__setattr__(self, "_user_defined", set())
         object.__setattr__(self, "_rng", None)
         object.__setattr__(self, "_rng_seed", None)
         object.__setattr__(self, "_rng_state", None)

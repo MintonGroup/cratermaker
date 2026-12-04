@@ -28,12 +28,180 @@ const SPLIT_CLAMP_SMOOTHING: f64 = 0.25;
 /// width.
 const SPLIT_RIM_BLEND: f64 = 0.05;
 
-const NRAYMAX: usize = 5;
-const NPATT: usize = 8;
-const FRAYREDUCTION: f64 = 0.5;
-const RAYP: f64 = 2.0;
-const RAYQ: i32 = 4;
-const RRAY_MAX: f64 = 100.0;
+/// Default CTEM / Blevins et al. (2025) ray pattern parameters.
+pub const DEFAULT_RAY_NMAX: usize = 5;
+pub const DEFAULT_RAY_NPATT: usize = 8;
+pub const DEFAULT_RAY_REDUCTION: f64 = 0.5;
+pub const DEFAULT_RAY_P: f64 = 2.0;
+pub const DEFAULT_RAY_Q: i32 = 4;
+/// Default distal degradation & ray extent factor `fe` (in crater radii `R`, Minton et al. 2019).
+pub const DEFAULT_DEGRADATION_FE: f64 = 100.0;
+/// Default scaling factor of the ejecta burial degradation, `k = ejecta_soften_factor * thickness^2`.
+pub const DEFAULT_EJECTA_SOFTEN_FACTOR: f64 = 1.50;
+
+/// Default Minton et al. (2019) degradation function parameters.
+pub const DEFAULT_DEG_RB: f64 = 0.5e3;
+pub const DEFAULT_DEG_PSI_1: f64 = 2.0;
+pub const DEFAULT_DEG_PSI_2: f64 = 1.2;
+pub const DEFAULT_DEG_DELTA: f64 = 0.5;
+pub const DEFAULT_DEG_KV1: f64 = 0.1560765654825957;
+pub const DEFAULT_DEG_NEQ1: f64 = 0.0084;
+pub const DEFAULT_DEG_ETA: f64 = 3.2;
+pub const DEFAULT_DEG_GAMMA: f64 = 2.0;
+pub const DEFAULT_DEG_BETA: f64 = 2.0;
+
+/// Configurable parameters for the Minton et al. (2019) smoothly broken power-law degradation function.
+#[derive(Clone, Copy, Debug)]
+pub struct DegradationParams {
+    pub fe: f64,
+    pub rb: f64,
+    pub psi_1: f64,
+    pub psi_2: f64,
+    pub delta: f64,
+    pub kv1: f64,
+    pub neq1: f64,
+    pub eta: f64,
+    pub gamma: f64,
+    pub beta: f64,
+    /// Optional direct override for the small-crater degradation coefficient `K_{d,1}` (m^(2 - psi_1)).
+    /// When `Some`, bypasses the Eq. 32 `(kv1, fe, neq1, eta, gamma, beta)` derivation so `k(r) -> kd1 * r^psi_1` as `r -> 0`.
+    pub kd1: Option<f64>,
+}
+
+impl Default for DegradationParams {
+    fn default() -> Self {
+        Self {
+            fe: DEFAULT_DEGRADATION_FE,
+            rb: DEFAULT_DEG_RB,
+            psi_1: DEFAULT_DEG_PSI_1,
+            psi_2: DEFAULT_DEG_PSI_2,
+            delta: DEFAULT_DEG_DELTA,
+            kv1: DEFAULT_DEG_KV1,
+            neq1: DEFAULT_DEG_NEQ1,
+            eta: DEFAULT_DEG_ETA,
+            gamma: DEFAULT_DEG_GAMMA,
+            beta: DEFAULT_DEG_BETA,
+            kd1: None,
+        }
+    }
+}
+
+impl DegradationParams {
+    pub fn with_fe(fe: f64) -> Self {
+        Self {
+            fe,
+            ..Self::default()
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !(self.fe.is_finite() && self.fe > 1.0) {
+            return Err("fe must be finite and greater than 1.0".into());
+        }
+        if !(self.rb.is_finite() && self.rb > 0.0) {
+            return Err("deg_rb must be finite and positive".into());
+        }
+        if !self.psi_1.is_finite() || !self.psi_2.is_finite() {
+            return Err("deg_psi_1 and deg_psi_2 must be finite".into());
+        }
+        if !(self.delta.is_finite() && self.delta > 0.0) {
+            return Err("deg_delta must be finite and positive".into());
+        }
+        if let Some(kd1_val) = self.kd1 {
+            if !(kd1_val.is_finite() && kd1_val > 0.0) {
+                return Err("deg_kd1 must be finite and positive".into());
+            }
+            return Ok(());
+        }
+        if !(self.kv1.is_finite() && self.kv1 > 0.0) {
+            return Err("deg_kv1 must be finite and positive".into());
+        }
+        if !(self.neq1.is_finite() && self.neq1 > 0.0) {
+            return Err("deg_neq1 must be finite and positive".into());
+        }
+        if !(self.eta.is_finite() && self.eta > 2.0) {
+            return Err("deg_eta must be finite and greater than 2.0".into());
+        }
+        if !(self.gamma.is_finite() && self.gamma > 0.0) {
+            return Err("deg_gamma must be finite and positive".into());
+        }
+        if !(self.beta.is_finite() && self.beta > 0.0) {
+            return Err("deg_beta must be finite and positive".into());
+        }
+        if !(self.eta > self.beta && (self.beta + self.gamma) > self.eta) {
+            return Err("degradation parameters must satisfy deg_beta < deg_eta < deg_beta + deg_gamma".into());
+        }
+        Ok(())
+    }
+
+    #[inline]
+    pub fn breakpoint_coefficient(&self) -> f64 {
+        let kdmare_rb = if let Some(kd1_val) = self.kd1 {
+            kd1_val * self.rb.powf(self.psi_1)
+        } else {
+            let kd1 = self.kv1
+                * (PI
+                    * self.fe.powf(2.0)
+                    * self.neq1
+                    * (self.gamma * self.beta
+                        / ((self.eta - 2.0) * (self.beta + self.gamma - self.eta))))
+                    .powf(-self.gamma / (self.eta - self.beta));
+            let psi = self.gamma * ((self.eta - 2.0) / (self.eta - self.beta));
+            kd1 * self.rb.powf(psi)
+        };
+        kdmare_rb / 0.5_f64.powf((self.psi_2 - self.psi_1) * self.delta)
+    }
+
+    #[inline]
+    pub fn smooth_broken(&self, r: f64, a: f64) -> f64 {
+        let xr = r / self.rb;
+        a * xr.powf(self.psi_1)
+            * (0.5 * (1.0 + xr.powf(1.0 / self.delta))).powf((self.psi_2 - self.psi_1) * self.delta)
+    }
+}
+
+/// Configurable parameters for the CTEM / Blevins et al. (2025) layered ray pattern model.
+#[derive(Clone, Copy, Debug)]
+pub struct RayParams {
+    pub nmax: usize,
+    pub npatt: usize,
+    pub reduction: f64,
+    pub p: f64,
+    pub q: i32,
+}
+
+impl Default for RayParams {
+    fn default() -> Self {
+        Self {
+            nmax: DEFAULT_RAY_NMAX,
+            npatt: DEFAULT_RAY_NPATT,
+            reduction: DEFAULT_RAY_REDUCTION,
+            p: DEFAULT_RAY_P,
+            q: DEFAULT_RAY_Q,
+        }
+    }
+}
+
+impl RayParams {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.nmax == 0 {
+            return Err("ray_nmax must be >= 1".into());
+        }
+        if self.npatt == 0 {
+            return Err("ray_npatt must be >= 1".into());
+        }
+        if !(self.reduction.is_finite() && self.reduction > 0.0 && self.reduction <= 1.0) {
+            return Err("ray_reduction must be finite and in (0, 1]".into());
+        }
+        if !(self.p.is_finite() && self.p > 0.0) {
+            return Err("ray_p must be finite and positive".into());
+        }
+        if self.q < 1 {
+            return Err("ray_q must be >= 1".into());
+        }
+        Ok(())
+    }
+}
 
 /// Defines crater dimensions for surface modification computations.
 ///
@@ -772,6 +940,8 @@ fn ray_patterns_point(
     rray: f64,
     layers: &[RayPatternLayer],
     inv_weight_sum: f64,
+    ray_p: f64,
+    ray_q: i32,
 ) -> (f64, f64) {
     let r = r_m / crater_radius;
     if !r.is_finite() || r > rray {
@@ -779,7 +949,7 @@ fn ray_patterns_point(
     }
     // Inside the crater rim (r <= 1.0), ejecta thickness is already smoothly tapered to zero by
     // ejecta_rim_function; keep the ejecta multiplier at 1.0 so there is no step cliff at r = 1.0,
-    // while distal secondary-crater degradation (which scales as (r - 1)^4) is smoothly zero.
+    // while distal secondary-crater degradation (which scales as (r - 1)^q) is smoothly zero.
     if r <= 1.0 {
         return (1.0, 0.0);
     }
@@ -788,7 +958,7 @@ fn ray_patterns_point(
     let log_r_over_l1 = (r / l1).ln();
     let log_rray_over_l1 = (rray / l1).ln();
     let exp_rw_decay = (1.0 - (r / rmin).powi(2)).exp();
-    let rayq_f = RAYQ as f64;
+    let rayq_f = ray_q as f64;
     let inv_rayq = 1.0 / rayq_f;
 
     let mut ej_sum = 0.0;
@@ -810,12 +980,12 @@ fn ray_patterns_point(
         }
 
         // Number of active rays at radius r (CTEM ejecta_ray_pattern_func.f90:64-69).
-        let nraymax_p = nraymax_f.powf(RAYP);
+        let nraymax_p = nraymax_f.powf(ray_p);
         let tmp = nraymax_p - (nraymax_p - 1.0) * log_r_over_l1 / log_rray_over_l1;
         let n = if tmp < 0.0 {
             layer.nraymax
         } else {
-            (tmp.powf(1.0 / RAYP).floor() as usize).clamp(1, layer.nraymax)
+            (tmp.powf(1.0 / ray_p).floor() as usize).clamp(1, layer.nraymax)
         };
 
         // Equation 39 of Minton et al. (2019): Gaussian peak normalization per active ray.
@@ -841,7 +1011,7 @@ fn ray_patterns_point(
             // Equation 42 of Minton et al. (2019): distal secondary-crater degradation intensity.
             let rpeak = layer.rpeaks[i];
             if rpeak > crate::VSMALL && rtrans > 0.0 {
-                let ratio_q = (rtrans / rpeak).powi(RAYQ);
+                let ratio_q = (rtrans / rpeak).powi(ray_q);
                 let f = layer.diff_scale * ratio_q * (inv_rayq * (1.0 - ratio_q)).exp();
                 if f > crate::VSMALL {
                     diff_pat += f * gauss;
@@ -888,10 +1058,33 @@ pub fn ray_patterns(
     bearings: ArrayView1<'_, f64>,
     crater_diameter: f64,
     seed: u64,
+    fe: f64,
+) -> Result<(Array1<f64>, Array1<f64>), String> {
+    ray_patterns_with_params(
+        radial_distances,
+        bearings,
+        crater_diameter,
+        seed,
+        fe,
+        &RayParams::default(),
+    )
+}
+
+pub fn ray_patterns_with_params(
+    radial_distances: ArrayView1<'_, f64>,
+    bearings: ArrayView1<'_, f64>,
+    crater_diameter: f64,
+    seed: u64,
+    fe: f64,
+    ray: &RayParams,
 ) -> Result<(Array1<f64>, Array1<f64>), String> {
     if radial_distances.len() != bearings.len() {
         return Err("radial_distances and bearings must have same length".into());
     }
+    if !(fe.is_finite() && fe > 1.0) {
+        return Err("fe must be finite and greater than 1.0".into());
+    }
+    ray.validate()?;
     let crater_radius = crater_diameter / 2.0;
     if !(crater_radius > 0.0) {
         let n = radial_distances.len();
@@ -903,27 +1096,27 @@ pub fn ray_patterns(
     let rmin = (2.348 * r_km.powf(0.006)).max(1.0);
     // Minimum ray length L1 (CTEM ejecta_emplace.f90:144), clamped >= rmin for small craters.
     let l1 = (5.32 * r_km.powf(0.27)).max(rmin);
-    let rray = RRAY_MAX.max(l1 * 1.5);
+    let rray = fe.max(l1 * 1.5);
     let log_rray_over_l1 = (rray / l1).ln();
 
     let mut rng = ChaCha12Rng::seed_from_u64(seed);
-    let mut layers = Vec::with_capacity(NPATT);
+    let mut layers = Vec::with_capacity(ray.npatt);
     let mut weight_sum = 0.0;
 
-    for p in 0..NPATT {
-        let nraymax = NRAYMAX + p + 1;
+    for p in 0..ray.npatt {
+        let nraymax = ray.nmax + p + 1;
         let nraymax_f = nraymax as f64;
         let mut thetari: Vec<f64> = (1..=nraymax)
             .map(|i| TAU * (i as f64) / nraymax_f)
             .collect();
         thetari.shuffle(&mut rng);
         let rotation = rng.random::<f64>() * TAU;
-        let weight = FRAYREDUCTION.powi(p as i32);
+        let weight = ray.reduction.powi(p as i32);
         weight_sum += weight;
 
         let rw0 = rmin * PI / (2.0 * nraymax_f);
         let rw1 = TAU / nraymax_f;
-        let nraymax_p = nraymax_f.powf(RAYP);
+        let nraymax_p = nraymax_f.powf(ray.p);
 
         let mut lengths = Vec::with_capacity(nraymax);
         let mut rpeaks = Vec::with_capacity(nraymax);
@@ -931,7 +1124,7 @@ pub fn ray_patterns(
             // 0-indexed equivalent of CTEM's 1-indexed (Nraymax - i + 1)^rayp.
             let rank = (nraymax - i) as f64;
             let length = l1
-                * (log_rray_over_l1 * (rank.powf(RAYP) - 1.0) / (nraymax_p - 1.0)).exp();
+                * (log_rray_over_l1 * (rank.powf(ray.p) - 1.0) / (nraymax_p - 1.0)).exp();
             lengths.push(length);
             rpeaks.push((length - 1.0) * 0.5);
         }
@@ -952,10 +1145,10 @@ pub fn ray_patterns(
     let inv_weight_sum = 1.0 / weight_sum;
 
     // Normalize the distal degradation ray pattern so its 2D area integral over r in [1, rray]
-    // equals pi * RRAY_MAX^2 (unit area-average over the DEGRADATION_FE = 100 R disk). This
-    // preserves the Minton et al. (2019) Eq. (32) calibrated total degradation per crater
-    // identically whether rays are enabled or disabled, and matches subpixel degradation.
-    let inv_rayq = 1.0 / (RAYQ as f64);
+    // equals pi * fe^2 (unit area-average over the fe * R disk). This preserves the Minton et al.
+    // (2019) Eq. (32) calibrated total degradation per crater identically whether rays are enabled
+    // or disabled, and matches subpixel degradation.
+    let inv_rayq = 1.0 / (ray.q as f64);
     let n_sub = 8usize;
     let log_r_max = rray.ln();
     let sub_step = log_r_max / (n_sub as f64);
@@ -984,7 +1177,7 @@ pub fn ray_patterns(
                 let mut f_sum = 0.0;
                 for &rpeak in &layer.rpeaks {
                     if rpeak > crate::VSMALL {
-                        let ratio_q = (rtrans / rpeak).powi(RAYQ);
+                        let ratio_q = (rtrans / rpeak).powi(ray.q);
                         let f = ratio_q * (inv_rayq * (1.0 - ratio_q)).exp();
                         if f > crate::VSMALL {
                             f_sum += f;
@@ -998,13 +1191,15 @@ pub fn ray_patterns(
         }
     }
     let diff_scale = if area_int_raw > crate::VSMALL {
-        (PI * RRAY_MAX * RRAY_MAX) / area_int_raw
+        (PI * fe * fe) / area_int_raw
     } else {
         0.0
     };
     for layer in &mut layers {
         layer.diff_scale = diff_scale;
     }
+    let ray_p = ray.p;
+    let ray_q = ray.q;
     let pairs: Vec<(f64, f64)> = (0..radial_distances.len())
         .into_par_iter()
         .map(|i| {
@@ -1017,6 +1212,8 @@ pub fn ray_patterns(
                 rray,
                 &layers,
                 inv_weight_sum,
+                ray_p,
+                ray_q,
             )
         })
         .collect();
@@ -1032,24 +1229,26 @@ pub fn ray_patterns(
 }
 
 /// Computes the ejecta-thickness ray intensity values for a set of input points.
-///
-/// # Arguments
-///
-/// * `radial_distances` - 1D array of radial distances (meters).
-/// * `bearings` - 1D array of initial bearing angles (radians, clockwise north).
-/// * `crater_diameter` - Crater diameter (meters).
-/// * `seed` - Deterministic RNG seed for the crater's ray pattern.
-///
-/// # Returns
-///
-/// * A 1D array of ray-modulated ejecta thickness multipliers.
 pub fn ray_intensity(
     radial_distances: ArrayView1<'_, f64>,
     bearings: ArrayView1<'_, f64>,
     crater_diameter: f64,
     seed: u64,
+    fe: f64,
 ) -> ArrayResult {
-    let (ej, _) = ray_patterns(radial_distances, bearings, crater_diameter, seed)?;
+    let (ej, _) = ray_patterns(radial_distances, bearings, crater_diameter, seed, fe)?;
+    Ok(ej)
+}
+
+pub fn ray_intensity_with_params(
+    radial_distances: ArrayView1<'_, f64>,
+    bearings: ArrayView1<'_, f64>,
+    crater_diameter: f64,
+    seed: u64,
+    fe: f64,
+    ray: &RayParams,
+) -> ArrayResult {
+    let (ej, _) = ray_patterns_with_params(radial_distances, bearings, crater_diameter, seed, fe, ray)?;
     Ok(ej)
 }
 
@@ -1145,45 +1344,41 @@ pub fn rmax(
 ///
 /// * The degradation state (diffusivity times time, m²) contributed by the crater.
 pub fn degradation_function(diameter: f64, fe: f64) -> f64 {
-    let kd1 = degradation_breakpoint_coefficient(fe);
-    degradation_smooth_broken(diameter / 2.0, kd1)
+    degradation_function_with_params(diameter, &DegradationParams::with_fe(fe))
+}
+
+pub fn degradation_function_with_params(diameter: f64, params: &DegradationParams) -> f64 {
+    let kd1 = params.breakpoint_coefficient();
+    params.smooth_broken(diameter / 2.0, kd1)
 }
 
 /// Vectorized form of [`degradation_function`] over an array of diameters.
-///
-/// # Arguments
-///
-/// * `diameter` - 1D array of final crater diameters (meters).
-/// * `fe` - Degradation function size factor.
-///
-/// # Returns
-///
-/// * A 1D array of degradation states, one per diameter.
 pub fn degradation_function_array(diameter: ArrayView1<'_, f64>, fe: f64) -> Array1<f64> {
-    let kd1 = degradation_breakpoint_coefficient(fe);
-    diameter.mapv(|d| degradation_smooth_broken(d / 2.0, kd1))
+    degradation_function_array_with_params(diameter, &DegradationParams::with_fe(fe))
+}
+
+pub fn degradation_function_array_with_params(
+    diameter: ArrayView1<'_, f64>,
+    params: &DegradationParams,
+) -> Array1<f64> {
+    let kd1 = params.breakpoint_coefficient();
+    diameter.mapv(|d| params.smooth_broken(d / 2.0, kd1))
 }
 
 /// Builds the composite 8-point Gauss-Legendre quadrature abscissas and combined degradation kernel weights
 /// for subpixel degradation over `[dc_min, dc_max]` in `ln(D)` (two subintervals per decade).
-///
-/// For any separable production function `n(D, t_start, t_end) = csfd(D) * chronology(t_start, t_end)`,
-/// the base subpixel degradation rate per unit chronology for a bin with maximum subpixel crater
-/// diameter `dc_max` is `dot(weights_times_kernel, csfd(diameters))`.
-///
-/// # Arguments
-///
-/// * `dc_min` - Minimum crater diameter (meters, must be > 0).
-/// * `dc_max` - Maximum subpixel crater diameter for the bin (meters).
-/// * `fe` - Degradation function size factor.
-///
-/// # Returns
-///
-/// * `(diameters, weights_times_kernel)` where `weights_times_kernel[i] = w_i * D_i * k(D_i, fe) * pi * (D_i / 2)^2 * fe^2`.
 pub fn subpixel_degradation_quadrature(
     dc_min: f64,
     dc_max: f64,
     fe: f64,
+) -> (Array1<f64>, Array1<f64>) {
+    subpixel_degradation_quadrature_with_params(dc_min, dc_max, &DegradationParams::with_fe(fe))
+}
+
+pub fn subpixel_degradation_quadrature_with_params(
+    dc_min: f64,
+    dc_max: f64,
+    params: &DegradationParams,
 ) -> (Array1<f64>, Array1<f64>) {
     if dc_max <= dc_min || dc_min <= 0.0 {
         return (Array1::zeros(0), Array1::zeros(0));
@@ -1195,8 +1390,8 @@ pub fn subpixel_degradation_quadrature(
     let step = (log_max - log_min) / (n_intervals as f64);
     let half_width = 0.5 * step;
 
-    let kd1 = degradation_breakpoint_coefficient(fe);
-    let area_coeff = PI * 0.25 * fe * fe;
+    let kd1 = params.breakpoint_coefficient();
+    let area_coeff = PI * 0.25 * params.fe * params.fe;
 
     let mut diameters = Vec::with_capacity(n_pts);
     let mut wt_kernel = Vec::with_capacity(n_pts);
@@ -1213,7 +1408,7 @@ pub fn subpixel_degradation_quadrature(
             let log_d = half_width * node + mid;
             let d = log_d.exp();
             let w = half_width * gl_w;
-            let k = degradation_smooth_broken(d / 2.0, kd1);
+            let k = params.smooth_broken(d / 2.0, kd1);
             let region_area = area_coeff * d * d;
             diameters.push(d);
             wt_kernel.push(w * d * k * region_area);
@@ -1224,16 +1419,6 @@ pub fn subpixel_degradation_quadrature(
 }
 
 /// Expands per-bin accumulated `Kdiff` values onto a per-face array of length `n_face`.
-///
-/// # Arguments
-///
-/// * `n_face` - Total number of faces on the surface mesh.
-/// * `bin_indices` - Slice of 1D face-index arrays, one per face-size bin.
-/// * `bin_values` - Slice of accumulated `Kdiff` scalars, one per bin.
-///
-/// # Returns
-///
-/// * A length-`n_face` array with each bin's `Kdiff` value accumulated onto its member faces.
 pub fn expand_bin_kdiff(
     n_face: usize,
     bin_indices: &[ArrayView1<'_, i64>],
@@ -1253,42 +1438,6 @@ pub fn expand_bin_kdiff(
         }
     }
     kdiff
-}
-
-// Breakpoint radius (m) between the mare-scale and highlands-scale degradation power laws.
-const DEG_RB: f64 = 0.5e3;
-// Mare-scale and highlands-scale power-law exponents.
-const DEG_PSI_1: f64 = 2.0;
-const DEG_PSI_2: f64 = 1.2;
-// Smoothing width of the broken power law (sharp enough that D = 100-500 m matches Minton et al. 2019 Eq. 32).
-const DEG_DELTA: f64 = 0.5e0;
-
-// Calibrated normalized visibility threshold Kv(r_b) / r_b^2 at the breakpoint radius DEG_RB (D = 1 km)
-// for (d/D)_cutoff = 0.050 (Minton et al. 2019, eq. 32; recalibrated with BasicMoonMorphology).
-const DEG_KV1: f64 = 0.1560765654825957;
-
-/// The amplitude of the smoothly broken power law, derived from the mare-scale degradation function of Minton et al. (2019)
-/// eq. (32) evaluated at the breakpoint radius so that `k(r) -> kd1 * r^psi_1` identically as `r -> 0`.
-fn degradation_breakpoint_coefficient(fe: f64) -> f64 {
-    let kv1 = DEG_KV1;
-    let neq1 = 0.0084;
-    let eta = 3.2;
-    let gamma = 2.0;
-    let beta = 2.0;
-    let kd1 = kv1
-        * (PI * fe.powf(2.0) * neq1 * (gamma * beta / ((eta - 2.0) * (beta + gamma - eta))))
-            .powf(-gamma / (eta - beta));
-    let psi = gamma * ((eta - 2.0) / (eta - beta));
-    let kdmare_rb = kd1 * DEG_RB.powf(psi);
-    kdmare_rb / 0.5_f64.powf((DEG_PSI_2 - DEG_PSI_1) * DEG_DELTA)
-}
-
-/// Smoothly broken power law in crater radius `r` with amplitude `a`.
-#[inline]
-fn degradation_smooth_broken(r: f64, a: f64) -> f64 {
-    let xr = r / DEG_RB;
-    a * xr.powf(DEG_PSI_1)
-        * (0.5 * (1.0 + xr.powf(1.0 / DEG_DELTA))).powf((DEG_PSI_2 - DEG_PSI_1) * DEG_DELTA)
 }
 
 pub use crate::morphology::morphometry::{
@@ -1315,8 +1464,8 @@ mod tests {
             (degradation_function(d2, 100.0) / degradation_function(d1, 100.0)).ln()
                 / (d2 / d1).ln()
         };
-        assert!((slope(1e-3, 2e-3) - DEG_PSI_1).abs() < 1e-5);
-        assert!((slope(1e8, 2e8) - DEG_PSI_2).abs() < 1e-5);
+        assert!((slope(1e-3, 2e-3) - DEFAULT_DEG_PSI_1).abs() < 1e-5);
+        assert!((slope(1e8, 2e8) - DEFAULT_DEG_PSI_2).abs() < 1e-5);
     }
 
     #[test]
@@ -1482,8 +1631,8 @@ mod tests {
         let r_arr = Array1::from_vec(r_vec);
         let b_arr = Array1::from_vec(b_vec);
 
-        let (ej1, diff1) = ray_patterns(r_arr.view(), b_arr.view(), diameter, 42).unwrap();
-        let (ej2, diff2) = ray_patterns(r_arr.view(), b_arr.view(), diameter, 42).unwrap();
+        let (ej1, diff1) = ray_patterns(r_arr.view(), b_arr.view(), diameter, 42, DEFAULT_DEGRADATION_FE).unwrap();
+        let (ej2, diff2) = ray_patterns(r_arr.view(), b_arr.view(), diameter, 42, DEFAULT_DEGRADATION_FE).unwrap();
         assert_eq!(ej1, ej2, "ray_patterns must be deterministic for a given seed");
         assert_eq!(diff1, diff2);
 
@@ -1527,7 +1676,7 @@ mod tests {
         let n_r = 120usize;
         let n_b = 1440usize;
         let r_min_norm = 1.001_f64;
-        let r_max_norm = RRAY_MAX;
+        let r_max_norm = DEFAULT_DEGRADATION_FE;
         let log_lo = r_min_norm.ln();
         let log_hi = r_max_norm.ln();
         let d_log = (log_hi - log_lo) / ((n_r - 1) as f64);
@@ -1545,6 +1694,7 @@ mod tests {
             Array1::from_vec(b_grid).view(),
             diameter,
             42,
+            DEFAULT_DEGRADATION_FE,
         )
         .unwrap();
         let mut area_int = 0.0;
@@ -1555,7 +1705,7 @@ mod tests {
             let m1: f64 = diff_grid.slice(s![(ir + 1) * n_b..(ir + 2) * n_b]).mean().unwrap();
             area_int += 0.5 * (m0 * r0 + m1 * r1) * (r1 - r0) * TAU;
         }
-        let area_avg = area_int / (PI * RRAY_MAX * RRAY_MAX);
+        let area_avg = area_int / (PI * DEFAULT_DEGRADATION_FE * DEFAULT_DEGRADATION_FE);
         assert!(
             (area_avg - 1.0).abs() < 0.02,
             "expected unit area-average distal degradation over 100R disk, got {area_avg}"
@@ -1565,7 +1715,7 @@ mod tests {
         for d in [1.0, 1_000_000.0] {
             let r_test = Array1::from_vec(vec![0.5 * d, 1.5 * d, 3.0 * d, 10.0 * d]);
             let b_test = Array1::from_vec(vec![0.0, 1.0, 2.0, 3.0]);
-            let (e, df) = ray_patterns(r_test.view(), b_test.view(), d, 7).unwrap();
+            let (e, df) = ray_patterns(r_test.view(), b_test.view(), d, 7, 50.0).unwrap();
             assert!(e.iter().all(|v| v.is_finite() && *v >= 0.0));
             assert!(df.iter().all(|v| v.is_finite() && *v >= 0.0));
         }

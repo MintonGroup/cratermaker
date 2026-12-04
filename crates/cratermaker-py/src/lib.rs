@@ -45,6 +45,49 @@ mod cratermaker {
             ray_intensity, rmax, sample_basicmoon_morphometry, solve_ejecta_volume_balance,
             subpixel_degradation_quadrature, volume_integrand, volume_integrand_fracs,
         };
+        #[pymodule_export]
+        const DEFAULT_DEGRADATION_FE: f64 =
+            cratermaker_components::morphology::basicmoon::DEFAULT_DEGRADATION_FE;
+        #[pymodule_export]
+        const DEFAULT_EJECTA_SOFTEN_FACTOR: f64 =
+            cratermaker_components::morphology::basicmoon::DEFAULT_EJECTA_SOFTEN_FACTOR;
+        #[pymodule_export]
+        const DEFAULT_DEG_RB: f64 = cratermaker_components::morphology::basicmoon::DEFAULT_DEG_RB;
+        #[pymodule_export]
+        const DEFAULT_DEG_PSI_1: f64 =
+            cratermaker_components::morphology::basicmoon::DEFAULT_DEG_PSI_1;
+        #[pymodule_export]
+        const DEFAULT_DEG_PSI_2: f64 =
+            cratermaker_components::morphology::basicmoon::DEFAULT_DEG_PSI_2;
+        #[pymodule_export]
+        const DEFAULT_DEG_DELTA: f64 =
+            cratermaker_components::morphology::basicmoon::DEFAULT_DEG_DELTA;
+        #[pymodule_export]
+        const DEFAULT_DEG_KV1: f64 = cratermaker_components::morphology::basicmoon::DEFAULT_DEG_KV1;
+        #[pymodule_export]
+        const DEFAULT_DEG_NEQ1: f64 =
+            cratermaker_components::morphology::basicmoon::DEFAULT_DEG_NEQ1;
+        #[pymodule_export]
+        const DEFAULT_DEG_ETA: f64 = cratermaker_components::morphology::basicmoon::DEFAULT_DEG_ETA;
+        #[pymodule_export]
+        const DEFAULT_DEG_GAMMA: f64 =
+            cratermaker_components::morphology::basicmoon::DEFAULT_DEG_GAMMA;
+        #[pymodule_export]
+        const DEFAULT_DEG_BETA: f64 =
+            cratermaker_components::morphology::basicmoon::DEFAULT_DEG_BETA;
+        #[pymodule_export]
+        const DEFAULT_RAY_NMAX: usize =
+            cratermaker_components::morphology::basicmoon::DEFAULT_RAY_NMAX;
+        #[pymodule_export]
+        const DEFAULT_RAY_NPATT: usize =
+            cratermaker_components::morphology::basicmoon::DEFAULT_RAY_NPATT;
+        #[pymodule_export]
+        const DEFAULT_RAY_REDUCTION: f64 =
+            cratermaker_components::morphology::basicmoon::DEFAULT_RAY_REDUCTION;
+        #[pymodule_export]
+        const DEFAULT_RAY_P: f64 = cratermaker_components::morphology::basicmoon::DEFAULT_RAY_P;
+        #[pymodule_export]
+        const DEFAULT_RAY_Q: i32 = cratermaker_components::morphology::basicmoon::DEFAULT_RAY_Q;
     }
 
     #[pymodule]
@@ -66,6 +109,14 @@ mod cratermaker {
     mod subsurface_bindings {
         #[pymodule_export]
         use crate::subsurface::PyCompositionStack;
+        #[pymodule_export]
+        const SEC_MAX_FRAC: f64 = cratermaker_components::subsurface::SEC_MAX_FRAC;
+        #[pymodule_export]
+        const SEC_D_MIN: f64 = cratermaker_components::subsurface::SEC_D_MIN;
+        #[pymodule_export]
+        const SEC_H_RATIO: f64 = cratermaker_components::subsurface::SEC_H_RATIO;
+        #[pymodule_export]
+        const SEC_KP1: f64 = cratermaker_components::subsurface::SEC_KP1;
     }
 
     #[pymodule]

@@ -292,6 +292,32 @@ impl PyCompositionStack {
         self.inner.secondary_mixing_factor
     }
 
+    #[pyo3(signature = (max_frac=None, d_min=None, h_ratio=None, kp1=None))]
+    pub fn set_secondary_mixing_params(
+        &mut self,
+        max_frac: Option<f64>,
+        d_min: Option<f64>,
+        h_ratio: Option<f64>,
+        kp1: Option<f64>,
+    ) -> PyResult<()> {
+        let mut p = self.inner.secondary_mixing_params;
+        if let Some(v) = max_frac {
+            p.max_frac = v;
+        }
+        if let Some(v) = d_min {
+            p.d_min = v;
+        }
+        if let Some(v) = h_ratio {
+            p.h_ratio = v;
+        }
+        if let Some(v) = kp1 {
+            p.kp1 = v;
+        }
+        p.validate().map_err(PyValueError::new_err)?;
+        self.inner.secondary_mixing_params = p;
+        Ok(())
+    }
+
     #[getter]
     pub fn has_glass_production(&self) -> bool {
         !self.inner.glass_productions.is_empty()

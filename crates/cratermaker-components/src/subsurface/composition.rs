@@ -379,6 +379,45 @@ pub const SEC_D_MIN: f64 = 2.5e-3;
 pub const SEC_H_RATIO: f64 = 0.08;
 pub const SEC_KP1: f64 = 0.27;
 
+/// Configurable parameters for the Minton et al. (2019) -> Costello et al. (2018, 2020)
+/// equivalent secondary-crater gardening conversion.
+#[derive(Clone, Copy, Debug)]
+pub struct SecondaryMixingParams {
+    pub max_frac: f64,
+    pub d_min: f64,
+    pub h_ratio: f64,
+    pub kp1: f64,
+}
+
+impl Default for SecondaryMixingParams {
+    fn default() -> Self {
+        Self {
+            max_frac: SEC_MAX_FRAC,
+            d_min: SEC_D_MIN,
+            h_ratio: SEC_H_RATIO,
+            kp1: SEC_KP1,
+        }
+    }
+}
+
+impl SecondaryMixingParams {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(self.max_frac.is_finite() && self.max_frac > 0.0) {
+            return Err("sec_max_frac must be finite and positive".into());
+        }
+        if !(self.d_min.is_finite() && self.d_min > 0.0) {
+            return Err("sec_d_min must be finite and positive".into());
+        }
+        if !(self.h_ratio.is_finite() && self.h_ratio > 0.0) {
+            return Err("sec_h_ratio must be finite and positive".into());
+        }
+        if !(self.kp1.is_finite() && self.kp1 > 0.0) {
+            return Err("sec_kp1 must be finite and positive".into());
+        }
+        Ok(())
+    }
+}
+
 /// Expected number of secondary-crater overturns `lambda_sec(z)` at depth `z` (m) produced by a
 /// Minton et al. (2019) diffusive degradation increment `delta_k` (m^2) from a primary crater of
 /// diameter `primary_diameter` (m), converted to an equivalent `N_sec(>D_s) ~ D_s^-4` population
@@ -390,16 +429,33 @@ pub fn minton_costello_secondary_lambda(
     primary_diameter: f64,
     scale_factor: f64,
 ) -> f64 {
+    minton_costello_secondary_lambda_with_params(
+        depth,
+        delta_k,
+        primary_diameter,
+        scale_factor,
+        &SecondaryMixingParams::default(),
+    )
+}
+
+#[inline]
+pub fn minton_costello_secondary_lambda_with_params(
+    depth: f64,
+    delta_k: f64,
+    primary_diameter: f64,
+    scale_factor: f64,
+    params: &SecondaryMixingParams,
+) -> f64 {
     if !(depth > 0.0) || !(delta_k > 0.0) || !(primary_diameter > 0.0) || !(scale_factor > 0.0) {
         return 0.0;
     }
-    let ds_max = (SEC_MAX_FRAC * primary_diameter).max(2.0 * SEC_D_MIN);
-    let z_max = SEC_H_RATIO * ds_max;
+    let ds_max = (params.max_frac * primary_diameter).max(2.0 * params.d_min);
+    let z_max = params.h_ratio * ds_max;
     if depth >= z_max {
         return 0.0;
     }
-    let ln_span = (ds_max / SEC_D_MIN).ln().max(1.0);
-    let pref = (2.0 * SEC_H_RATIO * SEC_H_RATIO) / (3.0 * SEC_KP1 * ln_span);
+    let ln_span = (ds_max / params.d_min).ln().max(1.0);
+    let pref = (2.0 * params.h_ratio * params.h_ratio) / (3.0 * params.kp1 * ln_span);
     let q = depth / z_max;
     let taper = (1.0 - 3.0 * q * q + 2.0 * q * q * q).max(0.0);
     scale_factor * pref * (delta_k / (depth * depth)) * taper
@@ -416,11 +472,31 @@ pub fn sample_secondary_poisson_depth(
     seed: u64,
     face_id: usize,
 ) -> f64 {
+    sample_secondary_poisson_depth_with_params(
+        delta_k,
+        primary_diameter,
+        scale_factor,
+        min_depth,
+        seed,
+        face_id,
+        &SecondaryMixingParams::default(),
+    )
+}
+
+pub fn sample_secondary_poisson_depth_with_params(
+    delta_k: f64,
+    primary_diameter: f64,
+    scale_factor: f64,
+    min_depth: f64,
+    seed: u64,
+    face_id: usize,
+    params: &SecondaryMixingParams,
+) -> f64 {
     if !(delta_k > 0.0) || !(primary_diameter > 0.0) || !(scale_factor > 0.0) {
         return 0.0;
     }
-    let ds_max = (SEC_MAX_FRAC * primary_diameter).max(2.0 * SEC_D_MIN);
-    let z_max = SEC_H_RATIO * ds_max;
+    let ds_max = (params.max_frac * primary_diameter).max(2.0 * params.d_min);
+    let z_max = params.h_ratio * ds_max;
     let z_lo = min_depth.max(1e-4);
     if z_max <= z_lo {
         return 0.0;
@@ -435,14 +511,20 @@ pub fn sample_secondary_poisson_depth(
     }
     let target_lam = -(1.0 - u).ln();
 
-    let lam_lo = minton_costello_secondary_lambda(z_lo, delta_k, primary_diameter, scale_factor);
+    let lam_lo = minton_costello_secondary_lambda_with_params(
+        z_lo,
+        delta_k,
+        primary_diameter,
+        scale_factor,
+        params,
+    );
     if lam_lo <= target_lam {
         return 0.0;
     }
 
     // Analytic q -> 0 initial guess, clamped inside (z_lo, z_max), refined by safeguarded Newton-bisection
-    let ln_span = (ds_max / SEC_D_MIN).ln().max(1.0);
-    let pref = scale_factor * (2.0 * SEC_H_RATIO * SEC_H_RATIO) / (3.0 * SEC_KP1 * ln_span);
+    let ln_span = (ds_max / params.d_min).ln().max(1.0);
+    let pref = scale_factor * (2.0 * params.h_ratio * params.h_ratio) / (3.0 * params.kp1 * ln_span);
     let mut lo = z_lo;
     let mut hi = z_max;
     let mut z = ((pref * delta_k / target_lam).sqrt()).clamp(lo * 1.0001, hi * 0.9999);
@@ -1374,6 +1456,8 @@ pub struct CompositionStack {
     pub transport_mode: TransportMode,
     /// Secondary-crater / ballistic-sedimentation mixing multiplier (`z_sec = factor * sqrt(2 * K_c)`).
     pub secondary_mixing_factor: f64,
+    /// Minton et al. (2019) -> Costello et al. (2018, 2020) secondary-gardening conversion parameters.
+    pub secondary_mixing_params: SecondaryMixingParams,
     /// Optional age-binning configuration for age-tracked materials (e.g. 50 Ma bins over 3 Ga).
     pub age_bin_config: Option<AgeBinConfig>,
     /// Tier-1 impact glass spherule production & shock/melt destruction rules.
@@ -1391,6 +1475,7 @@ impl CompositionStack {
             max_layers_per_face: 64,
             transport_mode: TransportMode::InvertedStratigraphy,
             secondary_mixing_factor: 0.1,
+            secondary_mixing_params: SecondaryMixingParams::default(),
             age_bin_config: None,
             glass_productions: Vec::new(),
         }
@@ -2164,6 +2249,7 @@ impl CompositionStack {
             min_layer_thickness: self.min_layer_thickness,
             max_layers_per_face: self.max_layers_per_face,
             secondary_mixing_factor: self.secondary_mixing_factor,
+            secondary_mixing_params: self.secondary_mixing_params,
             age_bin_config: self.age_bin_config,
             glass_productions: self.glass_productions.clone(),
         };
@@ -2545,6 +2631,8 @@ pub struct CraterTransportConfig {
     pub transport_mode: TransportMode,
     /// Secondary-crater / ballistic-sedimentation mixing multiplier (`z_sec = factor * sqrt(2 * K_c)`).
     pub secondary_mixing_factor: f64,
+    /// Minton et al. (2019) -> Costello et al. (2018, 2020) secondary-gardening conversion parameters.
+    pub secondary_mixing_params: SecondaryMixingParams,
     /// Optional age-binning configuration.
     pub age_bin_config: Option<AgeBinConfig>,
     /// Impact glass spherule production & shock/melt destruction rules.
@@ -3622,6 +3710,7 @@ mod tests {
             max_layers_per_face: 64,
             transport_mode: TransportMode::InvertedStratigraphy,
             secondary_mixing_factor: 0.0,
+            secondary_mixing_params: SecondaryMixingParams::default(),
             age_bin_config: None,
             glass_productions: Vec::new(),
         };
@@ -3788,6 +3877,7 @@ mod tests {
             max_layers_per_face: 64,
             transport_mode: TransportMode::InvertedStratigraphy,
             secondary_mixing_factor: 0.0,
+            secondary_mixing_params: SecondaryMixingParams::default(),
             age_bin_config: stack.age_bin_config,
             glass_productions: stack.glass_productions.clone(),
         };
@@ -3862,6 +3952,7 @@ mod tests {
             max_layers_per_face: 64,
             transport_mode: TransportMode::InvertedStratigraphy,
             secondary_mixing_factor: 0.0,
+            secondary_mixing_params: SecondaryMixingParams::default(),
             age_bin_config: None,
             glass_productions: Vec::new(),
         };
@@ -3938,6 +4029,7 @@ mod tests {
             max_layers_per_face: 64,
             transport_mode: TransportMode::InvertedStratigraphy,
             secondary_mixing_factor: 0.0,
+            secondary_mixing_params: SecondaryMixingParams::default(),
             age_bin_config: None,
             glass_productions: stack.glass_productions.clone(),
         };
@@ -4052,6 +4144,7 @@ mod tests {
             max_layers_per_face: 64,
             transport_mode: TransportMode::InvertedStratigraphy,
             secondary_mixing_factor: 0.0,
+            secondary_mixing_params: SecondaryMixingParams::default(),
             age_bin_config: None,
             glass_productions: stack.glass_productions.clone(),
         };
@@ -4163,6 +4256,7 @@ mod tests {
             max_layers_per_face: 64,
             transport_mode: TransportMode::InvertedStratigraphy,
             secondary_mixing_factor: 0.0,
+            secondary_mixing_params: SecondaryMixingParams::default(),
             age_bin_config: None,
             glass_productions: stack.glass_productions.clone(),
         };

@@ -21,14 +21,15 @@
 
 use crate::ArrayResult;
 use crate::morphology::basicmoon::{
-    BasicMoonCrater, basicmoon_profile, degradation_function, ray_intensity, ray_patterns,
+    BasicMoonCrater, DEFAULT_EJECTA_SOFTEN_FACTOR, DegradationParams, RayParams, basicmoon_profile,
+    degradation_function_with_params, ray_intensity_with_params, ray_patterns_with_params,
 };
 use crate::morphology::central_peak::{CentralPeak, central_peak, PeakModel};
 use crate::morphology::realmoon::{RealMoonField, realmoon_profile};
 use crate::subsurface::composition::{
     CraterEventInfo, CraterTransportConfig, FaceColumn, apply_crater_transport,
     apply_interior_melt_sheet, apply_lateral_transport, apply_structural_deformation,
-    oberbeck_mixing_ratio, sample_secondary_poisson_depth,
+    oberbeck_mixing_ratio, sample_secondary_poisson_depth_with_params,
 };
 use crate::surface::{
     LocalSurfaceView, apply_diffusion, apply_diffusion_with_transfers, fit_reference_plane,
@@ -37,12 +38,6 @@ use crate::surface::{
 use ndarray::Zip;
 use ndarray::concatenate;
 use ndarray::prelude::*;
-
-/// Scaling factor of the ejecta burial degradation, `k = EJECTA_SOFTEN_FACTOR * thickness^2`.
-const EJECTA_SOFTEN_FACTOR: f64 = 1.50;
-
-/// Size factor passed to the degradation function for the degradation caused by each crater's ejecta.
-const DEGRADATION_FE: f64 = 100.0;
 
 /// The model-specific parts of crater formation.
 ///
@@ -93,8 +88,10 @@ pub trait CraterProfile: Sync {
         radial_distances: ArrayView1<'_, f64>,
         bearings: ArrayView1<'_, f64>,
         seed: u64,
+        fe: f64,
+        ray: &RayParams,
     ) -> ArrayResult {
-        ray_intensity(radial_distances, bearings, self.diameter(), seed)
+        ray_intensity_with_params(radial_distances, bearings, self.diameter(), seed, fe, ray)
     }
 
     /// Optional rim-warped radial distances used when evaluating ray patterns so rays and distal
@@ -113,18 +110,20 @@ pub trait CraterProfile: Sync {
         radial_distances: ArrayView1<'_, f64>,
         bearings: ArrayView1<'_, f64>,
         seed: u64,
+        fe: f64,
+        ray: &RayParams,
     ) -> Result<(Array1<f64>, Array1<f64>), String> {
-        ray_patterns(radial_distances, bearings, self.diameter(), seed)
+        ray_patterns_with_params(radial_distances, bearings, self.diameter(), seed, fe, ray)
     }
 
     /// Degradation state contributed by the crater's ejecta, before it is multiplied by the ejecta intensity.
-    fn degradation(&self) -> f64 {
-        degradation_function(self.diameter(), DEGRADATION_FE)
+    fn degradation(&self, params: &DegradationParams) -> f64 {
+        degradation_function_with_params(self.diameter(), params)
     }
 
     /// Degradation state caused by burial under an ejecta layer of the given thickness.
-    fn burial_degradation(&self, ejecta_thickness: f64) -> f64 {
-        EJECTA_SOFTEN_FACTOR * (ejecta_thickness * ejecta_thickness)
+    fn burial_degradation(&self, ejecta_thickness: f64, ejecta_soften_factor: f64) -> f64 {
+        ejecta_soften_factor * (ejecta_thickness * ejecta_thickness)
     }
 
     /// The crater's central peak or peak ring, if the model builds one on the surface (rather than in its profile).
@@ -510,6 +509,12 @@ pub struct FormCraterOptions {
     pub ray_seed: Option<u64>,
     /// Clockwise rotation offset (radians) applied to the crater's ray pattern (0.0 for unrotated).
     pub ray_rotation: f64,
+    /// Minton et al. (2019) distal degradation parameters (includes `fe`).
+    pub degradation: DegradationParams,
+    /// CTEM / Blevins et al. (2025) ray pattern parameters.
+    pub ray: RayParams,
+    /// Ejecta burial degradation factor (`k = ejecta_soften_factor * thickness^2`).
+    pub ejecta_soften_factor: f64,
     /// Critical slope (rise over run) for slope collapse. If `None`, slopes are not collapsed.
     pub critical_slope: Option<f64>,
     /// Which processes contribute to `regolith_thickness`.
@@ -708,8 +713,13 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
             };
             let warped_dist = model.warped_ray_distances(distance.view(), bearing.view());
             let ray_dist = warped_dist.as_ref().map_or_else(|| distance.view(), |w| w.view());
-            let (ej_intensity, diff_intensity) =
-                model.ray_patterns(ray_dist, ray_bearing.view(), seed)?;
+            let (ej_intensity, diff_intensity) = model.ray_patterns(
+                ray_dist,
+                ray_bearing.view(),
+                seed,
+                options.degradation.fe,
+                &options.ray,
+            )?;
             thickness *= &ej_intensity;
             diff_intensity
         }
@@ -737,10 +747,10 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
     // 5a. Pre-crater burial and distal degradation diffusion on pre-impact topography & columns
     let burial: Array1<f64> = thickness
         .slice(s![..nf])
-        .mapv(|t| model.burial_degradation(t));
+        .mapv(|t| model.burial_degradation(t, options.ejecta_soften_factor));
     diffuse(region, state, &burial, reg.diffusion, options.composition_config.as_ref())?;
 
-    let k_degradation = model.degradation();
+    let k_degradation = model.degradation(&options.degradation);
     let degradation: Array1<f64> = degradation_intensity
         .slice(s![..nf])
         .mapv(|i| k_degradation * i);
@@ -787,13 +797,14 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
                     0.0
                 };
                 let z_sec = if kd > 0.0 {
-                    sample_secondary_poisson_depth(
+                    sample_secondary_poisson_depth_with_params(
                         kd,
                         primary_diam,
                         sec_scale,
                         cfg.min_layer_thickness,
                         seed_base,
                         f,
+                        &cfg.secondary_mixing_params,
                     )
                 } else {
                     0.0
@@ -1047,6 +1058,9 @@ pub fn form_craters_batch<P: CraterProfile>(
     regolith_sources: RegolithSources,
     mut composition: Option<&mut crate::subsurface::CompositionStack>,
     crater_events: Option<&[CraterEventInfo]>,
+    degradation: Option<DegradationParams>,
+    ray: Option<RayParams>,
+    ejecta_soften_factor: Option<f64>,
 ) -> Result<Vec<(f64, Option<f64>)>, String> {
     use rayon::prelude::*;
 
@@ -1091,6 +1105,7 @@ pub fn form_craters_batch<P: CraterProfile>(
             max_layers_per_face: comp.max_layers_per_face,
             transport_mode: comp.transport_mode,
             secondary_mixing_factor: comp.secondary_mixing_factor,
+            secondary_mixing_params: comp.secondary_mixing_params,
             age_bin_config: comp.age_bin_config,
             glass_productions: comp.glass_productions.clone(),
         })
@@ -1116,6 +1131,14 @@ pub fn form_craters_batch<P: CraterProfile>(
         })
         .collect();
 
+    let deg_params = degradation.unwrap_or_default();
+    deg_params.validate()?;
+    let ray_params = ray.unwrap_or_default();
+    ray_params.validate()?;
+    let soften = ejecta_soften_factor.unwrap_or(DEFAULT_EJECTA_SOFTEN_FACTOR);
+    if !(soften.is_finite() && soften >= 0.0) {
+        return Err("ejecta_soften_factor must be finite and non-negative".into());
+    }
     let options: Vec<FormCraterOptions> = ray_seeds
         .iter()
         .enumerate()
@@ -1125,6 +1148,9 @@ pub fn form_craters_batch<P: CraterProfile>(
             ray_rotation: ray_rotations
                 .and_then(|v| v.get(k).copied())
                 .unwrap_or(0.0),
+            degradation: deg_params,
+            ray: ray_params,
+            ejecta_soften_factor: soften,
             critical_slope,
             regolith_sources,
             composition_config: comp_cfg.clone(),

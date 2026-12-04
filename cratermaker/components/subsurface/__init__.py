@@ -37,6 +37,10 @@ class CompositionModel:
         self._mixing_mode: str = "hybrid"
         self._excavation_ratio: float = 0.1
         self._secondary_mixing_factor: float = 0.1
+        self._sec_max_frac: float = float(subsurface_bindings.SEC_MAX_FRAC)
+        self._sec_d_min: float = float(subsurface_bindings.SEC_D_MIN)
+        self._sec_h_ratio: float = float(subsurface_bindings.SEC_H_RATIO)
+        self._sec_kp1: float = float(subsurface_bindings.SEC_KP1)
         self._glass_melt_energy: float | None = None
         self._bin_resolution_cache: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None
 
@@ -382,6 +386,10 @@ class CompositionModel:
         *,
         excavation_ratio: float = 0.1,
         secondary_factor: float | None = None,
+        sec_max_frac: float | None = None,
+        sec_d_min: float | None = None,
+        sec_h_ratio: float | None = None,
+        sec_kp1: float | None = None,
     ) -> None:
         """
         Configure vertical impact gardening (hybrid primary + equivalent-secondary Poisson overturning).
@@ -430,6 +438,20 @@ class CompositionModel:
         self._excavation_ratio = float(excavation_ratio)
         self._secondary_mixing_factor = sec
         self._stack.set_secondary_mixing_factor(sec)
+        if sec_max_frac is not None:
+            self._sec_max_frac = float(sec_max_frac)
+        if sec_d_min is not None:
+            self._sec_d_min = float(sec_d_min)
+        if sec_h_ratio is not None:
+            self._sec_h_ratio = float(sec_h_ratio)
+        if sec_kp1 is not None:
+            self._sec_kp1 = float(sec_kp1)
+        self._stack.set_secondary_mixing_params(
+            max_frac=self._sec_max_frac,
+            d_min=self._sec_d_min,
+            h_ratio=self._sec_h_ratio,
+            kp1=self._sec_kp1,
+        )
         return self
 
     def apply_vertical_mixing(self, mixing_depths: float | ArrayLike) -> None:
@@ -472,8 +494,12 @@ class CompositionModel:
         self,
         production: Any,
         degradation_function: Any | None,
+        fe: float | None = None,
     ) -> tuple[list[NDArray[np.int64]], list[NDArray[np.float64]], list[NDArray[np.float64]]]:
         """Precompute separable per-bin `(face_indices, depths, lam_base)` arrays for Poisson mixing."""
+        from cratermaker.bindings import basicmoon_bindings
+
+        fe_val = float(basicmoon_bindings.DEFAULT_DEGRADATION_FE if fe is None else fe)
         face_bin_indices = self._surface.face_bin_indices
         cache_key = (
             id(production),
@@ -481,6 +507,11 @@ class CompositionModel:
             self._mixing_mode,
             self._excavation_ratio,
             self._secondary_mixing_factor,
+            self._sec_max_frac,
+            self._sec_d_min,
+            self._sec_h_ratio,
+            self._sec_kp1,
+            fe_val,
             len(face_bin_indices),
         )
         cache = getattr(self, "_poisson_mixing_cache", None)
@@ -490,18 +521,17 @@ class CompositionModel:
         alpha = self._excavation_ratio
         include_secondaries = self._mixing_mode == "hybrid" and self._secondary_mixing_factor > 0.0
         sec_scale = max(self._secondary_mixing_factor / 0.1, 0.0)
-        fe = 100.0
-        sec_max_frac = 0.05
-        sec_d_min = 2.5e-3
-        sec_h_ratio = 0.08
-        sec_kp1 = 0.27
+        fe = fe_val
+        sec_max_frac = self._sec_max_frac
+        sec_d_min = self._sec_d_min
+        sec_h_ratio = self._sec_h_ratio
+        sec_kp1 = self._sec_kp1
 
         if include_secondaries and degradation_function is None:
-            from cratermaker.bindings import basicmoon_bindings
 
-            def _default_deg_fn(diam: NDArray[np.float64], fe_val: float = 100.0) -> NDArray[np.float64]:
+            def _default_deg_fn(diam: NDArray[np.float64], fe_arg: float = fe_val) -> NDArray[np.float64]:
                 return np.asarray(
-                    basicmoon_bindings.degradation_function_array(np.ascontiguousarray(diam, dtype=np.float64), float(fe_val)),
+                    basicmoon_bindings.degradation_function_array(np.ascontiguousarray(diam, dtype=np.float64), float(fe_arg)),
                     dtype=np.float64,
                 )
 
@@ -598,6 +628,7 @@ class CompositionModel:
         time_end: float,
         rng: Any | None = None,
         degradation_function: Any | None = None,
+        fe: float | None = None,
     ) -> None:
         """
         Apply stochastic Poisson overturning for subpixel primaries and (when ``mode="hybrid"``) the equivalent ``D^-4`` secondary population constrained by Minton et al. (2019)'s [#]_ degradation function ``K_d(D)`` (Costello et al., 2018 [#]_).
@@ -616,7 +647,7 @@ class CompositionModel:
         if not (chron > 0.0):
             return
 
-        bin_fi, bin_depths, bin_lam_base = self._get_poisson_mixing_cache(production, degradation_function)
+        bin_fi, bin_depths, bin_lam_base = self._get_poisson_mixing_cache(production, degradation_function, fe=fe)
         if not bin_fi:
             return
 

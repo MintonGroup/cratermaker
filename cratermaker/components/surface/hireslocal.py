@@ -496,6 +496,24 @@ class HiResLocalSurface(Surface):
         morphology = Morphology.maker(morphology, surface=self, target=self.target, **kwargs)
         # The ejecta reach is that of the nominal basicmoon crater, with the simulation's scaling (and so its projectiles), and
         # a generator of its own, so that the grid does not depend on the simulation's random draws
+        deg_forward = {
+            k: getattr(morphology, k)
+            for k in (
+                "fe",
+                "deg_rb",
+                "deg_psi_1",
+                "deg_psi_2",
+                "deg_delta",
+                "deg_kv1",
+                "deg_neq1",
+                "deg_eta",
+                "deg_gamma",
+                "deg_beta",
+            )
+            if hasattr(morphology, k)
+        }
+        if getattr(morphology, "_deg_kd1", None) is not None:
+            deg_forward["deg_kd1"] = morphology.deg_kd1
         sizing = Morphology.maker(
             "basicmoon",
             surface=self,
@@ -504,6 +522,7 @@ class HiResLocalSurface(Surface):
             simdir=self.simdir,
             rng_seed=0,
             do_subpixel_degradation=False,
+            **deg_forward,
         )
 
         # Disable MC scaling so that the superdomain scaling is always the same for a given set of surface parameters.
