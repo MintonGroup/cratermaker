@@ -35,7 +35,7 @@ pub const DEFAULT_RAY_REDUCTION: f64 = 0.5;
 pub const DEFAULT_RAY_P: f64 = 2.0;
 pub const DEFAULT_RAY_Q: i32 = 4;
 /// Default distal degradation & ray extent factor `fe` (in crater radii `R`, Minton et al. 2019).
-pub const DEFAULT_DEGRADATION_FE: f64 = 100.0;
+pub const DEFAULT_DEGRADATION_FE: f64 = 20.0;
 /// Default scaling factor of the ejecta burial degradation, `k = ejecta_soften_factor * thickness^2`.
 pub const DEFAULT_EJECTA_SOFTEN_FACTOR: f64 = 1.50;
 
@@ -129,7 +129,10 @@ impl DegradationParams {
             return Err("deg_beta must be finite and positive".into());
         }
         if !(self.eta > self.beta && (self.beta + self.gamma) > self.eta) {
-            return Err("degradation parameters must satisfy deg_beta < deg_eta < deg_beta + deg_gamma".into());
+            return Err(
+                "degradation parameters must satisfy deg_beta < deg_eta < deg_beta + deg_gamma"
+                    .into(),
+            );
         }
         Ok(())
     }
@@ -291,7 +294,8 @@ impl BasicMoonCrater {
         if self.diameter >= REBOUND_ONSET.1 {
             return 1.0;
         }
-        let u = ((self.diameter / REBOUND_ONSET.0).ln() / (REBOUND_ONSET.1 / REBOUND_ONSET.0).ln()).clamp(0.0, 1.0);
+        let u = ((self.diameter / REBOUND_ONSET.0).ln() / (REBOUND_ONSET.1 / REBOUND_ONSET.0).ln())
+            .clamp(0.0, 1.0);
         u * u * (3.0 - 2.0 * u)
     }
 
@@ -325,7 +329,8 @@ impl BasicMoonCrater {
         } else {
             c.frac_ejrim.clamp(0.0, 1.0)
         };
-        let deposit = frac * 2.0 * std::f64::consts::PI * c.rim_height * c.radius * c.radius / (-ejp - 2.0);
+        let deposit =
+            frac * 2.0 * std::f64::consts::PI * c.rim_height * c.radius * c.radius / (-ejp - 2.0);
         if excavated < 0.0 && deposit > 0.0 {
             (deposit / -excavated).max(1.0)
         } else {
@@ -406,12 +411,21 @@ pub fn basicmoon_profile(
     include_ejecta: bool,
 ) -> ArrayResult {
     let parts = basicmoon_parts(radial_distances, crater);
-    combine_profile(radial_distances, reference_elevations, &parts, include_crater, include_ejecta)
+    combine_profile(
+        radial_distances,
+        reference_elevations,
+        &parts,
+        include_crater,
+        include_ejecta,
+    )
 }
 
 /// The crater part (with the ring scarp) and the ejecta part of the basic profile at each radial distance (see
 /// `basicmoon_profile_one`), evaluated once so that they can be combined with references in several ways (`combine_profile`).
-pub fn basicmoon_parts(radial_distances: ArrayView1<'_, f64>, crater: &BasicMoonCrater) -> (Array1<f64>, Array1<f64>) {
+pub fn basicmoon_parts(
+    radial_distances: ArrayView1<'_, f64>,
+    crater: &BasicMoonCrater,
+) -> (Array1<f64>, Array1<f64>) {
     // Each point is independent, so evaluate them in parallel. The minimum chunk length keeps small regions (the vast majority
     // of craters) from paying more in thread coordination than they gain.
     let parts: Vec<(f64, f64)> = (0..radial_distances.len())
@@ -419,7 +433,10 @@ pub fn basicmoon_parts(radial_distances: ArrayView1<'_, f64>, crater: &BasicMoon
         .with_min_len(PROFILE_PAR_MIN_LEN)
         .map(|i| basicmoon_parts_one(radial_distances[i], crater))
         .collect();
-    (Array1::from_iter(parts.iter().map(|p| p.0)), Array1::from_iter(parts.iter().map(|p| p.1)))
+    (
+        Array1::from_iter(parts.iter().map(|p| p.0)),
+        Array1::from_iter(parts.iter().map(|p| p.1)),
+    )
 }
 
 /// The basic profile from its parts (`basicmoon_parts`): the reference plus the included parts (the reference where that is
@@ -756,7 +773,12 @@ pub fn crater_profile_function(
 /// Quintic Hermite interpolation on `u` in [0, 1] over an interval of length `length`, matching the (value, slope, curvature)
 /// given at each end, so that a curve joined with it is continuous in elevation, slope, and curvature.
 #[inline]
-pub(crate) fn quintic_hermite(u: f64, length: f64, start: (f64, f64, f64), end: (f64, f64, f64)) -> f64 {
+pub(crate) fn quintic_hermite(
+    u: f64,
+    length: f64,
+    start: (f64, f64, f64),
+    end: (f64, f64, f64),
+) -> f64 {
     let (h0, s0, k0) = start;
     let (h1, s1, k1) = end;
     let (u2, u3) = (u * u, u * u * u);
@@ -892,7 +914,14 @@ pub fn ejecta_profile_function(
 /// the ejecta portion of the rim's height, which is needed so that the rim and the crater/ejecta split stay smooth across r =
 /// radius.
 #[inline]
-pub(crate) fn ejecta_rim_function(r: f64, radius: f64, fe: f64, hr: f64, ejprofile: f64, rw: f64) -> f64 {
+pub(crate) fn ejecta_rim_function(
+    r: f64,
+    radius: f64,
+    fe: f64,
+    hr: f64,
+    ejprofile: f64,
+    rw: f64,
+) -> f64 {
     let phi = smootherstep((r - (radius - rw)) / (2.0 * rw));
     let ejrim = fe * hr;
     let hg = rimfunc(r, radius, ejrim, rw);
@@ -1123,8 +1152,8 @@ pub fn ray_patterns_with_params(
         for i in 0..nraymax {
             // 0-indexed equivalent of CTEM's 1-indexed (Nraymax - i + 1)^rayp.
             let rank = (nraymax - i) as f64;
-            let length = l1
-                * (log_rray_over_l1 * (rank.powf(ray.p) - 1.0) / (nraymax_p - 1.0)).exp();
+            let length =
+                l1 * (log_rray_over_l1 * (rank.powf(ray.p) - 1.0) / (nraymax_p - 1.0)).exp();
             lengths.push(length);
             rpeaks.push((length - 1.0) * 0.5);
         }
@@ -1248,7 +1277,8 @@ pub fn ray_intensity_with_params(
     fe: f64,
     ray: &RayParams,
 ) -> ArrayResult {
-    let (ej, _) = ray_patterns_with_params(radial_distances, bearings, crater_diameter, seed, fe, ray)?;
+    let (ej, _) =
+        ray_patterns_with_params(radial_distances, bearings, crater_diameter, seed, fe, ray)?;
     Ok(ej)
 }
 
@@ -1631,9 +1661,26 @@ mod tests {
         let r_arr = Array1::from_vec(r_vec);
         let b_arr = Array1::from_vec(b_vec);
 
-        let (ej1, diff1) = ray_patterns(r_arr.view(), b_arr.view(), diameter, 42, DEFAULT_DEGRADATION_FE).unwrap();
-        let (ej2, diff2) = ray_patterns(r_arr.view(), b_arr.view(), diameter, 42, DEFAULT_DEGRADATION_FE).unwrap();
-        assert_eq!(ej1, ej2, "ray_patterns must be deterministic for a given seed");
+        let (ej1, diff1) = ray_patterns(
+            r_arr.view(),
+            b_arr.view(),
+            diameter,
+            42,
+            DEFAULT_DEGRADATION_FE,
+        )
+        .unwrap();
+        let (ej2, diff2) = ray_patterns(
+            r_arr.view(),
+            b_arr.view(),
+            diameter,
+            42,
+            DEFAULT_DEGRADATION_FE,
+        )
+        .unwrap();
+        assert_eq!(
+            ej1, ej2,
+            "ray_patterns must be deterministic for a given seed"
+        );
         assert_eq!(diff1, diff2);
 
         // Inside the crater rim (r = 0.5 R), ejecta multiplier is 1.0 (no cliff at r = 1 R)
@@ -1701,8 +1748,14 @@ mod tests {
         for ir in 0..(n_r - 1) {
             let r0 = (log_lo + (ir as f64) * d_log).exp();
             let r1 = (log_lo + ((ir + 1) as f64) * d_log).exp();
-            let m0: f64 = diff_grid.slice(s![ir * n_b..(ir + 1) * n_b]).mean().unwrap();
-            let m1: f64 = diff_grid.slice(s![(ir + 1) * n_b..(ir + 2) * n_b]).mean().unwrap();
+            let m0: f64 = diff_grid
+                .slice(s![ir * n_b..(ir + 1) * n_b])
+                .mean()
+                .unwrap();
+            let m1: f64 = diff_grid
+                .slice(s![(ir + 1) * n_b..(ir + 2) * n_b])
+                .mean()
+                .unwrap();
             area_int += 0.5 * (m0 * r0 + m1 * r1) * (r1 - r0) * TAU;
         }
         let area_avg = area_int / (PI * DEFAULT_DEGRADATION_FE * DEFAULT_DEGRADATION_FE);
@@ -1749,6 +1802,9 @@ mod tests {
         let b0 = Array1::from_vec(vec![0i64, 2, 4]);
         let b1 = Array1::from_vec(vec![1i64, 3]);
         let expanded = expand_bin_kdiff(6, &[b0.view(), b1.view()], &[1.5, 2.5]);
-        assert_eq!(expanded.as_slice().unwrap(), &[1.5, 2.5, 1.5, 2.5, 1.5, 0.0]);
+        assert_eq!(
+            expanded.as_slice().unwrap(),
+            &[1.5, 2.5, 1.5, 2.5, 1.5, 0.0]
+        );
     }
 }
