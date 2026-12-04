@@ -226,7 +226,7 @@ class TestMorphology(unittest.TestCase):
                     surface = Surface(
                         sim_dir=simdir, target=self.target, reset=True, grid_level=self.gridlevel
                     )
-                    morphology = Morphology(morphology=model_name, surface=surface, seed=4321)
+                    morphology = Morphology(morphology=model_name, surface=surface, ejecta_truncation=5.0, seed=4321)
                     craters = [morphology.Crater.maker(diameter=100e3, location=loc) for loc in locations]
                     face_sets = [set(np.asarray(morphology.overlap_function(c)[1]).tolist()) for c in craters]
                     self.assertTrue(

@@ -60,14 +60,9 @@ class TestTarget(unittest.TestCase):
         with self.assertRaises(ValueError):
             Target("Arrakis")
 
-        # Missing name
+        # Invalid name type
         with self.assertRaises(TypeError):
-            Target(
-                radius=5995.0,
-                mass=4.98e24,
-                material="Sand",
-                transition_scale_type="silicate",
-            )
+            Target(123)
         with self.assertRaises(ValueError):
             Target("Moon", transition_scale_type="flubber")
 

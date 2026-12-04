@@ -71,9 +71,10 @@ class TestBase(unittest.TestCase):
     def test_init_simdir(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             base = CratermakerBase()
-            # Test with None
+            # Test with None (creates an ephemeral temp directory; export_dir remains cwd)
             self.assertTrue(base.simdir.is_dir())
-            self.assertTrue(base.simdir.resolve() == Path.cwd())
+            self.assertNotEqual(base.simdir.resolve(), Path.cwd().resolve())
+            self.assertEqual(base.export_dir.resolve(), Path.cwd().resolve())
 
             # Test with a string path
             target_path = Path(simdir).resolve()
