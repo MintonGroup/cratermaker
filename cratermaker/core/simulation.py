@@ -1513,8 +1513,7 @@ class Simulation(CratermakerBase):
         elapsed_time = time_variables.get("elapsed_time")
         elapsed_label = elapsed_label and elapsed_time is not None
 
-        elapsed_n1 = time_variables.get("elapsed_n1")
-        N_label = N_label and elapsed_n1 is not None
+        N_label = N_label and time is not None and elapsed_time is not None
 
         label = []
         if interval_label:
@@ -1524,11 +1523,18 @@ class Simulation(CratermakerBase):
         if time_label:
             label.append(f"Time (BP): {time:.0f} My")
         if N_label:
-            nfac = self.production.csfd(diameter=N_diam_val * self.production.D_conversion_factor) / self.production.csfd(
-                diameter=_DSTD
-            )
             dtxt = f"{N_diam_val:.0f}"
-            ndval = elapsed_n1 * nfac
+            # The number formed over the elapsed time window, larger than the label's diameter
+            ndval = 0.0
+            if elapsed_time > 0.0:
+                ndval = float(
+                    self.production.function(
+                        diameter=N_diam_val * self.production.D_conversion_factor,
+                        time_start=time + elapsed_time,
+                        time_end=time,
+                        validate_inputs=False,
+                    )
+                ) * self.production.N_conversion_factor
             N_unit = self.production.N_unit.replace("⁶", "$^6$")
             label.append(f"Elapsed N({dtxt}): {ndval:.4g} {N_unit}")
 
@@ -1688,7 +1694,8 @@ class Simulation(CratermakerBase):
             figsize=figsize,
             dpi=dpi,
             production=self.production,
-            elapsed_n1=tv["elapsed_n1"],
+            time_start=tv["time"] + tv["elapsed_time"],
+            time_end=tv["time"],
             d_min=d_min,
             d_max=d_max,
             palette=palette,
@@ -1713,7 +1720,9 @@ class Simulation(CratermakerBase):
         if title == "default":
             title = self.labelmaker(interval=interval, compact=True)
         kwargs.setdefault("production", self.production)
-        kwargs.setdefault("elapsed_n1", tv["elapsed_n1"])
+        if "elapsed_n1" not in kwargs:
+            kwargs.setdefault("time_start", tv["time"] + tv["elapsed_time"])
+            kwargs.setdefault("time_end", tv["time"])
         return self.counting.plot_sfd(
             y_axis=y_axis,
             x_axis=x_axis,

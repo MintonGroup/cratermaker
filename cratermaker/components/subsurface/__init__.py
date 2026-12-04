@@ -538,14 +538,19 @@ class CompositionModel:
         production: Any,
         degradation_function: Any | None,
         fe: float | None = None,
-    ) -> tuple[list[NDArray[np.int64]], list[NDArray[np.float64]], list[NDArray[np.float64]]]:
-        """Precompute separable per-bin `(face_indices, depths, lam_base)` arrays for Poisson mixing."""
+    ) -> tuple[list[NDArray[np.int64]], list[NDArray[np.float64]], list[tuple]]:
+        """
+        Precompute the per-bin geometry of Poisson mixing.
+
+        Returns the face indices and depths of each bin, and for each bin a list of ``(diameter_edges, matrix)`` terms: the
+        expected number of overturns at each depth over an interval is the sum over the terms of ``matrix @ dn``, where
+        ``dn`` is the number of craters per m² formed over the interval in each interval of ``diameter_edges``.
+        """
         from cratermaker.bindings import basicmoon_bindings
 
         fe_val = float(basicmoon_bindings.DEFAULT_DEGRADATION_FE if fe is None else fe)
         face_bin_indices = self._surface.face_bin_indices
         cache_key = (
-            id(production),
             id(self._surface),
             self._mixing_mode,
             self._excavation_ratio,
@@ -591,7 +596,7 @@ class CompositionModel:
 
         cached_fi: list[NDArray[np.int64]] = []
         cached_depths: list[NDArray[np.float64]] = []
-        cached_lam_base: list[NDArray[np.float64]] = []
+        cached_terms: list[list[tuple]] = []
 
         for face_indices, dc_max in zip(face_bin_indices, self._surface.face_bin_max_sizes, strict=False):
             dc_max_f = float(dc_max)
@@ -608,28 +613,23 @@ class CompositionModel:
 
             depths = np.ascontiguousarray(np.geomspace(z_min, z_max, n_grid), dtype=np.float64)
 
-            # 1. Subpixel primary overturning base rate per unit chronology (`D <= dc_max`)
+            terms: list[tuple] = []
+            # 1. Subpixel primary overturning (`D <= dc_max`)
             d_min_pri = z_min / alpha
             if dc_max_f > d_min_pri:
                 d_edges_pri = np.geomspace(d_min_pri, dc_max_f, n_grid + 1)
-                n_cum_pri = np.asarray(production.csfd(diameter=d_edges_pri, validate_inputs=False), dtype=np.float64)
-                dn_pri = np.maximum(n_cum_pri[:-1] - n_cum_pri[1:], 0.0)
                 d_mid_pri = np.sqrt(d_edges_pri[:-1] * d_edges_pri[1:])
                 r_mid_pri = 0.5 * d_mid_pri
                 area_mat = np.pi * (r_mid_pri[None, :] ** 2) * np.maximum(
                     0.0, 1.0 - depths[:, None] / (alpha * d_mid_pri[None, :])
                 )
-                lam_base = area_mat @ dn_pri
-            else:
-                lam_base = np.zeros_like(depths)
+                terms.append((d_edges_pri, area_mat))
 
-            # 2. Equivalent Minton et al. (2019) -> Costello et al. (2018, 2020) secondary base rate per unit chronology
+            # 2. Equivalent Minton et al. (2019) -> Costello et al. (2018, 2020) secondary overturning
             if include_secondaries and d_upper_sec > (2.0 * sec_d_min / sec_max_frac):
                 d_min_sec_p = max(2.0 * sec_d_min / sec_max_frac, z_min / (sec_h_ratio * sec_max_frac))
                 if d_upper_sec > d_min_sec_p:
                     d_edges_sec = np.geomspace(d_min_sec_p, d_upper_sec, 97)
-                    n_cum_sec = np.asarray(production.csfd(diameter=d_edges_sec, validate_inputs=False), dtype=np.float64)
-                    dn_sec = np.maximum(n_cum_sec[:-1] - n_cum_sec[1:], 0.0)
                     d_mid_sec = np.sqrt(d_edges_sec[:-1] * d_edges_sec[1:])
 
                     if is_local_bin and rad_prof is not None:
@@ -645,7 +645,7 @@ class CompositionModel:
                         f_unres = np.ones_like(d_mid_sec)
 
                     kd_vals = np.asarray(degradation_function(d_mid_sec, fe), dtype=np.float64)
-                    dk_vec = f_unres * kd_vals * (np.pi * (0.5 * d_mid_sec) ** 2 * (fe**2)) * dn_sec
+                    dk_per_crater = f_unres * kd_vals * (np.pi * (0.5 * d_mid_sec) ** 2 * (fe**2))
 
                     ds_max = np.maximum(sec_max_frac * d_mid_sec, 2.0 * sec_d_min)
                     z_sec_max = sec_h_ratio * ds_max
@@ -654,15 +654,14 @@ class CompositionModel:
 
                     q = depths[:, None] / z_sec_max[None, :]
                     taper = np.where(q < 1.0, np.maximum(0.0, 1.0 - 3.0 * q**2 + 2.0 * q**3), 0.0)
-                    lam_sec = ((pref[None, :] * taper) / (depths[:, None] ** 2)) @ dk_vec
-                    lam_base = lam_base + lam_sec
+                    terms.append((d_edges_sec, ((pref[None, :] * taper) / (depths[:, None] ** 2)) * dk_per_crater[None, :]))
 
             cached_fi.append(np.ascontiguousarray(face_indices, dtype=np.int64))
             cached_depths.append(depths)
-            cached_lam_base.append(np.ascontiguousarray(np.maximum(lam_base, 0.0), dtype=np.float64))
+            cached_terms.append(terms)
 
-        self._poisson_mixing_cache = (cache_key, cached_fi, cached_depths, cached_lam_base)
-        return cached_fi, cached_depths, cached_lam_base
+        self._poisson_mixing_cache = (cache_key, cached_fi, cached_depths, cached_terms)
+        return cached_fi, cached_depths, cached_terms
 
     def apply_subpixel_poisson_mixing(
         self,
@@ -684,17 +683,34 @@ class CompositionModel:
         if self._mixing_mode == "none" or self.n_materials == 0 or time_end >= time_start:
             return
 
-        chron = float(
-            np.asarray(production.chronology(time_start=time_start, time_end=time_end, validate_inputs=False)).item()
-        )
-        if not (chron > 0.0):
-            return
-
-        bin_fi, bin_depths, bin_lam_base = self._get_poisson_mixing_cache(production, degradation_function, fe=fe)
+        bin_fi, bin_depths, bin_terms = self._get_poisson_mixing_cache(production, degradation_function, fe=fe)
         if not bin_fi:
             return
 
-        bin_probs = [np.ascontiguousarray(-np.expm1(-(lam_base * chron)), dtype=np.float64) for lam_base in bin_lam_base]
+        # The craters formed over the interval at the diameter edges of every term, in one evaluation
+        edges = [d_edges for terms in bin_terms for d_edges, _ in terms]
+        n_formed = (
+            np.asarray(
+                production.function(
+                    diameter=np.concatenate(edges), time_start=time_start, time_end=time_end, validate_inputs=False
+                ),
+                dtype=np.float64,
+            ).ravel()
+            if edges
+            else np.empty(0)
+        )
+        offsets = np.cumsum([0] + [e.size for e in edges])
+        bin_probs = []
+        i_term = 0
+        for depths, terms in zip(bin_depths, bin_terms, strict=True):
+            lam = np.zeros_like(depths)
+            for _, matrix in terms:
+                n_cum = n_formed[offsets[i_term] : offsets[i_term + 1]]
+                lam += matrix @ np.maximum(n_cum[:-1] - n_cum[1:], 0.0)
+                i_term += 1
+            bin_probs.append(np.ascontiguousarray(-np.expm1(-np.maximum(lam, 0.0)), dtype=np.float64))
+        if not any(np.any(p > 0.0) for p in bin_probs):
+            return
         seed = int(rng.integers(0, 2**63 - 1)) if rng is not None else 0
         n_mixed = self._stack.apply_poisson_mixing_binned(bin_fi, bin_depths, bin_probs, seed)
         if n_mixed > 0:

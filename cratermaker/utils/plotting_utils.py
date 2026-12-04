@@ -330,6 +330,8 @@ class SFDPlot(AnalysisPlot):
         interval: int | None = None,
         production: Production | None = None,
         elapsed_n1: float | None = None,
+        time_start: float | None = None,
+        time_end: float = 0.0,
         d_min: float | None = None,
         d_max: float | None = None,
     ):
@@ -347,6 +349,8 @@ class SFDPlot(AnalysisPlot):
         self._interval = interval
         self._production = production
         self._elapsed_n1 = elapsed_n1
+        self._time_start = time_start
+        self._time_end = time_end
         self._default_d_min = d_min
         self._default_d_max = d_max
 
@@ -685,7 +689,13 @@ class SFDPlot(AnalysisPlot):
         prod = production if production is not None else self._production
         if prod is None:
             raise ValueError("production must be provided when SFDPlot is not bound to a Production model.")
-        n1 = elapsed_n1 if elapsed_n1 is not None else (self._elapsed_n1 if time_start is None else None)
+        if elapsed_n1 is None and time_start is None:
+            # The bound context: the time window of the surface, or else its chronology multiplier
+            if self._time_start is not None:
+                time_start, time_end = self._time_start, self._time_end
+            else:
+                elapsed_n1 = self._elapsed_n1
+        n1 = elapsed_n1
         self._pending_refs.append(
             {
                 "kind": "expected",

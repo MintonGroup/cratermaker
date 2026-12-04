@@ -1893,37 +1893,45 @@ class BasicMoonMorphology(Morphology):
 
     def _get_subpixel_degradation_cache(
         self,
-    ) -> tuple[NDArray[np.float64], NDArray[np.float64], list[NDArray[np.int64]]]:
-        """Return cached per-bin subpixel degradation rates, minimum face areas, and contiguous bin index arrays."""
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.int64], NDArray[np.float64], list[NDArray[np.int64]]]:
+        """
+        Return the cached subpixel degradation quadrature and face bins.
+
+        The quadrature of every face bin is flattened into its diameters, weights, and bin index, so that the degradation of
+        an interval is the weighted sum of the production function over it at the diameters of each bin.
+
+        Returns
+        -------
+        tuple
+            The quadrature diameters, weights and bin indices, the minimum face area of each bin, and the contiguous face index
+            arrays of the bins.
+        """
         face_bin_indices = self.surface.face_bin_indices
         deg_params = self._degradation_params_dict()
         fe = float(self.fe)
-        cache_key = (id(self.production), id(self.surface), len(face_bin_indices), tuple(deg_params.items()))
+        cache_key = (id(self.surface), len(face_bin_indices), tuple(deg_params.items()))
         cache = getattr(self, "_subpixel_cache", None)
         if cache is not None and cache[0] == cache_key:
-            return cache[1], cache[2], cache[3]
+            return cache[1:]
 
         dc_min = 1e-8  # Minimum crater size for subpixel degradation calculation.
         bin_indices = [np.ascontiguousarray(idx, dtype=np.int64) for idx in face_bin_indices]
         face_area = self.surface.face_area
         bin_min_areas = np.array([float(np.min(face_area[idx])) for idx in bin_indices], dtype=np.float64)
 
-        base_rates = np.empty(len(bin_indices), dtype=np.float64)
+        quad_d, quad_w, quad_bin = [], [], []
         for i, dc_max in enumerate(self.surface.face_bin_max_sizes):
             diameters, wt_kernel = basicmoon_bindings.subpixel_degradation_quadrature(
                 dc_min, float(dc_max), fe=fe, degradation_params=deg_params
             )
-            if diameters.size == 0:
-                base_rates[i] = 0.0
-            else:
-                csfd_vals = np.asarray(self.production.csfd(diameters, validate_inputs=False), dtype=np.float64).reshape(
-                    diameters.shape
-                )
-                base_rates[i] = float(np.dot(wt_kernel, csfd_vals))
+            quad_d.append(np.ravel(diameters))
+            quad_w.append(np.ravel(wt_kernel))
+            quad_bin.append(np.full(np.size(diameters), i, dtype=np.int64))
+        quadrature = tuple(np.concatenate(q) if q else np.empty(0) for q in (quad_d, quad_w, quad_bin))
 
-        self._subpixel_cache = (cache_key, base_rates, bin_min_areas, bin_indices)
+        self._subpixel_cache = (cache_key, *quadrature, bin_min_areas, bin_indices)
         self._Kdiff_bins = np.zeros(len(bin_indices), dtype=np.float64)
-        return base_rates, bin_min_areas, bin_indices
+        return self._subpixel_cache[1:]
 
     def compute_subpixel_degradation(
         self,
@@ -1949,11 +1957,14 @@ class BasicMoonMorphology(Morphology):
         if self.production is None:
             raise RuntimeError("Production model must be set in the Morphology object to compute subpixel degradation.")
 
-        base_rates, bin_min_areas, _ = self._get_subpixel_degradation_cache()
-        chron = float(
-            np.asarray(self.production.chronology(time_start=time_start, time_end=time_end, validate_inputs=False)).item()
-        )
-        self._Kdiff_bins += base_rates * chron
+        quad_d, quad_w, quad_bin, bin_min_areas, _ = self._get_subpixel_degradation_cache()
+        if quad_d.size > 0:
+            # The craters formed over the interval at the quadrature diameters, weighted and summed over each bin
+            n_formed = np.asarray(
+                self.production.function(diameter=quad_d, time_start=time_start, time_end=time_end, validate_inputs=False),
+                dtype=np.float64,
+            ).reshape(quad_d.shape)
+            self._Kdiff_bins += np.bincount(quad_bin, weights=quad_w * n_formed, minlength=bin_min_areas.size)
 
         # Hybrid Minton et al. (2019) -> Costello et al. (2018, 2020) Poisson overturning on subsurface stacks
         subsurface = getattr(self.surface, "_subsurface", None)
@@ -1986,7 +1997,7 @@ class BasicMoonMorphology(Morphology):
         if not hasattr(self, "_Kdiff_bins") or not np.any(self._Kdiff_bins > 0.0):
             return
 
-        _, _, bin_indices = self._get_subpixel_degradation_cache()
+        *_, bin_indices = self._get_subpixel_degradation_cache()
         kdiff = basicmoon_bindings.expand_bin_kdiff(self.surface.n_face, bin_indices, self._Kdiff_bins)
         self.surface.apply_diffusion(kdiff, track_regolith=self.regolith_sources["diffusion"])
         self._Kdiff_bins.fill(0.0)

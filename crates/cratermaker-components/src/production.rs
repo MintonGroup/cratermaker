@@ -1,6 +1,6 @@
 //! Crater and projectile production functions.
 //!
-//! Every model is separable: the cumulative number of craters (or projectiles) larger than a diameter `D` formed per m²
+//! Every model here is separable: the cumulative number of craters (or projectiles) larger than a diameter `D` formed per m²
 //! between `time_start` and `time_end` (in My before present) is `csfd(D) * chronology(time_start, time_end)`, where
 //! `csfd` is the cumulative size-frequency distribution per m² over the last 1 My and the chronology is the number formed
 //! over the interval relative to the number formed in the last 1 My.
@@ -15,8 +15,8 @@
 //! * [`ProductionModel::kuiper_belt`]: the knee-and-elbow Kuiper Belt projectile distribution (Singer et al., 2019;
 //!   Greenstreet et al., 2019).
 
-use crate::montecarlo::{sample_diameters, sample_times};
-use crate::rng::poisson;
+use crate::montecarlo::{ProductionTable, population_grids, spanning_diameter_range};
+use ndarray::Array2;
 use crate::rootfind::{BRENTQ_MAXITER, BRENTQ_RTOL, BrentqResult, brentq};
 use rand::Rng;
 use std::f64::consts::PI;
@@ -124,10 +124,6 @@ const SOLAR_SYSTEM_AGE_MY: f64 = 4560.0;
 /// The smallest time since the formation of the Solar System (My) in the 1/t decay, which keeps it finite.
 const MIN_TAU_MY: f64 = 10.0;
 
-/// The number of diameters at which the size distribution is tabulated for sampling.
-const SAMPLE_N_DIAMETERS: usize = 50;
-/// The number of steps of an interval at which the chronology is tabulated for sampling times.
-const SAMPLE_N_TIME_STEPS: usize = 1000;
 /// The absolute tolerance of the root finding of ages (My) and diameters (m).
 const ROOT_XTOL: f64 = 1e-8;
 /// The bracket of the diameters (m) searched by [`ProductionModel::d_from_n_age`].
@@ -419,23 +415,34 @@ impl ProductionModel {
         root(brentq(f, D_BRACKET.0, D_BRACKET.1, ROOT_XTOL, BRENTQ_RTOL, BRENTQ_MAXITER)?, "cumulative number and age")
     }
 
-    /// `n` formation times between `time_end` and `time_start` (My), sorted from oldest to youngest.
-    ///
-    /// Since the model is separable, the times do not depend on the diameters they are paired with.
-    pub fn sample_times<R: Rng + ?Sized>(&self, rng: &mut R, time_start: f64, time_end: f64, n: usize) -> Result<Vec<f64>, String> {
-        if n == 0 {
+    /// The model tabulated for sampling between `time_start` and `time_end` (My) with diameters (m) from `dmin` to `dmax`,
+    /// on the grids of [`population_grids`]: the size distribution times the chronology of each time step.
+    pub fn table(&self, time_start: f64, time_end: f64, dmin: f64, dmax: f64) -> Result<ProductionTable, String> {
+        let (times, diameters) = population_grids(time_start, time_end, dmin, dmax)?;
+        let csfd: Vec<f64> = diameters.iter().map(|&d| self.csfd(d)).collect();
+        let chronology: Vec<f64> = times.windows(2).map(|w| self.chronology(w[1], w[0])).collect();
+        let cumulative = Array2::from_shape_fn((chronology.len(), csfd.len()), |(k, j)| csfd[j] * chronology[k]);
+        ProductionTable::new(times, &diameters, cumulative)
+    }
+
+    /// Formation times between `time_end` and `time_start` (My) of craters of the given diameters (m), in their order
+    /// ([`ProductionTable::sample_times`]).
+    pub fn sample_times<R: Rng + ?Sized>(
+        &self,
+        rng: &mut R,
+        time_start: f64,
+        time_end: f64,
+        diameters: &[f64],
+    ) -> Result<Vec<f64>, String> {
+        if diameters.is_empty() {
             return Ok(Vec::new());
         }
-        let times = linspace(time_end, time_start, SAMPLE_N_TIME_STEPS + 1);
-        let cumulative: Vec<f64> = times.iter().map(|&t| self.chronology(t, time_end)).collect();
-        let mut out = sample_times(rng, &times, &cumulative, n)?;
-        out.sort_by(|a, b| b.total_cmp(a));
-        Ok(out)
+        let (dmin, dmax) = spanning_diameter_range(diameters)?;
+        self.table(time_start, time_end, dmin, dmax)?.sample_times(rng, diameters)
     }
 
     /// A random population formed on `area` m² between `time_start` and `time_end` (My), with diameters (m) in
-    /// `diameter_range`: the number is drawn from a Poisson distribution with the expected number, the diameters from the
-    /// size distribution, and the times from the chronology (sorted from oldest to youngest).
+    /// `diameter_range` ([`ProductionTable::sample`]). Returns the diameters and times, from oldest to youngest.
     pub fn sample<R: Rng + ?Sized>(
         &self,
         rng: &mut R,
@@ -443,22 +450,15 @@ impl ProductionModel {
         time_end: f64,
         diameter_range: (f64, f64),
         area: f64,
-        compute_time: bool,
     ) -> Result<(Vec<f64>, Vec<f64>), String> {
         let (dmin, dmax) = diameter_range;
         if !(dmin > 0.0 && dmax >= dmin) {
             return Err(format!("Diameter range invalid: ({dmin}, {dmax})"));
         }
-        let diameters: Vec<f64> =
-            linspace(dmin.log10(), dmax.log10(), SAMPLE_N_DIAMETERS).into_iter().map(|x| 10f64.powf(x)).collect();
-        let cumulative: Vec<f64> = diameters.iter().map(|&d| self.function(d, time_start, time_end)).collect();
-        let n = poisson(rng, cumulative[0] * area)? as usize;
-        if n == 0 {
+        if dmax == dmin || time_start <= time_end {
             return Ok((Vec::new(), Vec::new()));
         }
-        let sampled = sample_diameters(rng, &diameters, &cumulative, n)?;
-        let times = if compute_time { self.sample_times(rng, time_start, time_end, n)? } else { Vec::new() };
-        Ok((sampled, times))
+        self.table(time_start, time_end, dmin, dmax)?.sample(rng, area)
     }
 }
 
@@ -468,14 +468,6 @@ fn root(result: BrentqResult, what: &str) -> Result<f64, String> {
         BrentqResult::NotConverged(_) => Err(format!("The root finding algorithm did not converge for the {what}")),
         BrentqResult::SignError => Err(format!("No root lies in the search bracket for the {what}")),
     }
-}
-
-/// numpy's linspace: `num` evenly spaced values from `start` to `stop`, the last exactly `stop`.
-fn linspace(start: f64, stop: f64, num: usize) -> Vec<f64> {
-    let step = (stop - start) / (num - 1) as f64;
-    let mut v: Vec<f64> = (0..num).map(|i| start + i as f64 * step).collect();
-    v[num - 1] = stop;
-    v
 }
 
 #[cfg(test)]
@@ -539,10 +531,10 @@ mod tests {
         let m = ProductionModel::power_law(1e-2, -2.0, false).unwrap();
         // Expected number larger than 10 m on 1e6 m² over 2 My: 1e-2 * 10^-2 * 2 * 1e6 = 200
         let mut rng = new_rng(Some(4), 0);
-        let total: usize = (0..200).map(|_| m.sample(&mut rng, 2.0, 0.0, (10.0, 1000.0), 1e6, true).unwrap().0.len()).sum();
+        let total: usize = (0..200).map(|_| m.sample(&mut rng, 2.0, 0.0, (10.0, 1000.0), 1e6).unwrap().0.len()).sum();
         let mean = total as f64 / 200.0;
         assert!((mean - 200.0).abs() < 3.0, "{mean}");
-        let (d, t) = m.sample(&mut rng, 2.0, 0.0, (10.0, 1000.0), 1e6, true).unwrap();
+        let (d, t) = m.sample(&mut rng, 2.0, 0.0, (10.0, 1000.0), 1e6).unwrap();
         assert_eq!(d.len(), t.len());
         assert!(t.windows(2).all(|w| w[0] >= w[1]));
     }

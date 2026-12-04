@@ -105,7 +105,10 @@ mod cratermaker {
     #[pymodule]
     mod montecarlo_bindings {
         #[pymodule_export]
-        use crate::montecarlo::{random_locations_on_faces, sample_diameters, sample_times};
+        use crate::montecarlo::{
+            population_grids, random_locations_on_faces, sample_diameters, sample_population, sample_population_times,
+            spanning_diameter_range,
+        };
     }
 
     #[pymodule]

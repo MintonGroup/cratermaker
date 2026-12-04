@@ -165,23 +165,21 @@ impl PyProductionModel {
         Ok(d.map_err(value_err)?.into_pyarray(py))
     }
 
-    /// `n` formation times between `time_end` and `time_start` (My), sorted from oldest to youngest.
+    /// Formation times between `time_end` and `time_start` (My) of craters of the given diameters (m), in their order.
     fn sample_times<'py>(
         &self,
         py: Python<'py>,
         mut rng: PyRefMut<'py, PyRng>,
         time_start: f64,
         time_end: f64,
-        n: usize,
+        diameters: PyReadonlyArray1<'py, f64>,
     ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        let t = self.inner.sample_times(&mut rng.inner, time_start, time_end, n).map_err(value_err)?;
+        let t = self.inner.sample_times(&mut rng.inner, time_start, time_end, diameters.as_slice()?).map_err(value_err)?;
         Ok(t.into_pyarray(py))
     }
 
     /// A random population formed on `area` m² between the two times (My) with diameters (m) in `diameter_range`.
-    /// Returns (diameters, times), the times sorted from oldest to youngest (empty if `compute_time` is False).
-    #[pyo3(signature = (rng, time_start, time_end, diameter_range, area, compute_time=true))]
-    #[allow(clippy::too_many_arguments)]
+    /// Returns (diameters, times), from oldest to youngest.
     fn sample<'py>(
         &self,
         py: Python<'py>,
@@ -190,10 +188,8 @@ impl PyProductionModel {
         time_end: f64,
         diameter_range: (f64, f64),
         area: f64,
-        compute_time: bool,
     ) -> PyResult<Population<'py>> {
-        let (d, t) =
-            self.inner.sample(&mut rng.inner, time_start, time_end, diameter_range, area, compute_time).map_err(value_err)?;
+        let (d, t) = self.inner.sample(&mut rng.inner, time_start, time_end, diameter_range, area).map_err(value_err)?;
         Ok((d.into_pyarray(py), t.into_pyarray(py)))
     }
 

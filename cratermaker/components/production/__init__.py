@@ -15,7 +15,6 @@ from cratermaker.components.target import Target
 from cratermaker.constants import _DSTD, FloatLike, PairOfFloats
 from cratermaker.core.base import ComponentBase, import_components
 from cratermaker.core.rng import Rng
-from cratermaker.utils import montecarlo_utils as mc
 from cratermaker.utils.general_utils import format_large_units, parameter
 from cratermaker.utils.montecarlo_utils import bounded_norm
 
@@ -82,6 +81,16 @@ def _protected_zone_mask(
 class Production(ComponentBase):
     """
     The base class for computing the production function for craters and projectiles.
+
+    A production function gives the cumulative number of craters (or projectiles) per m² larger than a diameter that form
+    between two times. A derived class defines it in one of two ways:
+
+    * :py:meth:`_function`, the number larger than a diameter formed between two times, for any production function,
+      including those whose size distribution changes with time.
+    * :py:meth:`_csfd` and :py:meth:`_chronology`, for a separable production function: the number formed in the last 1 My
+      times the number formed between the two times relative to the last 1 My.
+
+    Everything else (sampling populations, converting crater densities to ages and back) is computed from it.
     """
 
     _registry: dict[str, Production] = {}
@@ -125,8 +134,14 @@ class Production(ComponentBase):
         **kwargs : Any
             |kwargs|
         """
+        cls = type(self)
+        if cls._function is Production._function and (cls._csfd is Production._csfd or cls._chronology is Production._chronology):
+            raise TypeError(f"{cls.__name__} must define _function, or both _csfd and _chronology")
         super().__init__(rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
         object.__setattr__(self, "_valid_generator_types", ["crater", "projectile"])
+        if "_generator_type" not in self.__dict__:
+            # Craters, unless a derived class has already set the type (or sets it after this)
+            object.__setattr__(self, "_generator_type", "crater")
         object.__setattr__(self, "_quasimc_file", None)
         object.__setattr__(self, "_quasimc_craters", [])
         object.__setattr__(self, "_N_conversion_factor", None)
@@ -276,7 +291,8 @@ class Production(ComponentBase):
         """
         Returns the number of craters produced over a given age range relative to the number produced in the last 1 My.
 
-        This validates the inputs and then calls the model-specific :py:meth:`_chronology` method, which derived classes must implement.
+        This validates the inputs and then calls the model-specific :py:meth:`_chronology` method. For a production function
+        whose size distribution changes with time, this is the chronology of craters larger than 1 km.
 
         Parameters
         ----------
@@ -306,7 +322,7 @@ class Production(ComponentBase):
         """
         Return the cumulative size frequency distribution of craters or projectiles (depending on generator_type) larger than diameter in m relative to age = 1 My ago per m².
 
-        This validates the inputs and then calls the model-specific :py:meth:`_csfd` method, which derived classes must implement.
+        This validates the inputs and then calls the model-specific :py:meth:`_csfd` method.
 
         Parameters
         ----------
@@ -326,7 +342,6 @@ class Production(ComponentBase):
             diameter, _ = self._validate_csfd(diameter=diameter)
         return self._csfd(diameter=diameter, **kwargs)
 
-    @abstractmethod
     def _chronology(
         self,
         time_start: FloatLike | ArrayLike,
@@ -334,9 +349,11 @@ class Production(ComponentBase):
         **kwargs: Any,
     ) -> FloatLike | ArrayLike:
         """
-        Model-specific chronology function. Derived classes must implement this.
+        Model-specific chronology function: the number of craters formed between two times relative to the last 1 My.
 
-        This is called by :py:meth:`chronology` after the inputs have been validated, so implementations can assume that time_start and time_end are valid and that time_end is not None.
+        A separable production function defines this along with :py:meth:`_csfd`. By default, it is computed from
+        :py:meth:`_function` for craters larger than 1 km. It is called by :py:meth:`chronology` after the inputs have been
+        validated, so implementations can assume that time_start and time_end are valid and that time_end is not None.
 
         Parameters
         ----------
@@ -352,14 +369,15 @@ class Production(ComponentBase):
         FloatLike or ArrayLike
             The number of craters relative to the amount produced in the last 1 My between time_start and time_end.
         """
-        ...
+        return self._function(_DSTD, time_start, time_end, **kwargs) / self._function(_DSTD, 1.0, 0.0, **kwargs)
 
-    @abstractmethod
     def _csfd(self, diameter: FloatLike | ArrayLike, **kwargs: Any) -> FloatLike | ArrayLike:
         """
-        Model-specific cumulative size-frequency distribution. Derived classes must implement this.
+        Model-specific cumulative size-frequency distribution: the number of craters per m² larger than a diameter formed in the last 1 My.
 
-        This is called by :py:meth:`csfd` after the inputs have been validated, so implementations can assume that diameter is valid.
+        A separable production function defines this along with :py:meth:`_chronology`. By default, it is computed from
+        :py:meth:`_function`. It is called by :py:meth:`csfd` after the inputs have been validated, so implementations can
+        assume that diameter is valid.
 
         Parameters
         ----------
@@ -373,7 +391,44 @@ class Production(ComponentBase):
         FloatLike or ArrayLike
            Cumulative number density per m² greater than the input diameter relative to the reference age of 1 My.
         """
-        ...
+        return self._function(diameter, 1.0, 0.0, **kwargs)
+
+    def _function(
+        self,
+        diameter: FloatLike | ArrayLike,
+        time_start: FloatLike | ArrayLike,
+        time_end: FloatLike | ArrayLike,
+        **kwargs: Any,
+    ) -> FloatLike | ArrayLike:
+        """
+        Model-specific production function: the number of craters per m² larger than a diameter formed between two times.
+
+        Define this for a production function whose size distribution changes with time. By default, it is the product of
+        :py:meth:`_csfd` and :py:meth:`_chronology`. It is called after the inputs have been validated, with arguments that
+        broadcast against each other (NumPy rules), and must return the broadcast shape.
+
+        Parameters
+        ----------
+        diameter : FloatLike or ArrayLike
+            Diameter in units of meters.
+        time_start : FloatLike or ArrayLike
+            Age in the past relative to the present day in units of My.
+        time_end : FloatLike or ArrayLike
+            The ending age in the past relative to the present day in units of My.
+        **kwargs : Any
+            |kwargs|
+
+        Returns
+        -------
+        FloatLike or ArrayLike
+            The cumulative number of craters per m² larger than diameter formed between time_start and time_end.
+        """
+        return np.asarray(self._csfd(diameter, **kwargs)) * np.asarray(self._chronology(time_start, time_end, **kwargs))
+
+    def _production_table(self, times: NDArray[np.float64], diameters: NDArray[np.float64], **kwargs: Any) -> NDArray[np.float64]:
+        """The number per m² larger than each diameter formed in each step of the time grid (rows), for sampling."""
+        table = self._function(diameters[None, :], times[1:, None], times[:-1, None], **kwargs)
+        return np.ascontiguousarray(np.broadcast_to(table, (times.size - 1, diameters.size)), dtype=np.float64)
 
     def function(
         self,
@@ -386,6 +441,9 @@ class Production(ComponentBase):
     ) -> NDArray[np.float64]:
         """
         Return the cumulative size-frequency distribution of impactors or craters over a given age range and diameter.
+
+        This validates the inputs and then calls the model-specific :py:meth:`_function` method. When both the diameters
+        and the times are arrays, the result has one row per diameter and one column per time.
 
         Parameters
         ----------
@@ -414,13 +472,16 @@ class Production(ComponentBase):
             time_start, time_end = self._validate_age(time_start, time_end)
             diameter, _ = self._validate_csfd(diameter=diameter)
 
-        n_array = np.asarray(self.csfd(diameter, validate_inputs=False, **kwargs))
-        age_difference = np.asarray(self.chronology(time_start=time_start, time_end=time_end, validate_inputs=False, **kwargs))
-
-        if n_array.ndim > 0 and age_difference.ndim > 0:
-            return n_array[:, None] * age_difference
-        else:
-            return n_array * age_difference
+        if time_end is None:
+            time_end = 0.0
+        diameter = np.asarray(diameter, dtype=np.float64)
+        time_start = np.asarray(time_start, dtype=np.float64)
+        time_end = np.asarray(time_end, dtype=np.float64)
+        time_ndim = np.broadcast(time_start, time_end).ndim
+        if diameter.ndim > 0 and time_ndim > 0:
+            # Arrays of diameters and times give a table: one row per diameter, one column per time
+            diameter = diameter.reshape(diameter.shape + (1,) * time_ndim)
+        return np.asarray(self._function(diameter, time_start, time_end, **kwargs), dtype=np.float64)[()]
 
     def sample(
         self,
@@ -438,6 +499,12 @@ class Production(ComponentBase):
 
         This function can either sample from a given age range or
         from a given cumulative number/diameter pair (but not both).
+
+        The production function is tabulated on 1000 equal steps of the time interval and 50 diameters evenly spaced in
+        log(D) over the diameter range. The number of craters is drawn from a Poisson distribution with the expected number
+        within the diameter range, and each crater's time step is chosen with probability proportional to the number formed
+        in it, its diameter from the size distribution of that step, and its time uniformly within the step (in Rust,
+        ``montecarlo_bindings.sample_population``), so the size distribution may change with time.
 
         Parameters
         ----------
@@ -464,9 +531,9 @@ class Production(ComponentBase):
         Returns
         -------
         numpy array
-            The sampled diameter values
-        numpy array or None
-            The sampled age values if compute_time is True, otherwise None.
+            The sampled diameter values, in order of decreasing age.
+        numpy array
+            The sampled age values (from oldest to youngest) if compute_time is True, otherwise empty.
 
         """
         arguments = {
@@ -485,39 +552,19 @@ class Production(ComponentBase):
         diameter_range = arguments["diameter_range"]
         area = arguments["area"]
         compute_time = arguments["compute_time"]
-        validate_inputs = kwargs.pop("validate_inputs", False)
+        kwargs.pop("validate_inputs", None)
 
+        dmin, dmax = (float(d) for d in diameter_range)
+        if dmax <= dmin or time_start <= time_end:
+            return np.empty(0), np.empty(0)
         model = self._rust_model
         if model is not None:
-            return model.sample(self.rng, time_start, time_end, tuple(diameter_range), area, compute_time)
-
-        # Build the cumulative distribution function from which we will sample
-        input_diameters = np.logspace(np.log10(diameter_range[0]), np.log10(diameter_range[1]))
-        cdf = self.function(
-            diameter=input_diameters,
-            time_start=time_start,
-            time_end=time_end,
-            validate_inputs=validate_inputs,
-            **kwargs,
-        )
-        if cdf.ndim > 1:
-            cdf = cdf[:, 0]
-        expected_num = cdf[0] * area if area is not None else None
-        diameters = mc.get_random_size(
-            diameters=input_diameters,
-            cdf=cdf,
-            mu=expected_num,
-            **vars(self.common_args),
-        )
-        if diameters.size == 0:
-            return np.empty(0), np.empty(0)
-
-        if compute_time:
-            timevals = self.compute_time(diameters=diameters, time_start=time_start, time_end=time_end)
+            diameters, times = model.sample(self.rng, time_start, time_end, (dmin, dmax), area)
         else:
-            timevals = np.empty(0)
-
-        return diameters, timevals
+            grid_times, grid_diameters = montecarlo_bindings.population_grids(time_start, time_end, dmin, dmax)
+            table = self._production_table(grid_times, grid_diameters, **kwargs)
+            diameters, times = montecarlo_bindings.sample_population(self.rng, grid_times, grid_diameters, table, area)
+        return diameters, (times if compute_time else np.empty(0))
 
     def spatial_weight(self, lon: ArrayLike, lat: ArrayLike, **kwargs: Any) -> NDArray[np.float64]:
         """
@@ -561,30 +608,25 @@ class Production(ComponentBase):
         Returns
         -------
         numpy array
-            The computed ages for the given diameters, sorted in order of decreasing age.
+            The computed ages, one for each diameter, in the order of the diameters.
 
         Notes
         -----
-        The production functions are separable (the cumulative number is the product of a size distribution and a
-        chronology), so the age of a crater does not depend on its diameter: only the number of diameters matters, and
-        the sorted ages can be paired with the diameters in any order. The chronology is tabulated on 1000 steps of the
-        interval, and each age is drawn from a step chosen with probability proportional to the production in it, then
-        uniformly within it (in Rust, ``montecarlo_bindings.sample_times``).
+        The production function is tabulated on 1000 equal steps of the interval and 50 diameters spanning the given
+        diameters. The age of each crater is drawn from a step chosen with probability proportional to the number of craters
+        of its diameter formed in it, then uniformly within the step (in Rust, ``montecarlo_bindings.sample_population_times``),
+        so the ages of craters of different sizes differ when the size distribution changes with time.
         """
-        n = np.size(diameters)
-        if n == 0:
+        diameters = np.ascontiguousarray(diameters, dtype=np.float64).ravel()
+        if diameters.size == 0:
             return np.empty(0)
         model = self._rust_model
         if model is not None:
-            return model.sample_times(self.rng, time_start, time_end, n)
-        times = np.linspace(time_end, time_start, num=1001)
-        cumulative = np.asarray(
-            self.chronology(time_start=times, time_end=np.full_like(times, time_end), validate_inputs=False, **kwargs),
-            dtype=np.float64,
-        )
-        timevals = montecarlo_bindings.sample_times(self.rng, times, np.ascontiguousarray(cumulative), n)
-        # Sort the ages so that they are in order of decreasing age
-        return np.sort(timevals)[::-1]
+            return model.sample_times(self.rng, float(time_start), float(time_end), diameters)
+        dmin, dmax = montecarlo_bindings.spanning_diameter_range(diameters)
+        grid_times, grid_diameters = montecarlo_bindings.population_grids(float(time_start), float(time_end), dmin, dmax)
+        table = self._production_table(grid_times, grid_diameters, **kwargs)
+        return montecarlo_bindings.sample_population_times(self.rng, grid_times, grid_diameters, table, diameters)
 
     def age_from_D_N(
         self,
@@ -745,6 +787,29 @@ class Production(ComponentBase):
             raise ValueError(
                 f"The root finding algorithm did not converge for all values of cumulative_number and age. Flag {flag}"
             )
+
+    def _N1_from_ND(self, diameter: float, number: float, sigma: float = 0.0) -> tuple[float, float]:
+        """
+        Convert a number of craters per m² larger than a diameter (m), and its uncertainty, to the number larger than 1 km.
+
+        The number larger than 1 km is the one on a surface of the same age. For a separable production function, this is
+        the number scaled by the ratio of the size distribution at the two diameters. A number beyond the one formed over
+        the valid time range is scaled by the ratio at the end of that range. The uncertainty is converted as the difference
+        between the converted ``number + sigma`` and ``number``.
+        """
+        t_max = self.valid_time[1]
+        n_max = float(self.function(diameter=diameter, time_start=t_max, validate_inputs=False)) if t_max is not None else np.inf
+
+        def to_n1(n: float) -> float:
+            if n <= 0.0:
+                return 0.0
+            if n >= n_max:
+                return n * float(self.function(diameter=_DSTD, time_start=t_max, validate_inputs=False)) / n_max
+            age = float(self.age_from_D_N(diameter=diameter, cumulative_number_density=n, validate_inputs=False))
+            return float(self.function(diameter=_DSTD, time_start=age, validate_inputs=False))
+
+        n1 = to_n1(number)
+        return n1, (to_n1(number + sigma) - n1 if sigma > 0.0 else 0.0)
 
     def _validate_csfd(
         self,
@@ -1262,9 +1327,7 @@ class Production(ComponentBase):
                 nmean = float(nmean) / self.N_conversion_factor
                 nsig /= self.N_conversion_factor
                 # Convert from N(prod_diam) to N(1) for alignment
-                fac = float(self.csfd(_DSTD) / self.csfd(prod_diam))
-                nmean *= fac
-                nsig *= fac
+                nmean, nsig = self._N1_from_ND(prod_diam, nmean, nsig)
                 if has_sequence:
                     if nsig > 0.0 and seq_nsig > 0.0:
                         nval = bounded_norm(loc=nmean, scale=nsig, lower_bound=seq_nlo, upper_bound=seq_nhi, rng=self.rng)
@@ -1336,9 +1399,9 @@ class Production(ComponentBase):
                         prod_diam = float(prod_diam) * 1e3
                         nmean = float(nmean) / self.N_conversion_factor
                         nstdev /= self.N_conversion_factor
-                        fac = float(self.csfd(_DSTD) / self.csfd(prod_diam))
-                        n_list.append(nmean * fac)
-                        sig_list.append(nstdev * fac)
+                        n1, n1_sig = self._N1_from_ND(prod_diam, nmean, nstdev)
+                        n_list.append(n1)
+                        sig_list.append(n1_sig)
                     elif crater.production_time is not None and crater.production_time != [None, None]:
                         tmean, tstdev = crater.production_time
                         tmean = float(tmean)
@@ -1843,11 +1906,16 @@ class ModelProduction(Production):
         """
         The Rust model, unless a subclass overrides the size distribution or chronology in Python.
 
-        A subclass of a built-in production function can replace :py:meth:`_csfd` or :py:meth:`_chronology` (to change the
-        chronology of the Neukum function, say); sampling and the age and diameter inversions then use the Python methods.
+        A subclass of a built-in production function can replace :py:meth:`_csfd`, :py:meth:`_chronology` or
+        :py:meth:`_function` (to change the chronology of the Neukum function, say); sampling and the age and diameter
+        inversions then use the Python methods.
         """
         cls = type(self)
-        if cls._csfd is ModelProduction._csfd and cls._chronology is ModelProduction._chronology:
+        if (
+            cls._csfd is ModelProduction._csfd
+            and cls._chronology is ModelProduction._chronology
+            and cls._function is ModelProduction._function
+        ):
             return self._model
         return None
 

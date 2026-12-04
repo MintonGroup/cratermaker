@@ -698,7 +698,9 @@ def evaluate_production_sfd(
     presentation : PresentationType, default="cumulative"
         Target SFD presentation.
     elapsed_n1 : float, optional
-        Cumulative chronology multiplier (relative to 1 My). If None, computed from ``time_start`` / ``time_end``.
+        Chronology multiplier (the number of craters formed relative to the last 1 My) applied to the size distribution of
+        a separable production function. If None, the production function is evaluated between ``time_start`` and
+        ``time_end``, which also holds for production functions whose size distribution changes with time.
     time_start : float, optional
         Start age in My (used if ``elapsed_n1`` is None).
     time_end : float, default=0.0
@@ -711,21 +713,22 @@ def evaluate_production_sfd(
     """
     pres = normalize_presentation(presentation)
     d = np.asarray(diameters_m, dtype=np.float64)
-    if elapsed_n1 is not None:
-        scale = float(elapsed_n1)
-    elif time_start is not None:
-        scale = float(production.chronology(time_start=time_start, time_end=time_end))
-    else:
-        scale = 1.0
+    def cumulative(diam: NDArray[np.float64]) -> NDArray[np.float64]:
+        if elapsed_n1 is None and time_start is not None:
+            n = production.function(diameter=diam, time_start=time_start, time_end=time_end, validate_inputs=False)
+        else:
+            scale = 1.0 if elapsed_n1 is None else float(elapsed_n1)
+            n = np.asarray(production.csfd(diam, validate_inputs=False), dtype=np.float64) * scale
+        return np.asarray(n, dtype=np.float64).reshape(diam.shape)
 
-    n_cum = np.asarray(production.csfd(d, validate_inputs=False), dtype=np.float64) * scale
+    n_cum = cumulative(d)
     if pres == "cumulative":
         return n_cum
 
     # Smooth log-log derivative for differential: -dN/dD = -(N / D) * d(ln N)/d(ln D)
     eps = 1e-4
-    n_lo = np.asarray(production.csfd(d * np.exp(-eps), validate_inputs=False), dtype=np.float64) * scale
-    n_hi = np.asarray(production.csfd(d * np.exp(eps), validate_inputs=False), dtype=np.float64) * scale
+    n_lo = cumulative(d * np.exp(-eps))
+    n_hi = cumulative(d * np.exp(eps))
     with np.errstate(divide="ignore", invalid="ignore"):
         dlnN_dlnD = np.log(n_hi / n_lo) / (2.0 * eps)
         dif = -n_cum * dlnN_dlnD / d

@@ -1,5 +1,5 @@
 {
- "Dsampled": [
+ "N1": [
   {
    "is_class": false,
    "is_explicit": false,
@@ -8,22 +8,13 @@
    "name": "ndarray"
   }
  ],
- "Nevaluations": [
+ "N20": [
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "int"
-  }
- ],
- "Nsampled": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "range"
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "ndarray"
   }
  ],
  "Production": [
@@ -105,6 +96,85 @@
    "name": "Production"
   }
  ],
+ "Production.maker": [
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.components.production",
+   "module_short": "cratermaker.components.production",
+   "name": "Production.maker"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.components",
+   "module_short": "cratermaker.components",
+   "name": "Production.maker"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "Production.maker"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.core.base",
+   "module_short": "cratermaker.core.base",
+   "name": "ComponentBase.maker"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "ComponentBase.maker"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "ComponentBase.maker"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.core.base",
+   "module_short": "cratermaker.core.base",
+   "name": "CratermakerBase.maker"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "CratermakerBase.maker"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "CratermakerBase.maker"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "abc",
+   "module_short": "abc",
+   "name": "ABC.maker"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.Production",
+   "module_short": "cratermaker.Production",
+   "name": "maker"
+  }
+ ],
  "Production.register": [
   {
    "is_class": true,
@@ -184,6 +254,15 @@
    "name": "register"
   }
  ],
+ "SLOPE": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "ndarray"
+  }
+ ],
  "Simulation": [
   {
    "is_class": true,
@@ -235,15 +314,6 @@
    "name": "Simulation"
   }
  ],
- "_": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "int"
-  }
- ],
  "__name__": [
   {
    "is_class": false,
@@ -253,22 +323,13 @@
    "name": "str"
   }
  ],
- "age": [
+ "ages": [
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "float"
-  }
- ],
- "area": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "float"
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "ndarray"
   }
  ],
  "ax": [
@@ -292,6 +353,122 @@
    "module": "matplotlib",
    "module_short": "matplotlib",
    "name": "Axes"
+  }
+ ],
+ "ax.hist": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib.axes._axes",
+   "module_short": "matplotlib.axes",
+   "name": "Axes.hist"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib.axes",
+   "module_short": "matplotlib.axes",
+   "name": "Axes.hist"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib",
+   "module_short": "matplotlib",
+   "name": "Axes.hist"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib.axes._base",
+   "module_short": "matplotlib.axes._base",
+   "name": "_AxesBase.hist"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib.axes",
+   "module_short": "matplotlib.axes",
+   "name": "_AxesBase.hist"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib",
+   "module_short": "matplotlib",
+   "name": "_AxesBase.hist"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib.artist",
+   "module_short": "matplotlib.artist",
+   "name": "Artist.hist"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib",
+   "module_short": "matplotlib",
+   "name": "Artist.hist"
+  }
+ ],
+ "ax.legend": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib.axes._axes",
+   "module_short": "matplotlib.axes",
+   "name": "Axes.legend"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib.axes",
+   "module_short": "matplotlib.axes",
+   "name": "Axes.legend"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib",
+   "module_short": "matplotlib",
+   "name": "Axes.legend"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib.axes._base",
+   "module_short": "matplotlib.axes._base",
+   "name": "_AxesBase.legend"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib.axes",
+   "module_short": "matplotlib.axes",
+   "name": "_AxesBase.legend"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib",
+   "module_short": "matplotlib",
+   "name": "_AxesBase.legend"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib.artist",
+   "module_short": "matplotlib.artist",
+   "name": "Artist.legend"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib",
+   "module_short": "matplotlib",
+   "name": "Artist.legend"
   }
  ],
  "ax.plot": [
@@ -350,64 +527,6 @@
    "module": "matplotlib",
    "module_short": "matplotlib",
    "name": "Artist.plot"
-  }
- ],
- "ax.secondary_yaxis": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axes._axes",
-   "module_short": "matplotlib.axes",
-   "name": "Axes.secondary_yaxis"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axes",
-   "module_short": "matplotlib.axes",
-   "name": "Axes.secondary_yaxis"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "Axes.secondary_yaxis"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axes._base",
-   "module_short": "matplotlib.axes._base",
-   "name": "_AxesBase.secondary_yaxis"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axes",
-   "module_short": "matplotlib.axes",
-   "name": "_AxesBase.secondary_yaxis"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "_AxesBase.secondary_yaxis"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.artist",
-   "module_short": "matplotlib.artist",
-   "name": "Artist.secondary_yaxis"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "Artist.secondary_yaxis"
   }
  ],
  "ax.set_title": [
@@ -584,64 +703,6 @@
    "name": "Artist.set_xlim"
   }
  ],
- "ax.set_xscale": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axes._axes",
-   "module_short": "matplotlib.axes",
-   "name": "Axes.set_xscale"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axes",
-   "module_short": "matplotlib.axes",
-   "name": "Axes.set_xscale"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "Axes.set_xscale"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axes._base",
-   "module_short": "matplotlib.axes._base",
-   "name": "_AxesBase.set_xscale"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axes",
-   "module_short": "matplotlib.axes",
-   "name": "_AxesBase.set_xscale"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "_AxesBase.set_xscale"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.artist",
-   "module_short": "matplotlib.artist",
-   "name": "Artist.set_xscale"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "Artist.set_xscale"
-  }
- ],
  "ax.set_ylabel": [
   {
    "is_class": false,
@@ -698,64 +759,6 @@
    "module": "matplotlib",
    "module_short": "matplotlib",
    "name": "Artist.set_ylabel"
-  }
- ],
- "ax.set_ylim": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axes._axes",
-   "module_short": "matplotlib.axes",
-   "name": "Axes.set_ylim"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axes",
-   "module_short": "matplotlib.axes",
-   "name": "Axes.set_ylim"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "Axes.set_ylim"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axes._base",
-   "module_short": "matplotlib.axes._base",
-   "name": "_AxesBase.set_ylim"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axes",
-   "module_short": "matplotlib.axes",
-   "name": "_AxesBase.set_ylim"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "_AxesBase.set_ylim"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.artist",
-   "module_short": "matplotlib.artist",
-   "name": "Artist.set_ylim"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "Artist.set_ylim"
   }
  ],
  "ax.set_yscale": [
@@ -816,198 +819,89 @@
    "name": "Artist.set_yscale"
   }
  ],
- "ax.xaxis.set_major_locator": [
+ "ax.step": [
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "matplotlib.axis",
-   "module_short": "matplotlib.axis",
-   "name": "XAxis.set_major_locator"
+   "module": "matplotlib.axes._axes",
+   "module_short": "matplotlib.axes",
+   "name": "Axes.step"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib.axes",
+   "module_short": "matplotlib.axes",
+   "name": "Axes.step"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "matplotlib",
    "module_short": "matplotlib",
-   "name": "XAxis.set_major_locator"
+   "name": "Axes.step"
   },
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "matplotlib.axis",
-   "module_short": "matplotlib.axis",
-   "name": "Axis.set_major_locator"
+   "module": "matplotlib.axes._base",
+   "module_short": "matplotlib.axes._base",
+   "name": "_AxesBase.step"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib.axes",
+   "module_short": "matplotlib.axes",
+   "name": "_AxesBase.step"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "matplotlib",
    "module_short": "matplotlib",
-   "name": "Axis.set_major_locator"
+   "name": "_AxesBase.step"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "matplotlib.artist",
    "module_short": "matplotlib.artist",
-   "name": "Artist.set_major_locator"
+   "name": "Artist.step"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "matplotlib",
    "module_short": "matplotlib",
-   "name": "Artist.set_major_locator"
+   "name": "Artist.step"
   }
  ],
- "ax.xaxis.set_minor_locator": [
+ "axes": [
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "matplotlib.axis",
-   "module_short": "matplotlib.axis",
-   "name": "XAxis.set_minor_locator"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "XAxis.set_minor_locator"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axis",
-   "module_short": "matplotlib.axis",
-   "name": "Axis.set_minor_locator"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "Axis.set_minor_locator"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.artist",
-   "module_short": "matplotlib.artist",
-   "name": "Artist.set_minor_locator"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "Artist.set_minor_locator"
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "ndarray"
   }
  ],
- "ax.yaxis.set_major_locator": [
+ "color": [
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "matplotlib.axis",
-   "module_short": "matplotlib.axis",
-   "name": "YAxis.set_major_locator"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "YAxis.set_major_locator"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axis",
-   "module_short": "matplotlib.axis",
-   "name": "Axis.set_major_locator"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "Axis.set_major_locator"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.artist",
-   "module_short": "matplotlib.artist",
-   "name": "Artist.set_major_locator"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "Artist.set_major_locator"
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "str"
   }
  ],
- "ax.yaxis.set_minor_locator": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axis",
-   "module_short": "matplotlib.axis",
-   "name": "YAxis.set_minor_locator"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "YAxis.set_minor_locator"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axis",
-   "module_short": "matplotlib.axis",
-   "name": "Axis.set_minor_locator"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "Axis.set_minor_locator"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.artist",
-   "module_short": "matplotlib.artist",
-   "name": "Artist.set_minor_locator"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "Artist.set_minor_locator"
-  }
- ],
- "cratermaker.components.production.Production.chronology": [
+ "cratermaker.components.production.Production": [
   {
    "is_class": false,
    "is_explicit": true,
-   "module": "cratermaker.components.production.Production",
-   "module_short": "cratermaker.components.production.Production",
-   "name": "chronology"
-  }
- ],
- "cratermaker.components.production.Production.csfd": [
-  {
-   "is_class": false,
-   "is_explicit": true,
-   "module": "cratermaker.components.production.Production",
-   "module_short": "cratermaker.components.production.Production",
-   "name": "csfd"
+   "module": "cratermaker.components.production",
+   "module_short": "cratermaker.components.production",
+   "name": "Production"
   }
  ],
  "craters": [
@@ -1019,13 +913,31 @@
    "name": "list"
   }
  ],
- "diameter_range": [
+ "diameter": [
   {
    "is_class": false,
    "is_explicit": false,
    "module": "builtins",
    "module_short": "builtins",
-   "name": "tuple"
+   "name": "float"
+  }
+ ],
+ "edges": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "ndarray"
+  }
+ ],
+ "expected": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "ndarray"
   }
  ],
  "fig": [
@@ -1044,6 +956,63 @@
    "name": "Figure"
   }
  ],
+ "label": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "str"
+  }
+ ],
+ "n": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "ndarray"
+  }
+ ],
+ "nesvorny": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "__main__",
+   "module_short": "__main__",
+   "name": "Nesvorny2023Production"
+  }
+ ],
+ "neukum": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components.production.neukum",
+   "module_short": "cratermaker.components.production.neukum",
+   "name": "NeukumProduction"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components.production",
+   "module_short": "cratermaker.components.production",
+   "name": "NeukumProduction"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components",
+   "module_short": "cratermaker.components",
+   "name": "NeukumProduction"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "NeukumProduction"
+  }
+ ],
  "np.arange": [
   {
    "is_class": false,
@@ -1060,6 +1029,54 @@
    "name": "arange"
   }
  ],
+ "np.array": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "builtin_function_or_method"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "array"
+  }
+ ],
+ "np.exp": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "ufunc"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "exp"
+  }
+ ],
+ "np.linspace": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "_ArrayFunctionDispatcher"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "linspace"
+  }
+ ],
  "np.log": [
   {
    "is_class": false,
@@ -1074,38 +1091,6 @@
    "module": "numpy",
    "module_short": "numpy",
    "name": "log"
-  }
- ],
- "np.sort": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "_ArrayFunctionDispatcher"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "sort"
-  }
- ],
- "np.where": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "_ArrayFunctionDispatcher"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "where"
   }
  ],
  "plt.show": [
@@ -1140,94 +1125,213 @@
    "name": "subplots"
   }
  ],
- "rate_factor": [
+ "production": [
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "float64"
+   "module": "cratermaker.components.production.robbins",
+   "module_short": "cratermaker.components.production.robbins",
+   "name": "RobbinsProduction"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components.production",
+   "module_short": "cratermaker.components.production",
+   "name": "RobbinsProduction"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components",
+   "module_short": "cratermaker.components",
+   "name": "RobbinsProduction"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "RobbinsProduction"
   }
  ],
- "secax": [
+ "production.function": [
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "matplotlib.axes._secondary_axes",
-   "module_short": "matplotlib.axes._secondary_axes",
-   "name": "SecondaryAxis"
+   "module": "cratermaker.components.production.robbins",
+   "module_short": "cratermaker.components.production.robbins",
+   "name": "RobbinsProduction.function"
   },
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "matplotlib.axes",
-   "module_short": "matplotlib.axes",
-   "name": "SecondaryAxis"
+   "module": "cratermaker.components.production",
+   "module_short": "cratermaker.components.production",
+   "name": "RobbinsProduction.function"
   },
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "SecondaryAxis"
+   "module": "cratermaker.components",
+   "module_short": "cratermaker.components",
+   "name": "RobbinsProduction.function"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "RobbinsProduction.function"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components.production.neukum",
+   "module_short": "cratermaker.components.production.neukum",
+   "name": "NeukumProduction.function"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components.production",
+   "module_short": "cratermaker.components.production",
+   "name": "NeukumProduction.function"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components",
+   "module_short": "cratermaker.components",
+   "name": "NeukumProduction.function"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "NeukumProduction.function"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components.production",
+   "module_short": "cratermaker.components.production",
+   "name": "ModelProduction.function"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components",
+   "module_short": "cratermaker.components",
+   "name": "ModelProduction.function"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "ModelProduction.function"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components.production",
+   "module_short": "cratermaker.components.production",
+   "name": "Production.function"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components",
+   "module_short": "cratermaker.components",
+   "name": "Production.function"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "Production.function"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core.base",
+   "module_short": "cratermaker.core.base",
+   "name": "ComponentBase.function"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "ComponentBase.function"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "ComponentBase.function"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core.base",
+   "module_short": "cratermaker.core.base",
+   "name": "CratermakerBase.function"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "CratermakerBase.function"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "CratermakerBase.function"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "abc",
+   "module_short": "abc",
+   "name": "ABC.function"
   }
  ],
- "secax.set_ylabel": [
+ "robbins": [
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "matplotlib.axes._secondary_axes",
-   "module_short": "matplotlib.axes._secondary_axes",
-   "name": "SecondaryAxis.set_ylabel"
+   "module": "cratermaker.components.production.robbins",
+   "module_short": "cratermaker.components.production.robbins",
+   "name": "RobbinsProduction"
   },
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "matplotlib.axes",
-   "module_short": "matplotlib.axes",
-   "name": "SecondaryAxis.set_ylabel"
+   "module": "cratermaker.components.production",
+   "module_short": "cratermaker.components.production",
+   "name": "RobbinsProduction"
   },
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "SecondaryAxis.set_ylabel"
+   "module": "cratermaker.components",
+   "module_short": "cratermaker.components",
+   "name": "RobbinsProduction"
   },
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "matplotlib.axes._base",
-   "module_short": "matplotlib.axes._base",
-   "name": "_AxesBase.set_ylabel"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axes",
-   "module_short": "matplotlib.axes",
-   "name": "_AxesBase.set_ylabel"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "_AxesBase.set_ylabel"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.artist",
-   "module_short": "matplotlib.artist",
-   "name": "Artist.set_ylabel"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "Artist.set_ylabel"
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "RobbinsProduction"
   }
  ],
  "sim": [
@@ -1297,7 +1401,7 @@
    "name": "CratermakerBase.populate"
   }
  ],
- "sim.production.chronology": [
+ "sim.production.function": [
   {
    "is_class": false,
    "is_explicit": false,
@@ -1341,7 +1445,51 @@
    "name": "CratermakerBase.production"
   }
  ],
- "sim.target": [
+ "sim.smallest_crater": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core.simulation",
+   "module_short": "cratermaker.core.simulation",
+   "name": "Simulation.smallest_crater"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "Simulation.smallest_crater"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "Simulation.smallest_crater"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core.base",
+   "module_short": "cratermaker.core.base",
+   "name": "CratermakerBase.smallest_crater"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "CratermakerBase.smallest_crater"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "CratermakerBase.smallest_crater"
+  }
+ ],
+ "sim.target.surface_area": [
   {
    "is_class": false,
    "is_explicit": false,
@@ -1385,321 +1533,13 @@
    "name": "CratermakerBase.target"
   }
  ],
- "simdir": [
+ "times": [
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "str"
-  }
- ],
- "target": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker.components.target",
-   "module_short": "cratermaker.components.target",
-   "name": "Target"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker.components",
-   "module_short": "cratermaker.components",
-   "name": "Target"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker",
-   "module_short": "cratermaker",
-   "name": "Target"
-  }
- ],
- "target.name": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker.components.target",
-   "module_short": "cratermaker.components.target",
-   "name": "Target.name"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker.components",
-   "module_short": "cratermaker.components",
-   "name": "Target.name"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker",
-   "module_short": "cratermaker",
-   "name": "Target.name"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker.core.base",
-   "module_short": "cratermaker.core.base",
-   "name": "ComponentBase.name"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker.core",
-   "module_short": "cratermaker.core",
-   "name": "ComponentBase.name"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker",
-   "module_short": "cratermaker",
-   "name": "ComponentBase.name"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker.core.base",
-   "module_short": "cratermaker.core.base",
-   "name": "CratermakerBase.name"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker.core",
-   "module_short": "cratermaker.core",
-   "name": "CratermakerBase.name"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker",
-   "module_short": "cratermaker",
-   "name": "CratermakerBase.name"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "abc",
-   "module_short": "abc",
-   "name": "ABC.name"
-  }
- ],
- "target.radius": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker.components.target",
-   "module_short": "cratermaker.components.target",
-   "name": "Target.radius"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker.components",
-   "module_short": "cratermaker.components",
-   "name": "Target.radius"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker",
-   "module_short": "cratermaker",
-   "name": "Target.radius"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker.core.base",
-   "module_short": "cratermaker.core.base",
-   "name": "ComponentBase.radius"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker.core",
-   "module_short": "cratermaker.core",
-   "name": "ComponentBase.radius"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker",
-   "module_short": "cratermaker",
-   "name": "ComponentBase.radius"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker.core.base",
-   "module_short": "cratermaker.core.base",
-   "name": "CratermakerBase.radius"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker.core",
-   "module_short": "cratermaker.core",
-   "name": "CratermakerBase.radius"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker",
-   "module_short": "cratermaker",
-   "name": "CratermakerBase.radius"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "abc",
-   "module_short": "abc",
-   "name": "ABC.radius"
-  }
- ],
- "target.surface_area": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker.components.target",
-   "module_short": "cratermaker.components.target",
-   "name": "Target.surface_area"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker.components",
-   "module_short": "cratermaker.components",
-   "name": "Target.surface_area"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker",
-   "module_short": "cratermaker",
-   "name": "Target.surface_area"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker.core.base",
-   "module_short": "cratermaker.core.base",
-   "name": "ComponentBase.surface_area"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker.core",
-   "module_short": "cratermaker.core",
-   "name": "ComponentBase.surface_area"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker",
-   "module_short": "cratermaker",
-   "name": "ComponentBase.surface_area"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker.core.base",
-   "module_short": "cratermaker.core.base",
-   "name": "CratermakerBase.surface_area"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker.core",
-   "module_short": "cratermaker.core",
-   "name": "CratermakerBase.surface_area"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker",
-   "module_short": "cratermaker",
-   "name": "CratermakerBase.surface_area"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "abc",
-   "module_short": "abc",
-   "name": "ABC.surface_area"
-  }
- ],
- "ticker.LogLocator": [
-  {
-   "is_class": true,
-   "is_explicit": false,
-   "module": "matplotlib.ticker",
-   "module_short": "matplotlib.ticker",
-   "name": "LogLocator"
-  },
-  {
-   "is_class": true,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "LogLocator"
-  },
-  {
-   "is_class": true,
-   "is_explicit": false,
-   "module": "matplotlib.ticker",
-   "module_short": "matplotlib.ticker",
-   "name": "Locator"
-  },
-  {
-   "is_class": true,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "Locator"
-  },
-  {
-   "is_class": true,
-   "is_explicit": false,
-   "module": "matplotlib.ticker",
-   "module_short": "matplotlib.ticker",
-   "name": "TickHelper"
-  },
-  {
-   "is_class": true,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "TickHelper"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.ticker",
-   "module_short": "matplotlib.ticker",
-   "name": "LogLocator"
-  }
- ],
- "x_max": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "float"
-  }
- ],
- "x_min": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "float"
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "ndarray"
   }
  ]
 }

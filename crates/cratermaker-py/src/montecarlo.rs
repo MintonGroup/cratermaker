@@ -8,6 +8,8 @@ use pyo3::prelude::*;
 
 /// Longitude and latitude arrays, in degrees.
 type LonLat<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
+/// A pair of arrays: diameters and times.
+type Population<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
 
 /// Diameters drawn from a cumulative size-frequency distribution tabulated at `diameters` (log-log inverse sampling).
 #[pyfunction]
@@ -23,17 +25,64 @@ pub fn sample_diameters<'py>(
     Ok(out.into_pyarray(py))
 }
 
-/// Formation times drawn from a chronology: `cumulative[i]` is the production between `times[0]` and `times[i]`.
+/// The time and diameter grids on which a production function is tabulated to sample a population formed between
+/// `time_start` and `time_end` (My) with diameters between `dmin` and `dmax` (m). Returns (times, diameters), increasing.
 #[pyfunction]
-pub fn sample_times<'py>(
+pub fn population_grids<'py>(
+    py: Python<'py>,
+    time_start: f64,
+    time_end: f64,
+    dmin: f64,
+    dmax: f64,
+) -> PyResult<Population<'py>> {
+    let (t, d) = mc::population_grids(time_start, time_end, dmin, dmax).map_err(PyValueError::new_err)?;
+    Ok((t.into_pyarray(py), d.into_pyarray(py)))
+}
+
+/// A diameter range that spans the given diameters with a margin of 2%, for drawing their formation times.
+#[pyfunction]
+pub fn spanning_diameter_range(diameters: PyReadonlyArray1<'_, f64>) -> PyResult<(f64, f64)> {
+    mc::spanning_diameter_range(diameters.as_slice()?).map_err(PyValueError::new_err)
+}
+
+fn table(
+    times: PyReadonlyArray1<'_, f64>,
+    diameters: PyReadonlyArray1<'_, f64>,
+    cumulative: PyReadonlyArray2<'_, f64>,
+) -> PyResult<mc::ProductionTable> {
+    mc::ProductionTable::new(times.as_slice()?.to_vec(), diameters.as_slice()?, cumulative.as_array().to_owned())
+        .map_err(PyValueError::new_err)
+}
+
+/// A random population formed on `area` from a production function tabulated on a time grid (`n + 1` increasing times)
+/// and a diameter grid (`m` increasing diameters): `cumulative[k, j]` is the number per unit area larger than
+/// `diameters[j]` formed between `times[k]` and `times[k + 1]`. Returns (diameters, times), from oldest to youngest.
+#[pyfunction]
+pub fn sample_population<'py>(
     py: Python<'py>,
     mut rng: PyRefMut<'py, PyRng>,
     times: PyReadonlyArray1<'py, f64>,
-    cumulative: PyReadonlyArray1<'py, f64>,
-    n: usize,
+    diameters: PyReadonlyArray1<'py, f64>,
+    cumulative: PyReadonlyArray2<'py, f64>,
+    area: f64,
+) -> PyResult<Population<'py>> {
+    let (d, t) = table(times, diameters, cumulative)?.sample(&mut rng.inner, area).map_err(PyValueError::new_err)?;
+    Ok((d.into_pyarray(py), t.into_pyarray(py)))
+}
+
+/// Formation times of craters of the given diameters (`query`) from a tabulated production function (see
+/// `sample_population`), in the order of the diameters.
+#[pyfunction]
+pub fn sample_population_times<'py>(
+    py: Python<'py>,
+    mut rng: PyRefMut<'py, PyRng>,
+    times: PyReadonlyArray1<'py, f64>,
+    diameters: PyReadonlyArray1<'py, f64>,
+    cumulative: PyReadonlyArray2<'py, f64>,
+    query: PyReadonlyArray1<'py, f64>,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-    let out = mc::sample_times(&mut rng.inner, times.as_slice()?, cumulative.as_slice()?, n).map_err(PyValueError::new_err)?;
-    Ok(out.into_pyarray(py))
+    let t = table(times, diameters, cumulative)?.sample_times(&mut rng.inner, query.as_slice()?);
+    Ok(t.map_err(PyValueError::new_err)?.into_pyarray(py))
 }
 
 /// Random locations, uniform in area, within the given faces. Returns (lon, lat) arrays in degrees.

@@ -100,12 +100,99 @@ class TestProduction(unittest.TestCase):
             p = Production(production=production, seed=11)
             ages = p.compute_time(np.full(n, 100.0), time_start=t_start, time_end=t_end)
             self.assertEqual(ages.size, n)
-            self.assertTrue(np.all(np.diff(ages) <= 0.0), "ages are sorted from oldest to youngest")
             self.assertTrue(np.all((ages >= t_end) & (ages <= t_start)))
             edges = np.linspace(t_end, t_start, 6)
             counts, _ = np.histogram(ages, bins=edges)
             expected = p.chronology(time_start=edges[1:], time_end=edges[:-1])
             np.testing.assert_allclose(counts / n, expected / expected.sum(), atol=0.005, err_msg=production)
+
+    def test_subclass_of_a_built_in_uses_its_own_chronology(self):
+        # A subclass of a built-in production function that replaces the chronology in Python is sampled and inverted with
+        # it, not with the built-in's Rust model
+        from cratermaker.components.production.neukum import NeukumProduction
+
+        class Constant(NeukumProduction):
+            def _chronology(self, time_start, time_end, **kwargs):
+                return np.asarray(time_start, dtype=float) - np.asarray(time_end, dtype=float)
+
+        p = Constant(seed=5)
+        n = p.function(diameter=1000.0, time_start=4000.0)
+        self.assertAlmostEqual(float(n), 4000.0 * float(p.csfd(1000.0)), delta=1e-9 * float(n))
+        self.assertAlmostEqual(p.age_from_D_N(1000.0, n), 4000.0, places=4)
+        self.assertAlmostEqual(float(p.D_from_N_age(n, 4000.0)), 1000.0, places=3)
+        # The ages are uniform at a constant rate (the Neukum chronology would put most of them in the oldest fifth)
+        ages = p.compute_time(np.full(100_000, 100.0), time_start=4000.0, time_end=0.0)
+        self.assertAlmostEqual(np.mean(ages > 3200.0), 0.2, delta=0.005)
+        _, ages = p.sample(time_start=4000.0, diameter_range=(1e3, 1e5), area=1e13)
+        self.assertAlmostEqual(np.mean(ages > 3200.0), 0.2, delta=0.02)
+
+    def test_time_varying_size_distribution(self):
+        # A production function defined by _function alone, whose size distribution changes with time: an old population
+        # with a steep power law (slope -3) that decays with a time constant of 100 My, and a constant-rate population with
+        # a shallow one (slope -2). Large craters are then younger, on average, than small ones.
+        class TwoPopulations(Production):
+            def _function(self, diameter, time_start, time_end, **kwargs):
+                def n(age):
+                    old = 1e-6 * np.exp(-(4000.0 - age) / 100.0)
+                    return old * (diameter / 1000.0) ** -3.0 + 1e-11 * age * (diameter / 1000.0) ** -2.0
+
+                return n(np.asarray(time_start)) - n(np.asarray(time_end))
+
+            @property
+            def valid_time(self):
+                return (0.0, 4000.0)
+
+        p = TwoPopulations(seed=3)
+        # The derived size distribution, chronology, and table layout of function()
+        np.testing.assert_allclose(p.csfd([1e3, 1e4]), p._function(np.array([1e3, 1e4]), 1.0, 0.0))
+        self.assertAlmostEqual(float(p.chronology(1.0)), 1.0, places=12)
+        self.assertEqual(p.function(diameter=[1e3, 2e3, 4e3], time_start=[10.0, 20.0]).shape, (3, 2))
+        # Ages and diameters invert the function
+        n = float(p.function(diameter=2e3, time_start=3900.0))
+        self.assertAlmostEqual(p.age_from_D_N(2e3, n), 3900.0, places=4)
+        self.assertAlmostEqual(float(p.D_from_N_age(n, 3900.0)), 2e3, delta=1e-4)
+        # The sampled population: its number is the expected one, and large craters are younger than small ones
+        area = 3e12
+        d, t = p.sample(time_start=4000.0, diameter_range=(1e3, 1e5), area=area)
+        expected = float(p.function(1e3, 4000.0) - p.function(1e5, 4000.0)) * area
+        self.assertLess(abs(d.size - expected), 5.0 * np.sqrt(expected))
+        self.assertTrue(np.all(np.diff(t) <= 0.0), "sorted from oldest to youngest")
+        self.assertLess(np.mean(t[d > 1e4]), np.mean(t[d < 2e3]) - 150.0)
+        # The fraction of craters larger than 10 km formed in the last 3500 My follows the function
+        young = np.mean(t[d > 1e4] < 3500.0)
+        n_young = float(p.function(1e4, 3500.0) - p.function(1e5, 3500.0))
+        n_all = float(p.function(1e4, 4000.0) - p.function(1e5, 4000.0))
+        self.assertAlmostEqual(young, n_young / n_all, delta=0.025)
+        # The ages drawn for given diameters depend on the diameters in the same way
+        ages = p.compute_time(np.r_[np.full(5000, 1.1e3), np.full(5000, 5e4)], time_start=4000.0, time_end=0.0)
+        self.assertLess(np.mean(ages[5000:]), np.mean(ages[:5000]) - 150.0)
+
+    def test_python_and_rust_models_draw_alike(self):
+        # A power law written in Python is sampled like the built-in one from the same seed (the tables differ in rounding)
+        from cratermaker.components.production.powerlaw import PowerLawProduction
+
+        class PythonPowerLaw(PowerLawProduction):
+            def _function(self, diameter, time_start, time_end, **kwargs):
+                return self.N1_coef * diameter**self.slope * (time_start - time_end)
+
+        built_in, python = Production(production="powerlaw", seed=21), PythonPowerLaw(seed=21)
+        args = dict(time_start=10.0, diameter_range=(100.0, 1e4), area=1e8)
+        (d0, t0), (d1, t1) = built_in.sample(**args), python.sample(**args)
+        self.assertEqual(d0.size, d1.size)
+        np.testing.assert_allclose(d0, d1, rtol=1e-9)
+        np.testing.assert_allclose(t0, t1, rtol=1e-9)
+
+    def test_a_production_function_must_be_defined(self):
+        class Nothing(Production):
+            pass
+
+        class OnlyCsfd(Production):
+            def _csfd(self, diameter, **kwargs):
+                return diameter**-2.0
+
+        for cls in (Nothing, OnlyCsfd):
+            with self.assertRaises(TypeError):
+                cls()
 
     def test_make_production(self):
         # Test that Production.maker returns a valid production model
