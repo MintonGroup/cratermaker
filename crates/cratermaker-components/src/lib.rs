@@ -15,6 +15,7 @@ pub mod scaling;
 pub(crate) mod storage_common;
 pub mod subsurface;
 pub mod surface;
+pub mod target;
 
 pub use error::{CratermakerError, Result};
 

@@ -2,6 +2,7 @@
 
 use crate::rng::{normal, random, truncated_normal};
 use crate::rootfind::{BRENTQ_MAXITER, BRENTQ_RTOL, BRENTQ_XTOL, BrentqResult, brentq};
+use crate::target::TransitionScaleType;
 use crate::{CratermakerError, Result};
 use rand::Rng;
 use std::f64::consts::PI;
@@ -219,6 +220,85 @@ pub struct ScalingFactors {
 }
 
 impl FinalScaling {
+    /// Construct the default Cratermaker Monte Carlo final-crater scaling model from target gravity (m/s²)
+    /// and crustal transition regime (Schenk et al. 2021; Melosh 1989; Holsapple 1993; Croft 1985).
+    pub fn montecarlo(
+        gravity: f64,
+        transition_scale_type: TransitionScaleType,
+        multiring_transition: Option<f64>,
+    ) -> Result<Self> {
+        if !(gravity > 0.0 && gravity.is_finite()) {
+            return Err(CratermakerError::InvalidInput(format!(
+                "gravity must be positive and finite, got {gravity}"
+            )));
+        }
+        let (a, b, sigma) = match transition_scale_type {
+            TransitionScaleType::Ice => (-0.706_698_561_723_086_4, 3.522_686_336_318_02, 0.103_378_900_915_265_12),
+            TransitionScaleType::Silicate => (-0.548_457_569_457_569_7, 4.273_339, 0.069_989_882_289_072_5),
+        };
+        let transition_nominal = 10.0_f64.powf(a * gravity.log10() + b);
+        let multiring = multiring_transition.unwrap_or(MULTIRING_TRANSITION_RATIO * transition_nominal);
+        Ok(Self {
+            transition_nominal,
+            transition_log10_sigma: sigma,
+            simple_enlargement: 0.84,
+            simple_enlargement_sigma: 0.04,
+            complex_enlargement: 1.10,
+            final_exp: 0.19,
+            final_exp_sigma: 0.0001,
+            multiring_transition: Some(multiring),
+        })
+    }
+
+    /// Construct the deterministic CTEM final-crater scaling model from target gravity (m/s²)
+    /// and crustal transition regime (Richardson 2009; Pike 1980; Croft 1985; Schenk et al. 2004).
+    pub fn ctem(
+        gravity: f64,
+        transition_scale_type: TransitionScaleType,
+        multiring_transition: Option<f64>,
+    ) -> Result<Self> {
+        if !(gravity > 0.0 && gravity.is_finite()) {
+            return Err(CratermakerError::InvalidInput(format!(
+                "gravity must be positive and finite, got {gravity}"
+            )));
+        }
+        let (final_exp, simple_complex_fac, simple_complex_exp) = match transition_scale_type {
+            TransitionScaleType::Ice => (0.155, 3081.39, -1.22486),
+            TransitionScaleType::Silicate => (1.0 / 0.885 - 1.0, 23_671.5, -1.0303),
+        };
+        let transition_nominal = simple_complex_fac * gravity.powf(simple_complex_exp);
+        Ok(Self {
+            transition_nominal,
+            transition_log10_sigma: 0.0,
+            simple_enlargement: 0.84,
+            simple_enlargement_sigma: 0.0,
+            complex_enlargement: 1.02,
+            final_exp,
+            final_exp_sigma: 0.0,
+            multiring_transition,
+        })
+    }
+
+    /// Convert a slice of final crater diameters (m) to nominal projectile diameters (m) without advancing an RNG.
+    pub fn nominal_final_to_projectile(
+        &self,
+        final_diameters: &[f64],
+        ts: &TransientScaling,
+    ) -> Result<Vec<f64>> {
+        let nom = self.nominal();
+        let mut out = Vec::with_capacity(final_diameters.len());
+        for &d_f in final_diameters {
+            let mtype = if d_f < nom.transition_diameter {
+                MorphologyType::Simple
+            } else {
+                MorphologyType::Complex
+            };
+            let dt = nom.final_to_transient(d_f, mtype);
+            out.push(transient_to_projectile(dt, ts)?);
+        }
+        Ok(out)
+    }
+
     /// The nominal factors.
     pub fn nominal(&self) -> ScalingFactors {
         ScalingFactors {

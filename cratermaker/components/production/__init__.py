@@ -9,7 +9,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from scipy.optimize import root_scalar
 
-from cratermaker.bindings import montecarlo_bindings, production_bindings
+from cratermaker.bindings import montecarlo_bindings, production_bindings, target_bindings
 from cratermaker.components.crater import Crater
 from cratermaker.components.production._quasimc import (
     _ProductionQuasiMCMixin,
@@ -208,28 +208,17 @@ class Production(_ProductionQuasiMCMixin, ComponentBase):
             if target is None and version is not None and version in ["Moon", "Mars"]:
                 target = version
             target = Target.maker(target, **kwargs)
-            neukum_flux_bodies = production_bindings.neukum_projectile_flux_ratios()
-            kuiper_bodies = production_bindings.kuiper_belt_elbow_fluxes()
-            if explicit_neukum or target.name in neukum_flux_bodies:
-                production = "neukum"
-                if version is None or (isinstance(version, str) and version.lower() != "projectile"):
-                    if target.name in ["Moon", "Mars"]:
-                        version = target.name
-                    else:
-                        version = "projectile"
-                elif isinstance(version, str) and version.lower() == "projectile":
-                    version = "projectile"
-            elif target.name in kuiper_bodies:
-                production = "kuiperbelt"
-                version = target.name
-            elif target.name in production_bindings.zahnle_pec():
-                production = "zahnle"
-                version = target.name
-            else:
+            resolved = target_bindings.default_production_model(
+                target.name,
+                explicit_neukum=explicit_neukum,
+                version=version if isinstance(version, str) else None,
+            )
+            if resolved is None:
                 raise ValueError(
                     f"Target '{target.name}' does not have a built-in default production model; "
                     "please specify 'production' explicitly (e.g., 'powerlaw', 'neukum', 'zahnle', or 'kuiperbelt')."
                 )
+            production, version = resolved
         version = kwargs.pop("version", version)
         return super().maker(
             component=production,

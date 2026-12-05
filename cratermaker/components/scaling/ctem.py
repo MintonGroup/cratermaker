@@ -87,16 +87,8 @@ class CTEMScaling(MonteCarloScaling):
         crater diameter is 0.84 (Melosh (1989) pg. 129 just following eq. 8.2.1), and the enlargement of complex craters has the
         form of Holsapple (1993) eq. 28.
         """
-        if self.target.transition_scale_type == "ice":
-            # Complex crater scaling exponent, and simple-to-complex transition scaling coefficient and exponent, for ice
-            final_exp, simple_complex_fac, simple_complex_exp = 0.155, 3081.39, -1.22486
-        else:
-            # The same for silicate rock (the complex crater exponent is that of Croft 1985)
-            final_exp, simple_complex_fac, simple_complex_exp = 1 / 0.885 - 1.0, 23671.5, -1.0303
-        return scaling_bindings.FinalScaling(
-            transition_nominal=float(simple_complex_fac * self.target.gravity**simple_complex_exp),
-            simple_enlargement=0.84,
-            complex_enlargement=1.02,
-            final_exp=final_exp,
-            multiring_transition=self._multiring_transition,
+        return scaling_bindings.FinalScaling.ctem(
+            float(self.target.gravity),
+            str(self.target.transition_scale_type),
+            None if self._multiring_transition is None else float(self._multiring_transition),
         )

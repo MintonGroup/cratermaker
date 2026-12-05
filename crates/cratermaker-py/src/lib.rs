@@ -9,10 +9,12 @@ pub mod counting;
 pub mod montecarlo;
 pub mod morphology;
 pub mod production;
+pub mod projectile;
 pub mod rng;
 pub mod scaling;
 pub mod subsurface;
 pub mod surface;
+pub mod target;
 
 #[cfg(not(target_env = "msvc"))]
 use tikv_jemallocator::Jemalloc;
@@ -189,5 +191,42 @@ mod cratermaker {
             remap_connectivity_to_local, reset_radial_distances, slope_collapse,
             slope_collapse_field, turbulence_noise,
         };
+    }
+
+    #[pymodule]
+    mod target_bindings {
+        #[pymodule_export]
+        use crate::target::{
+            circumference, default_production_model, default_projectile_model, escape_velocity,
+            infer_transition_scale_type, sphere_volume, surface_area, surface_gravity,
+            target_catalogue,
+        };
+        #[pymodule_export]
+        const GRAVITATIONAL_CONSTANT: f64 =
+            cratermaker_components::target::GRAVITATIONAL_CONSTANT;
+    }
+
+    #[pymodule]
+    mod projectile_bindings {
+        #[pymodule_export]
+        use crate::projectile::{asteroid_velocities, comet_velocities};
+        #[pymodule_export]
+        const DEFAULT_ASTEROID_DENSITY: f64 =
+            cratermaker_components::impact::DEFAULT_ASTEROID_DENSITY;
+        #[pymodule_export]
+        const DEFAULT_COMET_DENSITY: f64 =
+            cratermaker_components::impact::DEFAULT_COMET_DENSITY;
+        #[pymodule_export]
+        const DEFAULT_GENERIC_DENSITY: f64 =
+            cratermaker_components::impact::DEFAULT_GENERIC_DENSITY;
+        #[pymodule_export]
+        const DEFAULT_GENERIC_VELOCITY: f64 =
+            cratermaker_components::impact::DEFAULT_GENERIC_VELOCITY;
+        #[pymodule_export]
+        const DEFAULT_NOMINAL_ANGLE: f64 =
+            cratermaker_components::impact::DEFAULT_NOMINAL_ANGLE;
+        #[pymodule_export]
+        const DEFAULT_NOMINAL_DIRECTION: f64 =
+            cratermaker_components::impact::DEFAULT_NOMINAL_DIRECTION;
     }
 }

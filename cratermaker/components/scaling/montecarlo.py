@@ -285,31 +285,24 @@ class MonteCarloScaling(Scaling):
         """
         Convert one or more final crater diameters (m) to nominal projectile diameters (m) without advancing ``self.rng``.
         """
-        nom_factors = self._final_scaling.nominal()
-        d_tr = nom_factors[0]
         v_vert = (
             float(self.projectile.mean_velocity) * math.sin(math.radians(45.0))
             if self.projectile.monte_carlo
             else float(self.projectile.vertical_velocity)
         )
-        scale_args = {
-            "k1": float(self.K1),
-            "mu": float(self.mu),
-            "ybar": float(self.Ybar),
-            "target_density": float(self.target.density),
-            "projectile_density": float(self.projectile.density),
-            "gravity": float(self.target.gravity),
-            "vertical_velocity": v_vert,
-        }
         is_scalar = np.ndim(final_diameter) == 0
         arr = np.asarray(final_diameter, dtype=np.float64)
-        flat = arr.ravel()
-        out = np.empty_like(flat)
-        for i, d_val in enumerate(flat):
-            d_f = float(d_val)
-            mtype = "simple" if d_f < d_tr else "complex"
-            dt = scaling_bindings.FinalScaling.final_to_transient(nom_factors, d_f, mtype)
-            out[i] = scaling_bindings.transient_to_projectile(transient_diameter=dt, **scale_args)
+        flat = np.ascontiguousarray(arr.ravel(), dtype=np.float64)
+        out = self._final_scaling.nominal_final_to_projectile(
+            flat,
+            float(self.K1),
+            float(self.mu),
+            float(self.Ybar),
+            float(self.target.density),
+            float(self.projectile.density),
+            float(self.target.gravity),
+            v_vert,
+        )
         if is_scalar:
             return float(out[0])
         return out.reshape(arr.shape)
@@ -378,25 +371,10 @@ class MonteCarloScaling(Scaling):
         curated fresh lunar craters stop being mostly simple (consistent with the 15 km depth/diameter transition of Pike (1980)
         and Croft (1985)). Each crater draws its own transition diameter from a lognormal distribution about it.
         """
-        if self.target.transition_scale_type == "ice":
-            A, B, sigma = -0.7066985617230864, 3.52268633631802, 0.10337890091526512
-        else:
-            A, B, sigma = -0.5484575694575697, 4.273339, 0.0699898822890725
-        transition_nominal = float(10 ** (A * np.log10(self.target.gravity) + B))
-        multiring_transition = (
-            float(self._multiring_transition)
-            if self._multiring_transition is not None
-            else float(scaling_bindings.MULTIRING_TRANSITION_RATIO * transition_nominal)
-        )
-        return scaling_bindings.FinalScaling(
-            transition_nominal=transition_nominal,
-            simple_enlargement=0.84,
-            complex_enlargement=1.10,
-            final_exp=0.19,
-            transition_log10_sigma=sigma,
-            simple_enlargement_sigma=0.04,
-            final_exp_sigma=0.0001,
-            multiring_transition=multiring_transition,
+        return scaling_bindings.FinalScaling.montecarlo(
+            float(self.target.gravity),
+            str(self.target.transition_scale_type),
+            None if self._multiring_transition is None else float(self._multiring_transition),
         )
 
     @property

@@ -208,17 +208,13 @@ class Projectile(ComponentBase):
         TypeError
             If the specified projectile component type is not a string or a subclass of Projectile.
         """
-        from cratermaker.components.projectile.asteroids import AsteroidProjectiles
-        from cratermaker.components.projectile.comets import CometProjectiles
+        from cratermaker.bindings import target_bindings
         from cratermaker.components.target import Target
 
         target = Target.maker(target, **kwargs)
         if projectile is None:
-            if target.name in AsteroidProjectiles._catalogue:
-                projectile = "asteroids"
-            elif target.name in CometProjectiles._catalogue:
-                projectile = "comets"
-            else:
+            projectile = target_bindings.default_projectile_model(target.name)
+            if projectile is None:
                 raise ValueError(
                     f"Target '{target.name}' is not in the built-in impactor catalogues; "
                     "please specify 'projectile' explicitly (e.g., 'asteroids', 'comets', or 'generic')."

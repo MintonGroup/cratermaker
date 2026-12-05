@@ -189,6 +189,65 @@ impl PyFinalScaling {
     fn final_to_transient(factors: Factors, diameter: f64, morphology_type_name: &str) -> PyResult<f64> {
         Ok(to_factors(factors).final_to_transient(diameter, morphology_type(morphology_type_name)?))
     }
+
+    /// Construct the Cratermaker Monte Carlo final-crater scaling model from target gravity and crustal regime.
+    #[staticmethod]
+    #[pyo3(signature = (gravity, transition_scale_type, multiring_transition=None))]
+    fn montecarlo(
+        gravity: f64,
+        transition_scale_type: &str,
+        multiring_transition: Option<f64>,
+    ) -> PyResult<Self> {
+        let regime = cratermaker_components::target::TransitionScaleType::parse(transition_scale_type)
+            .map_err(to_py_err)?;
+        let inner = FinalScaling::montecarlo(gravity, regime, multiring_transition).map_err(to_py_err)?;
+        Ok(Self { inner })
+    }
+
+    /// Construct the deterministic CTEM final-crater scaling model from target gravity and crustal regime.
+    #[staticmethod]
+    #[pyo3(signature = (gravity, transition_scale_type, multiring_transition=None))]
+    fn ctem(
+        gravity: f64,
+        transition_scale_type: &str,
+        multiring_transition: Option<f64>,
+    ) -> PyResult<Self> {
+        let regime = cratermaker_components::target::TransitionScaleType::parse(transition_scale_type)
+            .map_err(to_py_err)?;
+        let inner = FinalScaling::ctem(gravity, regime, multiring_transition).map_err(to_py_err)?;
+        Ok(Self { inner })
+    }
+
+    /// Vectorized conversion from final crater diameters (m) to nominal projectile diameters (m).
+    #[allow(clippy::too_many_arguments)]
+    fn nominal_final_to_projectile<'py>(
+        &self,
+        py: Python<'py>,
+        final_diameters: PyReadonlyArray1<'py, f64>,
+        k1: f64,
+        mu: f64,
+        ybar: f64,
+        target_density: f64,
+        projectile_density: f64,
+        gravity: f64,
+        vertical_velocity: f64,
+    ) -> PyResult<Bound<'py, numpy::PyArray1<f64>>> {
+        let slice = final_diameters.as_slice()?;
+        let ts = TransientScaling {
+            k1,
+            mu,
+            ybar,
+            target_density,
+            projectile_density,
+            gravity,
+            vertical_velocity,
+        };
+        let inner = &self.inner;
+        let out = py
+            .detach(|| inner.nominal_final_to_projectile(slice, &ts))
+            .map_err(to_py_err)?;
+        Ok(out.into_pyarray(py))
+    }
 }
 
 /// The projectiles, target and scaling relationships of a crater population (see `cratermaker_components::impact`).

@@ -30,7 +30,7 @@ Each simulation tracks impact glass spherules in 50 Ma age bins (0–3000 Ma), c
 - Abramov et al. (2012) [#]_ melt-zone production (``model="huang2018_glass"``),
 - Zone I (melt) and Zone III (shock > 5 GPa) destruction of preexisting glass vs. Zone II survival,
 - Distal onset-distance cutoff (``onset_radius_ratio`` = 0, 3, 10, and 20 crater radii), and
-- CTEM crater rays as modeled by Blevins et al. (2025a) [#]_ (``do_rays=True``), lateral diffusion/slope collapse, and Costello et al. (2018) [#]_ / Gault (1974) [#]_ vertical gardening.
+- Crater rays as modeled by Blevins et al. (2025a) [#]_ (``do_rays=True``), lateral diffusion/slope collapse, and a hybrid model of vertical gardening based on Costello et al. (2018) [#]_ but with a treatment of ray-like distal/secondary effects derived from the model of Minton et al. (2019) [#]_ vertical gardening.
 
 References
 ----------
@@ -39,9 +39,9 @@ References
 .. [#] Abramov, O., Wong, S.M., Kring, D.A., 2012. Differential melt scaling for oblique impacts on terrestrial planets. Icarus 218, 906-916. `doi:10.1016/j.icarus.2011.12.022 <https://doi.org/10.1016/j.icarus.2011.12.022>`_
 .. [#] Blevins, A.M., Minton, D.A., Huang, Y.H., Du, J., Tremblay, M.M., Fassett, C.I., 2025. Apollo Impact Melts Record a Rapidly Declining Impact Rate in the Late Imbrian. Journal of Geophysical Research: Planets 130, e2024JE008722. `doi:10.1029/2024JE008722 <https://doi.org/10.1029/2024JE008722>`_
 .. [#] Costello, E.S., Ghent, R.R., Lucey, P.G., 2018. The mixing of lunar regolith: Vital updates to a canonical model. Icarus 314, 327-344. `doi:10.1016/j.icarus.2018.05.023 <https://doi.org/10.1016/j.icarus.2018.05.023>`_
-.. [#] Gault, D.E., Hörz, F., Brownlee, D.E., Hartung, J.B., 1974. Mixing of the lunar regolith, in: Proceedings of the 5th Lunar Science Conference. pp. 2365-2386. `ADS <https://ui.adsabs.harvard.edu/abs/1974LPSC....5.2365G/abstract>`__
+.. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
 
-.. GENERATED FROM PYTHON SOURCE LINES 25-163
+.. GENERATED FROM PYTHON SOURCE LINES 25-161
 
 
 
@@ -222,7 +222,7 @@ References
                     glass_fraction=0.05,
                     onset_radius_ratio=onset_radius_ratio,
                 )
-                comp.set_mixing("poisson", excavation_ratio=0.1, secondary_factor=0.1)
+                comp.set_mixing("hybrid", excavation_ratio=0.1, secondary_factor=0.1)
 
                 sim.largest_crater = largest_crater
                 sim.run(time_start=time_start, time_end=0.0, n_intervals=6)
@@ -270,9 +270,7 @@ References
         if onset == 10.0:
             onset_results[onset] = depth_results[0.10]
         else:
-            onset_results[onset] = run_glass_ensemble(
-                onset_radius_ratio=onset, n_runs=4, depths=(0.10,)
-            )[0.10]
+            onset_results[onset] = run_glass_ensemble(onset_radius_ratio=onset, n_runs=4, depths=(0.10,))[0.10]
 
     from cratermaker.utils.plotting_utils import AgeDistributionPlot
 
@@ -310,7 +308,7 @@ References
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 53.526 seconds)
+   **Total running time of the script:** (0 minutes 52.502 seconds)
 
 
 .. _sphx_glr_download_auto_examples_06-subsurface_6.2-huang2018_impact_glass_ages.py:

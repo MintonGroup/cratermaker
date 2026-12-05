@@ -1,5 +1,6 @@
 from typing import Any
 
+from cratermaker.bindings import projectile_bindings
 from cratermaker.components.projectile import Projectile
 from cratermaker.components.target import Target
 from cratermaker.constants import FloatLike
@@ -58,13 +59,17 @@ class GenericProjectiles(Projectile):
             |kwargs|
         """
         # set the defaults
-        projectile_density = 1000.0 if projectile_density is None else projectile_density
-        projectile_angle = 45.0 if projectile_angle is None else projectile_angle
-        projectile_direction = 0.0 if projectile_direction is None else projectile_direction
+        projectile_density = (
+            float(projectile_bindings.DEFAULT_GENERIC_DENSITY) if projectile_density is None else projectile_density
+        )
+        projectile_angle = float(projectile_bindings.DEFAULT_NOMINAL_ANGLE) if projectile_angle is None else projectile_angle
+        projectile_direction = (
+            float(projectile_bindings.DEFAULT_NOMINAL_DIRECTION) if projectile_direction is None else projectile_direction
+        )
         projectile_location = (0.0, 0.0) if projectile_location is None else projectile_location
         if projectile_mean_velocity is None:
             if monte_carlo:
-                projectile_mean_velocity = 20.0e3
+                projectile_mean_velocity = float(projectile_bindings.DEFAULT_GENERIC_VELOCITY)
             else:
                 projectile_mean_velocity = projectile_velocity
         super().__init__(

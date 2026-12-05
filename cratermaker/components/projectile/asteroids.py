@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from cratermaker.bindings import projectile_bindings
 from cratermaker.components.projectile import CataloguedProjectile, Projectile
 
 
@@ -24,18 +25,6 @@ class AsteroidProjectiles(CataloguedProjectile):
     .. [#ast_ob14] O'Brien, D.P., Marchi, S., Morbidelli, A., Bottke, W.F., Schenk, P.M., Russell, C.T., Raymond, C.A., 2014. Constraining the cratering chronology of Vesta. Planetary and Space Science 103, 131-142. `doi:10.1016/j.pss.2014.05.013 <https://doi.org/10.1016/j.pss.2014.05.013>`_
     """
 
-    _default_density = 2250.0
+    _default_density = float(projectile_bindings.DEFAULT_ASTEROID_DENSITY)
     _fallback_target_key = "Moon"
-    _catalogue = {
-        "Mercury": 40500.0,
-        "Venus": 25900.0,
-        "Earth": 20300.0,
-        "Moon": 17400.0,
-        "Mars": 13100.0,
-        # Mars-system asteroid velocities with Mars gravitational focusing (sqrt(v_inf^2 + 3*v_orb^2 + v_esc^2))
-        "Phobos": 12650.0,
-        "Deimos": 12320.0,
-        "Ceres": 4800.0,
-        "Vesta": 5300.0,
-        "MBA": 5300.0,
-    }
+    _catalogue = projectile_bindings.asteroid_velocities()

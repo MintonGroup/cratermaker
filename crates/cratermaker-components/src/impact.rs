@@ -9,6 +9,122 @@ use crate::{CratermakerError, Result};
 use rand::Rng;
 use std::f64::consts::PI;
 
+/// Default bulk density (kg/m³) of asteroidal impactors.
+pub const DEFAULT_ASTEROID_DENSITY: f64 = 2250.0;
+
+/// Default bulk density (kg/m³) of cometary and Kuiper Belt impactors.
+pub const DEFAULT_COMET_DENSITY: f64 = 500.0;
+
+/// Default bulk density (kg/m³) of generic user-configured impactors.
+pub const DEFAULT_GENERIC_DENSITY: f64 = 1000.0;
+
+/// Default mean impact velocity (m/s) for generic Monte Carlo impactors.
+pub const DEFAULT_GENERIC_VELOCITY: f64 = 20_000.0;
+
+/// Default deterministic impact angle from horizontal (degrees) when `monte_carlo = false`.
+pub const DEFAULT_NOMINAL_ANGLE: f64 = 45.0;
+
+/// Default deterministic impact azimuth clockwise from north (degrees) when `monte_carlo = false`.
+pub const DEFAULT_NOMINAL_DIRECTION: f64 = 0.0;
+
+/// Mean asteroidal impact speeds (m/s) for inner solar system bodies and the main asteroid belt
+/// (Minton & Malhotra 2010; Yue et al. 2013; Marchi et al. 2012, 2016; O'Brien et al. 2014).
+pub const ASTEROID_VELOCITIES: [(&str, f64); 10] = [
+    ("Mercury", 40_500.0),
+    ("Venus", 25_900.0),
+    ("Earth", 20_300.0),
+    ("Moon", 17_400.0),
+    ("Mars", 13_100.0),
+    ("Phobos", 12_650.0),
+    ("Deimos", 12_320.0),
+    ("Ceres", 4_800.0),
+    ("Vesta", 5_300.0),
+    ("MBA", 5_300.0),
+];
+
+/// Mean cometary and Kuiper Belt impact speeds (m/s) across the solar system
+/// (Zahnle et al. 2003; Greenstreet et al. 2019; Jeffers et al. 2001; Anslow et al. 2023).
+pub const COMET_VELOCITIES: [(&str, f64); 59] = [
+    ("Mercury", 42_500.0),
+    ("Venus", 28_700.0),
+    ("Earth", 24_000.0),
+    ("Moon", 21_300.0),
+    ("Mars", 17_000.0),
+    ("Phobos", 16_600.0),
+    ("Deimos", 16_400.0),
+    ("Vesta", 10_500.0),
+    ("Ceres", 8_800.0),
+    ("Metis", 59_000.0),
+    ("Amalthea", 50_000.0),
+    ("Thebe", 45_000.0),
+    ("Io", 32_000.0),
+    ("Europa", 26_000.0),
+    ("Ganymede", 20_000.0),
+    ("Callisto", 15_000.0),
+    ("Himalia", 6_100.0),
+    ("Prometheus", 32_000.0),
+    ("Pandora", 31_000.0),
+    ("Epimetheus", 30_000.0),
+    ("Janus", 30_000.0),
+    ("Mimas", 27_000.0),
+    ("Enceladus", 24_000.0),
+    ("Tethys", 21_000.0),
+    ("Telesto", 21_000.0),
+    ("Calypso", 21_000.0),
+    ("Dione", 19_000.0),
+    ("Helene", 19_000.0),
+    ("Rhea", 16_000.0),
+    ("Titan", 10_500.0),
+    ("Hyperion", 9_400.0),
+    ("Iapetus", 6_100.0),
+    ("Phoebe", 3_200.0),
+    ("Cordelia", 20_000.0),
+    ("Ophelia", 19_000.0),
+    ("Bianca", 18_000.0),
+    ("Cressida", 18_000.0),
+    ("Desdemona", 18_000.0),
+    ("Juliet", 18_000.0),
+    ("Portia", 18_000.0),
+    ("Rosalind", 17_000.0),
+    ("Belinda", 16_000.0),
+    ("Puck", 15_000.0),
+    ("Miranda", 12_500.0),
+    ("Ariel", 10_300.0),
+    ("Umbriel", 8_700.0),
+    ("Titania", 6_800.0),
+    ("Oberon", 5_900.0),
+    ("Naiad", 22_000.0),
+    ("Thalassa", 22_000.0),
+    ("Despina", 21_000.0),
+    ("Galatea", 20_000.0),
+    ("Larissa", 18_000.0),
+    ("Proteus", 14_000.0),
+    ("Triton", 8_200.0),
+    ("Nereid", 2_800.0),
+    ("Pluto", 1_900.0),
+    ("Charon", 1_800.0),
+    ("Arrokoth", 500.0),
+    ("KBO", 1_800.0),
+];
+
+/// Look up the mean asteroidal impact speed (m/s) for `target` (case-insensitive).
+pub fn lookup_asteroid_velocity(target: &str) -> Option<f64> {
+    ASTEROID_VELOCITIES
+        .iter()
+        .copied()
+        .find(|(name, _)| name.eq_ignore_ascii_case(target))
+        .map(|(_, v)| v)
+}
+
+/// Look up the mean cometary/KBO impact speed (m/s) for `target` (case-insensitive).
+pub fn lookup_comet_velocity(target: &str) -> Option<f64> {
+    COMET_VELOCITIES
+        .iter()
+        .copied()
+        .find(|(name, _)| name.eq_ignore_ascii_case(target))
+        .map(|(_, v)| v)
+}
+
 /// A speed drawn from the Maxwell distribution of mean `mean` (the magnitude of a vector of three normal components).
 pub fn maxwellian_speed<R: Rng + ?Sized>(rng: &mut R, mean: f64) -> f64 {
     if !(mean > 0.0 && mean.is_finite()) {
