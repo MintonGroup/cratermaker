@@ -256,7 +256,7 @@ Two dimensional plots of the surface can be made with the |sim.plot| method, whi
 
 
 Exporting data
-==============
+--------------
 
 If you have old simulation data that you want to visualize, you can make use of the |sim.export| method. This method allows for exporting component data into multiple different formats, including "VTK", "GeoTIFF", "GPKG", "Esri Shapefile", and more, depending on the component. 
 
@@ -268,7 +268,7 @@ For instance, to export the surface mesh to a VTK file that can be opened up wit
 
 For a more sophisticated set of post-processing analysis tools, you can also export the surface mesh and data in other formats using |sim.export| using the "driver" option to control how to export the data. For instance, with the "vtk" driver, you can visualize Cratermaker data using `ParaView <https://www.paraview.org/>`__.
 
-The simulation stores its mesh and time-varying surface fields in the ``surface`` folder (``surface/grid.zarr`` and ``surface/surface.zarr``). When exported to VTK format, a file called ``surface000000.vtp`` is written to the ``export`` folder. In this example, the simulation only contains one interval, so only one file is created (see :ref:`ug-simulation` for how to run multi-interval simulations). 
+The simulation stores its mesh and time-varying surface fields in the ``surface`` folder (``surface/grid.zarr`` and ``surface/surface.zarr``). When exported to VTK format, a file called ``surface000000.vtp`` is written to the ``exports`` folder. In this example, the simulation only contains one interval, so only one file is created (see :ref:`ug-simulation` for how to run multi-interval simulations). 
 
 
 
@@ -289,7 +289,7 @@ ParaView can be used to visualize the surface mesh, and also to create animation
     cleanup()
 
 Exporting multi-interval data
------------------------------
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 By default, |sim.export| will only export the most recent interval in a multi-interval run. However, you can specify which intervals to export using the ``interval`` parameter. The default is ``interval=-1`` (the most recent interval), and passing ``None`` will export all previously saved intervals. This is useful for re-processing long-running simulations without having to re-run them.
 

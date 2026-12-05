@@ -16,8 +16,9 @@
 //!   Greenstreet et al., 2019).
 
 use crate::montecarlo::{ProductionTable, population_grids, spanning_diameter_range};
-use ndarray::Array2;
 use crate::rootfind::{BRENTQ_MAXITER, BRENTQ_RTOL, BrentqResult, brentq};
+use crate::{CratermakerError, Result};
+use ndarray::Array2;
 use rand::Rng;
 use std::f64::consts::PI;
 
@@ -38,6 +39,24 @@ pub const NEUKUM_PROJECTILE: [f64; 15] = [
 
 /// The versions of the Neukum production function.
 pub const NEUKUM_VERSIONS: [&str; 3] = ["Moon", "Mars", "Projectile"];
+
+/// Projectile impact flux per unit area relative to the Moon for inner Solar System bodies.
+///
+/// Terrestrial planet ratios come from Le Feuvre & Wieczorek (2011, Table 3, long-term average for Mars),
+/// Martian satellite ratios scale the Mars encounter flux to orbital gravitational focusing, and Vesta/Ceres
+/// reflect Main-Belt Asteroid intrinsic collision probabilities relative to lunar NEO flux (Marchi et al.,
+/// 2012; O'Brien et al., 2014; Marchi et al., 2016).
+pub const NEUKUM_PROJECTILE_FLUX_RATIO: [(&str, f64); 9] = [
+    ("Moon", 1.0),
+    ("Mercury", 1.82),
+    ("Venus", 1.75),
+    ("Earth", 1.58),
+    ("Mars", 2.76),
+    ("Phobos", 2.50),
+    ("Deimos", 2.41),
+    ("Vesta", 42.0),
+    ("Ceres", 34.0),
+];
 
 /// The exponential coefficient of the lunar Neukum chronology (per km² for D > 1 km).
 const NEUKUM_CEXP_MOON: f64 = 5.44e-14;
@@ -131,30 +150,136 @@ const D_BRACKET: (f64, f64) = (1e-6, 1e6);
 /// The bracket of ages (My) searched by [`ProductionModel::age_from_d_n`] when the model has no valid time range.
 const AGE_BRACKET: (f64, f64) = (0.0, 1e6);
 
+/// Whether a production model generates crater diameters or projectile diameters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GeneratorType {
+    /// Final crater diameters.
+    Crater,
+    /// Impactor (projectile) diameters.
+    Projectile,
+}
+
+impl GeneratorType {
+    /// Canonical lowercase string representation (`"crater"` or `"projectile"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Crater => "crater",
+            Self::Projectile => "projectile",
+        }
+    }
+
+    /// Parse `"crater"` or `"projectile"` (case-insensitive).
+    pub fn parse(name: &str) -> Result<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "crater" => Ok(Self::Crater),
+            "projectile" => Ok(Self::Projectile),
+            _ => Err(CratermakerError::InvalidInput(format!(
+                "generator_type must be 'crater' or 'projectile', got {name:?}"
+            ))),
+        }
+    }
+}
+
 /// The size distribution case of the Zahnle et al. (2003) ecliptic-comet model (Eqs. 14-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZahnleCase {
+    /// Case A: shallow sub-1.5 km comet slope (derived from Galilean satellites).
     A,
+    /// Case B: steeper sub-1.5 km comet slope (Triton-like).
     B,
+    /// Case C: steep single slope below 6.3 km.
     C,
+}
+
+impl ZahnleCase {
+    /// Canonical uppercase label (`"A"`, `"B"`, or `"C"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::A => "A",
+            Self::B => "B",
+            Self::C => "C",
+        }
+    }
+
+    /// Parse `"A"`, `"B"`, or `"C"` (case-insensitive).
+    pub fn parse(case: &str) -> Result<Self> {
+        match case.to_ascii_uppercase().as_str() {
+            "A" => Ok(Self::A),
+            "B" => Ok(Self::B),
+            "C" => Ok(Self::C),
+            _ => Err(CratermakerError::InvalidInput(format!(
+                "case must be 'A', 'B', or 'C', got {case:?}"
+            ))),
+        }
+    }
 }
 
 /// A production function.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProductionModel {
-    Neukum { coef: Vec<f64>, d_range_km: (f64, f64), cexp: f64, clin: f64, tau: f64, projectile: bool },
-    Robbins { coef: [f64; 4] },
-    PowerLaw { n1_coef: f64, slope: f64, projectile: bool },
-    Zahnle { case: ZahnleCase, decay: bool, nj_15: f64, p_ec: f64, target_radius: f64 },
-    KuiperBelt { elbow_flux: f64, decay: bool },
+    /// Neukum polynomial crater or projectile production model.
+    Neukum {
+        /// Polynomial coefficients of `log10 N` in `log10(D/km)`.
+        coef: Vec<f64>,
+        /// Valid polynomial diameter range `(d_min_km, d_max_km)`.
+        d_range_km: (f64, f64),
+        /// Exponential chronology amplitude.
+        cexp: f64,
+        /// Linear chronology coefficient.
+        clin: f64,
+        /// Exponential chronology decay constant (Gy).
+        tau: f64,
+        /// Multiplicative flux ratio relative to the reference population.
+        flux_multiplier: f64,
+        /// Whether `coef` parameterizes projectile R-plot (`true`) or crater CSFD (`false`).
+        projectile: bool,
+    },
+    /// Robbins (2014) lunar chronology paired with the lunar Neukum CSFD shape.
+    Robbins {
+        /// `(alpha, beta, gamma, delta)` chronology coefficients.
+        coef: [f64; 4],
+    },
+    /// Constant-rate power-law size-frequency distribution.
+    PowerLaw {
+        /// Cumulative number density at `D = 1 m` per m² per My.
+        n1_coef: f64,
+        /// Power-law cumulative exponent.
+        slope: f64,
+        /// Whether diameters represent projectiles (`true`) or craters (`false`).
+        projectile: bool,
+    },
+    /// Zahnle et al. (2003) outer Solar System ecliptic-comet model.
+    Zahnle {
+        /// Impactor SFD case (`A`, `B`, or `C`).
+        case: ZahnleCase,
+        /// Whether the impact rate decays as `1/t` from Solar System formation.
+        decay: bool,
+        /// Present-day Jupiter impact rate for `d > 1.5 km` (`yr^-1`).
+        nj_15: f64,
+        /// Target ecliptic-comet impact probability relative to Jupiter.
+        p_ec: f64,
+        /// Target radius (m).
+        target_radius: f64,
+    },
+    /// Singer et al. (2019) / Greenstreet et al. (2019) Kuiper Belt impactor model.
+    KuiperBelt {
+        /// Cumulative projectile flux for `d >= 2 km` (`m^-2 My^-1`).
+        elbow_flux: f64,
+        /// Whether the impact rate decays as `1/t` from Solar System formation.
+        decay: bool,
+    },
 }
 
 /// The entry of a named table, matched without regard to case.
-fn lookup<T: Copy>(table: &[(&'static str, T)], name: &str, what: &str) -> Result<(&'static str, T), String> {
-    table.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).copied().ok_or_else(|| {
-        let valid: Vec<&str> = table.iter().map(|(k, _)| *k).collect();
-        format!("Unknown {what} {name:?}. Valid options are {valid:?}")
-    })
+fn lookup<T: Copy>(table: &[(&'static str, T)], name: &str, what: &str) -> Result<(&'static str, T)> {
+    table
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .copied()
+        .ok_or_else(|| {
+            let valid: Vec<&str> = table.iter().map(|(k, _)| *k).collect();
+            CratermakerError::InvalidInput(format!("Unknown {what} {name:?}. Valid options are {valid:?}"))
+        })
 }
 
 /// log10 N from a polynomial in log10(D/km).
@@ -202,6 +327,9 @@ fn neukum_csfd_1gy(coef: &[f64], (lo, hi): (f64, f64), d_km: f64) -> f64 {
 
 /// The cumulative number larger than `d_km` from an R-plot function, integrated in steps of √2 in diameter up to 10⁶ km.
 fn r_to_csfd(r: impl Fn(f64) -> f64, d_km: f64) -> f64 {
+    if !(d_km > 0.0 && d_km.is_finite()) {
+        return f64::NAN;
+    }
     let mut n = 0.0;
     let mut d = d_km;
     while d < NEUKUM_R_TO_CSFD_DLIM_KM {
@@ -222,70 +350,116 @@ fn decay_chronology(time_start: f64, time_end: f64) -> f64 {
 }
 
 impl ProductionModel {
-    /// The Neukum production function: version "Moon" or "Mars" (craters) or "Projectile".
-    pub fn neukum(version: &str) -> Result<Self, String> {
+    /// The Neukum production function: version "Moon" or "Mars" (craters) or "Projectile", with unit flux multiplier.
+    pub fn neukum(version: &str) -> Result<Self> {
+        Self::neukum_with_flux(version, 1.0)
+    }
+
+    /// The Neukum production function scaled by `flux_multiplier` (e.g. target projectile flux ratio relative to the Moon).
+    pub fn neukum_with_flux(version: &str, flux_multiplier: f64) -> Result<Self> {
+        if !(flux_multiplier > 0.0 && flux_multiplier.is_finite()) {
+            return Err(CratermakerError::InvalidInput(format!(
+                "flux_multiplier must be positive and finite, got {flux_multiplier}"
+            )));
+        }
         let clin_moon = 10f64.powf(NEUKUM_MOON[0]);
         let (coef, d_range_m, projectile): (&[f64], (f64, f64), bool) = match version.to_ascii_lowercase().as_str() {
             "moon" => (&NEUKUM_MOON, (10.0, 1000.0e3), false),
             "mars" => (&NEUKUM_MARS, (15.0, 362.0e3), false),
             // Estimated from Fig. 16 of Ivanov et al. (2001)
             "projectile" => (&NEUKUM_PROJECTILE, (0.1, 200.0e3), true),
-            _ => return Err(format!("Invalid version '{version}'. Valid options are {NEUKUM_VERSIONS:?}")),
+            _ => {
+                return Err(CratermakerError::InvalidInput(format!(
+                    "Invalid version '{version}'. Valid options are {NEUKUM_VERSIONS:?}"
+                )));
+            }
         };
         let clin = 10f64.powf(coef[0]);
         // The exponential term scales with the linear one from the lunar value
-        let cexp = if version.eq_ignore_ascii_case("moon") { NEUKUM_CEXP_MOON } else { NEUKUM_CEXP_MOON * clin / clin_moon };
+        let cexp = if version.eq_ignore_ascii_case("moon") {
+            NEUKUM_CEXP_MOON
+        } else {
+            NEUKUM_CEXP_MOON * clin / clin_moon
+        };
         Ok(ProductionModel::Neukum {
             coef: coef.to_vec(),
             d_range_km: (d_range_m.0 * 1e-3, d_range_m.1 * 1e-3),
             cexp,
             clin,
             tau: NEUKUM_TAU,
+            flux_multiplier,
             projectile,
         })
     }
 
+    /// Look up the inner Solar System projectile flux multiplier relative to the Moon for `target_name`, if tabulated.
+    pub fn neukum_projectile_flux_ratio(target_name: &str) -> Option<f64> {
+        NEUKUM_PROJECTILE_FLUX_RATIO
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(target_name))
+            .map(|(_, r)| *r)
+    }
+
     /// The Robbins (2014) lunar chronology with the lunar Neukum size distribution: fit "quadratic" or "linear".
-    pub fn robbins(fit: &str) -> Result<Self, String> {
+    pub fn robbins(fit: &str) -> Result<Self> {
         let (_, coef) = lookup(&ROBBINS_FITS, fit, "Robbins fit")?;
         Ok(ProductionModel::Robbins { coef })
     }
 
     /// A power law N(>D) = n1_coef D^slope per m² per My (D in m), with a constant impact rate.
-    pub fn power_law(n1_coef: f64, slope: f64, projectile: bool) -> Result<Self, String> {
+    pub fn power_law(n1_coef: f64, slope: f64, projectile: bool) -> Result<Self> {
         if !(n1_coef >= 0.0 && n1_coef.is_finite()) {
-            return Err("N1_coef must be positive".into());
+            return Err(CratermakerError::InvalidInput("N1_coef must be positive".into()));
         }
-        Ok(ProductionModel::PowerLaw { n1_coef, slope, projectile })
+        Ok(ProductionModel::PowerLaw {
+            n1_coef,
+            slope,
+            projectile,
+        })
     }
 
     /// The Zahnle et al. (2003) ecliptic-comet projectiles on an outer Solar System body of radius `target_radius` (m).
-    pub fn zahnle(version: &str, case: ZahnleCase, decay: bool, nj_15: f64, target_radius: f64) -> Result<Self, String> {
+    pub fn zahnle(version: &str, case: ZahnleCase, decay: bool, nj_15: f64, target_radius: f64) -> Result<Self> {
         let (_, p_ec) = lookup(&ZAHNLE_PEC, version, "ZahnleProduction version")?;
-        if nj_15.is_nan() || nj_15 <= 0.0 {
-            return Err("nj_15 must be a positive float".into());
+        if !nj_15.is_finite() || nj_15 <= 0.0 {
+            return Err(CratermakerError::InvalidInput(
+                "nj_15 must be a positive float".into(),
+            ));
         }
-        if target_radius.is_nan() || target_radius <= 0.0 {
-            return Err("the target radius must be positive".into());
+        if !target_radius.is_finite() || target_radius <= 0.0 {
+            return Err(CratermakerError::InvalidInput(
+                "the target radius must be positive".into(),
+            ));
         }
-        Ok(ProductionModel::Zahnle { case, decay, nj_15, p_ec, target_radius })
+        Ok(ProductionModel::Zahnle {
+            case,
+            decay,
+            nj_15,
+            p_ec,
+            target_radius,
+        })
     }
 
     /// The Kuiper Belt projectiles on "Pluto", "Charon" or "Arrokoth".
-    pub fn kuiper_belt(version: &str, decay: bool) -> Result<Self, String> {
+    pub fn kuiper_belt(version: &str, decay: bool) -> Result<Self> {
         let (_, elbow_flux) = lookup(&kuiper_belt_elbow_fluxes(), version, "KuiperBeltProduction version")?;
         Ok(ProductionModel::KuiperBelt { elbow_flux, decay })
     }
 
-    /// Whether the diameters are of projectiles ("projectile") or of craters ("crater").
-    pub fn generator_type(&self) -> &'static str {
+    /// Typed generator kind ([`GeneratorType::Crater`] or [`GeneratorType::Projectile`]).
+    pub fn generator_kind(&self) -> GeneratorType {
         match self {
             ProductionModel::Neukum { projectile: true, .. }
             | ProductionModel::PowerLaw { projectile: true, .. }
             | ProductionModel::Zahnle { .. }
-            | ProductionModel::KuiperBelt { .. } => "projectile",
-            _ => "crater",
+            | ProductionModel::KuiperBelt { .. } => GeneratorType::Projectile,
+            _ => GeneratorType::Crater,
         }
+    }
+
+    /// Whether the diameters are of projectiles ("projectile") or of craters ("crater").
+    pub fn generator_type(&self) -> &'static str {
+        self.generator_kind().as_str()
     }
 
     /// The range of ages (My) over which the chronology is valid, if it has one.
@@ -321,9 +495,18 @@ impl ProductionModel {
 
     /// The cumulative number larger than `diameter` (m) per m² formed in the last 1 My.
     pub fn csfd(&self, diameter: f64) -> f64 {
+        if !(diameter > 0.0 && diameter.is_finite()) {
+            return f64::NAN;
+        }
         let d_km = diameter * 1e-3;
         match self {
-            ProductionModel::Neukum { coef, d_range_km, projectile, .. } => {
+            ProductionModel::Neukum {
+                coef,
+                d_range_km,
+                flux_multiplier,
+                projectile,
+                ..
+            } => {
                 // Cratermaker's reference age is 1 My, not 1 Gy: this makes the value at 1 Gy exactly the Neukum value
                 let age_norm = 1000.0 / self.chronology(1000.0, 0.0);
                 let n = if *projectile {
@@ -331,7 +514,7 @@ impl ProductionModel {
                 } else {
                     neukum_csfd_1gy(coef, *d_range_km, d_km)
                 };
-                n * age_norm * 1e-9 // from per Gy per km² to per My per m²
+                n * flux_multiplier * age_norm * 1e-9 // from per Gy per km² to per My per m²
             }
             ProductionModel::Robbins { coef } => {
                 // The lunar Neukum shape, normalized to Robbins' N(1 km) at 1 My
@@ -400,24 +583,35 @@ impl ProductionModel {
     }
 
     /// The age (My) at which a surface has `cumulative_number_density` objects larger than `diameter` (m) per m².
-    pub fn age_from_d_n(&self, diameter: f64, cumulative_number_density: f64) -> Result<f64, String> {
+    pub fn age_from_d_n(&self, diameter: f64, cumulative_number_density: f64) -> Result<f64> {
+        if !(diameter > 0.0 && diameter.is_finite()) {
+            return Err(CratermakerError::InvalidInput(format!(
+                "diameter must be positive and finite, got {diameter}"
+            )));
+        }
         let (lo, hi) = self.valid_time();
         let (lo, hi) = (lo.unwrap_or(AGE_BRACKET.0), hi.unwrap_or(AGE_BRACKET.1));
         let csfd = self.csfd(diameter);
         let f = |t: f64| Ok(csfd * self.chronology(t, 0.0) - cumulative_number_density);
-        root(brentq(f, lo, hi, ROOT_XTOL, BRENTQ_RTOL, BRENTQ_MAXITER)?, "diameter and cumulative number")
+        root(
+            brentq(f, lo, hi, ROOT_XTOL, BRENTQ_RTOL, BRENTQ_MAXITER)?,
+            "diameter and cumulative number",
+        )
     }
 
     /// The diameter (m) larger than which `cumulative_number_density` objects per m² form between the two times (My).
-    pub fn d_from_n_age(&self, cumulative_number_density: f64, time_start: f64, time_end: f64) -> Result<f64, String> {
+    pub fn d_from_n_age(&self, cumulative_number_density: f64, time_start: f64, time_end: f64) -> Result<f64> {
         let chron = self.chronology(time_start, time_end);
         let f = |d: f64| Ok(self.csfd(d) * chron - cumulative_number_density);
-        root(brentq(f, D_BRACKET.0, D_BRACKET.1, ROOT_XTOL, BRENTQ_RTOL, BRENTQ_MAXITER)?, "cumulative number and age")
+        root(
+            brentq(f, D_BRACKET.0, D_BRACKET.1, ROOT_XTOL, BRENTQ_RTOL, BRENTQ_MAXITER)?,
+            "cumulative number and age",
+        )
     }
 
     /// The model tabulated for sampling between `time_start` and `time_end` (My) with diameters (m) from `dmin` to `dmax`,
     /// on the grids of [`population_grids`]: the size distribution times the chronology of each time step.
-    pub fn table(&self, time_start: f64, time_end: f64, dmin: f64, dmax: f64) -> Result<ProductionTable, String> {
+    pub fn table(&self, time_start: f64, time_end: f64, dmin: f64, dmax: f64) -> Result<ProductionTable> {
         let (times, diameters) = population_grids(time_start, time_end, dmin, dmax)?;
         let csfd: Vec<f64> = diameters.iter().map(|&d| self.csfd(d)).collect();
         let chronology: Vec<f64> = times.windows(2).map(|w| self.chronology(w[1], w[0])).collect();
@@ -433,7 +627,7 @@ impl ProductionModel {
         time_start: f64,
         time_end: f64,
         diameters: &[f64],
-    ) -> Result<Vec<f64>, String> {
+    ) -> Result<Vec<f64>> {
         if diameters.is_empty() {
             return Ok(Vec::new());
         }
@@ -450,10 +644,12 @@ impl ProductionModel {
         time_end: f64,
         diameter_range: (f64, f64),
         area: f64,
-    ) -> Result<(Vec<f64>, Vec<f64>), String> {
+    ) -> Result<(Vec<f64>, Vec<f64>)> {
         let (dmin, dmax) = diameter_range;
-        if !(dmin > 0.0 && dmax >= dmin) {
-            return Err(format!("Diameter range invalid: ({dmin}, {dmax})"));
+        if !(dmin > 0.0 && dmax >= dmin && dmax.is_finite()) {
+            return Err(CratermakerError::InvalidInput(format!(
+                "Diameter range invalid: ({dmin}, {dmax})"
+            )));
         }
         if dmax == dmin || time_start <= time_end {
             return Ok((Vec::new(), Vec::new()));
@@ -462,11 +658,15 @@ impl ProductionModel {
     }
 }
 
-fn root(result: BrentqResult, what: &str) -> Result<f64, String> {
+fn root(result: BrentqResult, what: &str) -> Result<f64> {
     match result {
         BrentqResult::Converged(x) => Ok(x),
-        BrentqResult::NotConverged(_) => Err(format!("The root finding algorithm did not converge for the {what}")),
-        BrentqResult::SignError => Err(format!("No root lies in the search bracket for the {what}")),
+        BrentqResult::NotConverged(_) => Err(CratermakerError::ConvergenceFailure(format!(
+            "The root finding algorithm did not converge for the {what}"
+        ))),
+        BrentqResult::SignError => Err(CratermakerError::InvalidInput(format!(
+            "No root lies in the search bracket for the {what}"
+        ))),
     }
 }
 

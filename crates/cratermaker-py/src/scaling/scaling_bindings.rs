@@ -1,5 +1,5 @@
-use cratermaker_components::scaling::TransientScaling;
-use pyo3::exceptions::PyValueError;
+use crate::convert::to_py_err;
+use cratermaker_components::scaling::{MATERIAL_CATALOGUE, TransientScaling};
 use pyo3::prelude::*;
 
 /// Computes the transient crater diameter made by a projectile, using the Holsapple (1993) scaling law.
@@ -74,7 +74,22 @@ pub fn transient_to_projectile(
         vertical_velocity,
     };
     cratermaker_components::scaling::transient_to_projectile(transient_diameter, &s)
-        .map_err(PyValueError::new_err)
+        .map_err(to_py_err)
+}
+
+/// Canonical material scaling catalogue `name -> (k1, mu, ybar, density)`.
+#[pyfunction]
+pub fn material_catalogue<'py>(py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+    let d = pyo3::types::PyDict::new(py);
+    for (name, k1, mu, ybar, density) in MATERIAL_CATALOGUE {
+        let entry = pyo3::types::PyDict::new(py);
+        entry.set_item("K1", k1)?;
+        entry.set_item("mu", mu)?;
+        entry.set_item("Ybar", ybar)?;
+        entry.set_item("density", density)?;
+        d.set_item(name, entry)?;
+    }
+    Ok(d)
 }
 
 use crate::rng::PyRng;
@@ -100,7 +115,7 @@ fn from_factors(f: &ScalingFactors) -> Factors {
 }
 
 fn morphology_type(name: &str) -> PyResult<MorphologyType> {
-    MorphologyType::parse(name).map_err(PyValueError::new_err)
+    MorphologyType::parse(name).map_err(to_py_err)
 }
 
 /// The relationship between transient and final craters and its scatter (see `cratermaker_components::scaling::FinalScaling`).
@@ -149,7 +164,7 @@ impl PyFinalScaling {
 
     /// Scaling factors drawn from their distributions.
     fn draw(&self, mut rng: PyRefMut<'_, PyRng>) -> PyResult<Factors> {
-        Ok(from_factors(&self.inner.draw(&mut rng.inner).map_err(PyValueError::new_err)?))
+        Ok(from_factors(&self.inner.draw(&mut rng.inner).map_err(to_py_err)?))
     }
 
     /// The morphology type of a crater of the given final diameter (m).
@@ -217,7 +232,7 @@ impl PyImpactModel {
     #[new]
     #[pyo3(signature = (
         final_scaling, k1, mu, ybar, target_density, gravity, escape_velocity, projectile_density, mean_velocity, monte_carlo,
-        nominal_angle=90.0, nominal_direction=0.0
+        nominal_angle=45.0, nominal_direction=0.0
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -262,8 +277,13 @@ impl PyImpactModel {
         kind: &str,
         sizes: PyReadonlyArray1<'py, f64>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let kind = SizeKind::parse(kind).map_err(PyValueError::new_err)?;
-        let impacts = self.inner.sample_many(&mut rng.inner, kind, sizes.as_slice()?).map_err(PyValueError::new_err)?;
+        let kind = SizeKind::parse(kind).map_err(to_py_err)?;
+        let size_slice = sizes.as_slice()?;
+        let inner = &self.inner;
+        let rng_inner = &mut rng.inner;
+        let impacts = py
+            .detach(|| inner.sample_many(rng_inner, kind, size_slice))
+            .map_err(to_py_err)?;
         impact_columns(py, &impacts)
     }
 
@@ -282,14 +302,14 @@ impl PyImpactModel {
         direction: Option<f64>,
         morphology_type: Option<&str>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let kind = SizeKind::parse(kind).map_err(PyValueError::new_err)?;
+        let kind = SizeKind::parse(kind).map_err(to_py_err)?;
         let given = Given {
             velocity,
             angle,
             direction,
-            morphology_type: morphology_type.map(MorphologyType::parse).transpose().map_err(PyValueError::new_err)?,
+            morphology_type: morphology_type.map(MorphologyType::parse).transpose().map_err(to_py_err)?,
         };
-        let impact = self.inner.sample(&mut rng.inner, kind, size, &given).map_err(PyValueError::new_err)?;
+        let impact = self.inner.sample(&mut rng.inner, kind, size, &given).map_err(to_py_err)?;
         impact_dict(py, &impact)
     }
 }

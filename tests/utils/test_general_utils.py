@@ -1,5 +1,4 @@
 import unittest
-from unittest.mock import mock_open, patch
 
 from cratermaker.utils.general_utils import _create_catalogue, _set_properties, parameter
 
@@ -97,6 +96,39 @@ class TestGeneralUtils(unittest.TestCase):
         _set_properties(self.dummy, catalogue=catalogue, key=name, param=None)
         self.assertEqual(self.dummy.param, catalogue[name]["param"])
         return
+
+    def test_cleanup_and_structured_location_validation(self):
+        import tempfile
+        from pathlib import Path
+
+        import numpy as np
+
+        from cratermaker.utils.general_utils import cleanup, format_large_units, validate_and_normalize_location
+
+        # Structured array with ("lon", "lat") fields is accepted and normalized
+        arr = np.array([(370.0, 45.0), (-10.0, 90.0)], dtype=[("lon", "f8"), ("lat", "f8")])
+        norm = validate_and_normalize_location(arr)
+        self.assertEqual(len(norm), 2)
+        self.assertAlmostEqual(float(norm[0][0]), 10.0)
+        self.assertAlmostEqual(float(norm[0][1]), 45.0)
+        self.assertAlmostEqual(float(norm[1][1]), 89.99999)
+
+        # format_large_units handles zero and standard SI scales cleanly
+        self.assertIn("m", format_large_units(0.0, quantity="length"))
+        self.assertIn("km", format_large_units(5000.0, quantity="length"))
+
+        # cleanup removes unified data/, plots/, exports/ directories and cratermaker.yaml
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            root = Path(simdir)
+            for sub in ("data", "plots", "exports"):
+                d = root / sub
+                d.mkdir()
+                (d / "dummy.txt").write_text("x")
+            (root / "cratermaker.yaml").write_text("seed: 1\n")
+            cleanup(simdir=root)
+            for sub in ("data", "plots", "exports"):
+                self.assertFalse((root / sub).exists())
+            self.assertFalse((root / "cratermaker.yaml").exists())
 
 
 if __name__ == "__main__":

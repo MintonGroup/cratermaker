@@ -1,4 +1,4 @@
-use crate::convert::{PyBasicMoonCrater, build_crater_event_infos};
+use crate::convert::PyBasicMoonCrater;
 use crate::morphology::form_crater_bindings::run_form_craters;
 use crate::subsurface::PyCompositionStack;
 use crate::rng::PyRng;
@@ -7,7 +7,7 @@ use cratermaker_components::impact::SizeKind;
 use cratermaker_components::morphology::basicmoon::{
     self, BasicMoonCrater, MorphometryOverrides, MorphometrySettings, SampledBasicMoonMorphometry,
 };
-use cratermaker_components::morphology::form_crater::BasicMoonModel;
+use cratermaker_components::morphology::form_crater::{BasicMoonModel, build_crater_event_infos};
 use numpy::ndarray::{Array1, Array2};
 use numpy::{PyArray1, PyArray2, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
@@ -62,7 +62,7 @@ pub fn basicmoon_profile<'py>(
                 include_ejecta,
             )
         })
-        .map_err(|msg| PyErr::new::<PyValueError, _>(msg))?;
+        .map_err(crate::convert::to_py_err)?;
     Ok(PyArray1::from_owned_array(py, result))
 }
 
@@ -93,16 +93,46 @@ pub fn ray_intensity<'py>(
     let bearings_v = bearings.as_array();
     let fe_val = fe.unwrap_or(cratermaker_components::morphology::basicmoon::DEFAULT_DEGRADATION_FE);
     let ray = super::form_crater_bindings::parse_ray_params(ray_params.as_ref())?;
-    let result = cratermaker_components::morphology::basicmoon::ray_intensity_with_params(
-        radial_distances_v,
-        bearings_v,
-        crater_diameter,
-        seed,
-        fe_val,
-        &ray,
-    )
-    .map_err(|msg| PyErr::new::<PyValueError, _>(msg))?;
+    let result = py
+        .detach(|| {
+            cratermaker_components::morphology::basicmoon::ray_intensity_with_params(
+                radial_distances_v,
+                bearings_v,
+                crater_diameter,
+                seed,
+                fe_val,
+                &ray,
+            )
+        })
+        .map_err(crate::convert::to_py_err)?;
     Ok(PyArray1::from_owned_array(py, result))
+}
+
+/// Resolve the clockwise ray-pattern rotation in `[0, 2π)` (radians) aligning the peak ray with `target_bearing_rad`.
+#[pyfunction]
+#[pyo3(signature = (r_target, target_bearing_rad, crater_diameter, seed, fe=None, ray_params=None))]
+pub fn resolve_ray_rotation_rad(
+    py: Python<'_>,
+    r_target: f64,
+    target_bearing_rad: f64,
+    crater_diameter: f64,
+    seed: u64,
+    fe: Option<f64>,
+    ray_params: Option<HashMap<String, f64>>,
+) -> PyResult<f64> {
+    let fe_val = fe.unwrap_or(cratermaker_components::morphology::basicmoon::DEFAULT_DEGRADATION_FE);
+    let ray = super::form_crater_bindings::parse_ray_params(ray_params.as_ref())?;
+    py.detach(|| {
+        cratermaker_components::morphology::basicmoon::resolve_ray_rotation_rad(
+            r_target,
+            target_bearing_rad,
+            crater_diameter,
+            seed,
+            fe_val,
+            &ray,
+        )
+    })
+    .map_err(crate::convert::to_py_err)
 }
 
 /// Evaluates the crater profile height at a single radial distance `r`.
@@ -279,6 +309,8 @@ pub fn degradation_function_array<'py>(
     Ok(PyArray1::from_owned_array(py, result))
 }
 
+type ArrayPair<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
+
 #[pyfunction]
 #[pyo3(signature = (dc_min, dc_max, fe=None, degradation_params=None))]
 pub fn subpixel_degradation_quadrature<'py>(
@@ -287,7 +319,7 @@ pub fn subpixel_degradation_quadrature<'py>(
     dc_max: f64,
     fe: Option<f64>,
     degradation_params: Option<HashMap<String, f64>>,
-) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
+) -> PyResult<ArrayPair<'py>> {
     let params =
         super::form_crater_bindings::parse_degradation_params(fe, degradation_params.as_ref())?;
     let (diameters, wt_kernel) =
@@ -350,7 +382,8 @@ pub fn morphometry_parameter_names() -> Vec<&'static str> {
 #[pyfunction]
 #[pyo3(signature = (
     diameter, morphology_type, valid_d_min, valid_d_max, compute_nominal, conserve_volume, peak_in_profile, ejecta_truncation,
-    seed, *, rim_height=None, rim_width=None, floor_elevation=None, floor_radius=None, wall_curvature=None, floor_blend=None,
+    seed, *, transition_diameter=cratermaker_components::scaling::LUNAR_TRANSITION_DIAMETER,
+    rim_height=None, rim_width=None, floor_elevation=None, floor_radius=None, wall_curvature=None, floor_blend=None,
     frac_ejrim=None, ejprofile=None, peak_height=None, peak_width=None, peak_ring_radius=None, floor_tilt=None,
     floor_tilt_bearing=None, scarp_radius=None, scarp_height=None, scarp_width=None
 ))]
@@ -365,6 +398,7 @@ pub fn sample_basicmoon_morphometry(
     peak_in_profile: bool,
     ejecta_truncation: f64,
     seed: u64,
+    transition_diameter: f64,
     rim_height: Option<f64>,
     rim_width: Option<f64>,
     floor_elevation: Option<f64>,
@@ -382,8 +416,15 @@ pub fn sample_basicmoon_morphometry(
     scarp_height: Option<f64>,
     scarp_width: Option<f64>,
 ) -> [f64; 16] {
-    let settings =
-        MorphometrySettings { valid_d_min, valid_d_max, compute_nominal, conserve_volume, peak_in_profile, ejecta_truncation };
+    let settings = MorphometrySettings {
+        valid_d_min,
+        valid_d_max,
+        compute_nominal,
+        conserve_volume,
+        peak_in_profile,
+        ejecta_truncation,
+        transition_diameter,
+    };
     let given = MorphometryOverrides {
         rim_height,
         rim_width,
@@ -425,7 +466,8 @@ pub fn sample_new_craters<'py>(
     ejecta_truncation: f64,
     realmoon: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let kind = SizeKind::parse(kind).map_err(PyValueError::new_err)?;
+    let kind = SizeKind::parse(kind).map_err(crate::convert::to_py_err)?;
+    let model = impact_model.inner;
     let settings = MorphometrySettings {
         valid_d_min,
         valid_d_max,
@@ -433,13 +475,13 @@ pub fn sample_new_craters<'py>(
         conserve_volume,
         peak_in_profile,
         ejecta_truncation,
+        transition_diameter: model.final_scaling.transition_nominal,
     };
     let sizes = sizes.as_slice()?;
-    let model = impact_model.inner;
     let rng = &mut rng.inner;
     let craters = py
         .detach(|| basicmoon::sample_new_craters(rng, &model, kind, sizes, &settings, realmoon))
-        .map_err(PyValueError::new_err)?;
+        .map_err(crate::convert::to_py_err)?;
     let impacts: Vec<_> = craters.iter().map(|c| c.impact).collect();
     let d = impact_columns(py, &impacts)?;
     let mut morphometry = Array2::<f64>::zeros((craters.len(), 16));

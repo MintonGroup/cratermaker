@@ -32,7 +32,7 @@ mod cratermaker {
     mod counting_bindings {
         #[pymodule_export]
         use crate::counting::counting_bindings::{
-            PyDepthCountModel, clear_crater_ids, measure_crater, tally_craters,
+            PyDepthCountModel, measure_crater, tally_craters,
         };
         #[pymodule_export]
         use crate::counting::storage_bindings::PyCountingStore;
@@ -48,8 +48,8 @@ mod cratermaker {
         use crate::morphology::basicmoon_bindings::{
             basicmoon_profile, crater_profile_function, degradation_function,
             degradation_function_array, ejecta_profile_function, estimate_volume, expand_bin_kdiff, form_craters,
-            morphometry_parameter_names, nominal_relief, ray_intensity, rmax, sample_basicmoon_morphometry,
-            sample_new_craters, solve_ejecta_volume_balance,
+            morphometry_parameter_names, nominal_relief, ray_intensity, resolve_ray_rotation_rad, rmax,
+            sample_basicmoon_morphometry, sample_new_craters, solve_ejecta_volume_balance,
             subpixel_degradation_quadrature, volume_integrand, volume_integrand_fracs,
         };
         #[pymodule_export]
@@ -120,7 +120,8 @@ mod cratermaker {
     mod production_bindings {
         #[pymodule_export]
         use crate::production::{
-            PyProductionModel, kuiper_belt_elbow_fluxes, neukum_sfd_tables, robbins_fits, zahnle_pec,
+            PyProductionModel, kuiper_belt_elbow_fluxes, neukum_projectile_flux_ratios,
+            neukum_sfd_tables, robbins_fits, zahnle_pec,
         };
     }
 
@@ -134,14 +135,24 @@ mod cratermaker {
     mod scaling_bindings {
         #[pymodule_export]
         use crate::scaling::scaling_bindings::{
-            PyFinalScaling, PyImpactModel, projectile_to_transient, transient_to_projectile,
+            PyFinalScaling, PyImpactModel, material_catalogue, projectile_to_transient,
+            transient_to_projectile,
         };
+        #[pymodule_export]
+        const LUNAR_TRANSITION_DIAMETER: f64 =
+            cratermaker_components::scaling::LUNAR_TRANSITION_DIAMETER;
+        #[pymodule_export]
+        const LUNAR_ICE_TRANSITION_DIAMETER: f64 =
+            cratermaker_components::scaling::LUNAR_ICE_TRANSITION_DIAMETER;
+        #[pymodule_export]
+        const MULTIRING_TRANSITION_RATIO: f64 =
+            cratermaker_components::scaling::MULTIRING_TRANSITION_RATIO;
     }
 
     #[pymodule]
     mod subsurface_bindings {
         #[pymodule_export]
-        use crate::subsurface::PyCompositionStack;
+        use crate::subsurface::{PyCompositionStack, PyPoissonMixingPlan, abramov_melt_fraction};
         #[pymodule_export]
         const SEC_MAX_FRAC: f64 = cratermaker_components::subsurface::SEC_MAX_FRAC;
         #[pymodule_export]
@@ -171,8 +182,8 @@ mod cratermaker {
         #[pymodule_export]
         use crate::surface::surface_bindings::{
             apply_diffusion, build_local_connectivity, build_region_indices,
-            build_region_indices_batch, compute_bearings, compute_distances,
-            compute_distances_and_bearings, compute_edge_distances,
+            build_region_indices_batch, compute_azimuthal_gradient, compute_bearings,
+            compute_distances, compute_distances_and_bearings, compute_edge_distances,
             compute_location_from_distance_bearing, compute_radial_gradient, compute_slope,
             interpolate_node_elevation_from_faces, prepare_regions_batch, reference_surface,
             remap_connectivity_to_local, reset_radial_distances, slope_collapse,

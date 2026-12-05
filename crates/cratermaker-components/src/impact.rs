@@ -5,11 +5,15 @@ use crate::rng::{random, standard_normal, uniform};
 use crate::scaling::{
     FinalScaling, MorphologyType, ScalingFactors, TransientScaling, projectile_to_transient, transient_to_projectile,
 };
+use crate::{CratermakerError, Result};
 use rand::Rng;
 use std::f64::consts::PI;
 
 /// A speed drawn from the Maxwell distribution of mean `mean` (the magnitude of a vector of three normal components).
 pub fn maxwellian_speed<R: Rng + ?Sized>(rng: &mut R, mean: f64) -> f64 {
+    if !(mean > 0.0 && mean.is_finite()) {
+        return 0.0;
+    }
     let sigma = mean / (8.0 / PI).sqrt();
     let (x, y, z) = (standard_normal(rng), standard_normal(rng), standard_normal(rng));
     sigma * (x * x + y * y + z * z).sqrt()
@@ -18,19 +22,28 @@ pub fn maxwellian_speed<R: Rng + ?Sized>(rng: &mut R, mean: f64) -> f64 {
 /// An impact velocity (m/s) for projectiles of mean velocity `mean` on a body of escape velocity `escape`.
 ///
 /// If the mean exceeds the escape velocity, the encounter velocity (Maxwellian, with the mean that gives `mean` on impact)
-/// and the escape velocity add in quadrature, so no impact is slower than escape. Otherwise the speed is Maxwellian,
-/// truncated at the escape velocity.
+/// and the escape velocity add in quadrature, so no impact is slower than escape. Otherwise, when `escape > 0`, the speed
+/// is Maxwellian truncated below `escape` (falling back to a uniform draw in `[0, escape)` if `escape` is vanishingly small
+/// relative to `mean`).
 pub fn impact_velocity<R: Rng + ?Sized>(rng: &mut R, mean: f64, escape: f64) -> f64 {
-    if mean > escape {
-        let encounter = (mean * mean - escape * escape).sqrt();
-        maxwellian_speed(rng, encounter).hypot(escape)
+    if !(mean > 0.0 && mean.is_finite()) {
+        return 0.0;
+    }
+    let esc = if escape.is_finite() && escape > 0.0 { escape } else { 0.0 };
+    if esc == 0.0 {
+        return maxwellian_speed(rng, mean);
+    }
+    if mean > esc {
+        let encounter = (mean * mean - esc * esc).sqrt();
+        maxwellian_speed(rng, encounter).hypot(esc)
     } else {
-        loop {
+        for _ in 0..1024 {
             let v = maxwellian_speed(rng, mean);
-            if v < escape {
+            if v < esc {
                 return v;
             }
         }
+        uniform(rng, 0.0, esc)
     }
 }
 
@@ -65,12 +78,14 @@ pub enum SizeKind {
 
 impl SizeKind {
     /// The kind of the given name: "diameter" (or "final_diameter"), "transient_diameter" or "projectile_diameter".
-    pub fn parse(name: &str) -> Result<Self, String> {
+    pub fn parse(name: &str) -> Result<Self> {
         match name {
             "diameter" | "final_diameter" => Ok(SizeKind::Final),
             "transient_diameter" => Ok(SizeKind::Transient),
             "projectile_diameter" => Ok(SizeKind::Projectile),
-            _ => Err(format!("unknown size kind {name:?}")),
+            _ => Err(CratermakerError::InvalidInput(format!(
+                "unknown size kind {name:?}"
+            ))),
         }
     }
 }
@@ -131,9 +146,13 @@ pub struct Impact {
 /// Values of an impact that are given rather than drawn.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Given {
+    /// Explicit impact velocity (m/s), if fixed.
     pub velocity: Option<f64>,
+    /// Explicit impact angle from horizontal (degrees), if fixed.
     pub angle: Option<f64>,
+    /// Explicit impact azimuth clockwise from north (degrees), if fixed.
     pub direction: Option<f64>,
+    /// Explicit morphology regime, if fixed.
     pub morphology_type: Option<MorphologyType>,
 }
 
@@ -152,9 +171,23 @@ impl ImpactModel {
 
     /// An impact of the given size (m): the projectile's velocity, angle and direction (unless given), then the crater's
     /// scaling factors, then the sizes and the morphology type (unless given) that follow.
-    pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R, kind: SizeKind, size: f64, given: &Given) -> Result<Impact, String> {
+    pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R, kind: SizeKind, size: f64, given: &Given) -> Result<Impact> {
         if !(size > 0.0 && size.is_finite()) {
-            return Err(format!("impact size must be positive and finite, not {size}"));
+            return Err(CratermakerError::InvalidInput(format!(
+                "impact size must be positive and finite, not {size}"
+            )));
+        }
+        if given.velocity.is_none() && !(self.mean_velocity > 0.0 && self.mean_velocity.is_finite()) {
+            return Err(CratermakerError::InvalidInput(format!(
+                "mean_velocity must be positive and finite, not {}",
+                self.mean_velocity
+            )));
+        }
+        if !(self.escape_velocity >= 0.0 && self.escape_velocity.is_finite()) {
+            return Err(CratermakerError::InvalidInput(format!(
+                "escape_velocity must be non-negative and finite, not {}",
+                self.escape_velocity
+            )));
         }
         let mc = self.monte_carlo;
         let velocity = given.velocity.unwrap_or_else(|| {
@@ -197,7 +230,7 @@ impl ImpactModel {
     }
 
     /// Impacts of the given sizes (m), one after the other from the same generator.
-    pub fn sample_many<R: Rng + ?Sized>(&self, rng: &mut R, kind: SizeKind, sizes: &[f64]) -> Result<Vec<Impact>, String> {
+    pub fn sample_many<R: Rng + ?Sized>(&self, rng: &mut R, kind: SizeKind, sizes: &[f64]) -> Result<Vec<Impact>> {
         let given = Given::default();
         sizes.iter().map(|&s| self.sample(rng, kind, s, &given)).collect()
     }
@@ -229,7 +262,7 @@ mod tests {
                 multiring_transition: Some(500e3),
             },
             monte_carlo,
-            nominal_angle: 90.0,
+            nominal_angle: 45.0,
             nominal_direction: 0.0,
         }
     }

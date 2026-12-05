@@ -7,7 +7,8 @@
 
 use crate::rng::{self, uniform, weighted_index, weights_to_cdf};
 use crate::surface::grid::unit_xyz_to_lonlat_deg_ugrid;
-use ndarray::{Array2, ArrayView2};
+use crate::{CratermakerError, Result};
+use ndarray::{Array1, Array2, ArrayView2};
 use rand::Rng;
 
 /// Diameters drawn from a cumulative size-frequency distribution.
@@ -23,18 +24,26 @@ use rand::Rng;
 /// * `diameters` - The tabulated diameters (positive, at least two).
 /// * `cumulative` - The cumulative number larger than each diameter (positive).
 /// * `n` - The number of diameters to draw.
-pub fn sample_diameters<R: Rng + ?Sized>(rng: &mut R, diameters: &[f64], cumulative: &[f64], n: usize) -> Result<Vec<f64>, String> {
+pub fn sample_diameters<R: Rng + ?Sized>(rng: &mut R, diameters: &[f64], cumulative: &[f64], n: usize) -> Result<Vec<f64>> {
     if diameters.len() != cumulative.len() {
-        return Err("diameters and cumulative must have the same length".into());
+        return Err(CratermakerError::DimensionMismatch(
+            "diameters and cumulative must have the same length".into(),
+        ));
     }
     if diameters.len() < 2 {
-        return Err("the distribution must be tabulated at two or more diameters".into());
+        return Err(CratermakerError::InvalidInput(
+            "the distribution must be tabulated at two or more diameters".into(),
+        ));
     }
     if diameters.iter().any(|&d| !(d > 0.0 && d.is_finite())) {
-        return Err("All values in the 'diameters' argument must be positive".into());
+        return Err(CratermakerError::InvalidInput(
+            "All values in the 'diameters' argument must be positive".into(),
+        ));
     }
     if cumulative.iter().any(|&c| !(c > 0.0 && c.is_finite())) {
-        return Err("All values in the 'cdf' argument must be positive".into());
+        return Err(CratermakerError::InvalidInput(
+            "All values in the 'cdf' argument must be positive".into(),
+        ));
     }
     // Sort by decreasing diameter, so the cumulative number increases along the table
     let mut order: Vec<usize> = (0..diameters.len()).collect();
@@ -43,7 +52,9 @@ pub fn sample_diameters<R: Rng + ?Sized>(rng: &mut R, diameters: &[f64], cumulat
     let total = cumulative[order[order.len() - 1]];
     let log_c: Vec<f64> = order.iter().map(|&i| (cumulative[i] / total).ln()).collect();
     if log_c.windows(2).any(|w| w[1] < w[0]) {
-        return Err("The CDF must be monotonically increasing with decreasing diameter.".into());
+        return Err(CratermakerError::InvalidInput(
+            "The CDF must be monotonically increasing with decreasing diameter.".into(),
+        ));
     }
     let c_min = log_c[0].exp();
     let last = log_c.len() - 1;
@@ -68,33 +79,47 @@ pub const POPULATION_DIAMETERS: usize = 50;
 /// The grids on which a production function is tabulated for sampling a population formed between `time_start` and
 /// `time_end` (My before present) with diameters between `dmin` and `dmax`: [`POPULATION_TIME_STEPS`] equal steps of time
 /// from `time_end` to `time_start`, and [`POPULATION_DIAMETERS`] diameters evenly spaced in log(D) from `dmin` to `dmax`.
-pub fn population_grids(time_start: f64, time_end: f64, dmin: f64, dmax: f64) -> Result<(Vec<f64>, Vec<f64>), String> {
-    if time_start.is_nan() || time_end.is_nan() || time_start <= time_end {
-        return Err(format!("time_start ({time_start}) must be greater than time_end ({time_end})"));
+pub fn population_grids(time_start: f64, time_end: f64, dmin: f64, dmax: f64) -> Result<(Vec<f64>, Vec<f64>)> {
+    if !time_start.is_finite() || !time_end.is_finite() || time_start <= time_end {
+        return Err(CratermakerError::InvalidInput(format!(
+            "time_start ({time_start}) must be finite and greater than time_end ({time_end})"
+        )));
     }
     if !(dmin > 0.0 && dmax > dmin && dmax.is_finite()) {
-        return Err(format!("Diameter range invalid: ({dmin}, {dmax})"));
+        return Err(CratermakerError::InvalidInput(format!(
+            "Diameter range invalid: ({dmin}, {dmax})"
+        )));
     }
     let times = linspace(time_end, time_start, POPULATION_TIME_STEPS + 1);
-    let diameters = linspace(dmin.log10(), dmax.log10(), POPULATION_DIAMETERS).into_iter().map(|x| 10f64.powf(x)).collect();
+    let diameters = linspace(dmin.log10(), dmax.log10(), POPULATION_DIAMETERS)
+        .into_iter()
+        .map(|x| 10f64.powf(x))
+        .collect();
     Ok((times, diameters))
 }
 
 /// A diameter range that spans the given diameters with a margin of 2% on each side, for [`population_grids`] when
 /// drawing the formation times of craters of known diameters ([`ProductionTable::sample_times`]).
-pub fn spanning_diameter_range(diameters: &[f64]) -> Result<(f64, f64), String> {
+pub fn spanning_diameter_range(diameters: &[f64]) -> Result<(f64, f64)> {
     let lo = diameters.iter().copied().fold(f64::INFINITY, f64::min);
     let hi = diameters.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     if !(lo > 0.0 && hi.is_finite()) {
-        return Err("diameters must be positive and finite".into());
+        return Err(CratermakerError::InvalidInput(
+            "diameters must be positive and finite".into(),
+        ));
     }
     Ok((lo / 1.02, hi * 1.02))
 }
 
-/// numpy's linspace: `num` evenly spaced values from `start` to `stop`, the last exactly `stop`.
+/// Evenly spaced `num` values from `start` to `stop`, with the last element equal to `stop`.
 pub(crate) fn linspace(start: f64, stop: f64, num: usize) -> Vec<f64> {
-    let step = (stop - start) / (num - 1) as f64;
-    let mut v: Vec<f64> = (0..num).map(|i| start + i as f64 * step).collect();
+    if num == 0 {
+        return Vec::new();
+    }
+    if num == 1 {
+        return vec![stop];
+    }
+    let mut v = Array1::linspace(start, stop, num).to_vec();
     v[num - 1] = stop;
     v
 }
@@ -114,30 +139,40 @@ pub struct ProductionTable {
 impl ProductionTable {
     /// A table from an increasing time grid (`n + 1` times, in any units), an increasing diameter grid (`m` diameters,
     /// positive), and the cumulative numbers (`n` by `m`, non-negative and not increasing with diameter).
-    pub fn new(times: Vec<f64>, diameters: &[f64], cumulative: Array2<f64>) -> Result<Self, String> {
+    pub fn new(times: Vec<f64>, diameters: &[f64], cumulative: Array2<f64>) -> Result<Self> {
         let (n, m) = cumulative.dim();
         if times.len() != n + 1 || diameters.len() != m {
-            return Err(format!(
+            return Err(CratermakerError::DimensionMismatch(format!(
                 "the table of cumulative numbers ({n} by {m}) must have one row per time step ({} times) and one column \
                  per diameter ({} diameters)",
                 times.len(),
                 diameters.len()
-            ));
+            )));
         }
         if n < 1 || m < 2 {
-            return Err("the table needs at least one time step and two diameters".into());
+            return Err(CratermakerError::InvalidInput(
+                "the table needs at least one time step and two diameters".into(),
+            ));
         }
         if times.iter().any(|t| !t.is_finite()) || times.windows(2).any(|w| w[1] <= w[0]) {
-            return Err("times must be strictly increasing".into());
+            return Err(CratermakerError::InvalidInput(
+                "times must be strictly increasing".into(),
+            ));
         }
         if diameters.iter().any(|&d| !(d > 0.0 && d.is_finite())) || diameters.windows(2).any(|w| w[1] <= w[0]) {
-            return Err("diameters must be positive and strictly increasing".into());
+            return Err(CratermakerError::InvalidInput(
+                "diameters must be positive and strictly increasing".into(),
+            ));
         }
         if cumulative.iter().any(|&c| !(c >= 0.0 && c.is_finite())) {
-            return Err("the cumulative numbers must be finite and non-negative".into());
+            return Err(CratermakerError::InvalidInput(
+                "the cumulative numbers must be finite and non-negative".into(),
+            ));
         }
         if cumulative.rows().into_iter().any(|row| row.iter().zip(row.iter().skip(1)).any(|(a, b)| b > a)) {
-            return Err("the cumulative number must not increase with diameter".into());
+            return Err(CratermakerError::InvalidInput(
+                "the cumulative number must not increase with diameter".into(),
+            ));
         }
         let log_cumulative = cumulative.mapv(f64::ln);
         Ok(Self { times, log_d: diameters.iter().map(|d| d.ln()).collect(), cumulative, log_cumulative })
@@ -147,9 +182,11 @@ impl ProductionTable {
     /// distribution, then each crater's time step is chosen with probability proportional to the number formed in it, its
     /// diameter from the size distribution of that step, and its time uniformly within the step (three uniform deviates
     /// per crater). Returns the diameters and times, sorted from oldest (largest time) to youngest.
-    pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R, area: f64) -> Result<(Vec<f64>, Vec<f64>), String> {
+    pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R, area: f64) -> Result<(Vec<f64>, Vec<f64>)> {
         if !(area >= 0.0 && area.is_finite()) {
-            return Err(format!("area must be finite and non-negative, got {area}"));
+            return Err(CratermakerError::InvalidInput(format!(
+                "area must be finite and non-negative, got {area}"
+            )));
         }
         let last = self.log_d.len() - 1;
         let weights: Vec<f64> = self.cumulative.rows().into_iter().map(|row| row[0] - row[last]).collect();
@@ -175,7 +212,7 @@ impl ProductionTable {
     /// probability proportional to the number of craters of that diameter formed in it (the difference of the cumulative
     /// numbers across the diameter interval that holds it), and a time uniformly within the step (two uniform deviates
     /// per crater). The times are in the order of the diameters.
-    pub fn sample_times<R: Rng + ?Sized>(&self, rng: &mut R, diameters: &[f64]) -> Result<Vec<f64>, String> {
+    pub fn sample_times<R: Rng + ?Sized>(&self, rng: &mut R, diameters: &[f64]) -> Result<Vec<f64>> {
         let last = self.log_d.len() - 1;
         let (lo, hi) = (self.log_d[0].exp(), self.log_d[last].exp());
         let mut cdfs: Vec<Option<Vec<f64>>> = vec![None; last];
@@ -183,12 +220,16 @@ impl ProductionTable {
             .iter()
             .map(|&d| {
                 if !(d >= lo && d <= hi) {
-                    return Err(format!("diameter {d} is outside the table ({lo}, {hi})"));
+                    return Err(CratermakerError::InvalidInput(format!(
+                        "diameter {d} is outside the table ({lo}, {hi})"
+                    )));
                 }
-                let j = (self.log_d.partition_point(|&x| x <= d.ln()) - 1).min(last - 1);
+                let j = self.log_d.partition_point(|&x| x <= d.ln()).saturating_sub(1).min(last - 1);
                 if cdfs[j].is_none() {
                     let w: Vec<f64> = self.cumulative.rows().into_iter().map(|row| row[j] - row[j + 1]).collect();
-                    let cdf = weights_to_cdf(&w).map_err(|_| format!("no craters of diameter {d} form between the times"))?;
+                    let cdf = weights_to_cdf(&w).map_err(|_| {
+                        CratermakerError::InvalidInput(format!("no craters of diameter {d} form between the times"))
+                    })?;
                     cdfs[j] = Some(cdf);
                 }
                 let k = weighted_index(rng, cdfs[j].as_ref().unwrap());
@@ -244,7 +285,13 @@ pub fn random_locations_on_faces<R: Rng + ?Sized>(
     node_y: &[f64],
     node_z: &[f64],
     faces: &[usize],
-) -> Result<(Vec<f64>, Vec<f64>), String> {
+) -> Result<(Vec<f64>, Vec<f64>)> {
+    let n_node = node_x.len();
+    if node_y.len() != n_node || node_z.len() != n_node {
+        return Err(CratermakerError::DimensionMismatch(
+            "node_x, node_y, and node_z must have equal lengths".into(),
+        ));
+    }
     let n_face = face_node_connectivity.nrows();
     let mut lon = Vec::with_capacity(faces.len());
     let mut lat = Vec::with_capacity(faces.len());
@@ -252,15 +299,24 @@ pub fn random_locations_on_faces<R: Rng + ?Sized>(
     let mut cum_area: Vec<f64> = Vec::new();
     for &face in faces {
         if face >= n_face {
-            return Err(format!("face index {face} is out of range (the mesh has {n_face} faces)"));
+            return Err(CratermakerError::IndexOutOfBounds(format!(
+                "face index {face} is out of range (the mesh has {n_face} faces)"
+            )));
         }
         vertices.clear();
         for &node in face_node_connectivity.row(face).iter().filter(|&&j| j >= 0) {
             let j = node as usize;
+            if j >= n_node {
+                return Err(CratermakerError::IndexOutOfBounds(format!(
+                    "node index {j} on face {face} is out of range (the mesh has {n_node} nodes)"
+                )));
+            }
             vertices.push([node_x[j], node_y[j], node_z[j]]);
         }
         if vertices.len() < 3 {
-            return Err(format!("face {face} has fewer than three nodes"));
+            return Err(CratermakerError::InvalidInput(format!(
+                "face {face} has fewer than three nodes"
+            )));
         }
         let u = [rng::random(rng), rng::random(rng), rng::random(rng)];
         // Fan triangles (0, j, j + 1) and their cumulative areas

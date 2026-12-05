@@ -6,8 +6,9 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 thread_local! {
-    // The FFT plans are cached per thread: the same few sizes recur from crater to crater
+    // The FFT plans and scratch buffer are cached per thread: the same few sizes recur from crater to crater
     static PLANNER: RefCell<FftPlanner<f64>> = RefCell::new(FftPlanner::new());
+    static FFT_BUF: RefCell<Vec<Complex<f64>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The plan of a forward (or, with `inverse`, unnormalized inverse) FFT of length `n`.
@@ -25,17 +26,21 @@ pub fn lowpass_periodic(values: &mut [f64], kmax: usize) {
     if n / 2 <= kmax {
         return;
     }
-    let mut buf: Vec<Complex<f64>> = values.iter().map(|&v| Complex::new(v, 0.0)).collect();
-    plan(n, false).process(&mut buf);
-    // Wavenumber k sits at index k and its conjugate at n - k
-    for c in &mut buf[kmax + 1..n - kmax] {
-        *c = Complex::new(0.0, 0.0);
-    }
-    plan(n, true).process(&mut buf);
-    let scale = 1.0 / n as f64;
-    for (v, c) in values.iter_mut().zip(&buf) {
-        *v = c.re * scale;
-    }
+    let fwd = plan(n, false);
+    let inv = plan(n, true);
+    FFT_BUF.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        buf.clear();
+        buf.extend(values.iter().map(|&v| Complex::new(v, 0.0)));
+        fwd.process(&mut buf);
+        // Wavenumber k sits at index k and its conjugate at n - k
+        buf[kmax + 1..n - kmax].fill(Complex::new(0.0, 0.0));
+        inv.process(&mut buf);
+        let scale = 1.0 / n as f64;
+        for (v, c) in values.iter_mut().zip(buf.iter()) {
+            *v = c.re * scale;
+        }
+    });
 }
 
 #[cfg(test)]

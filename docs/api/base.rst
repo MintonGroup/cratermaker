@@ -39,6 +39,17 @@ This is a base class for all components in the cratermaker package. It inherits 
     :undoc-members:
     :no-index-entry:
 
+***
+Rng
+***
+
+Deterministic random number generator backed by Rust ``ChaCha8Rng``.
+
+.. autoclass:: cratermaker.core.rng.Rng
+    :members:
+    :undoc-members:
+    :no-index-entry:
+
 
 .. currentmodule:: cratermaker.core.base
 

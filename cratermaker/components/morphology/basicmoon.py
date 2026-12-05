@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import warnings
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -13,7 +13,7 @@ from cratermaker.bindings import basicmoon_bindings, rng_bindings, scaling_bindi
 from cratermaker.components.crater import Crater, CraterFixed
 from cratermaker.components.morphology import Morphology, MorphologyCrater, MorphologyCraterVariable
 from cratermaker.components.surface import Surface
-from cratermaker.constants import FloatLike, PairOfFloats
+from cratermaker.constants import FloatLike
 from cratermaker.core.rng import Rng
 from cratermaker.utils.general_utils import (
     _normalize_input_location,
@@ -355,6 +355,7 @@ class BasicMoonCrater(MorphologyCrater):
             str(crater.morphology_type),
             *morphology._morphometry_settings(compute_nominal, conserve_volume),
             seed,
+            transition_diameter=float(morphology.scaling.transition_nominal),
             **{k: float(v) for k, v in given.items() if v is not None},
         )
         kwargs.update(zip(_MORPHOMETRY_NAMES, values, strict=True))
@@ -591,7 +592,7 @@ class BasicMoonMorphology(Morphology):
         object.__setattr__(self, "_ray_q", int(basicmoon_bindings.DEFAULT_RAY_Q))
         object.__setattr__(self, "_node", None)
         self.ejecta_truncation = ejecta_truncation
-        self.dorays = rays_val
+        self.do_rays = rays_val
         for name, val in (
             ("fe", fe),
             ("deg_rb", deg_rb),
@@ -617,14 +618,22 @@ class BasicMoonMorphology(Morphology):
         super().__init__(surface=surface, rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
         return
 
-    @property
+    @parameter
     def do_rays(self) -> bool:
-        """Alias for :py:attr:`dorays`."""
-        return self.dorays
+        """
+        Whether the ray pattern should be used instead of a homogeneous ejecta blanket.
+
+        Returns
+        -------
+        bool
+        """
+        return self._dorays
 
     @do_rays.setter
     def do_rays(self, value: bool) -> None:
-        self.dorays = value
+        if not isinstance(value, bool):
+            raise TypeError("dorays must be of type bool")
+        self._dorays = value
 
     def __str__(self) -> str:
         str_repr = super().__str__()
@@ -776,6 +785,8 @@ class BasicMoonMorphology(Morphology):
             crater_names = [str(c.name) if getattr(c, "name", None) is not None else None for c in formed]
             g_target = float(getattr(getattr(surface, "target", None), "gravity", 1.62))
             if comp_stack.has_glass_production:
+                from cratermaker.bindings import subsurface_bindings
+
                 crater_projectile_diameters = [
                     float(c.projectile_diameter) if c.projectile_diameter is not None else 0.05 * float(c.diameter)
                     for c in formed
@@ -786,7 +797,7 @@ class BasicMoonMorphology(Morphology):
                 ]
                 e_melt = subsurface._composition._glass_melt_energy or 3.4e6
                 crater_melt_fractions = [
-                    min(1.0, max(0.0, 2.9 * (e_melt**-0.85) * (di**0.66) * (g_target**0.66) * (vi**0.37)))
+                    float(subsurface_bindings.abramov_melt_fraction(di, g_target, vi, e_melt))
                     for di, vi in zip(crater_projectile_diameters, crater_impact_velocities, strict=False)
                 ]
                 local_loc = getattr(surface, "local_location", None)
@@ -850,7 +861,7 @@ class BasicMoonMorphology(Morphology):
                     if getattr(crater, "projectile_velocity", None) is not None:
                         redraw_kwargs["projectile_velocity"] = crater.projectile_velocity
                     if getattr(crater, "projectile_angle", None) is not None:
-                        redraw_kwargs["angle"] = crater.projectile_angle
+                        redraw_kwargs["projectile_angle"] = crater.projectile_angle
                     crater.reset()
                     redrawn = self.Crater.maker(**redraw_kwargs)
                     self.form_craters([redrawn], _volume_retry_depth=_retry_depth + 1, **kwargs)
@@ -1035,29 +1046,16 @@ class BasicMoonMorphology(Morphology):
         target_arr = np.asarray(target_loc, dtype=np.float64)
         r_target = float(np.atleast_1d(surf.compute_distances(target_arr, crater.location))[0])
         b_target_deg = float(np.atleast_1d(surf.compute_bearings(target_arr, crater.location))[0])
-        r_eval = float(np.clip(r_target, 2.5 * float(crater.radius), 0.95 * float(self.fe) * float(crater.radius)))
-
-        ray_params = self._ray_params_dict()
-        coarse_phi = np.linspace(0.0, 2.0 * np.pi, 3600, endpoint=False, dtype=np.float64)
-        coarse_r = np.full_like(coarse_phi, r_eval)
-        coarse_int = np.asarray(
-            basicmoon_bindings.ray_intensity(
-                coarse_r, coarse_phi, float(crater.diameter), int(ray_seed), fe=self.fe, ray_params=ray_params
-            ),
-            dtype=np.float64,
+        return float(
+            basicmoon_bindings.resolve_ray_rotation_rad(
+                r_target,
+                math.radians(b_target_deg),
+                float(crater.diameter),
+                int(ray_seed),
+                fe=self.fe,
+                ray_params=self._ray_params_dict(),
+            )
         )
-        phi0 = float(coarse_phi[int(np.argmax(coarse_int))])
-
-        fine_phi = (phi0 + np.linspace(-0.002, 0.002, 201, dtype=np.float64)) % (2.0 * np.pi)
-        fine_r = np.full_like(fine_phi, r_eval)
-        fine_int = np.asarray(
-            basicmoon_bindings.ray_intensity(
-                fine_r, fine_phi, float(crater.diameter), int(ray_seed), fe=self.fe, ray_params=ray_params
-            ),
-            dtype=np.float64,
-        )
-        phi_peak = float(fine_phi[int(np.argmax(fine_int))])
-        return (math.radians(b_target_deg) - phi_peak) % (2.0 * math.pi)
 
     def ejecta_distribution(
         self, crater, radial_distances: ArrayLike, bearings: ArrayLike
@@ -1087,22 +1085,25 @@ class BasicMoonMorphology(Morphology):
         """
         if not isinstance(crater, self._CraterType):
             crater = self.Crater.maker(crater=crater)
-        thickness = self.ejecta_profile(crater, radial_distances, bearings=bearings)
-        radial_distances = np.ravel(radial_distances)
+        r_arr = np.asarray(radial_distances, dtype=np.float64)
+        orig_shape = r_arr.shape
+        thickness = self.ejecta_profile(crater, r_arr, bearings=bearings)
+        r_flat = np.ravel(r_arr)
         seed = crater.ray_seed if crater.ray_seed is not None else int(self.rng.integers(0, 2**32 - 1))
         rot_rad = self._resolve_ray_rotation_rad(crater, seed, self.surface)
-        bearings = (np.ravel(np.radians(bearings)) - rot_rad) % (2.0 * np.pi)
+        b_flat = (np.ravel(np.radians(bearings)) - rot_rad) % (2.0 * np.pi)
         intensity = basicmoon_bindings.ray_intensity(
-            radial_distances=radial_distances,
-            bearings=bearings,
+            radial_distances=r_flat,
+            bearings=b_flat,
             crater_diameter=crater.diameter,
             seed=seed,
             fe=self.fe,
+            ray_params=self._ray_params_dict(),
         )
-        thickness = np.array(thickness, dtype=np.float64)
+        thickness = np.reshape(np.array(thickness, dtype=np.float64), r_flat.shape)
         intensity = np.array(intensity, dtype=np.float64)
         thickness *= intensity
-        return np.reshape(thickness, radial_distances.shape), np.reshape(intensity, radial_distances.shape)
+        return np.reshape(thickness, orig_shape), np.reshape(intensity, orig_shape)
 
     def ray_intensity(self, crater: BasicMoonCrater, radial_distances: ArrayLike, bearings: ArrayLike) -> NDArray[np.float64]:
         """
@@ -1128,21 +1129,22 @@ class BasicMoonMorphology(Morphology):
         """
         if not isinstance(crater, self._CraterType):
             crater = self.Crater.maker(crater=crater)
-        radial_distances = np.ravel(radial_distances)
+        r_arr = np.asarray(radial_distances, dtype=np.float64)
+        orig_shape = r_arr.shape
+        r_flat = np.ravel(r_arr)
         seed = crater.ray_seed if crater.ray_seed is not None else int(self.rng.integers(0, 2**32 - 1))
         rot_rad = self._resolve_ray_rotation_rad(crater, seed, self.surface)
-        bearings = (np.ravel(np.radians(bearings)) - rot_rad) % (2.0 * np.pi)
+        b_flat = (np.ravel(np.radians(bearings)) - rot_rad) % (2.0 * np.pi)
         intensity = basicmoon_bindings.ray_intensity(
-            radial_distances,
-            bearings,
+            r_flat,
+            b_flat,
             crater.diameter,
             seed=seed,
             fe=self.fe,
             ray_params=self._ray_params_dict(),
         )
         intensity = np.array(intensity, dtype=np.float64)
-        intensity = np.reshape(intensity, radial_distances.shape)
-        return intensity
+        return np.reshape(intensity, orig_shape)
 
     def _get_subpixel_degradation_cache(
         self,
@@ -1162,7 +1164,8 @@ class BasicMoonMorphology(Morphology):
         face_bin_indices = self.surface.face_bin_indices
         deg_params = self._degradation_params_dict()
         fe = float(self.fe)
-        cache_key = (id(self.surface), len(face_bin_indices), tuple(deg_params.items()))
+        gen_type = self.production.generator_type if self.production is not None else "crater"
+        cache_key = (id(self.surface), len(face_bin_indices), tuple(deg_params.items()), gen_type, id(self.scaling))
         cache = getattr(self, "_subpixel_cache", None)
         if cache is not None and cache[0] == cache_key:
             return cache[1:]
@@ -1180,9 +1183,15 @@ class BasicMoonMorphology(Morphology):
             quad_d.append(np.ravel(diameters))
             quad_w.append(np.ravel(wt_kernel))
             quad_bin.append(np.full(np.size(diameters), i, dtype=np.int64))
-        quadrature = tuple(np.concatenate(q) if q else np.empty(0) for q in (quad_d, quad_w, quad_bin))
+        quad_d_arr, quad_w_arr, quad_bin_arr = (
+            np.concatenate(q) if q else np.empty(0) for q in (quad_d, quad_w, quad_bin)
+        )
+        if gen_type == "projectile" and quad_d_arr.size > 0 and self.scaling is not None:
+            quad_eval_d = np.asarray(self.scaling.nominal_final_to_projectile(quad_d_arr), dtype=np.float64)
+        else:
+            quad_eval_d = quad_d_arr
 
-        self._subpixel_cache = (cache_key, *quadrature, bin_min_areas, bin_indices)
+        self._subpixel_cache = (cache_key, quad_eval_d, quad_w_arr, quad_bin_arr, bin_min_areas, bin_indices)
         self._Kdiff_bins = np.zeros(len(bin_indices), dtype=np.float64)
         return self._subpixel_cache[1:]
 
@@ -1222,13 +1231,16 @@ class BasicMoonMorphology(Morphology):
         # Hybrid Minton et al. (2019) -> Costello et al. (2018, 2020) Poisson overturning on subsurface stacks
         subsurface = getattr(self.surface, "_subsurface", None)
         if subsurface is not None and getattr(subsurface, "_composition", None) is not None:
+            use_rust_deg = type(self).degradation_function is BasicMoonMorphology.degradation_function
             subsurface._composition.apply_subpixel_poisson_mixing(
                 production=self.production,
                 time_start=time_start,
                 time_end=time_end,
                 rng=self.rng,
-                degradation_function=self.degradation_function,
+                degradation_function=None if use_rust_deg else self.degradation_function,
+                degradation_params=self._degradation_params_dict() if use_rust_deg else None,
                 fe=self.fe,
+                scaling=self.scaling,
             )
 
         # If any Kdiff value reaches a threshold where a meaningful amount of diffusion will occur on the surface, then go ahead and apply it.
@@ -1863,22 +1875,14 @@ class BasicMoonMorphology(Morphology):
             raise ValueError("ray_q must be >= 1")
         self._ray_q = val
 
-    @parameter
+    @property
     def dorays(self) -> bool:
-        """
-        A flag to determine if the ray pattern should be used instead of the homogeneous ejecta blanket.
-
-        Returns
-        -------
-        bool
-        """
+        """Alias for :py:attr:`do_rays`."""
         return self._dorays
 
     @dorays.setter
     def dorays(self, value: bool) -> None:
-        if not isinstance(value, bool):
-            raise TypeError("dorays must be of type bool")
-        self._dorays = value
+        self.do_rays = value
 
     @property
     def _CraterType(self) -> type[BasicMoonCrater]:

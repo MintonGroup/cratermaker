@@ -19,53 +19,23 @@ jobs:
 
       - name: Get history and tags for SCM versioning to work
         run: |
-          git fetch --prune --unshallow
+          git fetch --prune --unshallow || true
           git fetch --depth=1 origin +refs/tags/*:refs/tags/*
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.13'
+          python-version: "3.13"
 
       - name: Set version
         shell: bash
-        run: |
-          python buildscripts/set_version.py --cargo
-
-      - name: Install openssl (Linux host only; manylinux builds use container deps)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev 
-
-      - name:  Install OpenSSL via Homebrew (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install openssl@3 gcc
-          GCC_VER=$(brew list --versions gcc | awk '{print $2}' | cut -d. -f1)
-          GCC_LIB="$(brew --prefix gcc)/lib/gcc/${GCC_VER}"
-          echo "DYLD_LIBRARY_PATH=${GCC_LIB}${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" >> $GITHUB_ENV
+        run: python buildscripts/set_version.py --cargo
 
       - name: Build wheels
         uses: PyO3/maturin-action@v1
         with:
-          target: ${{ matrix.platform.target }}
           args: --release --out dist --find-interpreter
           sccache: ${{ !startsWith(github.ref, 'refs/tags/') }}
           manylinux: auto
-          before-script-linux: |
-            set -eux
-            # maturin builds Linux wheels in a manylinux Docker container; install deps *inside* that container.
-            if command -v yum >/dev/null 2>&1; then
-              yum -y install epel-release
-              yum repolist
-              yum -y install pkgconfig openssl-devel 
-            elif command -v dnf >/dev/null 2>&1; then
-              dnf -y install pkgconf-pkg-config openssl-devel 
-            elif command -v apt-get >/dev/null 2>&1; then
-              apt-get update
-              apt-get install -y pkg-config libssl-dev 
-            else
-              echo "No supported package manager found in manylinux container" >&2
-              exit 1
-            fi
 
       - uses: actions/upload-artifact@v7
         with:
@@ -81,17 +51,16 @@ jobs:
 
       - name: Get history and tags for SCM versioning to work
         run: |
-          git fetch --prune --unshallow
+          git fetch --prune --unshallow || true
           git fetch --depth=1 origin +refs/tags/*:refs/tags/*
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.13'
+          python-version: "3.13"
 
       - name: Set version
         shell: bash
-        run: |
-          python buildscripts/set_version.py --cargo
+        run: python buildscripts/set_version.py --cargo
 
       - name: Build sdist
         run: pipx run build --sdist
@@ -99,13 +68,13 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: cibw-sdist
-          path: dist/*.tar.gz              
-          retention-days: 1 
+          path: dist/*.tar.gz
+          retention-days: 1
 
   upload_pypi:
     needs: [build_sdist, build_wheels]
     runs-on: ubuntu-latest
-    environment: 
+    environment:
       name: pypi
       url: https://pypi.org/p/cratermaker
     permissions:

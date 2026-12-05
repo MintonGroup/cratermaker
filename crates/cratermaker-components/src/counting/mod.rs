@@ -2,15 +2,14 @@ pub mod depthcount;
 pub mod rim;
 pub mod storage;
 
-use crate::ArrayResult;
 use crate::crater::Crater;
-use crate::surface::{LocalSurfaceView, fit_reference_plane};
-use rim::{RimMeasurement, measure_rim};
+use crate::surface::{fit_reference_plane, point_distance_bearing_proj};
+use crate::{CratermakerError, Result};
 use ndarray::prelude::*;
 use rayon::prelude::*;
+use rim::{RimMeasurement, measure_rim};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 /// The reference plane of a crater is fitted to the faces within this many of its original radii.
 const REFERENCE_RADIUS_RATIO: f64 = 2.0;
@@ -55,31 +54,19 @@ pub struct TallyCraterMeasurement {
     pub rim: Option<RimMeasurement>,
 }
 
-#[inline]
-fn positive_mod(x: f64, m: f64) -> f64 {
-    ((x % m) + m) % m
-}
-
-pub fn mask_crater_faces(
-    region: &LocalSurfaceView<'_>,
-    crater: &Crater,
-) -> Result<Array1<bool>, &'static str> {
-    let ids = region.crater_id.as_ref().ok_or("crater_id required")?;
-    let mask_vec: Vec<bool> = ids
-        .axis_iter(Axis(0))
-        .map(|row| row.iter().any(|&id| id == crater.id))
-        .collect();
-    Ok(Array1::from(mask_vec))
-}
-
 /// Measure the rim crest and floor of a crater (see `rim::measure_rim`) on a `CountingRegionView`, from the faces tagged with it.
 /// If `desloped_face_elevation` is not given and `(face_proj_x, face_proj_y)` are, the robust reference plane is fitted within
 /// `REFERENCE_RADIUS_RATIO` of the crater's radius.
-pub fn measure_crater_region(region: &CountingRegionView<'_>, crater: &Crater) -> Result<RimMeasurement, &'static str> {
-    let ids = region.crater_id.as_ref().ok_or("crater_id required")?;
+pub fn measure_crater_region(region: &CountingRegionView<'_>, crater: &Crater) -> Result<RimMeasurement> {
+    let ids = region
+        .crater_id
+        .as_ref()
+        .ok_or_else(|| CratermakerError::InvalidInput("crater_id required".into()))?;
     let n_face = region.face_elevation.len();
     if ids.nrows() != n_face || region.face_distance.len() != n_face || region.face_bearing.len() != n_face {
-        return Err("inconsistent region array lengths");
+        return Err(CratermakerError::DimensionMismatch(
+            "inconsistent region array lengths".into(),
+        ));
     }
     let computed_desloped: Option<Vec<f64>> = match (region.desloped_face_elevation, region.face_proj_x, region.face_proj_y) {
         (None, Some(px), Some(py)) => fit_reference_plane(
@@ -126,31 +113,6 @@ thread_local! {
     static BFS_MARKS: RefCell<(Vec<u32>, u32)> = const { RefCell::new((Vec::new(), 0)) };
 }
 
-#[inline]
-fn distance_bearing_proj(
-    lon1: f64,
-    lat1: f64,
-    sin_lat1: f64,
-    cos_lat1: f64,
-    lon2_deg: f64,
-    lat2_deg: f64,
-    surface_radius: f64,
-) -> (f64, f64, f64, f64) {
-    let lon2 = lon2_deg.to_radians();
-    let lat2 = lat2_deg.to_radians();
-    let (sin_lat2, cos_lat2) = lat2.sin_cos();
-    let dlon = positive_mod(lon2 - lon1 + PI, TAU) - PI;
-    let dlat = lat2 - lat1;
-    let a = (0.5 * dlat).sin().powi(2) + cos_lat1 * cos_lat2 * (0.5 * dlon).sin().powi(2);
-    let dist = surface_radius * (2.0 * a.sqrt().min(1.0).asin());
-    let (sin_dlon, cos_dlon) = dlon.sin_cos();
-    let bx = sin_dlon * cos_lat2;
-    let by = cos_lat1 * sin_lat2 - sin_lat1 * cos_lat2 * cos_dlon;
-    let bearing_rad = positive_mod(bx.atan2(by), TAU);
-    let (sin_b, cos_b) = bearing_rad.sin_cos();
-    (dist, bearing_rad, dist * sin_b, dist * cos_b)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn measure_single_crater_global(
     crater: &TallyCraterInput,
@@ -163,12 +125,16 @@ fn measure_single_crater_global(
     ff_ncols: usize,
     n_face: usize,
     surface_radius: f64,
-) -> Result<RimMeasurement, &'static str> {
+) -> Result<RimMeasurement> {
     if tagged_faces.is_empty() {
-        return Err("no faces are tagged with the crater");
+        return Err(CratermakerError::InvalidInput(
+            "no faces are tagged with the crater".into(),
+        ));
     }
     if !(crater.radius > 0.0 && crater.radius.is_finite()) {
-        return Err("the crater radius must be positive and finite");
+        return Err(CratermakerError::InvalidInput(
+            "the crater radius must be positive and finite".into(),
+        ));
     }
 
     let lon1 = crater.lon_deg.to_radians();
@@ -217,7 +183,7 @@ fn measure_single_crater_global(
 
         let mut queue: VecDeque<(usize, f64)> = VecDeque::with_capacity(tagged_faces.len() * 2);
         for &f in tagged_faces {
-            let (dist, b_rad, px, py) = distance_bearing_proj(
+            let (dist, b_rad, px, py) = point_distance_bearing_proj(
                 lon1,
                 lat1,
                 sin_lat1,
@@ -252,7 +218,7 @@ fn measure_single_crater_global(
                     continue;
                 }
                 marks[nb] = stamp;
-                let (dist_nb, _, px_nb, py_nb) = distance_bearing_proj(
+                let (dist_nb, _, px_nb, py_nb) = point_distance_bearing_proj(
                     lon1,
                     lat1,
                     sin_lat1,
@@ -315,7 +281,7 @@ pub fn tally_craters(
     surface_radius: f64,
     active_faces: Option<ArrayView1<'_, i64>>,
     tags_complete_in_active: bool,
-) -> Result<(Vec<TallyCraterMeasurement>, Vec<u64>), String> {
+) -> Result<(Vec<TallyCraterMeasurement>, Vec<u64>)> {
     let n_face = face_elevation.len();
     if face_area.len() != n_face
         || face_lon.len() != n_face
@@ -323,7 +289,17 @@ pub fn tally_craters(
         || face_face_connectivity.nrows() != n_face
         || crater_id_offsets.len() != n_face + 1
     {
-        return Err("global surface arrays must all match n_face".to_string());
+        return Err(CratermakerError::DimensionMismatch(
+            "global surface arrays must all match n_face".into(),
+        ));
+    }
+    let n_values = crater_id_values.len() as u64;
+    if crater_id_offsets.last().is_some_and(|&end| end > n_values)
+        || crater_id_offsets.windows(2).any(|w| w[1] < w[0])
+    {
+        return Err(CratermakerError::DataCorruption(
+            "crater_id_offsets must be monotonic and bounded by crater_id_values.len()".into(),
+        ));
     }
 
     let elev_cow = face_elevation.as_standard_layout();
@@ -332,13 +308,21 @@ pub fn tally_craters(
     let lat_cow = face_lat.as_standard_layout();
     let ff_cow = face_face_connectivity.as_standard_layout();
 
-    let elev_slice = elev_cow.as_slice().ok_or("non-contiguous face_elevation")?;
-    let area_slice = area_cow.as_slice().ok_or("non-contiguous face_area")?;
-    let lon_slice = lon_cow.as_slice().ok_or("non-contiguous face_lon")?;
-    let lat_slice = lat_cow.as_slice().ok_or("non-contiguous face_lat")?;
+    let elev_slice = elev_cow
+        .as_slice()
+        .ok_or_else(|| CratermakerError::InvalidInput("non-contiguous face_elevation".into()))?;
+    let area_slice = area_cow
+        .as_slice()
+        .ok_or_else(|| CratermakerError::InvalidInput("non-contiguous face_area".into()))?;
+    let lon_slice = lon_cow
+        .as_slice()
+        .ok_or_else(|| CratermakerError::InvalidInput("non-contiguous face_lon".into()))?;
+    let lat_slice = lat_cow
+        .as_slice()
+        .ok_or_else(|| CratermakerError::InvalidInput("non-contiguous face_lat".into()))?;
     let ff_slice = ff_cow
         .as_slice()
-        .ok_or("non-contiguous face_face_connectivity")?;
+        .ok_or_else(|| CratermakerError::InvalidInput("non-contiguous face_face_connectivity".into()))?;
     let ff_ncols = ff_cow.ncols();
 
     let n_craters = craters.len();
@@ -355,7 +339,9 @@ pub fn tally_craters(
         let mut any_evaluated = false;
         for &f_raw in sub_faces.iter() {
             if f_raw < 0 || (f_raw as usize) >= n_face {
-                return Err(format!("active face index {f_raw} out of range [0, {n_face})"));
+                return Err(CratermakerError::IndexOutOfBounds(format!(
+                    "active face index {f_raw} out of range [0, {n_face})"
+                )));
             }
             let f = f_raw as usize;
             let s = crater_id_offsets[f] as usize;
@@ -439,113 +425,9 @@ pub fn tally_craters(
     Ok((measurements, orphans))
 }
 
-/// Clears all occurrences of `remove_ids` in `crater_id` `(n_face, n_layer)` in place.
-/// If `face_indices` is `Some`, only those rows are modified; otherwise all rows are scanned in parallel.
-pub fn remove_crater_ids(
-    crater_id: &mut ArrayViewMut2<'_, u64>,
-    remove_ids: &[u64],
-    face_indices: Option<ArrayView1<'_, i64>>,
-) -> Result<(), String> {
-    if remove_ids.is_empty() {
-        return Ok(());
-    }
-    let n_face = crater_id.nrows();
-    let n_layer = crater_id.ncols();
-    if n_face == 0 || n_layer == 0 {
-        return Ok(());
-    }
-
-    let use_small = remove_ids.len() <= 12;
-    let id_set: HashSet<u64> = if use_small {
-        HashSet::new()
-    } else {
-        remove_ids.iter().copied().collect()
-    };
-    let matches_remove = |v: u64| -> bool {
-        if v == 0 {
-            false
-        } else if use_small {
-            remove_ids.contains(&v)
-        } else {
-            id_set.contains(&v)
-        }
-    };
-
-    if let Some(indices) = face_indices {
-        for &f_raw in indices.iter() {
-            if f_raw < 0 || (f_raw as usize) >= n_face {
-                return Err(format!("face index {f_raw} out of range [0, {n_face})"));
-            }
-            let mut row = crater_id.row_mut(f_raw as usize);
-            for cell in row.iter_mut() {
-                if matches_remove(*cell) {
-                    *cell = 0;
-                }
-            }
-        }
-    } else if let Some(slice) = crater_id.as_slice_mut() {
-        slice
-            .par_chunks_mut(4096 * n_layer.max(1))
-            .for_each(|chunk| {
-                for cell in chunk.iter_mut() {
-                    if matches_remove(*cell) {
-                        *cell = 0;
-                    }
-                }
-            });
-    } else {
-        for mut row in crater_id.axis_iter_mut(Axis(0)) {
-            for cell in row.iter_mut() {
-                if matches_remove(*cell) {
-                    *cell = 0;
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Computes the signed radial distance from points to an ellipse.
-pub fn radial_distance_to_crater_rim(
-    x: &ArrayView1<'_, f64>,
-    y: &ArrayView1<'_, f64>,
-    crater: &Crater,
-    x0: f64,
-    y0: f64,
-) -> ArrayResult {
-    let phi = TAU - FRAC_PI_2 - crater.measured_orientation.to_radians();
-    let a = crater.measured_semimajor_axis;
-    let b = crater.measured_semiminor_axis;
-
-    let result_vec: Vec<f64> = (0..x.len())
-        .into_par_iter()
-        .map(|i| {
-            let xi = x[i];
-            let yi = y[i];
-            let dx = xi - x0;
-            let dy = yi - y0;
-            let r = (dx * dx + dy * dy).sqrt();
-            let theta = dy.atan2(dx);
-            let alpha = theta - phi;
-            let ca = alpha.cos();
-            let sa = alpha.sin();
-            r - (a * b) / ((b * ca).powi(2) + (a * sa).powi(2)).sqrt()
-        })
-        .collect();
-
-    Ok(Array1::from(result_vec))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn remove_crater_ids_clears_matching_entries() {
-        let mut arr = array![[1u64, 2, 0], [3, 4, 2], [0, 5, 0]];
-        remove_crater_ids(&mut arr.view_mut(), &[2, 5], None).unwrap();
-        assert_eq!(arr, array![[1u64, 0, 0], [3, 4, 0], [0, 0, 0]]);
-    }
 
     #[test]
     fn tally_marks_overwritten_craters_evaluated_when_tags_complete() {

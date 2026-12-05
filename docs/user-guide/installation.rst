@@ -39,7 +39,7 @@ If you plan to contribute to Cratermaker, or want to try out the latest unreleas
 System prerequisites
 --------------------
 
-Building Cratermaker from source requires a **nightly Rust toolchain** (Rust 2024 edition; automatically selected via ``rust-toolchain.toml`` when using ``rustup``). Installation instructions can be found in `the Rust documentation <https://www.rust-lang.org/tools/install>`__.
+Building Cratermaker from source requires a **stable Rust toolchain** (Rust 2024 edition; automatically selected via ``rust-toolchain.toml`` when using ``rustup``). Installation instructions can be found in `the Rust documentation <https://www.rust-lang.org/tools/install>`__.
 
 On Linux and macOS, ``pkg-config`` and OpenSSL development headers may also be required when compiling Rust crates from source:
 
@@ -129,7 +129,7 @@ For more information, see the `Import Hook <https://www.maturin.rs/import_hook.h
 Migrating Legacy Simulations
 ============================
 
-Cratermaker stores surface time series in a Rust-backed **Zarr v3** keyframe-sharded store (``surface/surface.zarr``) and crater counting records in **Apache Parquet** (``counting/craters.parquet``). Older Cratermaker runs saved per-interval NetCDF files (``surface/surface*.nc``, ``counting/observed_craters*.nc``, and ``counting/emplaced_craters*.nc``).
+Cratermaker stores surface time series in a Rust-backed **Zarr v3** keyframe-sharded store (``data/surface.zarr``), grid topology in ``data/grid.zarr``, and crater counting records in **Apache Parquet** (``data/craters.parquet``). Older Cratermaker runs saved per-interval NetCDF files (``surface/surface*.nc``, ``counting/observed_craters*.nc``, and ``counting/emplaced_craters*.nc``).
 
 Legacy NetCDF simulations remain readable automatically, so existing scripts will continue to work. However, migrating old runs to Zarr v3 and Parquet provides substantially smaller disk footprints, much faster interval stepping in :meth:`~Simulation.show3d`, and fast metadata inspection via ``cratermaker info``.
 
@@ -173,16 +173,3 @@ If Cargo reports a lockfile or dependency resolution conflict after pulling new 
 .. code-block:: console
 
     cargo update
-
-Installing polars on legacy hardware
-------------------------------------
-
-``uxarray`` depends on ``polars``. If you ever see an error like this::
-
-    illegal hardware instruction (core dumped)
-
-or a message about ``polars`` and incompatible hardware (e.g., older CPUs without AVX2), install the runtime-compatibility build of ``polars``:
-
-.. code-block:: console
-
-    pip install "polars[rtcompat]"

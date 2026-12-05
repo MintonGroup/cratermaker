@@ -685,6 +685,7 @@ def evaluate_production_sfd(
     elapsed_n1: float | None = None,
     time_start: float | None = None,
     time_end: float = 0.0,
+    scaling: Any | None = None,
 ) -> NDArray[np.float64]:
     """
     Evaluate a Cratermaker ``Production`` model in any SFD presentation (in SI units: m, m^-2, m^-3).
@@ -705,6 +706,9 @@ def evaluate_production_sfd(
         Start age in My (used if ``elapsed_n1`` is None).
     time_end : float, default=0.0
         End age in My (used if ``elapsed_n1`` is None).
+    scaling : Scaling, optional
+        Scaling model used to convert crater diameters to projectile diameters when
+        ``production.generator_type == "projectile"``.
 
     Returns
     -------
@@ -713,12 +717,15 @@ def evaluate_production_sfd(
     """
     pres = normalize_presentation(presentation)
     d = np.asarray(diameters_m, dtype=np.float64)
+    is_proj = getattr(production, "generator_type", "crater") == "projectile" and scaling is not None
+
     def cumulative(diam: NDArray[np.float64]) -> NDArray[np.float64]:
+        eval_d = np.asarray(scaling.nominal_final_to_projectile(diam), dtype=np.float64) if is_proj else diam
         if elapsed_n1 is None and time_start is not None:
-            n = production.function(diameter=diam, time_start=time_start, time_end=time_end, validate_inputs=False)
+            n = production.function(diameter=eval_d, time_start=time_start, time_end=time_end, validate_inputs=False)
         else:
             scale = 1.0 if elapsed_n1 is None else float(elapsed_n1)
-            n = np.asarray(production.csfd(diam, validate_inputs=False), dtype=np.float64) * scale
+            n = np.asarray(production.csfd(eval_d, validate_inputs=False), dtype=np.float64) * scale
         return np.asarray(n, dtype=np.float64).reshape(diam.shape)
 
     n_cum = cumulative(d)

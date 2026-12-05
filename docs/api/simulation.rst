@@ -12,6 +12,7 @@ Arguments to any of the component models can be passed in as arguments to a Simu
 
 .. autoclass:: cratermaker.core.simulation.Simulation
    :members:
+   :inherited-members: CratermakerBase, ComponentBase, ABC, object
    :undoc-members:
    :no-index-entry:
 
@@ -29,7 +30,7 @@ Usage example
                      local_radius=50e3, 
                      local_location=(58.2,25.4), 
                      projectile="generic", 
-                     sample=True, 
+                     monte_carlo=True, 
                      projectile_mean_velocity=5e3, 
                      projectile_density=1500.0,
                      overwrite=True,

@@ -20,6 +20,7 @@ Available Implementations
 
 .. autoclass:: cratermaker.components.counting.Counting
     :members:
+    :inherited-members: CratermakerBase, ComponentBase, ABC, object
     :undoc-members:
     :no-index-entry:
 

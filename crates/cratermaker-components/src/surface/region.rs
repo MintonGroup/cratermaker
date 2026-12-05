@@ -1,6 +1,7 @@
 //! Local surface region indexing, connectivity remapping, and parallel batch preparation.
 
 use crate::surface::geodesy::compute_distances_and_bearings;
+use crate::{CratermakerError, Result};
 use ndarray::prelude::*;
 use rayon::prelude::*;
 
@@ -17,11 +18,14 @@ pub struct PreparedRegion {
     pub node_proj_y: Array1<f64>,
 }
 
+/// Global `(face_indices, node_indices, edge_indices)` for a local region.
+pub type RegionIndices = (Vec<i64>, Vec<i64>, Vec<i64>);
+
 /// Build global `(face, node, edge)` index lists for a batch of seed-face slices in parallel via Rayon.
 pub fn build_region_indices_batch(
     seed_faces_list: &[ArrayView1<'_, i64>],
     global: &GlobalConnectivity<'_>,
-) -> Result<Vec<(Vec<i64>, Vec<i64>, Vec<i64>)>, String> {
+) -> Result<Vec<RegionIndices>> {
     seed_faces_list
         .par_iter()
         .map(|sf| build_region_indices(*sf, global))
@@ -41,10 +45,12 @@ pub fn prepare_regions_batch(
     node_lat: ArrayView1<'_, f64>,
     radius: f64,
     global: &GlobalConnectivity<'_>,
-) -> Result<Vec<PreparedRegion>, String> {
+) -> Result<Vec<PreparedRegion>> {
     let n = face_indices_list.len();
     if node_indices_list.len() != n || edge_indices_list.len() != n || origins.len() != n {
-        return Err("prepare_regions_batch input list length mismatch".to_string());
+        return Err(CratermakerError::DimensionMismatch(
+            "prepare_regions_batch input list length mismatch".to_string(),
+        ));
     }
     (0..n)
         .into_par_iter()
@@ -76,14 +82,14 @@ pub fn prepare_regions_batch(
             )?;
             Ok(PreparedRegion {
                 connectivity,
-                face_distance: fd.ok_or_else(|| "missing face distances".to_string())?,
-                face_bearing: fb.ok_or_else(|| "missing face bearings".to_string())?,
-                face_proj_x: fx.ok_or_else(|| "missing face proj_x".to_string())?,
-                face_proj_y: fy.ok_or_else(|| "missing face proj_y".to_string())?,
-                node_distance: nd.ok_or_else(|| "missing node distances".to_string())?,
-                node_bearing: nb.ok_or_else(|| "missing node bearings".to_string())?,
-                node_proj_x: nx.ok_or_else(|| "missing node proj_x".to_string())?,
-                node_proj_y: ny.ok_or_else(|| "missing node proj_y".to_string())?,
+                face_distance: fd.ok_or_else(|| CratermakerError::InvalidInput("missing face distances".to_string()))?,
+                face_bearing: fb.ok_or_else(|| CratermakerError::InvalidInput("missing face bearings".to_string()))?,
+                face_proj_x: fx.ok_or_else(|| CratermakerError::InvalidInput("missing face proj_x".to_string()))?,
+                face_proj_y: fy.ok_or_else(|| CratermakerError::InvalidInput("missing face proj_y".to_string()))?,
+                node_distance: nd.ok_or_else(|| CratermakerError::InvalidInput("missing node distances".to_string()))?,
+                node_bearing: nb.ok_or_else(|| CratermakerError::InvalidInput("missing node bearings".to_string()))?,
+                node_proj_x: nx.ok_or_else(|| CratermakerError::InvalidInput("missing node proj_x".to_string()))?,
+                node_proj_y: ny.ok_or_else(|| CratermakerError::InvalidInput("missing node proj_y".to_string()))?,
             })
         })
         .collect()
@@ -161,7 +167,7 @@ pub fn remap_connectivity_to_local(
     value_indices: ArrayView1<'_, i64>,
     total_value_size: usize,
     fill_value: i64,
-) -> Result<Array2<i64>, String> {
+) -> Result<Array2<i64>> {
     let rows = to_row_indices(row_indices, connectivity.nrows())?;
     let mut map = ScratchVecGuard::take(&REMAP_SCRATCH);
     Ok(with_value_map(&mut map, value_indices, total_value_size, |map| {
@@ -169,17 +175,19 @@ pub fn remap_connectivity_to_local(
     }))
 }
 
-/// Converts row indices to `usize`, accepting negative indices that count from the end as in NumPy.
-fn to_row_indices(row_indices: ArrayView1<'_, i64>, n_rows: usize) -> Result<Vec<usize>, String> {
+/// Converts row indices to `usize`, accepting negative indices that count from the end.
+fn to_row_indices(row_indices: ArrayView1<'_, i64>, n_rows: usize) -> Result<Vec<usize>> {
     row_indices
         .iter()
         .map(|&r| {
             if r >= 0 && (r as usize) < n_rows {
                 Ok(r as usize)
             } else if r < 0 && ((-r) as usize) <= n_rows {
-                Ok((n_rows as i64 + r) as usize) // Negative indices count from the end, as in NumPy
+                Ok((n_rows as i64 + r) as usize)
             } else {
-                Err(format!("row index {r} is out of bounds for connectivity with {n_rows} rows"))
+                Err(CratermakerError::IndexOutOfBounds(format!(
+                    "row index {r} is out of bounds for connectivity with {n_rows} rows"
+                )))
             }
         })
         .collect()
@@ -282,7 +290,7 @@ pub fn build_local_connectivity(
     node_indices: ArrayView1<'_, i64>,
     edge_indices: ArrayView1<'_, i64>,
     global: &GlobalConnectivity<'_>,
-) -> Result<LocalConnectivity, String> {
+) -> Result<LocalConnectivity> {
     let fill = global.fill_value;
     let face_rows = to_row_indices(face_indices, global.n_face)?;
     let node_rows = to_row_indices(node_indices, global.n_node)?;
@@ -296,7 +304,10 @@ pub fn build_local_connectivity(
         ("edge_node", &global.edge_node, global.n_edge),
     ] {
         if conn.nrows() != n {
-            return Err(format!("{name} connectivity has {} rows, expected {n}", conn.nrows()));
+            return Err(CratermakerError::DimensionMismatch(format!(
+                "{name} connectivity has {} rows, expected {n}",
+                conn.nrows()
+            )));
         }
     }
 
@@ -397,22 +408,20 @@ impl<'m> UniqueCollector<'m> {
     }
 
     /// Returns the unique values in the order they were first added, and clears the marks.
-    fn finish_unsorted(mut self) -> Result<Vec<i64>, String> {
+    fn finish_unsorted(mut self) -> Result<Vec<i64>> {
         let out = std::mem::take(&mut self.out);
         for &v in &out {
             self.marks[v as usize] = false;
         }
         match self.error.take() {
-            Some(e) => Err(e),
+            Some(e) => Err(CratermakerError::IndexOutOfBounds(e)),
             None => Ok(out),
         }
     }
 
-    fn finish(mut self) -> Result<Vec<i64>, String> {
+    fn finish(mut self) -> Result<Vec<i64>> {
         let mut out = std::mem::take(&mut self.out);
         if out.len() >= self.n_total / DENSE_COLLECTION_DIVISOR {
-            // A large fraction of the domain was collected (as for regions that cover much of the globe), so reading the marks
-            // in index order is cheaper than sorting. It gives the same sorted, unique list, and clears the marks as it goes.
             out.clear();
             for (i, m) in self.marks[..self.n_total].iter_mut().enumerate() {
                 if *m {
@@ -427,39 +436,33 @@ impl<'m> UniqueCollector<'m> {
             out.sort_unstable();
         }
         if let Some(e) = self.error.take() {
-            return Err(e);
+            return Err(CratermakerError::IndexOutOfBounds(e));
         }
         Ok(out)
     }
 }
 
 /// Determines the global face, node, and edge indices of a local region from its seed faces.
-///
-/// This is the region construction used by `Surface.extract_region` and `LocalSurface.extract_subregion`:
-/// 1. `edges` are the edges of the seed faces.
-/// 2. `faces` are the seed faces plus a buffer of every face that shares a node with them. (Faces that share an edge with a
-///    seed face also share that edge's nodes, so this includes every face that shares a face, node, or edge with them.)
-/// 3. `nodes` are the nodes of all of `faces`, including the buffer.
-///
-/// Each list is sorted and unique, with fill values removed, exactly as `np.unique` would produce.
-///
-/// # Returns
-///
-/// * `(faces, nodes, edges)`, or an error if any index is out of range.
 pub fn build_region_indices(
     seed_faces: ArrayView1<'_, i64>,
     global: &GlobalConnectivity<'_>,
-) -> Result<(Vec<i64>, Vec<i64>, Vec<i64>), String> {
+) -> Result<(Vec<i64>, Vec<i64>, Vec<i64>)> {
     let fill = global.fill_value;
     let seeds: Vec<i64> = seed_faces.iter().copied().collect();
     if let Some(&bad) = seeds.iter().find(|&&f| f < 0 || f as usize >= global.n_face) {
-        return Err(format!("seed face index {bad} is out of range [0, {})", global.n_face));
+        return Err(CratermakerError::IndexOutOfBounds(format!(
+            "seed face index {bad} is out of range [0, {})",
+            global.n_face
+        )));
     }
     let check_rows = |name: &str, conn: &ArrayView2<'_, i64>, n: usize| {
         if conn.nrows() == n {
             Ok(())
         } else {
-            Err(format!("{name} connectivity has {} rows, expected {n}", conn.nrows()))
+            Err(CratermakerError::DimensionMismatch(format!(
+                "{name} connectivity has {} rows, expected {n}",
+                conn.nrows()
+            )))
         }
     };
     check_rows("face_edge", &global.face_edge, global.n_face)?;

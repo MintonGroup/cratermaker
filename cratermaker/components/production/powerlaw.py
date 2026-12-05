@@ -47,7 +47,7 @@ class PowerLawProduction(ModelProduction):
         **kwargs : Any
             |kwargs|
         """
-        super().__init__(rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
+        object.__setattr__(self, "_valid_generator_types", ["crater", "projectile"])
         self.generator_type = generator_type
 
         # Default values that are approximately equal to the NPF for the Moon
@@ -74,6 +74,8 @@ class PowerLawProduction(ModelProduction):
         elif slope > 0.0:  # Slope must be negative, but convention in the field is mixed. So we flip the sign if it is positive.
             slope *= -1
         self.slope = slope
+
+        super().__init__(rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
 
     def __str__(self) -> str:
         str_repr = super().__str__()

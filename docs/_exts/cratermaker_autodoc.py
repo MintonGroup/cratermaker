@@ -39,5 +39,11 @@ def process_component_docstring(app, what, name, obj, options, lines):
                 lines.append(f"*Error listing available components: {e}*")
 
 
+def strip_private_mixins(app, name, obj, options, bases):
+    """Hide internal ``_``-prefixed mixin classes from rendered inheritance lists."""
+    bases[:] = [b for b in bases if not getattr(b, "__name__", "").startswith("_")]
+
+
 def setup(app):
     app.connect("autodoc-process-docstring", process_component_docstring)
+    app.connect("autodoc-process-bases", strip_private_mixins)

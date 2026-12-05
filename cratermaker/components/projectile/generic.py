@@ -28,7 +28,7 @@ class GenericProjectiles(Projectile):
         """
         An operations class for computing the projectile properties of a generic source population.
 
-        The user is required to either set `projectile_mean_velocity` (if `monte_carlo==True`) or `projectile_velocity` (if `monte_carlo==False`).  If `monte_carlo==True`, the impact velocities, angles, and directions are sampled from distributions. If `monte_carlo==False`, the impact velocities are set to the mean projectile_velocity, and `projectile_angle` and `projectile_direction` can also be set, but will default to set 90 degrees (vertical impact) and 0 degrees (due North`).
+        The user is required to either set `projectile_mean_velocity` (if `monte_carlo==True`) or `projectile_velocity` (if `monte_carlo==False`). If `monte_carlo==True`, the impact velocities, angles, and directions are sampled from distributions. If `monte_carlo==False`, the impact velocities are set to the mean projectile_velocity, and `projectile_angle` and `projectile_direction` default to 45 degrees and 0 degrees (due North).
 
         Parameters
         ----------
@@ -41,7 +41,7 @@ class GenericProjectiles(Projectile):
         projectile_density : float, optional
             The projectile_density of the projectile in kg/m³. Default is 1000 kg/m³.
         projectile_angle : float, optional
-            The impact projectile_angle in degrees. Default is 90.0 degrees (vertical impact) if `monte_carlo` is False. If `monte_carlo` is True, this value is ignored.
+            The impact projectile_angle in degrees. Default is 45.0 degrees if `monte_carlo` is False. If `monte_carlo` is True, this value is ignored.
         projectile_direction : float | None
             The impact projectile_direction in degrees. Default is 0.0 degrees (due North) if `monte_carlo` is False. If `monte_carlo` is True, this value is ignored.`
         projectile_location : tuple[float, float] | None
@@ -59,7 +59,7 @@ class GenericProjectiles(Projectile):
         """
         # set the defaults
         projectile_density = 1000.0 if projectile_density is None else projectile_density
-        projectile_angle = 90.0 if projectile_angle is None else projectile_angle
+        projectile_angle = 45.0 if projectile_angle is None else projectile_angle
         projectile_direction = 0.0 if projectile_direction is None else projectile_direction
         projectile_location = (0.0, 0.0) if projectile_location is None else projectile_location
         if projectile_mean_velocity is None:

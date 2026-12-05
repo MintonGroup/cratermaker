@@ -33,7 +33,7 @@ References
 
 import matplotlib.pyplot as plt
 import numpy as np
-import polars as pl
+import pandas as pd
 
 from cratermaker import Simulation
 
@@ -46,19 +46,16 @@ ymin, ymax = 0.0, 0.30
 # Compute depth-to-diameter for 1000 craters in Cratermaker across the size range of interest
 sim = Simulation(sim_dir=simdir, grid_level=0, overwrite=True)
 cm_diameter = np.exp(sim.rng.uniform(low=np.log(xmin), high=np.log(xmax), size=1000))
-cm_dD = []
-for diameter in cm_diameter * 1e3:
-    crater = sim.crater(diameter=diameter)
-    cm_dD.append(crater.depth_to_diameter)
+cm_d_over_d = np.array([sim.crater(diameter=diameter).depth_to_diameter for diameter in cm_diameter * 1e3])
 
 
 # Read in observational data
-df_pike_mare = pl.read_csv("Pike1974-Mare.csv")
-df_pike_highlands = pl.read_csv("Pike1974-Highlands.csv")
-df_hoover = pl.read_csv("Hoover2024Table2.csv")
-df_stopar = pl.read_csv("S2-Stopar_et_al._Simple_Craters.csv")
+df_pike_mare = pd.read_csv("Pike1974-Mare.csv")
+df_pike_highlands = pd.read_csv("Pike1974-Highlands.csv")
+df_hoover = pd.read_csv("Hoover2024Table2.csv")
+df_stopar = pd.read_csv("S2-Stopar_et_al._Simple_Craters.csv")
 diam_stopar = df_stopar["Diameter, crater (m)"].to_numpy() * 1e-3
-dD_stopar = df_stopar["depth/ Diameter"].to_numpy()
+d_over_d_stopar = df_stopar["depth/ Diameter"].to_numpy()
 class_stopar = df_stopar["Class (FINAL)"].to_numpy()
 
 # Plot depth/diameter vs diameter
@@ -95,14 +92,14 @@ ax.errorbar(
 
 ax.scatter(
     x=diam_stopar[class_stopar == "A"],
-    y=dD_stopar[class_stopar == "A"],
+    y=d_over_d_stopar[class_stopar == "A"],
     label="Stopar et al. (2017) Class A",
     zorder=10,
 )
 
 ax.scatter(
     x=cm_diameter,
-    y=cm_dD,
+    y=cm_d_over_d,
     label="Cratermaker",
     marker="o",
     color="black",
@@ -146,14 +143,14 @@ ax.errorbar(
 )
 ax.scatter(
     x=diam_stopar[class_stopar == "A"],
-    y=dD_stopar[class_stopar == "A"] * diam_stopar[class_stopar == "A"],
+    y=d_over_d_stopar[class_stopar == "A"] * diam_stopar[class_stopar == "A"],
     label="Stopar et al. (2017) Class A",
     zorder=10,
 )
 
 ax.scatter(
     x=cm_diameter,
-    y=cm_dD * cm_diameter,
+    y=cm_d_over_d * cm_diameter,
     label="Cratermaker",
     marker="o",
     color="black",

@@ -377,7 +377,7 @@ def migrate_counting_storage(
                     got_ids, got_cols = reopened.load_observed(int(iv))
                     if ref_tbl is not None:
                         np.testing.assert_array_equal(ref_tbl[0], got_ids)
-                        for k, ref_v in ref_tbl[1].items():
+                        for k, _ref_v in ref_tbl[1].items():
                             if k not in got_cols:
                                 raise RuntimeError(f"Missing observed column '{k}' at interval {iv}")
                 if iv in emp_files:
@@ -476,10 +476,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = _build_arg_parser()
-    args = parser.parse_args(argv)
-
+def run_migration_cli(args: argparse.Namespace) -> int:
+    """Execute surface and/or counting storage migration from parsed CLI arguments."""
     shard_size = None if args.shard_size <= 0 else args.shard_size
     verify_opt: bool | str = {"sample": True, "all": "all", "none": False}[args.verify]
 
@@ -534,6 +532,12 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"[ERROR counting] {p}: {exc}", file=sys.stderr)
                 exit_code = 1
     return exit_code
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_arg_parser()
+    args = parser.parse_args(argv)
+    return run_migration_cli(args)
 
 
 if __name__ == "__main__":

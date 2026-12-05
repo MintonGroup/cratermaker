@@ -14,6 +14,7 @@ _COMPONENT_NAMES = [
     "morphology",
     "projectile",
     "surface",
+    "subsurface",
 ]
 # This is a factor used to determine the smallest length scale in the grid
 _SMALLFAC = 1.0e-5

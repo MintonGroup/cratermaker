@@ -24,11 +24,11 @@ Cratermaker's production module computes the cumulative size-frequency distribut
 
 Five production models are available in |Production|:
 
-- ``"neukum"`` (|NPF|): Inner solar system production and chronology model (Neukum et al., 2001 [#neukum2001]_; Ivanov, 2001 [#ivanov2001]_; Ivanov et al., 2001 [#ivanov2001proj]_), with ``"moon"``, ``"mars"``, and ``"projectile"`` versions. Default for the Moon and terrestrial planets (Mercury, Venus, Earth, Mars).
+- ``"neukum"`` (|NPF|): Inner solar system production and chronology model (Neukum et al., 2001 [#neukum2001]_; Ivanov, 2001 [#ivanov2001]_; Ivanov et al., 2001 [#ivanov2001proj]_), with ``"Moon"``, ``"Mars"``, and ``"Projectile"`` versions. Default for the Moon, Mars, Mercury, Venus, Earth, Phobos, Deimos, Vesta, and Ceres (with relative projectile flux multipliers from Le Feuvre & Wieczorek, 2011 [#lefeuvre2011]_, Marchi et al., 2012, 2016 [#marchi2012]_ [#marchi2016]_, and O'Brien et al., 2014 [#obrien2014]_).
 - ``"robbins"`` (|RobbinsProduction|): Lunar crater production and chronology model of Robbins (2014) [#robbins2014]_.
-- ``"zahnle"`` (|ZahnleProduction|): Outer solar system ecliptic-comet impactor production and chronology model of Zahnle et al. (2003) [#zahnle2003]_ (Cases A, B, and C, with ``chronology="decay"`` :math:`t^{-1}` or ``"constant"``). **Case A** with decaying chronology is the default for outer solar system satellites and KBOs (Jovian, Saturnian, Uranian, and Neptunian moons, Pluto, Charon, Arrokoth), corroborated by New Horizons Pluto/Charon counts (Singer et al., 2019 [#singer2019]_).
-- ``"kuiperbelt"`` (|KuiperBeltProduction|): Knee-and-elbow Kuiper Belt Object (KBO) projectile SFD model from Singer et al. (2019) [#singer2019]_ and Greenstreet et al. (2019) [#greenstreet2019]_ for Pluto, Charon, and Arrokoth.
-- ``"powerlaw"`` (|PowerLawProduction|): Configurable single power-law production function. Default for other bodies without a dedicated chronology.
+- ``"zahnle"`` (|ZahnleProduction|): Outer solar system ecliptic-comet impactor production and chronology model of Zahnle et al. (2003) [#zahnle2003]_ (Cases A, B, and C, with ``chronology="decay"`` :math:`t^{-1}` or ``"constant"``). **Case A** with decaying chronology is the default for giant-planet satellites (Jovian, Saturnian, Uranian, and Neptunian moons, including Triton).
+- ``"kuiperbelt"`` (|KuiperBeltProduction|): Knee-and-elbow Kuiper Belt Object (KBO) projectile SFD model from Singer et al. (2019) [#singer2019]_ and Greenstreet et al. (2019) [#greenstreet2019]_. Default for Pluto, Charon, and Arrokoth.
+- ``"powerlaw"`` (|PowerLawProduction|): Configurable single power-law production function for custom or idealized targets.
 
 The default Cratermaker target body is the Moon, so the default production function is ``"neukum"`` with the ``"moon"`` model. We can create a production function object and inspect its values using the following code:
 
@@ -491,6 +491,10 @@ References
 .. [#bogard1994] Bogard, D.D., Garrison, D.H., Shih, C.Y., Nyquist, L.E., 1994. 39Ar-40Ar dating of two lunar granites: The age of Copernicus. Geochimica et Cosmochimica Acta 58, 3093-3100. `doi:10.1016/0016-7037(94)90181-3 <https://doi.org/10.1016/0016-7037(94)90181-3>`_
 .. [#drozd1977] Drozd, R.J., Hohenberg, C.M., Morgan, C.J., Podosek, F.A., Wroge, M.L., 1977. Cosmic-ray exposure history at Taurus-Littrow, in: Proceedings of the 8th Lunar Science Conference. pp. 3027-3043. `ADS <https://ui.adsabs.harvard.edu/abs/1977LPSC....8.3027D/abstract>`__
 .. [#bjonnes2025] Bjonnes, E., Johnson, B.C., Broquet, A., Garrick-Bethell, I., Andrews-Hanna, J.C., Wakita, S., Kiefer, W.S., 2025. Evidence for an Early Formation of Serenitatis Basin at 4.25 Ga Shifts Lunar Chronology. Geophysical Research Letters 52, e2025GL116654. `doi:10.1029/2025GL116654 <https://doi.org/10.1029/2025GL116654>`_
+.. [#lefeuvre2011] Le Feuvre, M., Wieczorek, M.A., 2011. Nonuniform cratering of the Moon and a revised crater chronology of the inner Solar System. Icarus 214, 1-20. `doi:10.1016/j.icarus.2011.03.010 <https://doi.org/10.1016/j.icarus.2011.03.010>`_
+.. [#marchi2012] Marchi, S., McSween, H.Y., O'Brien, D.P., Schenk, P., De Sanctis, M.C., Gaskell, R., Jaumann, R., Mottola, S., Preusker, F., Raymond, C.A., Roatsch, T., Russell, C.T., 2012. The Violent Collisional History of Asteroid 4 Vesta. Science 336, 690-694. `doi:10.1126/science.1218757 <https://doi.org/10.1126/science.1218757>`_
+.. [#marchi2016] Marchi, S., Ermakov, A.I., Raymond, C.A., Fu, R.R., O'Brien, D.P., Bland, M.T., Ammannito, E., De Sanctis, M.C., Bowling, T., Schenk, P., Scully, J.E.C., Buczkowski, D.L., Williams, D.A., Hiesinger, H., Russell, C.T., 2016. The missing large impact craters on Ceres. Nature Communications 7, 12257. `doi:10.1038/ncomms12257 <https://doi.org/10.1038/ncomms12257>`_
+.. [#obrien2014] O'Brien, D.P., Marchi, S., Morbidelli, A., Bottke, W.F., Schenk, P.M., Russell, C.T., Raymond, C.A., 2014. Constraining the cratering chronology of Vesta. Planetary and Space Science 103, 131-142. `doi:10.1016/j.pss.2014.05.013 <https://doi.org/10.1016/j.pss.2014.05.013>`_
 
 
 

@@ -53,7 +53,7 @@ class ArbitraryResolutionSurface(Surface):
         if resolution is not None:
             pix = resolution
         super().__init__(target=target, simdir=simdir, **kwargs)
-        self.pix = coerce_length(pix)
+        self.resolution = coerce_length(pix)
         self._load_from_files(reset=reset, regrid=regrid, **kwargs)
 
     def __str__(self) -> str:
@@ -71,14 +71,14 @@ class ArbitraryResolutionSurface(Surface):
         return super()._hashvars + [self.pix]
 
     @parameter
-    def pix(self):
+    def resolution(self) -> float:
         """
-        The approximate face size for a cell of the mesh.
+        The approximate face size for a cell of the mesh in meters.
         """
         return self._pix
 
-    @pix.setter
-    def pix(self, value: FloatLike):
+    @resolution.setter
+    def resolution(self, value: FloatLike | None) -> None:
         if value is None:
             value = (
                 np.sqrt(4 * np.pi * self.radius**2) * 1e-3
@@ -86,6 +86,15 @@ class ArbitraryResolutionSurface(Surface):
         elif not isinstance(value, FloatLike) or np.isnan(value) or np.isinf(value) or value <= 0:
             raise TypeError("pix must be a positive float")
         self._pix = float(value)
+
+    @property
+    def pix(self) -> float:
+        """Alias for :py:attr:`resolution`."""
+        return self._pix
+
+    @pix.setter
+    def pix(self, value: FloatLike | None) -> None:
+        self.resolution = value
 
     @staticmethod
     def _distribute_points(
@@ -118,7 +127,6 @@ class ArbitraryResolutionSurface(Surface):
         .. [#] Deserno, M., 2004. How to generate equidistributed points on the surface of a sphere. Max-Planck-Institut für Polymerforschung. `PDF <https://www.cmu.edu/biolphys/deserno/pdf/sphere_equi.pdf>`_
 
         """
-
         from cratermaker.bindings import surface_bindings
 
         points = surface_bindings.distribute_points_deserno(

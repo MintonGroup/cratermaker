@@ -46,25 +46,25 @@ Each crater is emplaced at the center of its own simulation using the "hiresloca
     Radius of local region: 4.000 km
     Local region pixel size: 8.000 m
     Generated 785349 points in the local region.
-    Generated 62916 points in the superdomain region.
+    Generated 62908 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 14.38 km
     Local region pixel size: 28.77 m
     Generated 785349 points in the local region.
-    Generated 68598 points in the superdomain region.
+    Generated 68783 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 100.0 km
     Local region pixel size: 200.0 m
     Generated 785349 points in the local region.
-    Generated 78367 points in the superdomain region.
+    Generated 78619 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 700.0 km
     Local region pixel size: 1.400 km
     Generated 785349 points in the local region.
-    Generated 83854 points in the superdomain region.
+    Generated 83966 points in the superdomain region.
 
 
 
@@ -114,7 +114,7 @@ Each crater is emplaced at the center of its own simulation using the "hiresloca
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (1 minutes 4.901 seconds)
+   **Total running time of the script:** (0 minutes 51.419 seconds)
 
 
 .. _sphx_glr_download_auto_examples_04-morphology_4.6-basic_morphology_examples.py:

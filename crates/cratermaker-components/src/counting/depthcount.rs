@@ -3,12 +3,11 @@
 //! 2020).
 
 use crate::morphology::basicmoon::{nominal_nonsimple_relief, nominal_simple_relief};
+use crate::scaling::LUNAR_TRANSITION_DIAMETER;
 
-/// Below this diameter (m), simple craters are extrapolated by geometric similarity (that of the morphometry fits).
+/// Below this lunar-equivalent diameter (m), simple craters are extrapolated by geometric similarity (that of the morphometry fits).
 const D_SIMPLE_MIN: f64 = 114.29288745466218;
-/// The nominal lunar simple-to-transitional transition diameter (m).
-const DTR: f64 = 14.4e3;
-/// Above this diameter (m), multiring basin scarps and post-relaxation ejecta reach geometric similarity.
+/// Above this lunar-equivalent diameter (m), multiring basin scarps and post-relaxation ejecta reach geometric similarity.
 const D_BASIN_MAX: f64 = 650.0e3;
 
 // Empirically calibrated diffusive depth-decay parameters from `calibrate_degradation_measurement` for
@@ -57,34 +56,41 @@ impl CountedCrater {
         0.5 * self.diameter
     }
 
-    fn is_simple(&self) -> bool {
+    fn is_simple(&self, transition_diameter: f64) -> bool {
         match self.morphology {
             CountedType::Simple => true,
             CountedType::NonSimple => false,
-            CountedType::Unknown => self.diameter < DTR,
+            CountedType::Unknown => self.diameter < transition_diameter,
         }
     }
 
-    /// The coefficient and exponent of the depth decay, d/d_orig = (a / (K/r² + a))^p.
-    fn a_and_p(&self) -> (f64, f64) {
-        let d = self.diameter.max(VSMALL);
-        let a = if self.is_simple() {
-            S0 + S1 * d.clamp(D_SIMPLE_MIN, DTR).ln()
+    /// The coefficient and exponent of the depth decay, d/d_orig = (a / (K/r² + a))^p, evaluated at the lunar-equivalent
+    /// diameter `d_eq = diameter * (LUNAR_TRANSITION_DIAMETER / transition_diameter)`.
+    fn a_and_p(&self, transition_diameter: f64) -> (f64, f64) {
+        let scale = (transition_diameter / LUNAR_TRANSITION_DIAMETER).max(VSMALL);
+        let d_eq = (self.diameter / scale).max(VSMALL);
+        let a = if self.is_simple(transition_diameter) {
+            S0 + S1 * d_eq.clamp(D_SIMPLE_MIN, LUNAR_TRANSITION_DIAMETER).ln()
         } else {
-            let lx = (d.clamp(DTR, D_BASIN_MAX) / DTR).ln();
-            S0 + S1 * DTR.ln() + C1 * lx + C2 * lx * lx
+            let lx = (d_eq.clamp(LUNAR_TRANSITION_DIAMETER, D_BASIN_MAX) / LUNAR_TRANSITION_DIAMETER).ln();
+            S0 + S1 * LUNAR_TRANSITION_DIAMETER.ln() + C1 * lx + C2 * lx * lx
         };
         (a, P0)
     }
 
-    /// The initial depth-to-diameter: the crater's own if known, otherwise the nominal one for its size and type.
-    fn initial(&self) -> f64 {
+    /// The initial depth-to-diameter: the crater's own if known, otherwise the nominal one for its lunar-equivalent size and type.
+    fn initial(&self, transition_diameter: f64) -> f64 {
         match self.initial_d_over_d {
             Some(v) if v.is_finite() && v > 0.0 => v,
             _ => {
-                let d = self.diameter.max(VSMALL);
-                let relief = if self.is_simple() { nominal_simple_relief(d) } else { nominal_nonsimple_relief(d) };
-                relief / d
+                let scale = (transition_diameter / LUNAR_TRANSITION_DIAMETER).max(VSMALL);
+                let d_eq = (self.diameter / scale).max(VSMALL);
+                let relief = if self.is_simple(transition_diameter) {
+                    nominal_simple_relief(d_eq)
+                } else {
+                    nominal_nonsimple_relief(d_eq)
+                };
+                relief / d_eq
             }
         }
     }
@@ -97,49 +103,63 @@ pub struct DepthCountModel {
     pub d_over_d_cutoff: f64,
     /// If set, the visibility threshold is the power law `kv1 r^gamma` (Minton et al. 2019, eq. 7).
     pub kv1: Option<f64>,
+    /// Power-law exponent when `kv1` is set.
     pub gamma: f64,
+    /// Simple-to-complex transition diameter (m) of the target body (defaults to [`LUNAR_TRANSITION_DIAMETER`]).
+    pub transition_diameter: f64,
 }
 
 impl Default for DepthCountModel {
     fn default() -> Self {
-        Self { d_over_d_cutoff: D_OVER_D_CUTOFF, kv1: None, gamma: 2.0 }
+        Self {
+            d_over_d_cutoff: D_OVER_D_CUTOFF,
+            kv1: None,
+            gamma: 2.0,
+            transition_diameter: LUNAR_TRANSITION_DIAMETER,
+        }
     }
 }
 
 impl DepthCountModel {
+    fn effective_dtr(&self) -> f64 {
+        if self.transition_diameter.is_finite() && self.transition_diameter > 0.0 {
+            self.transition_diameter
+        } else {
+            LUNAR_TRANSITION_DIAMETER
+        }
+    }
+
     /// The degradation state (m²) of a crater from the ratio of its measured to its initial depth-to-diameter, inverting the
     /// calibrated depth decay: 0 for a crater that is not measured or as deep as when it formed.
     pub fn degradation_state(&self, c: &CountedCrater) -> f64 {
         let Some(measured) = c.measured_d_over_d.filter(|v| v.is_finite()) else {
             return 0.0;
         };
-        let ratio = measured / c.initial().max(VSMALL);
+        let dtr = self.effective_dtr();
+        let ratio = measured / c.initial(dtr).max(VSMALL);
         if ratio >= 1.0 {
             return 0.0;
         }
-        let (a, p) = c.a_and_p();
+        let (a, p) = c.a_and_p(dtr);
         a * (ratio.max(VSMALL).powf(-1.0 / p) - 1.0) * c.radius().powi(2)
     }
 
     /// The degradation state (m²) at which a crater is no longer recognized.
-    ///
-    /// Without `kv1`, it is the degradation state of the calibrated depth decay at the recognition threshold: simple craters
-    /// become unrecognizable when their depth-to-diameter reaches `d_over_d_cutoff`, accounting for both small-crater initial
-    /// shallowing and per-crater depth scatter, while non-simple craters and basins transition continuously at the transition
-    /// diameter to a fractional relief retention threshold. The fraction of the initial depth retained is limited to [0.05, 0.9].
     pub fn visibility(&self, c: &CountedCrater) -> f64 {
         if let Some(kv1) = self.kv1 {
             return kv1 * c.radius().powf(self.gamma);
         }
-        let initial = c.initial().max(VSMALL);
-        let f_cut = if c.is_simple() {
+        let dtr = self.effective_dtr();
+        let initial = c.initial(dtr).max(VSMALL);
+        let f_cut = if c.is_simple(dtr) {
             self.d_over_d_cutoff / initial
         } else {
-            let d = c.diameter.max(VSMALL);
-            let nominal = nominal_nonsimple_relief(d) / d;
+            let scale = (dtr / LUNAR_TRANSITION_DIAMETER).max(VSMALL);
+            let d_eq = (c.diameter / scale).max(VSMALL);
+            let nominal = nominal_nonsimple_relief(d_eq) / d_eq;
             F_COMPLEX_NOM * (self.d_over_d_cutoff / D_OVER_D_CUTOFF) * (nominal / initial)
         };
-        let (a, p) = c.a_and_p();
+        let (a, p) = c.a_and_p(dtr);
         a * (f_cut.clamp(0.05, 0.90).powf(-1.0 / p) - 1.0) * c.radius().powi(2)
     }
 }
@@ -179,6 +199,8 @@ mod tests {
     fn unknown_types_follow_the_transition() {
         let small = crater(5e3, None, CountedType::Unknown);
         let large = crater(50e3, None, CountedType::Unknown);
-        assert!(small.is_simple() && !large.is_simple());
+        assert!(small.is_simple(LUNAR_TRANSITION_DIAMETER) && !large.is_simple(LUNAR_TRANSITION_DIAMETER));
+        // On a high-gravity or icy body with transition_diameter = 4 km, a 5 km crater is non-simple
+        assert!(!small.is_simple(4e3));
     }
 }

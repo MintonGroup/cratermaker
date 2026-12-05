@@ -13,13 +13,13 @@ Available Implementations
 +----------------------------------------------------------------------------------------------+------------------------+----------------------------------------------------------------------------------------------------------+
 | Class                                                                                        | Argument name          | Example Usage                                                                                            |
 +==============================================================================================+========================+==========================================================================================================+
-| :py:class:`~cratermaker.components.surface.icosphere.IcosphereSurface`                       | "icosphere"            | surface = Surface.maker("icosphere",gridlevel=7)                                                         |
+| :py:class:`~cratermaker.components.surface.icosphere.IcosphereSurface`                       | "icosphere"            | surface = Surface("icosphere", grid_level=7)                                                             |
 +----------------------------------------------------------------------------------------------+------------------------+----------------------------------------------------------------------------------------------------------+
-| :py:class:`~cratermaker.components.surface.arbitrary_resolution.ArbitraryResolutionSurface`  | "arbitrary_resolution" | surface = Surface.maker("arbitrary_resolution",pix=100)                                                  |
+| :py:class:`~cratermaker.components.surface.arbitrary_resolution.ArbitraryResolutionSurface`  | "arbitrary_resolution" | surface = Surface("arbitrary_resolution", resolution=100)                                                |
 +----------------------------------------------------------------------------------------------+------------------------+----------------------------------------------------------------------------------------------------------+
-| :py:class:`~cratermaker.components.surface.hireslocal.HiResLocalSurface`                     | "hireslocal"           | surface = Surface.maker("hireslocal",pix=50,local_radius=1e3,local_location=(0,9))                       |
+| :py:class:`~cratermaker.components.surface.hireslocal.HiResLocalSurface`                     | "hireslocal"           | surface = Surface("hireslocal", resolution=50, local_radius=1e3, local_location=(0, 9))                  |
 +----------------------------------------------------------------------------------------------+------------------------+----------------------------------------------------------------------------------------------------------+
-| :py:class:`~cratermaker.components.surface.datasurface.DataSurface`                          | "datasurface"          | surface = Surface.maker("datasurface", local_location=(321.9913, 8.121), local_radius=50.0e3, pix=200.0) |
+| :py:class:`~cratermaker.components.surface.datasurface.DataSurface`                          | "datasurface"          | surface = Surface("datasurface", local_location=(321.9913, 8.121), local_radius=50.0e3, resolution=200)  |
 +----------------------------------------------------------------------------------------------+------------------------+----------------------------------------------------------------------------------------------------------+
 
 .. autoclass:: cratermaker.components.surface.Surface
@@ -30,6 +30,7 @@ Available Implementations
 
 .. autoclass:: cratermaker.components.surface.LocalSurface
    :members:
+   :inherited-members: CratermakerBase, ComponentBase, ABC, object
    :undoc-members:
    :no-index-entry:
 

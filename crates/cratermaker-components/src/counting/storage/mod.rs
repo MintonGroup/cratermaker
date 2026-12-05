@@ -7,699 +7,21 @@
 //!   (only writing rows when a crater appears, changes measured values, or is removed).
 //! - `cratermaker_counting_index.json`: Atomically written manifest for O(1) interval & time-variable queries.
 
-use arrow_array::cast::AsArray;
-use arrow_array::types::{Float64Type, Int64Type, UInt64Type};
-use arrow_array::{
-    Array, ArrayRef, BooleanArray, Float64Array, Int64Array, RecordBatch, StringArray, UInt64Array,
+
+mod parquet_io;
+
+pub use parquet_io::{CellValue, ColData, ColKind, CraterTable};
+
+use parquet_io::{
+    CatalogShardMeta, ColumnarCatalog, ColumnarObservedLog, CountingManifest,
+    ObservedEvolvingRows, ObservedShardMeta, is_dynamic_column, read_catalog_parquet,
+    read_observed_parquet, read_parquet_id_column, write_catalog_parquet,
+    write_observed_parquet,
 };
-use arrow_schema::{DataType as ArrowDataType, Field, Schema};
-use parquet::arrow::ArrowWriter;
-use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
-use parquet::basic::{Compression, ZstdLevel};
-use parquet::file::properties::WriterProperties;
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::{self, File};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-
-/// A typed nullable column value for crater tables.
-#[derive(Clone, Debug)]
-pub enum CellValue {
-    F64(Option<f64>),
-    I64(Option<i64>),
-    U64(Option<u64>),
-    Bool(Option<bool>),
-    Str(Option<String>),
-}
-
-impl CellValue {
-    pub fn bit_eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (CellValue::F64(a), CellValue::F64(b)) => match (a, b) {
-                (Some(x), Some(y)) => x.to_bits() == y.to_bits(),
-                (None, None) => true,
-                _ => false,
-            },
-            (CellValue::I64(a), CellValue::I64(b)) => a == b,
-            (CellValue::U64(a), CellValue::U64(b)) => a == b,
-            (CellValue::Bool(a), CellValue::Bool(b)) => a == b,
-            (CellValue::Str(a), CellValue::Str(b)) => a == b,
-            _ => false,
-        }
-    }
-
-    pub fn is_none(&self) -> bool {
-        matches!(
-            self,
-            CellValue::F64(None)
-                | CellValue::I64(None)
-                | CellValue::U64(None)
-                | CellValue::Bool(None)
-                | CellValue::Str(None)
-        )
-    }
-
-    pub fn col_kind(&self) -> ColKind {
-        match self {
-            CellValue::F64(_) => ColKind::F64,
-            CellValue::I64(_) => ColKind::I64,
-            CellValue::U64(_) => ColKind::U64,
-            CellValue::Bool(_) => ColKind::Bool,
-            CellValue::Str(_) => ColKind::Str,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ColKind {
-    F64,
-    I64,
-    U64,
-    Bool,
-    Str,
-}
-
-impl ColKind {
-    fn arrow_type(self) -> ArrowDataType {
-        match self {
-            ColKind::F64 => ArrowDataType::Float64,
-            ColKind::I64 => ArrowDataType::Int64,
-            ColKind::U64 => ArrowDataType::UInt64,
-            ColKind::Bool => ArrowDataType::Boolean,
-            ColKind::Str => ArrowDataType::Utf8,
-        }
-    }
-}
-
-/// Typed nullable column vector for a `CraterTable`.
-#[derive(Clone, Debug)]
-pub enum ColData {
-    F64(Vec<Option<f64>>),
-    I64(Vec<Option<i64>>),
-    U64(Vec<Option<u64>>),
-    Bool(Vec<Option<bool>>),
-    Str(Vec<Option<String>>),
-}
-
-impl ColData {
-    pub fn kind(&self) -> ColKind {
-        match self {
-            ColData::F64(_) => ColKind::F64,
-            ColData::I64(_) => ColKind::I64,
-            ColData::U64(_) => ColKind::U64,
-            ColData::Bool(_) => ColKind::Bool,
-            ColData::Str(_) => ColKind::Str,
-        }
-    }
-
-    pub fn len(&self) -> usize {
-        match self {
-            ColData::F64(v) => v.len(),
-            ColData::I64(v) => v.len(),
-            ColData::U64(v) => v.len(),
-            ColData::Bool(v) => v.len(),
-            ColData::Str(v) => v.len(),
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    pub fn get(&self, idx: usize) -> CellValue {
-        match self {
-            ColData::F64(v) => CellValue::F64(v[idx]),
-            ColData::I64(v) => CellValue::I64(v[idx]),
-            ColData::U64(v) => CellValue::U64(v[idx]),
-            ColData::Bool(v) => CellValue::Bool(v[idx]),
-            ColData::Str(v) => CellValue::Str(v[idx].clone()),
-        }
-    }
-
-    fn new_nulls(kind: ColKind, n: usize) -> Self {
-        match kind {
-            ColKind::F64 => ColData::F64(vec![None; n]),
-            ColKind::I64 => ColData::I64(vec![None; n]),
-            ColKind::U64 => ColData::U64(vec![None; n]),
-            ColKind::Bool => ColData::Bool(vec![None; n]),
-            ColKind::Str => ColData::Str(vec![None; n]),
-        }
-    }
-
-    fn push_null(&mut self) {
-        match self {
-            ColData::F64(v) => v.push(None),
-            ColData::I64(v) => v.push(None),
-            ColData::U64(v) => v.push(None),
-            ColData::Bool(v) => v.push(None),
-            ColData::Str(v) => v.push(None),
-        }
-    }
-
-    fn push_from(&mut self, other: &ColData, idx: usize) -> Result<(), String> {
-        match (self, other) {
-            (ColData::F64(dst), ColData::F64(src)) => dst.push(src[idx]),
-            (ColData::I64(dst), ColData::I64(src)) => dst.push(src[idx]),
-            (ColData::U64(dst), ColData::U64(src)) => dst.push(src[idx]),
-            (ColData::Bool(dst), ColData::Bool(src)) => dst.push(src[idx]),
-            (ColData::Str(dst), ColData::Str(src)) => dst.push(src[idx].clone()),
-            (ColData::F64(dst), ColData::I64(src)) => dst.push(src[idx].map(|x| x as f64)),
-            (ColData::F64(dst), ColData::U64(src)) => dst.push(src[idx].map(|x| x as f64)),
-            (dst, src) => {
-                return Err(format!(
-                    "Column type mismatch: expected {:?}, got {:?}",
-                    dst.kind(),
-                    src.kind()
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    fn extend_from(&mut self, other: &ColData) -> Result<(), String> {
-        match (self, other) {
-            (ColData::F64(dst), ColData::F64(src)) => dst.extend_from_slice(src),
-            (ColData::I64(dst), ColData::I64(src)) => dst.extend_from_slice(src),
-            (ColData::U64(dst), ColData::U64(src)) => dst.extend_from_slice(src),
-            (ColData::Bool(dst), ColData::Bool(src)) => dst.extend_from_slice(src),
-            (ColData::Str(dst), ColData::Str(src)) => dst.extend(src.iter().cloned()),
-            (ColData::F64(dst), ColData::I64(src)) => {
-                dst.extend(src.iter().map(|x| x.map(|n| n as f64)))
-            }
-            (ColData::F64(dst), ColData::U64(src)) => {
-                dst.extend(src.iter().map(|x| x.map(|n| n as f64)))
-            }
-            (dst, src) => {
-                return Err(format!(
-                    "Column type mismatch: expected {:?}, got {:?}",
-                    dst.kind(),
-                    src.kind()
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    fn filter_by_mask(&self, mask: &[bool]) -> Self {
-        match self {
-            ColData::F64(v) => ColData::F64(
-                v.iter()
-                    .zip(mask.iter())
-                    .filter_map(|(&x, &keep)| keep.then_some(x))
-                    .collect(),
-            ),
-            ColData::I64(v) => ColData::I64(
-                v.iter()
-                    .zip(mask.iter())
-                    .filter_map(|(&x, &keep)| keep.then_some(x))
-                    .collect(),
-            ),
-            ColData::U64(v) => ColData::U64(
-                v.iter()
-                    .zip(mask.iter())
-                    .filter_map(|(&x, &keep)| keep.then_some(x))
-                    .collect(),
-            ),
-            ColData::Bool(v) => ColData::Bool(
-                v.iter()
-                    .zip(mask.iter())
-                    .filter_map(|(&x, &keep)| keep.then_some(x))
-                    .collect(),
-            ),
-            ColData::Str(v) => ColData::Str(
-                v.iter()
-                    .zip(mask.iter())
-                    .filter_map(|(x, &keep)| keep.then(|| x.clone()))
-                    .collect(),
-            ),
-        }
-    }
-
-    fn any_some(&self) -> bool {
-        match self {
-            ColData::F64(v) => v.iter().any(|x| x.is_some()),
-            ColData::I64(v) => v.iter().any(|x| x.is_some()),
-            ColData::U64(v) => v.iter().any(|x| x.is_some()),
-            ColData::Bool(v) => v.iter().any(|x| x.is_some()),
-            ColData::Str(v) => v.iter().any(|x| x.is_some()),
-        }
-    }
-
-    fn to_arrow(&self) -> ArrayRef {
-        match self {
-            ColData::F64(v) => Arc::new(Float64Array::from(v.clone())),
-            ColData::I64(v) => Arc::new(Int64Array::from(v.clone())),
-            ColData::U64(v) => Arc::new(UInt64Array::from(v.clone())),
-            ColData::Bool(v) => Arc::new(BooleanArray::from(v.clone())),
-            ColData::Str(v) => Arc::new(StringArray::from(v.clone())),
-        }
-    }
-
-    fn from_arrow(arr: &ArrayRef, kind: ColKind) -> Result<Self, String> {
-        let n = arr.len();
-        match kind {
-            ColKind::F64 => {
-                let a = arr.as_primitive::<Float64Type>();
-                Ok(ColData::F64(
-                    (0..n)
-                        .map(|i| if a.is_null(i) { None } else { Some(a.value(i)) })
-                        .collect(),
-                ))
-            }
-            ColKind::I64 => {
-                let a = arr.as_primitive::<Int64Type>();
-                Ok(ColData::I64(
-                    (0..n)
-                        .map(|i| if a.is_null(i) { None } else { Some(a.value(i)) })
-                        .collect(),
-                ))
-            }
-            ColKind::U64 => {
-                let a = arr.as_primitive::<UInt64Type>();
-                Ok(ColData::U64(
-                    (0..n)
-                        .map(|i| if a.is_null(i) { None } else { Some(a.value(i)) })
-                        .collect(),
-                ))
-            }
-            ColKind::Bool => {
-                let a = arr.as_boolean();
-                Ok(ColData::Bool(
-                    (0..n)
-                        .map(|i| if a.is_null(i) { None } else { Some(a.value(i)) })
-                        .collect(),
-                ))
-            }
-            ColKind::Str => {
-                let a = arr.as_string::<i32>();
-                Ok(ColData::Str(
-                    (0..n)
-                        .map(|i| {
-                            if a.is_null(i) {
-                                None
-                            } else {
-                                Some(a.value(i).to_string())
-                            }
-                        })
-                        .collect(),
-                ))
-            }
-        }
-    }
-}
-
-/// Columnar crater table (equivalent to `Counting.to_xarray` for one interval).
-#[derive(Clone, Debug, Default)]
-pub struct CraterTable {
-    pub ids: Vec<u64>,
-    pub columns: BTreeMap<String, ColData>,
-}
-
-impl CraterTable {
-    pub fn is_empty(&self) -> bool {
-        self.ids.is_empty()
-    }
-
-    pub fn len(&self) -> usize {
-        self.ids.len()
-    }
-}
-
-fn is_dynamic_column(name: &str) -> bool {
-    name.starts_with("measured_")
-        || matches!(
-            name,
-            "degradation_state" | "visibility" | "is_observable" | "crater_age"
-        )
-}
-
-#[derive(Clone, Debug, Default)]
-struct ColumnarCatalog {
-    ids: Vec<u64>,
-    interval_emplaced: Vec<i64>,
-    columns: BTreeMap<String, ColData>,
-}
-
-impl ColumnarCatalog {
-    fn len(&self) -> usize {
-        self.ids.len()
-    }
-
-    fn schema_map(&self) -> BTreeMap<String, ColKind> {
-        self.columns.iter().map(|(k, v)| (k.clone(), v.kind())).collect()
-    }
-
-    fn append_row_from_table(&mut self, id: u64, interval_emplaced: i64, tbl: &CraterTable, row_idx: usize) -> Result<(), String> {
-        let cur_len = self.ids.len();
-        // Ensure any new columns in `tbl` exist in `self.columns` backfilled with nulls
-        for (k, col) in &tbl.columns {
-            self.columns
-                .entry(k.clone())
-                .or_insert_with(|| ColData::new_nulls(col.kind(), cur_len));
-        }
-        self.ids.push(id);
-        self.interval_emplaced.push(interval_emplaced);
-        for (k, dst_col) in &mut self.columns {
-            if let Some(src_col) = tbl.columns.get(k) {
-                dst_col.push_from(src_col, row_idx)?;
-            } else {
-                dst_col.push_null();
-            }
-        }
-        Ok(())
-    }
-
-    fn filter_by_mask(&self, mask: &[bool]) -> Self {
-        let ids: Vec<u64> = self
-            .ids
-            .iter()
-            .zip(mask.iter())
-            .filter_map(|(&x, &keep)| keep.then_some(x))
-            .collect();
-        let interval_emplaced: Vec<i64> = self
-            .interval_emplaced
-            .iter()
-            .zip(mask.iter())
-            .filter_map(|(&x, &keep)| keep.then_some(x))
-            .collect();
-        let columns = self
-            .columns
-            .iter()
-            .map(|(k, v)| (k.clone(), v.filter_by_mask(mask)))
-            .collect();
-        Self {
-            ids,
-            interval_emplaced,
-            columns,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Default)]
-struct ColumnarObservedLog {
-    intervals: Vec<i64>,
-    ids: Vec<u64>,
-    is_keyframe: Vec<bool>,
-    is_removed: Vec<bool>,
-    columns: BTreeMap<String, ColData>,
-}
-
-impl ColumnarObservedLog {
-    fn len(&self) -> usize {
-        self.ids.len()
-    }
-
-    fn schema_map(&self) -> BTreeMap<String, ColKind> {
-        self.columns.iter().map(|(k, v)| (k.clone(), v.kind())).collect()
-    }
-
-    fn append_active_row(
-        &mut self,
-        interval: i64,
-        id: u64,
-        is_keyframe: bool,
-        dyn_cols: &[(&String, &ColData)],
-        row_idx: usize,
-    ) -> Result<(), String> {
-        let cur_len = self.ids.len();
-        for &(k, col) in dyn_cols {
-            self.columns
-                .entry(k.clone())
-                .or_insert_with(|| ColData::new_nulls(col.kind(), cur_len));
-        }
-        self.intervals.push(interval);
-        self.ids.push(id);
-        self.is_keyframe.push(is_keyframe);
-        self.is_removed.push(false);
-        for (k, dst_col) in &mut self.columns {
-            if let Some(&(_, src_col)) = dyn_cols.iter().find(|&&(dk, _)| dk == k) {
-                dst_col.push_from(src_col, row_idx)?;
-            } else {
-                dst_col.push_null();
-            }
-        }
-        Ok(())
-    }
-
-    fn append_tombstone(&mut self, interval: i64, id: u64) {
-        self.intervals.push(interval);
-        self.ids.push(id);
-        self.is_keyframe.push(false);
-        self.is_removed.push(true);
-        for dst_col in self.columns.values_mut() {
-            dst_col.push_null();
-        }
-    }
-
-    fn filter_by_mask(&self, mask: &[bool]) -> Self {
-        let intervals = self
-            .intervals
-            .iter()
-            .zip(mask.iter())
-            .filter_map(|(&x, &keep)| keep.then_some(x))
-            .collect();
-        let ids = self
-            .ids
-            .iter()
-            .zip(mask.iter())
-            .filter_map(|(&x, &keep)| keep.then_some(x))
-            .collect();
-        let is_keyframe = self
-            .is_keyframe
-            .iter()
-            .zip(mask.iter())
-            .filter_map(|(&x, &keep)| keep.then_some(x))
-            .collect();
-        let is_removed = self
-            .is_removed
-            .iter()
-            .zip(mask.iter())
-            .filter_map(|(&x, &keep)| keep.then_some(x))
-            .collect();
-        let columns = self
-            .columns
-            .iter()
-            .map(|(k, v)| (k.clone(), v.filter_by_mask(mask)))
-            .collect();
-        Self {
-            intervals,
-            ids,
-            is_keyframe,
-            is_removed,
-            columns,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct CatalogShardMeta {
-    file: String,
-    start_interval: i64,
-    min_interval: i64,
-    max_interval: i64,
-    intervals: Vec<i64>,
-    schema: BTreeMap<String, ColKind>,
-    n_rows: usize,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct ObservedShardMeta {
-    file: String,
-    keyframe_interval: i64,
-    intervals: Vec<i64>,
-    schema: BTreeMap<String, ColKind>,
-    n_rows: usize,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct CountingManifest {
-    format: String,
-    shard_size: Option<usize>,
-    observed_intervals: Vec<i64>,
-    emplaced_intervals: Vec<i64>,
-    time_variables: BTreeMap<i64, BTreeMap<String, f64>>,
-    catalog_shards: Vec<CatalogShardMeta>,
-    observed_shards: Vec<ObservedShardMeta>,
-}
-
-impl Default for CountingManifest {
-    fn default() -> Self {
-        Self {
-            format: "cratermaker-parquet-counting-v1".to_string(),
-            shard_size: Some(50),
-            observed_intervals: Vec::new(),
-            emplaced_intervals: Vec::new(),
-            time_variables: BTreeMap::new(),
-            catalog_shards: Vec::new(),
-            observed_shards: Vec::new(),
-        }
-    }
-}
-
-fn parquet_writer_props() -> WriterProperties {
-    WriterProperties::builder()
-        .set_compression(Compression::ZSTD(ZstdLevel::try_new(3).unwrap()))
-        .build()
-}
-
-fn write_parquet_atomic(path: &Path, batch: &RecordBatch) -> Result<(), String> {
-    let tmp = path.with_extension("parquet.tmp");
-    {
-        let file = File::create(&tmp).map_err(|e| format!("Failed to create {tmp:?}: {e}"))?;
-        let mut writer = ArrowWriter::try_new(file, batch.schema(), Some(parquet_writer_props()))
-            .map_err(|e| format!("Failed to init ArrowWriter: {e}"))?;
-        writer
-            .write(batch)
-            .map_err(|e| format!("Failed to write Parquet batch: {e}"))?;
-        writer
-            .close()
-            .map_err(|e| format!("Failed to close Parquet writer: {e}"))?;
-    }
-    fs::rename(&tmp, path).map_err(|e| format!("Failed to rename {tmp:?} -> {path:?}: {e}"))?;
-    Ok(())
-}
-
-fn read_parquet_batches(path: &Path) -> Result<Vec<RecordBatch>, String> {
-    let file = File::open(path).map_err(|e| format!("Failed to open {path:?}: {e}"))?;
-    let reader = ParquetRecordBatchReaderBuilder::try_new(file)
-        .map_err(|e| format!("Failed to open Parquet reader for {path:?}: {e}"))?
-        .build()
-        .map_err(|e| format!("Failed to build Parquet reader for {path:?}: {e}"))?;
-    let mut out = Vec::new();
-    for batch_res in reader {
-        out.push(batch_res.map_err(|e| format!("Failed to read Parquet batch from {path:?}: {e}"))?);
-    }
-    Ok(out)
-}
-
-fn write_catalog_parquet(path: &Path, cat: &ColumnarCatalog) -> Result<(), String> {
-    let mut fields = vec![
-        Field::new("id", ArrowDataType::UInt64, false),
-        Field::new("interval_emplaced", ArrowDataType::Int64, false),
-    ];
-    let mut arrays: Vec<ArrayRef> = vec![
-        Arc::new(UInt64Array::from(cat.ids.clone())),
-        Arc::new(Int64Array::from(cat.interval_emplaced.clone())),
-    ];
-    for (k, col) in &cat.columns {
-        fields.push(Field::new(k, col.kind().arrow_type(), true));
-        arrays.push(col.to_arrow());
-    }
-    let schema = Arc::new(Schema::new(fields));
-    let batch = RecordBatch::try_new(schema, arrays)
-        .map_err(|e| format!("Failed to build catalog RecordBatch: {e}"))?;
-    write_parquet_atomic(path, &batch)
-}
-
-fn read_catalog_parquet(
-    path: &Path,
-    schema_map: &BTreeMap<String, ColKind>,
-) -> Result<ColumnarCatalog, String> {
-    let batches = read_parquet_batches(path)?;
-    let mut out = ColumnarCatalog::default();
-    for (k, &kind) in schema_map {
-        out.columns.insert(k.clone(), ColData::new_nulls(kind, 0));
-    }
-    for batch in batches {
-        let ids = batch
-            .column_by_name("id")
-            .ok_or("Missing 'id' column in catalog shard")?
-            .as_primitive::<UInt64Type>();
-        let ivs = batch
-            .column_by_name("interval_emplaced")
-            .ok_or("Missing 'interval_emplaced' column in catalog shard")?
-            .as_primitive::<Int64Type>();
-        out.ids.extend(ids.values().iter().copied());
-        out.interval_emplaced.extend(ivs.values().iter().copied());
-        for (k, &kind) in schema_map {
-            if let Some(arr) = batch.column_by_name(k) {
-                let col = ColData::from_arrow(arr, kind)?;
-                out.columns.get_mut(k).unwrap().extend_from(&col)?;
-            } else {
-                let n = batch.num_rows();
-                let dst = out.columns.get_mut(k).unwrap();
-                for _ in 0..n {
-                    dst.push_null();
-                }
-            }
-        }
-    }
-    Ok(out)
-}
-
-fn write_observed_parquet(path: &Path, log: &ColumnarObservedLog) -> Result<(), String> {
-    let mut fields = vec![
-        Field::new("interval", ArrowDataType::Int64, false),
-        Field::new("id", ArrowDataType::UInt64, false),
-        Field::new("is_keyframe", ArrowDataType::Boolean, false),
-        Field::new("is_removed", ArrowDataType::Boolean, false),
-    ];
-    let mut arrays: Vec<ArrayRef> = vec![
-        Arc::new(Int64Array::from(log.intervals.clone())),
-        Arc::new(UInt64Array::from(log.ids.clone())),
-        Arc::new(BooleanArray::from(log.is_keyframe.clone())),
-        Arc::new(BooleanArray::from(log.is_removed.clone())),
-    ];
-    for (k, col) in &log.columns {
-        fields.push(Field::new(k, col.kind().arrow_type(), true));
-        arrays.push(col.to_arrow());
-    }
-    let schema = Arc::new(Schema::new(fields));
-    let batch = RecordBatch::try_new(schema, arrays)
-        .map_err(|e| format!("Failed to build observed RecordBatch: {e}"))?;
-    write_parquet_atomic(path, &batch)
-}
-
-fn read_observed_parquet(
-    path: &Path,
-    schema_map: &BTreeMap<String, ColKind>,
-) -> Result<ColumnarObservedLog, String> {
-    let batches = read_parquet_batches(path)?;
-    let mut out = ColumnarObservedLog::default();
-    for (k, &kind) in schema_map {
-        out.columns.insert(k.clone(), ColData::new_nulls(kind, 0));
-    }
-    for batch in batches {
-        let ivs = batch
-            .column_by_name("interval")
-            .ok_or("Missing 'interval' column in observed shard")?
-            .as_primitive::<Int64Type>();
-        let ids = batch
-            .column_by_name("id")
-            .ok_or("Missing 'id' column in observed shard")?
-            .as_primitive::<UInt64Type>();
-        let kfs = batch
-            .column_by_name("is_keyframe")
-            .ok_or("Missing 'is_keyframe' column in observed shard")?
-            .as_boolean();
-        let rems = batch
-            .column_by_name("is_removed")
-            .ok_or("Missing 'is_removed' column in observed shard")?
-            .as_boolean();
-
-        out.intervals.extend(ivs.values().iter().copied());
-        out.ids.extend(ids.values().iter().copied());
-        for i in 0..batch.num_rows() {
-            out.is_keyframe.push(kfs.value(i));
-            out.is_removed.push(rems.value(i));
-        }
-        for (k, &kind) in schema_map {
-            if let Some(arr) = batch.column_by_name(k) {
-                let col = ColData::from_arrow(arr, kind)?;
-                out.columns.get_mut(k).unwrap().extend_from(&col)?;
-            } else {
-                let n = batch.num_rows();
-                let dst = out.columns.get_mut(k).unwrap();
-                for _ in 0..n {
-                    dst.push_null();
-                }
-            }
-        }
-    }
-    Ok(out)
-}
 
 /// Cached read-side columnar catalog shard + O(1) id lookup table.
 struct CachedCatalogShard {
@@ -737,12 +59,11 @@ impl CountingStore {
         fs::create_dir_all(&root_dir)
             .map_err(|e| format!("Failed to create counting store dir: {e}"))?;
 
-        let manifest_path = root_dir.join("cratermaker_counting_index.json");
-        let manifest = if manifest_path.exists() {
-            let txt = fs::read_to_string(&manifest_path)
-                .map_err(|e| format!("Failed to read counting manifest: {e}"))?;
-            serde_json::from_str(&txt)
-                .map_err(|e| format!("Failed to parse counting manifest: {e}"))?
+        let manifest = if let Some(m) = crate::storage_common::read_json_if_exists(
+            &root_dir,
+            "cratermaker_counting_index.json",
+        )? {
+            m
         } else {
             let m = CountingManifest {
                 shard_size,
@@ -768,13 +89,11 @@ impl CountingStore {
     }
 
     fn write_manifest_atomic(root_dir: &Path, manifest: &CountingManifest) -> Result<(), String> {
-        let target = root_dir.join("cratermaker_counting_index.json");
-        let tmp = root_dir.join(".cratermaker_counting_index.json.tmp");
-        let json = serde_json::to_string_pretty(manifest)
-            .map_err(|e| format!("Counting manifest serialize error: {e}"))?;
-        fs::write(&tmp, json).map_err(|e| format!("Failed to write temp counting manifest: {e}"))?;
-        fs::rename(&tmp, &target).map_err(|e| format!("Failed to rename counting manifest: {e}"))?;
-        Ok(())
+        crate::storage_common::write_json_atomic(
+            root_dir,
+            "cratermaker_counting_index.json",
+            manifest,
+        )
     }
 
     fn save_manifest(&self) -> Result<(), String> {
@@ -816,15 +135,10 @@ impl CountingStore {
         }
         let mut set = HashSet::new();
         for shard in &self.manifest.catalog_shards {
-            // Read ONLY the `id` column from each catalog shard
+            // Project ONLY the `id` column from each catalog shard
             let path = self.root_dir.join(&shard.file);
-            let batches = read_parquet_batches(&path)?;
-            for batch in batches {
-                if let Some(col) = batch.column_by_name("id") {
-                    for &id in col.as_primitive::<UInt64Type>().values() {
-                        set.insert(id);
-                    }
-                }
+            for id in read_parquet_id_column(&path)? {
+                set.insert(id);
             }
         }
         self.known_ids = Some(set);
@@ -969,10 +283,10 @@ impl CountingStore {
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, b) => a.or(b),
         };
-        if let Some(m) = max_any {
-            if interval <= m {
-                self.truncate_from(interval)?;
-            }
+        if let Some(m) = max_any
+            && interval <= m
+        {
+            self.truncate_from(interval)?;
         }
 
         self.ensure_known_ids()?;
@@ -1024,21 +338,21 @@ impl CountingStore {
             let cat = self.active_catalog.as_mut().unwrap();
             let known = self.known_ids.as_mut().unwrap();
 
-            if let Some(emp) = emplaced {
-                if !emp.is_empty() {
-                    for (i, &id) in emp.ids.iter().enumerate() {
-                        known.insert(id);
-                        cat.append_row_from_table(id, interval, emp, i)?;
-                    }
-                    self.manifest.emplaced_intervals.push(interval);
+            if let Some(emp) = emplaced
+                && !emp.is_empty()
+            {
+                for (i, &id) in emp.ids.iter().enumerate() {
+                    known.insert(id);
+                    cat.append_row_from_table(id, interval, emp, i)?;
                 }
+                self.manifest.emplaced_intervals.push(interval);
             }
-            if let Some(obs) = observed {
-                if !obs.is_empty() {
-                    for (i, &id) in obs.ids.iter().enumerate() {
-                        if known.insert(id) {
-                            cat.append_row_from_table(id, -1, obs, i)?;
-                        }
+            if let Some(obs) = observed
+                && !obs.is_empty()
+            {
+                for (i, &id) in obs.ids.iter().enumerate() {
+                    if known.insert(id) {
+                        cat.append_row_from_table(id, -1, obs, i)?;
                     }
                 }
             }
@@ -1056,21 +370,25 @@ impl CountingStore {
 
         // 2. Write observed crater keyframe / sparse delta to columnar observed shard
         if let Some(obs) = observed {
-            if !obs.is_empty() {
+            let has_prior_observed = !self.manifest.observed_intervals.is_empty();
+            if !obs.is_empty() || has_prior_observed {
                 let dyn_cols: Vec<(&String, &ColData)> = obs
                     .columns
                     .iter()
                     .filter(|(k, _)| is_dynamic_column(k))
                     .collect();
-                let dyn_col_names: Vec<String> = dyn_cols.iter().map(|(k, _)| (*k).clone()).collect();
+                let mut dyn_col_names: Vec<String> = dyn_cols.iter().map(|(k, _)| (*k).clone()).collect();
 
                 // Warm last_observed_rows if reopening an existing store
-                if self.last_observed_rows.is_none() {
-                    if let Some(&prev_iv) = self.manifest.observed_intervals.last() {
-                        let (cols, rows) = self.reconstruct_observed_evolving_rows(prev_iv)?;
-                        self.last_observed_cols = cols;
-                        self.last_observed_rows = Some(rows);
-                    }
+                if self.last_observed_rows.is_none()
+                    && let Some(&prev_iv) = self.manifest.observed_intervals.last()
+                {
+                    let (cols, rows) = self.reconstruct_observed_evolving_rows(prev_iv)?;
+                    self.last_observed_cols = cols;
+                    self.last_observed_rows = Some(rows);
+                }
+                if obs.is_empty() && dyn_col_names.is_empty() {
+                    dyn_col_names = self.last_observed_cols.clone();
                 }
 
                 let need_new_obs_shard = match self.manifest.observed_shards.last() {
@@ -1179,22 +497,13 @@ impl CountingStore {
     }
 
     pub fn get_time_variables(&self, interval: Option<i64>) -> BTreeMap<i64, BTreeMap<String, f64>> {
-        match interval {
-            Some(iv) => {
-                let mut m = BTreeMap::new();
-                if let Some(tv) = self.manifest.time_variables.get(&iv) {
-                    m.insert(iv, tv.clone());
-                }
-                m
-            }
-            None => self.manifest.time_variables.clone(),
-        }
+        crate::storage_common::query_time_variables(&self.manifest.time_variables, interval)
     }
 
     fn reconstruct_observed_evolving_rows(
         &self,
         interval: i64,
-    ) -> Result<(Vec<String>, HashMap<u64, Vec<CellValue>>), String> {
+    ) -> Result<ObservedEvolvingRows, String> {
         let shard = self
             .manifest
             .observed_shards
@@ -1361,11 +670,11 @@ impl CountingStore {
         for (k, kind) in fixed_kinds {
             let mut dst = ColData::new_nulls(kind, 0);
             for loc in &id_loc {
-                if let Some((si, ri)) = *loc {
-                    if let Some(src_col) = cat_shards[si].data.columns.get(&k) {
-                        dst.push_from(src_col, ri)?;
-                        continue;
-                    }
+                if let Some((si, ri)) = *loc
+                    && let Some(src_col) = cat_shards[si].data.columns.get(&k)
+                {
+                    dst.push_from(src_col, ri)?;
+                    continue;
                 }
                 dst.push_null();
             }

@@ -462,18 +462,27 @@ pub fn build_spherical_voronoi_from_hull(
     fill_value: i64,
 ) -> SphericalVoronoiMesh {
     let n_face = points.len();
-    let n_tri = simplices.len();
-
-    // 1. Compute outward-oriented unit-sphere circumcenter of every hull triangle in parallel
-    let tri_xyz: Vec<[f64; 3]> = simplices
-        .par_iter()
-        .map(|&[ia, ib, ic]| {
-            triangle_outward_circumcenter(
-                points[ia as usize],
-                points[ib as usize],
-                points[ic as usize],
-            )
+    // 1. Compute outward-oriented unit-sphere circumcenter of every valid hull triangle in parallel
+    let valid_simplices: Vec<[usize; 3]> = simplices
+        .iter()
+        .filter_map(|&[ia, ib, ic]| {
+            if ia >= 0
+                && ib >= 0
+                && ic >= 0
+                && (ia as usize) < n_face
+                && (ib as usize) < n_face
+                && (ic as usize) < n_face
+            {
+                Some([ia as usize, ib as usize, ic as usize])
+            } else {
+                None
+            }
         })
+        .collect();
+    let n_tri = valid_simplices.len();
+    let tri_xyz: Vec<[f64; 3]> = valid_simplices
+        .par_iter()
+        .map(|&[ia, ib, ic]| triangle_outward_circumcenter(points[ia], points[ib], points[ic]))
         .collect();
 
     // 2. Optionally merge coincident/co-circular Voronoi vertices in XYZ space
@@ -514,10 +523,10 @@ pub fn build_spherical_voronoi_from_hull(
 
     // 4. Build CSR incidence list mapping each site (face) -> incident Voronoi node IDs
     let mut counts = vec![0u32; n_face];
-    for &[ia, ib, ic] in simplices {
-        counts[ia as usize] += 1;
-        counts[ib as usize] += 1;
-        counts[ic as usize] += 1;
+    for &[ia, ib, ic] in &valid_simplices {
+        counts[ia] += 1;
+        counts[ib] += 1;
+        counts[ic] += 1;
     }
     let mut offsets = vec![0usize; n_face + 1];
     for fi in 0..n_face {
@@ -525,9 +534,9 @@ pub fn build_spherical_voronoi_from_hull(
     }
     let mut cursor = offsets[..n_face].to_vec();
     let mut site_nodes = vec![0i64; offsets[n_face]];
-    for (ti, &[ia, ib, ic]) in simplices.iter().enumerate() {
+    for (ti, &[ia, ib, ic]) in valid_simplices.iter().enumerate() {
         let nid = tri_to_node[ti];
-        for v in [ia as usize, ib as usize, ic as usize] {
+        for v in [ia, ib, ic] {
             let pos = cursor[v];
             site_nodes[pos] = nid;
             cursor[v] = pos + 1;
@@ -545,8 +554,8 @@ pub fn build_spherical_voronoi_from_hull(
                     uniq.push(nid);
                 }
             }
-            if uniq.len() <= 2 {
-                return uniq;
+            if uniq.len() < 3 {
+                return Vec::new();
             }
             let v = points[fi];
             let v_inv = 1.0 / (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-30);
@@ -593,6 +602,8 @@ pub fn build_spherical_voronoi_from_hull(
 ///
 /// Returns `None` if no nodes are within `tolerance` of each other.
 /// Otherwise returns `(kept_lon, kept_lat, compact_face_node_connectivity, n_max_corners)`.
+pub type MergedNodes = (Vec<f64>, Vec<f64>, Vec<i64>, usize);
+
 pub fn merge_coincident_nodes(
     node_lon: &[f64],
     node_lat: &[f64],
@@ -601,7 +612,7 @@ pub fn merge_coincident_nodes(
     n_cols: usize,
     tolerance: f64,
     fill_value: i64,
-) -> Option<(Vec<f64>, Vec<f64>, Vec<i64>, usize)> {
+) -> Option<MergedNodes> {
     let n_node = node_lon.len();
     if n_node == 0 || tolerance <= 0.0 {
         return None;
@@ -638,12 +649,12 @@ pub fn merge_coincident_nodes(
             let row = &face_node_conn[fi * n_cols..(fi + 1) * n_cols];
             let mut mapped = Vec::with_capacity(n_cols);
             for &nid in row {
-                if nid >= 0 {
+                if nid != fill_value && nid >= 0 && (nid as usize) < n_node {
                     mapped.push(new_index[nid as usize]);
                 }
             }
-            if mapped.len() <= 1 {
-                return mapped;
+            if mapped.len() < 3 {
+                return Vec::new();
             }
             let last = *mapped.last().unwrap();
             let mut out = Vec::with_capacity(mapped.len());
@@ -654,7 +665,11 @@ pub fn merge_coincident_nodes(
                 }
                 prev = m;
             }
-            out
+            if out.len() < 3 {
+                Vec::new()
+            } else {
+                out
+            }
         })
         .collect();
 

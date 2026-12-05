@@ -28,9 +28,12 @@ class NeukumProduction(ModelProduction):
 
     """
 
+    _FLUX_RATIOS: dict[str, float] = production_bindings.neukum_projectile_flux_ratios()
+
     def __init__(
         self,
         version: str | None = None,
+        flux_multiplier: float | None = None,
         rng: Rng | None = None,
         rng_seed: int | None = None,
         rng_state: dict | None = None,
@@ -44,6 +47,11 @@ class NeukumProduction(ModelProduction):
         version : {"Moon", "Mars", "Projectile"}, optional
             The specific model to use for the production function. "Moon" and "Mars" are both crater production functions, and
             "Projectile" is a projectile function. Default is "Moon".
+        flux_multiplier : float, optional
+            Dimensionless projectile flux multiplier relative to the lunar asteroid impact flux. When ``None`` and
+            ``version="Projectile"``, defaults to the target body's flux ratio from Le Feuvre & Wieczorek (2011) (inner
+            planets/satellites) or Marchi et al. (2012, 2016) and O'Brien et al. (2014) (Vesta and Ceres), or ``1.0``
+            otherwise.
         rng : cratermaker.Rng | None
             |rng|
         rng_seed : int, optional
@@ -53,7 +61,11 @@ class NeukumProduction(ModelProduction):
         **kwargs : Any
             |kwargs|
         """
+        object.__setattr__(self, "_version", None)
+        object.__setattr__(self, "_flux_multiplier", None)
         self.version = version or "Moon"
+        if flux_multiplier is not None:
+            self.flux_multiplier = flux_multiplier
         super().__init__(rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
 
     def __str__(self) -> str:
@@ -63,6 +75,8 @@ class NeukumProduction(ModelProduction):
         dlo = format_large_units(self.sfd_range[0], quantity="length")
         dhi = format_large_units(self.sfd_range[1], quantity="length")
         str_repr += f"Version: {self.version}\n"
+        if self.flux_multiplier != 1.0:
+            str_repr += f"Flux Multiplier: {self.flux_multiplier:.3g}\n"
         str_repr += f"Valid Time Range: {timelo} - {timehi}\n"
         str_repr += f"Valid Diameter Range: {dlo} - {dhi}"
         return str_repr
@@ -129,10 +143,29 @@ class NeukumProduction(ModelProduction):
         else:
             self._generator_type = "crater"
 
+    @parameter
+    def flux_multiplier(self) -> float:
+        """Dimensionless impact flux multiplier relative to the lunar reference system."""
+        if self._flux_multiplier is not None:
+            return self._flux_multiplier
+        if self.version == "Projectile" and self.target is not None:
+            return float(self._FLUX_RATIOS.get(self.target.name, 1.0))
+        return 1.0
+
+    @flux_multiplier.setter
+    def flux_multiplier(self, value: float | None) -> None:
+        if value is None:
+            self._flux_multiplier = None
+            return
+        val = float(value)
+        if val <= 0.0:
+            raise ValueError("flux_multiplier must be positive")
+        self._flux_multiplier = val
+
     @property
     def _model(self) -> production_bindings.ProductionModel:
         """The Rust model of this version of the Neukum production function."""
-        return production_bindings.ProductionModel.neukum(self.version)
+        return production_bindings.ProductionModel.neukum(self.version, self.flux_multiplier)
 
     @property
     def sfd_tables(self) -> dict[str, list[float]]:
@@ -162,4 +195,4 @@ class NeukumProduction(ModelProduction):
     @property
     def sfd_range(self) -> tuple[float, float]:
         """The range of diameters (m) over which the polynomial size distribution is valid; it is extrapolated outside it."""
-        return production_bindings.ProductionModel.neukum(self.version).parameters["sfd_range"]
+        return self._model.parameters["sfd_range"]

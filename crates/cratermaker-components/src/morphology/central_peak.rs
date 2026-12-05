@@ -166,10 +166,10 @@ pub fn central_peak(region: &CraterRegionView<'_>, peak: &CentralPeak, model: &P
     }
     let lowest_angle = model.critical_angle - PEAK_ANGLE_CLIP * model.angle_spread;
     if !(lowest_angle > 0.0 && model.critical_angle < 90.0) {
-        return Err(format!(
+        return Err(crate::CratermakerError::InvalidInput(format!(
             "the critical angle must stay between 0 and 90 degrees: {} +/- {} x {} degrees",
             model.critical_angle, PEAK_ANGLE_CLIP, model.angle_spread
-        ));
+        )));
     }
 
     // The offset of the peak and its elongation (see the module documentation), and the coordinates of each face in the peak's
@@ -256,7 +256,7 @@ pub fn central_peak(region: &CraterRegionView<'_>, peak: &CentralPeak, model: &P
         }
     }
     let top = shape.fold(0.0f64, |m, &v| m.max(v));
-    if !(top > 0.0) {
+    if top.is_nan() || top <= 0.0 {
         return Ok(change);
     }
 
@@ -269,9 +269,8 @@ pub fn central_peak(region: &CraterRegionView<'_>, peak: &CentralPeak, model: &P
 
     // The columns, scaled so that the highest is the peak's height, with flanks at the critical slope
     let columns = shape * (peak.height / top);
-    let zero_nodes = Array1::<f64>::zeros(region.n_node());
     let peak_relief = {
-        let view = region.kernel_view(columns.view(), zero_nodes.view());
+        let view = region.kernel_view(columns.view());
         slope_limited_envelope(columns.view(), critical_slope.view(), &view)?
     };
 
@@ -288,7 +287,7 @@ pub fn central_peak(region: &CraterRegionView<'_>, peak: &CentralPeak, model: &P
             .filter_map(|f| {
                 let d = region.face_distance[f];
                 let u = d / support_radius;
-                if !(u < 1.0) {
+                if u.is_nan() || u >= 1.0 {
                     return None;
                 }
                 let edge = (1.0 - u * u).powi(2);
@@ -360,7 +359,7 @@ fn normalized_noise(
     let n = noise.len() as f64;
     let mean = noise.sum() / n;
     let sd = (noise.mapv(|v| (v - mean).powi(2)).sum() / n).sqrt();
-    if !(sd > 0.0) {
+    if sd.is_nan() || sd <= 0.0 {
         return Ok(None);
     }
     Ok(Some(noise.mapv(|v| (v - mean) / sd)))

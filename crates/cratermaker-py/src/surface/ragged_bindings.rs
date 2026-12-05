@@ -23,7 +23,7 @@ fn parse_schema_dict(dict: &Bound<'_, PyDict>) -> PyResult<BTreeMap<String, Ragg
     for (k, v) in dict.iter() {
         let name: String = k.extract()?;
         let dt_str: String = v.extract()?;
-        let dt = RaggedDtype::from_str(&dt_str).map_err(PyValueError::new_err)?;
+        let dt = RaggedDtype::parse(&dt_str).map_err(PyValueError::new_err)?;
         out.insert(name, dt);
     }
     Ok(out)
@@ -74,7 +74,7 @@ fn ragged_col_to_py<'py>(py: Python<'py>, col: RaggedCol) -> Bound<'py, PyAny> {
 }
 
 /// General-purpose Rust-backed ragged per-face data structure attached to a Cratermaker `Surface`.
-#[pyclass(name = "RaggedFaceData", from_py_object)]
+#[pyclass(name = "RaggedFaceData", module = "cratermaker.bindings.surface_bindings", from_py_object)]
 #[derive(Clone)]
 pub struct PyRaggedFaceData {
     pub(crate) inner: RaggedFaceData,
@@ -89,7 +89,7 @@ impl PyRaggedFaceData {
         dtype: &str,
         attrs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
-        let dt = RaggedDtype::from_str(dtype).map_err(PyValueError::new_err)?;
+        let dt = RaggedDtype::parse(dtype).map_err(PyValueError::new_err)?;
         Ok(Self {
             inner: RaggedFaceData::new_scalar(n_face, dt, extract_attrs(attrs)),
         })

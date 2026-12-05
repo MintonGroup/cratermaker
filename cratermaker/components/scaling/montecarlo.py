@@ -1,6 +1,8 @@
+import math
 from typing import Any
 
 import numpy as np
+from numpy.typing import ArrayLike, NDArray
 
 from cratermaker.bindings import scaling_bindings
 from cratermaker.components.projectile import Projectile
@@ -9,7 +11,6 @@ from cratermaker.components.target import Target
 from cratermaker.constants import FloatLike
 from cratermaker.core.rng import Rng
 from cratermaker.utils.general_utils import (
-    _create_catalogue,
     _set_properties,
     format_large_units,
     parameter,
@@ -127,8 +128,6 @@ class MonteCarloScaling(Scaling):
             self.target.density = self.material_catalogue[self.material]["density"]
         if self.projectile.density is None:
             self.projectile.density = self.target.density
-        if self.target.name == "Moon":
-            self._multiring_transition = 500e3
 
         arg_check = sum(x is None for x in [self.target.density, self.K1, self.mu, self.Ybar])
         if arg_check > 0:
@@ -181,7 +180,7 @@ class MonteCarloScaling(Scaling):
         final_diameter: FloatLike | None = None,
         morphology_type: str | None = None,
         **kwargs,
-    ) -> float:
+    ) -> tuple[float, str]:
         """
         Computes the transient diameter of a crater based on its final diameter and morphology type.
 
@@ -282,6 +281,39 @@ class MonteCarloScaling(Scaling):
             transient_diameter=float(transient_diameter), **self._transient_scaling_args()
         )
 
+    def nominal_final_to_projectile(self, final_diameter: ArrayLike | FloatLike) -> float | NDArray[np.float64]:
+        """
+        Convert one or more final crater diameters (m) to nominal projectile diameters (m) without advancing ``self.rng``.
+        """
+        nom_factors = self._final_scaling.nominal()
+        d_tr = nom_factors[0]
+        v_vert = (
+            float(self.projectile.mean_velocity) * math.sin(math.radians(45.0))
+            if self.projectile.monte_carlo
+            else float(self.projectile.vertical_velocity)
+        )
+        scale_args = {
+            "k1": float(self.K1),
+            "mu": float(self.mu),
+            "ybar": float(self.Ybar),
+            "target_density": float(self.target.density),
+            "projectile_density": float(self.projectile.density),
+            "gravity": float(self.target.gravity),
+            "vertical_velocity": v_vert,
+        }
+        is_scalar = np.ndim(final_diameter) == 0
+        arr = np.asarray(final_diameter, dtype=np.float64)
+        flat = arr.ravel()
+        out = np.empty_like(flat)
+        for i, d_val in enumerate(flat):
+            d_f = float(d_val)
+            mtype = "simple" if d_f < d_tr else "complex"
+            dt = scaling_bindings.FinalScaling.final_to_transient(nom_factors, d_f, mtype)
+            out[i] = scaling_bindings.transient_to_projectile(transient_diameter=dt, **scale_args)
+        if is_scalar:
+            return float(out[0])
+        return out.reshape(arr.shape)
+
     def _transient_scaling_args(self) -> dict[str, float]:
         """The target, projectile, and material properties used by the compiled transient crater scaling functions."""
         return {
@@ -309,24 +341,8 @@ class MonteCarloScaling(Scaling):
         .. [#] Holsapple, K.A., 1993. The Scaling of Impact Processes in Planetary Sciences. Annual Review of Earth and Planetary Sciences 21, 333-373. `doi:10.1146/annurev.ea.21.050193.002001 <https://doi.org/10.1146/annurev.ea.21.050193.002001>`_
         .. [#] Kraus, R.G., Senft, L.E., Stewart, S.T., 2011. Impacts onto H2O ice: Scaling laws for melting, vaporization, excavation, and final crater size. Icarus 214, 724-738. `doi:10.1016/j.icarus.2011.05.016 <https://doi.org/10.1016/j.icarus.2011.05.016>`_
         """
-
-        def _create_material_catalogue():
-            # Define some built-in catalogue values for known solar system materials of interest
-            # Define some default crater scaling relationship terms (see Richardson 2009, Table 1, and Kraus et al. 2011 for Ice)
-            material_properties = ["name", "K1", "mu", "Ybar", "density"]
-            material_values = [
-                ("Water", 2.30, 0.55, 0.0, 1000.0),
-                ("Sand", 0.24, 0.41, 0.0, 1750.0),
-                ("Dry Soil", 0.24, 0.41, 0.18e6, 1500.0),
-                ("Wet Soil", 0.20, 0.55, 1.14e6, 2000.0),
-                ("Soft Rock", 0.20, 0.55, 7.60e6, 2250.0),
-                ("Hard Rock", 0.20, 0.55, 18.0e6, 2500.0),
-                ("Ice", 15.625, 0.48, 0.0, 900.0),
-            ]
-            return _create_catalogue(material_properties, material_values)
-
         if self._material_catalogue is None:
-            self._material_catalogue = _create_material_catalogue()
+            self._material_catalogue = scaling_bindings.material_catalogue()
         return self._material_catalogue
 
     def recompute(self):
@@ -366,15 +382,21 @@ class MonteCarloScaling(Scaling):
             A, B, sigma = -0.7066985617230864, 3.52268633631802, 0.10337890091526512
         else:
             A, B, sigma = -0.5484575694575697, 4.273339, 0.0699898822890725
+        transition_nominal = float(10 ** (A * np.log10(self.target.gravity) + B))
+        multiring_transition = (
+            float(self._multiring_transition)
+            if self._multiring_transition is not None
+            else float(scaling_bindings.MULTIRING_TRANSITION_RATIO * transition_nominal)
+        )
         return scaling_bindings.FinalScaling(
-            transition_nominal=10 ** (A * np.log10(self.target.gravity) + B),
+            transition_nominal=transition_nominal,
             simple_enlargement=0.84,
             complex_enlargement=1.10,
             final_exp=0.19,
             transition_log10_sigma=sigma,
             simple_enlargement_sigma=0.04,
             final_exp_sigma=0.0001,
-            multiring_transition=self._multiring_transition,
+            multiring_transition=multiring_transition,
         )
 
     @property
@@ -414,7 +436,7 @@ class MonteCarloScaling(Scaling):
             projectile_density=float(projectile.density),
             mean_velocity=float(projectile.projectile_mean_velocity),
             monte_carlo=bool(self.monte_carlo),
-            nominal_angle=90.0 if projectile.projectile_angle is None else float(projectile.projectile_angle),
+            nominal_angle=45.0 if projectile.projectile_angle is None else float(projectile.projectile_angle),
             nominal_direction=0.0 if projectile.projectile_direction is None else float(projectile.projectile_direction),
         )
 

@@ -86,16 +86,9 @@ def _unique_indices(indices: NDArray, n_total: int) -> NDArray:
     return unique
 
 
-def _unit_vectors(lon: ArrayLike, lat: ArrayLike) -> NDArray[np.float64]:
-    """Cartesian unit vectors of points given by longitude and latitude in degrees."""
-    lon = np.deg2rad(np.asarray(lon, dtype=np.float64))
-    lat = np.deg2rad(np.asarray(lat, dtype=np.float64))
-    return np.column_stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
-
-
 # The height (inches, for a figure 1 inch wide) added to a plot for its colorbar (see LocalSurface.plot)
 _COLORBAR_HEIGHT = 0.22
-# Nodes of a new grid closer together than this fraction of the face size are merged (see _merge_coincident_nodes)
+# Nodes of a new grid closer together than this fraction of the face size are merged
 _COINCIDENT_NODE_TOLERANCE = 1e-6
 
 # Deprecated surface variable names mapped to their canonical replacements.
@@ -148,35 +141,6 @@ def _resolve_variable_name(name: str, uxds: UxDataset | None = None, *, stacklev
         stacklevel=stacklevel,
     )
     return canonical
-
-
-def _merge_coincident_nodes(uxgrid: uxr.Grid, tolerance: float) -> uxr.Grid:
-    """
-    The grid with its coincident nodes merged (Rust O(N) spatial-hash + union-find).
-    """
-    from uxarray.constants import INT_FILL_VALUE
-
-    node_lon = np.ascontiguousarray(uxgrid.node_lon.values, dtype=np.float64)
-    node_lat = np.ascontiguousarray(uxgrid.node_lat.values, dtype=np.float64)
-    conn = np.ascontiguousarray(uxgrid.face_node_connectivity.values, dtype=np.int64)
-    res = surface_bindings.merge_coincident_nodes(
-        node_lon,
-        node_lat,
-        conn,
-        float(tolerance),
-        int(INT_FILL_VALUE),
-    )
-    if res is None:
-        return uxgrid
-    kept_lon, kept_lat, compact = res
-    merged = uxr.Grid.from_topology(
-        kept_lon,
-        kept_lat,
-        compact.astype(uxgrid.face_node_connectivity.dtype, copy=False),
-        fill_value=INT_FILL_VALUE,
-    )
-    merged.attrs.update(uxgrid.attrs)
-    return merged
 
 
 # The number of values that depend only on a mesh (the pixel-to-face maps of rasters, the duals of meshes) kept by a surface
@@ -643,7 +607,7 @@ class Surface(ComponentBase):
         long_name: str | None = None,
         units: str | None = None,
         isfacedata: bool = True,
-        overwrite: bool = False,
+        overwrite: bool = True,
         fill_value: float = 0.0,
         dtype=np.float64,
         positive_only: bool = False,
@@ -666,8 +630,8 @@ class Surface(ComponentBase):
             Units of the data variable that will be saved as an attribute if this is new data. If the data already exists on the surface, this will be ignored.
         isfacedata : bool, optional, default True
             Flag to indicate whether the data is face data or node data. This is only needed if `data` is a scalar, otherwise it is ignored
-        overwrite : bool, optional, default False
-            By default, new data is added to the old data. This flag indicates that the data should be overwritten, replacing any old data with the new data.
+        overwrite : bool, optional, default True
+            If True (default), existing data is overwritten. If False, new data is added to the old data.
         fill_value : float, optional
             The fill value to use for new data variables. Default is 0.0.
         dtype : data-type, optional
@@ -1241,7 +1205,7 @@ class Surface(ComponentBase):
         **kwargs : Any
             |kwargs|
         """
-        return self._full().to_geotiff(
+        return self._full().to_geotiff_file(
             interval=interval,
             variable_name=variable_name,
             **kwargs,
@@ -2030,10 +1994,15 @@ class Surface(ComponentBase):
         The hash id of the grid. This is used for determining if the grid needs to be regridded.
         """
         combined = ":".join(str(v) for v in self._hashvars)
-        # The version of the grid geometry (2026.11.1: coincident nodes merged; see _merge_coincident_nodes)
+        # The version of the grid geometry (2026.11.1: coincident nodes merged via surface_bindings.merge_coincident_nodes)
         combined += ":v2026.11.1"
         hash_object = hashlib.sha256(combined.encode())
         return hash_object.hexdigest()
+
+    @property
+    def resolution(self) -> float:
+        """Characteristic face resolution of the surface in meters (alias for :py:attr:`pix`)."""
+        return self.pix
 
     @property
     def uxds(self) -> UxDataset:
@@ -2241,26 +2210,20 @@ class Surface(ComponentBase):
         """
         Compute the face bins based on the face areas. This is used to bin faces by their area for crater generation.
         """
-        min_area = self.face_area.min()
-        max_area = self.face_area.max()
-        max_bin_index = np.ceil(np.log2(max_area / min_area)).astype(int)
-        bins = [[] for _ in range(max_bin_index)]
-
-        for face_index, area in enumerate(self.face_area):
-            bin_index = np.floor(np.log2(area / min_area)).astype(int)
-            bins[bin_index].append(face_index)
-
-        self._face_bin_indices = [np.array(bins[i]) for i in range(max_bin_index) if len(bins[i]) > 0]
-
-        self._face_bin_area = [np.sum(self.face_area[face_indices]) for face_indices in self.face_bin_indices]
-
-        self._face_bin_argmin = [
-            int(face_indices[np.argmin(self.face_area[face_indices])]) for face_indices in self._face_bin_indices
-        ]
-
-        self._face_bin_argmax = [
-            int(face_indices[np.argmax(self.face_area[face_indices])]) for face_indices in self._face_bin_indices
-        ]
+        areas = np.asarray(self.face_area, dtype=np.float64)
+        if areas.size == 0:
+            self._face_bin_indices = []
+            self._face_bin_area = []
+            self._face_bin_argmin = []
+            self._face_bin_argmax = []
+            return
+        min_area = float(areas.min())
+        bin_ids = np.floor(np.log2(np.maximum(areas / min_area, 1.0))).astype(np.int64)
+        unique_bins = np.unique(bin_ids)
+        self._face_bin_indices = [np.flatnonzero(bin_ids == b) for b in unique_bins]
+        self._face_bin_area = [float(np.sum(areas[idx])) for idx in self._face_bin_indices]
+        self._face_bin_argmin = [int(idx[np.argmin(areas[idx])]) for idx in self._face_bin_indices]
+        self._face_bin_argmax = [int(idx[np.argmax(areas[idx])]) for idx in self._face_bin_indices]
         return
 
     @property
@@ -2595,6 +2558,14 @@ class Surface(ComponentBase):
             raise TypeError("is_new must be a boolean value.")
         self._is_new = value
         return
+
+    def compute_radial_gradient(self, variable: str | NDArray[np.float64]) -> NDArray[np.float64]:
+        """Compute the radial gradient of a face variable on the full surface."""
+        return self._full().compute_radial_gradient(variable=variable)
+
+    def compute_azimuthal_gradient(self, variable: str | NDArray[np.float64]) -> NDArray[np.float64]:
+        """Compute the azimuthal gradient of a face variable on the full surface."""
+        return self._full().compute_azimuthal_gradient(variable=variable)
 
     def data_composer(self) -> DataComposer:
         """

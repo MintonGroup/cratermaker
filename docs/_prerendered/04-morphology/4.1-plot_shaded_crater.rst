@@ -37,8 +37,19 @@ Note, that this example is rather more complex than it really needs to be. In pr
    :class: sphx-glr-single-img
 
 
+.. rst-class:: sphx-glr-script-out
+
+ .. code-block:: none
+
+    Creating a new grid
+    Generating a mesh with icosphere level 0.
 
 
+
+
+
+
+|
 
 .. code-block:: Python
 
@@ -105,7 +116,7 @@ Note, that this example is rather more complex than it really needs to be. In pr
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 0.173 seconds)
+   **Total running time of the script:** (0 minutes 0.206 seconds)
 
 
 .. _sphx_glr_download_auto_examples_04-morphology_4.1-plot_shaded_crater.py:

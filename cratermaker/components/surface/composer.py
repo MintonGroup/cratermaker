@@ -2,24 +2,21 @@
 
 from __future__ import annotations
 
-import os
-import warnings
 from contextlib import AbstractContextManager
-from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from numpy.typing import NDArray
 from tqdm import tqdm
 
 if TYPE_CHECKING:
-    from pyproj import CRS, Transformer
     from rasterio import DatasetReader
     from rasterio.windows import Window
 
-    from cratermaker.components.surface import Surface
+    from cratermaker.components.surface import LocalSurface
 
-from cratermaker.components.surface import LOLA_LUNAR_RADIUS, _is_raster_source
+from cratermaker.components.surface import LOLA_LUNAR_RADIUS
+from cratermaker.constants import FloatLike, PairOfFloats
 from cratermaker.utils.general_utils import convert_deg2m_res
 
 
@@ -153,8 +150,6 @@ class DataComposer(AbstractContextManager):
 
         import scipy.ndimage
         from pyproj import Transformer
-        from rasterio import windows
-        from rasterio.transform import rowcol
         from rasterio.windows import Window
 
         os.environ["PROJ_IGNORE_CELESTIAL_BODY"] = "YES"
@@ -462,8 +457,6 @@ class DataComposer(AbstractContextManager):
             The (min_lat, max_lat) in degrees of the local region.
 
         """
-        import rasterio
-
         src_url = "https://pds-geosciences.wustl.edu/lro/lro-l-lola-3-rdr-v1/lrolol_1xxx/data/lola_gdr/polar/float_img/"
 
         AVAILABLE_RESOLUTIONS = [400, 240, 200, 120, 100, 80, 60, 40, 30, 20, 10, 5]

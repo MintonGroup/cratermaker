@@ -5,7 +5,11 @@ edition.workspace = true
 
 [lib]
 name = "bindings"
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+extension-module = ["pyo3/extension-module"]
 
 [dependencies]
 cratermaker-components = { path = "../cratermaker-components" }

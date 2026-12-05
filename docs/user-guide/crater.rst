@@ -101,7 +101,7 @@ We can specify the projectile angle from a combination of the vertical velocity 
 
 Crater on a Custom Target
 -------------------------
-The following example uses a custom-defined :ref:`Target <ug-target>` object. Here we will create a 300 km diameter body in the Kuiper belt with a mass of 10\ :sup:`19` kg (about 700 kg/m\ :sup:`3` bulk density). It will use both the ice model for its surface material and simple-to-complex scaling model. 
+The following example uses a custom-defined :ref:`Target <ug-target>` object. Here we will create a 300 km diameter body in the Kuiper belt with a mass of 10\ :sup:`19` kg (about 700 kg/m\ :sup:`3` bulk density). Because custom targets are not in the built-in impactor or chronology catalogues, we explicitly specify ``production`` and ``projectile`` alongside the ice surface material and simple-to-complex scaling model.
 
 .. ipython:: python
     :okwarning:
@@ -109,11 +109,14 @@ The following example uses a custom-defined :ref:`Target <ug-target>` object. He
     from cratermaker import Simulation
     sim = Simulation(
         target="KBO-1",
-        target_diameter=300e3,                
-        target_mass=1e19,                     
+        target_diameter=300e3,
+        target_mass=1e19,
         target_material="Ice",
         transition_scale_type="ice",
-                overwrite=True,
+        production="kuiperbelt",
+        projectile="comets",
+        projectile_mean_velocity=2000.0,
+        overwrite=True,
         grid_level=0, # Setting this to 0 makes a very lightweight Surface object for situations when we aren't modeling topography explicitly
     )
     print(sim.target)

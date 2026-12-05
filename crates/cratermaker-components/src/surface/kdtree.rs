@@ -1,3 +1,5 @@
+//! 3D unit-sphere KD-tree for exact nearest-neighbor and spherical-cap radius queries.
+
 use rayon::prelude::*;
 
 const LEAF_SIZE: usize = 16;
@@ -48,14 +50,25 @@ fn dist2(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 impl SphericalKDTree {
-    /// Build a KD-tree from 3D Cartesian coordinates (scaled by `1.0 / radius` onto the unit sphere).
+    /// Build a KD-tree from 3D Cartesian coordinates normalized radially onto the unit sphere.
     pub fn from_xyz(x: &[f64], y: &[f64], z: &[f64], radius: f64) -> Self {
-        let n = x.len();
-        let inv_r = if radius > 0.0 { 1.0 / radius } else { 1.0 };
+        let n = x.len().min(y.len()).min(z.len());
+        let inv_r = if radius > 0.0 && radius.is_finite() {
+            1.0 / radius
+        } else {
+            1.0
+        };
         let mut points: Vec<PointItem> = (0..n)
-            .map(|i| PointItem {
-                xyz: [x[i] * inv_r, y[i] * inv_r, z[i] * inv_r],
-                idx: i as u32,
+            .map(|i| {
+                let (sx, sy, sz) = (x[i] * inv_r, y[i] * inv_r, z[i] * inv_r);
+                let norm2 = sx * sx + sy * sy + sz * sz;
+                let xyz = if norm2 > 0.0 && (norm2 - 1.0).abs() > 1e-12 {
+                    let inv = 1.0 / norm2.sqrt();
+                    [sx * inv, sy * inv, sz * inv]
+                } else {
+                    [sx, sy, sz]
+                };
+                PointItem { xyz, idx: i as u32 }
             })
             .collect();
         let mut nodes = Vec::with_capacity((n / LEAF_SIZE) * 2 + 1);
@@ -210,16 +223,17 @@ impl SphericalKDTree {
 
     /// Parallel nearest-neighbor query for many `(lon_deg, lat_deg)` points.
     pub fn query_nearest_many(&self, lons_deg: &[f64], lats_deg: &[f64]) -> Vec<i64> {
-        if lons_deg.len() < 1024 {
-            lons_deg
+        let n = lons_deg.len().min(lats_deg.len());
+        if n < 1024 {
+            lons_deg[..n]
                 .iter()
-                .zip(lats_deg.iter())
+                .zip(lats_deg[..n].iter())
                 .map(|(&lo, &la)| self.query_nearest(lo, la))
                 .collect()
         } else {
-            lons_deg
+            lons_deg[..n]
                 .par_iter()
-                .zip(lats_deg.par_iter())
+                .zip(lats_deg[..n].par_iter())
                 .map(|(&lo, &la)| self.query_nearest(lo, la))
                 .collect()
         }

@@ -51,125 +51,109 @@ References
 
  .. code-block:: none
 
-    Generating a new grid.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
     Local region pixel size: 250.0 m
     Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Generated 25437 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
     Local region pixel size: 250.0 m
     Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Generated 25437 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
     Local region pixel size: 250.0 m
     Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Generated 25437 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
     Local region pixel size: 250.0 m
     Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Generated 25437 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
     Local region pixel size: 250.0 m
     Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Generated 25437 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
     Local region pixel size: 250.0 m
     Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Generated 25437 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
     Local region pixel size: 250.0 m
     Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Generated 25437 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
     Local region pixel size: 250.0 m
     Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Generated 25437 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
     Local region pixel size: 250.0 m
     Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Generated 25437 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
     Local region pixel size: 250.0 m
     Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Generated 25437 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
     Local region pixel size: 250.0 m
     Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Generated 25437 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
     Local region pixel size: 250.0 m
     Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Generated 25437 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
     Local region pixel size: 250.0 m
     Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Generated 25437 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
     Local region pixel size: 250.0 m
     Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Generated 25437 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
     Local region pixel size: 250.0 m
     Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Generated 25437 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
     Local region pixel size: 250.0 m
     Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    onset=10R, depth=0.10 m -> fraction < 500 Ma:   4.1% (uniform = 16.7%)
-    onset=10R, depth=1.00 m -> fraction < 500 Ma:   1.9% (uniform = 16.7%)
-    onset=10R, depth=3.00 m -> fraction < 500 Ma:   1.2% (uniform = 16.7%)
-    depth=0.10 m, onset= 0.0 R -> fraction < 500 Ma:   4.5% (uniform = 16.7%)
-    depth=0.10 m, onset= 3.0 R -> fraction < 500 Ma:   4.4% (uniform = 16.7%)
-    depth=0.10 m, onset=10.0 R -> fraction < 500 Ma:   4.1% (uniform = 16.7%)
-    depth=0.10 m, onset=20.0 R -> fraction < 500 Ma:   5.0% (uniform = 16.7%)
+    Generated 25437 points in the superdomain region.
+    onset=10R, depth=0.10 m -> fraction < 500 Ma:   9.9% (uniform = 16.7%)
+    onset=10R, depth=1.00 m -> fraction < 500 Ma:   6.8% (uniform = 16.7%)
+    onset=10R, depth=3.00 m -> fraction < 500 Ma:   5.1% (uniform = 16.7%)
+    depth=0.10 m, onset= 0.0 R -> fraction < 500 Ma:   7.8% (uniform = 16.7%)
+    depth=0.10 m, onset= 3.0 R -> fraction < 500 Ma:   7.7% (uniform = 16.7%)
+    depth=0.10 m, onset=10.0 R -> fraction < 500 Ma:   9.9% (uniform = 16.7%)
+    depth=0.10 m, onset=20.0 R -> fraction < 500 Ma:  30.5% (uniform = 16.7%)
 
 
 
@@ -322,7 +306,7 @@ References
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (1 minutes 6.618 seconds)
+   **Total running time of the script:** (0 minutes 51.895 seconds)
 
 
 .. _sphx_glr_download_auto_examples_06-subsurface_6.2-huang2018_impact_glass_ages.py:

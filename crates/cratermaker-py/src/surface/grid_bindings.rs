@@ -95,6 +95,7 @@ pub fn load_surface_grid<'py>(py: Python<'py>, path: PathBuf) -> PyResult<(Bound
 #[pyfunction]
 #[pyo3(signature = (path, node_lon, node_lat, face_node_connectivity, attrs=None))]
 pub fn save_grid_store<'py>(
+    py: Python<'py>,
     path: PathBuf,
     node_lon: PyReadonlyArray1<'py, f64>,
     node_lat: PyReadonlyArray1<'py, f64>,
@@ -103,13 +104,13 @@ pub fn save_grid_store<'py>(
 ) -> PyResult<()> {
     let attrs = attrs_from_py(attrs);
     let (lon, lat, fnc) = (node_lon.as_array(), node_lat.as_array(), face_node_connectivity.as_array());
-    write_store_rs(&path, lon, lat, fnc, &attrs).map_err(PyIOError::new_err)
+    py.detach(|| write_store_rs(&path, lon, lat, fnc, &attrs)).map_err(PyIOError::new_err)
 }
 
 /// Read the root attributes of `grid.zarr` without loading its arrays.
 #[pyfunction]
 pub fn read_grid_attrs<'py>(py: Python<'py>, path: PathBuf) -> PyResult<Bound<'py, PyDict>> {
-    let attrs = read_attrs_rs(&path).map_err(PyIOError::new_err)?;
+    let attrs = py.detach(|| read_attrs_rs(&path)).map_err(PyIOError::new_err)?;
     attrs_to_py(py, &attrs)
 }
 
@@ -117,6 +118,7 @@ pub fn read_grid_attrs<'py>(py: Python<'py>, path: PathBuf) -> PyResult<Bound<'p
 #[pyfunction]
 #[pyo3(signature = (path, name, face_indices, node_indices, edge_indices, attrs=None))]
 pub fn save_grid_region<'py>(
+    py: Python<'py>,
     path: PathBuf,
     name: &str,
     face_indices: PyReadonlyArray1<'py, i64>,
@@ -130,13 +132,13 @@ pub fn save_grid_region<'py>(
         edge_indices: edge_indices.as_array().to_owned(),
         attrs: attrs_from_py(attrs),
     };
-    write_region_rs(&path, name, &region).map_err(PyIOError::new_err)
+    py.detach(|| write_region_rs(&path, name, &region)).map_err(PyIOError::new_err)
 }
 
 /// Read a named region of `grid.zarr` as a dict (`face_indices`, `node_indices`, `edge_indices`, `attrs`), or None.
 #[pyfunction]
 pub fn load_grid_region<'py>(py: Python<'py>, path: PathBuf, name: &str) -> PyResult<Option<Bound<'py, PyDict>>> {
-    let Some(region) = read_region_rs(&path, name).map_err(PyIOError::new_err)? else {
+    let Some(region) = py.detach(|| read_region_rs(&path, name)).map_err(PyIOError::new_err)? else {
         return Ok(None);
     };
     let d = PyDict::new(py);

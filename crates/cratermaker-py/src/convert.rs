@@ -3,11 +3,50 @@
 //! Keeps `cratermaker-components` completely Python-agnostic by defining all `FromPyObject`
 //! conversions here in `cratermaker-py`.
 
+use cratermaker_components::CratermakerError;
 use cratermaker_components::crater::Crater;
 use cratermaker_components::morphology::basicmoon::BasicMoonCrater;
-use cratermaker_components::subsurface::{CraterEventInfo, hash_crater_name};
+use pyo3::exceptions::{PyAttributeError, PyIOError, PyIndexError, PyKeyError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString};
+
+/// Extract an optional attribute from a Python object, returning `Ok(None)` when the attribute is `None` or missing.
+pub fn getattr_optional<'py, T>(obj: &Bound<'py, PyAny>, name: &str) -> PyResult<Option<T>>
+where
+    T: for<'a> pyo3::FromPyObject<'a, 'py>,
+    for<'a> <T as pyo3::FromPyObject<'a, 'py>>::Error: Into<pyo3::PyErr>,
+{
+    let py = obj.py();
+    match obj.getattr(name) {
+        Ok(val) => {
+            if val.is_none() {
+                Ok(None)
+            } else {
+                Ok(Some(val.extract::<T>().map_err(Into::into)?))
+            }
+        }
+        Err(err) => {
+            if err.is_instance_of::<PyAttributeError>(py) {
+                Ok(None)
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
+/// Convert a [`CratermakerError`] into the corresponding Python exception.
+pub fn to_py_err(err: CratermakerError) -> PyErr {
+    match err {
+        CratermakerError::InvalidInput(msg)
+        | CratermakerError::DimensionMismatch(msg)
+        | CratermakerError::DataCorruption(msg)
+        | CratermakerError::ConvergenceFailure(msg) => PyValueError::new_err(msg),
+        CratermakerError::IndexOutOfBounds(msg) => PyIndexError::new_err(msg),
+        CratermakerError::NotFound(msg) => PyKeyError::new_err(msg),
+        CratermakerError::Storage(msg) => PyIOError::new_err(msg),
+    }
+}
 
 /// PyO3 extraction wrapper for [`Crater`].
 #[derive(FromPyObject, Clone, Debug)]
@@ -121,47 +160,6 @@ impl From<PyBasicMoonCrater> for BasicMoonCrater {
             scarp_width: c.scarp_width,
         }
     }
-}
-
-/// Build per-crater [`CraterEventInfo`] records for subsurface material/melt/age transport.
-#[allow(clippy::too_many_arguments)]
-pub fn build_crater_event_infos(
-    craters: &[BasicMoonCrater],
-    crater_ages: Option<&[Option<f64>]>,
-    crater_melt_fractions: Option<&[f64]>,
-    crater_projectile_diameters: Option<&[f64]>,
-    crater_impact_velocities: Option<&[f64]>,
-    gravity: Option<f64>,
-    crater_distances_from_local: Option<&[Option<f64>]>,
-    crater_names: Option<&[Option<String>]>,
-) -> Vec<CraterEventInfo> {
-    let g_val = gravity.unwrap_or(1.62);
-    craters
-        .iter()
-        .enumerate()
-        .map(|(k, c)| CraterEventInfo {
-            radius: c.radius,
-            transient_radius: c.transient_radius.unwrap_or(0.0),
-            age_ma: crater_ages.and_then(|v| v.get(k).copied().flatten()),
-            melt_fraction: crater_melt_fractions
-                .and_then(|v| v.get(k).copied())
-                .unwrap_or(0.0),
-            projectile_diameter: crater_projectile_diameters
-                .and_then(|v| v.get(k).copied())
-                .unwrap_or(0.0),
-            impact_velocity: crater_impact_velocities
-                .and_then(|v| v.get(k).copied())
-                .unwrap_or(0.0),
-            gravity: g_val,
-            distance_from_local: crater_distances_from_local
-                .and_then(|v| v.get(k).copied().flatten()),
-            crater_name_hash: crater_names
-                .and_then(|v| v.get(k))
-                .and_then(|opt| opt.as_deref())
-                .filter(|s| !s.trim().is_empty())
-                .map(hash_crater_name),
-        })
-        .collect()
 }
 
 /// Convert an arbitrary Python object to a [`serde_json::Value`].

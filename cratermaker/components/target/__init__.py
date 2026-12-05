@@ -3,8 +3,8 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
-from astropy.constants import G
 
+from cratermaker.bindings import scaling_bindings
 from cratermaker.constants import FloatLike
 from cratermaker.core.base import ComponentBase, import_components
 from cratermaker.utils.general_utils import (
@@ -13,6 +13,9 @@ from cratermaker.utils.general_utils import (
     format_large_units,
     parameter,
 )
+
+# CODATA 2022 Newtonian constant of gravitation [m^3 kg^-1 s^-2]
+GRAVITATIONAL_CONSTANT: float = 6.67430e-11
 
 
 class Target(ComponentBase):
@@ -94,13 +97,8 @@ class Target(ComponentBase):
     _catalogue = _create_catalogue(_catalogue_header, _catalogue_values)
 
     _density_catalogue = {
-        "Water": 1000.0,
-        "Sand": 1750.0,
-        "Dry Soil": 1500.0,
-        "Wet Soil": 2000.0,
-        "Soft Rock": 2250.0,
-        "Hard Rock": 2500.0,
-        "Ice": 900.0,
+        name: float(entry["density"])
+        for name, entry in scaling_bindings.material_catalogue().items()
     }
 
     def __init__(
@@ -180,12 +178,24 @@ class Target(ComponentBase):
             transition_scale_type=transition_scale_type,
             **kwargs,
         )
+        if (
+            self._transition_scale_type is None
+            and self.diameter is not None
+            and self.mass is not None
+            and isinstance(self.material, str)
+        ):
+            mat_title = self.material.title()
+            if mat_title == "Ice":
+                self._transition_scale_type = "ice"
+            elif mat_title in self._density_catalogue and mat_title != "Water":
+                self._transition_scale_type = "silicate"
+
         arg_check = sum(x is None for x in [self.name, self.diameter, self.mass, self.transition_scale_type])
         if arg_check > 0:
             raise ValueError("Invalid Target")
 
-        if self._density is None and self.material in self._density_catalogue:
-            self._density = self._density_catalogue[self.material]
+        if self._density is None and isinstance(self.material, str) and self.material.title() in self._density_catalogue:
+            self._density = self._density_catalogue[self.material.title()]
 
     def __str__(self) -> str:
         diameter = format_large_units(self.diameter, quantity="length")
@@ -209,6 +219,7 @@ class Target(ComponentBase):
         target_radius: FloatLike | None = None,
         target_diameter: FloatLike | None = None,
         target_mass: FloatLike | None = None,
+        target_transition_scale_type: str | None = None,
         transition_scale_type: str | None = None,
         target_material: str | None = None,
         target_density: FloatLike | None = None,
@@ -258,6 +269,8 @@ class Target(ComponentBase):
         target_mass = legacy["mass"]
         target_material = legacy["material"]
         target_density = legacy["density"]
+        if target_transition_scale_type is not None:
+            transition_scale_type = target_transition_scale_type
         if target is None:
             try:
                 target = cls(
@@ -427,6 +440,11 @@ class Target(ComponentBase):
         """The key used to identify the property used as the key in a catalogue."""
         return "name"
 
+    @parameter
+    def target_transition_scale_type(self) -> str | None:
+        """The type of simple-to-complex transition scaling used for the surface, either 'silicate' or 'ice'."""
+        return self._transition_scale_type
+
     @property
     def transition_scale_type(self):
         """The type of simple-to-complex transition scaling used for the surface, either 'silicate' or 'ice'."""
@@ -442,12 +460,12 @@ class Target(ComponentBase):
     @property
     def escape_velocity(self) -> float:
         """The escape velocity for the target body in m/s."""
-        return np.sqrt(2 * self.radius * self.gravity)
+        return float(np.sqrt(2 * self.radius * self.gravity))
 
     @property
     def gravity(self) -> float | None:
         """The gravitational acceleration at the surface of the target body in m/s²."""
-        return G.value * self.mass / (self.radius**2)
+        return GRAVITATIONAL_CONSTANT * self.mass / (self.radius**2)
 
 
 import_components(__name__, __path__)

@@ -2,8 +2,45 @@
 
 use crate::rng::{normal, random, truncated_normal};
 use crate::rootfind::{BRENTQ_MAXITER, BRENTQ_RTOL, BRENTQ_XTOL, BrentqResult, brentq};
+use crate::{CratermakerError, Result};
 use rand::Rng;
 use std::f64::consts::PI;
+
+/// Nominal lunar simple-to-complex transition diameter (m) for silicate crust (Pike 1980; Schenk et al. 2021).
+pub const LUNAR_TRANSITION_DIAMETER: f64 = 14.4e3;
+
+/// Nominal lunar simple-to-complex transition diameter (m) for icy crust (Schenk et al. 2004, 2021).
+pub const LUNAR_ICE_TRANSITION_DIAMETER: f64 = 7.0e3;
+
+/// Nominal lunar multiring basin onset diameter (m), corresponding to ~34.72x [`LUNAR_TRANSITION_DIAMETER`].
+pub const LUNAR_MULTIRING_TRANSITION: f64 = 500.0e3;
+
+/// Ratio of nominal multiring basin onset diameter to simple-to-complex transition diameter (`500 / 14.4`).
+pub const MULTIRING_TRANSITION_RATIO: f64 = LUNAR_MULTIRING_TRANSITION / LUNAR_TRANSITION_DIAMETER;
+
+/// Canonical Holsapple (1993) / Richardson (2009) / Kraus et al. (2011) material scaling parameters:
+/// `(name, k1, mu, ybar_pa, density_kg_m3)`.
+///
+/// For `"Ice"`, `k1 = 1.17` and `mu = 0.381` convert Kraus et al. (2011, Eqs. 21-24, `C_D = 2.5`,
+/// `beta = 0.16`) into the Richardson (2009) `(pi_2, pi_V)` convention (`K_1 = (pi/24) * 2.5^3 * 3.22^-0.48`),
+/// paired with `ybar = 1.0e6` Pa cold water-ice effective strength (Holsapple 1993).
+pub const MATERIAL_CATALOGUE: [(&str, f64, f64, f64, f64); 7] = [
+    ("Water", 2.30, 0.55, 0.0, 1000.0),
+    ("Sand", 0.24, 0.41, 0.0, 1750.0),
+    ("Wet Soil", 0.20, 0.55, 1.14e6, 2000.0),
+    ("Dry Soil", 0.24, 0.41, 0.18e6, 1500.0),
+    ("Soft Rock", 0.20, 0.55, 7.60e6, 2250.0),
+    ("Hard Rock", 0.20, 0.55, 18.0e6, 2500.0),
+    ("Ice", 1.17, 0.381, 1.0e6, 920.0),
+];
+
+/// Look up canonical material scaling parameters `(k1, mu, ybar, density)` by case-insensitive name.
+pub fn lookup_material_params(name: &str) -> Option<(&'static str, f64, f64, f64, f64)> {
+    MATERIAL_CATALOGUE
+        .iter()
+        .copied()
+        .find(|(n, _, _, _, _)| n.eq_ignore_ascii_case(name))
+}
 
 /// The target, projectile, and material properties that set the size of a transient crater (Holsapple 1993).
 #[derive(Clone, Copy, Debug)]
@@ -68,7 +105,12 @@ pub fn projectile_to_transient(projectile_diameter: f64, s: &TransientScaling) -
 pub fn transient_to_projectile(
     transient_diameter: f64,
     s: &TransientScaling,
-) -> Result<f64, String> {
+) -> Result<f64> {
+    if !(transient_diameter > 0.0 && transient_diameter.is_finite()) {
+        return Err(CratermakerError::InvalidInput(format!(
+            "transient_diameter must be positive and finite, got {transient_diameter}"
+        )));
+    }
     let f = |d: f64| Ok(projectile_to_transient(d, s) - transient_diameter);
     match brentq(
         f,
@@ -78,21 +120,28 @@ pub fn transient_to_projectile(
         BRENTQ_RTOL,
         BRENTQ_MAXITER,
     )? {
-        BrentqResult::Converged(d) | BrentqResult::NotConverged(d) => Ok(d),
-        BrentqResult::SignError => Err(format!(
+        BrentqResult::Converged(d) => Ok(d),
+        BrentqResult::NotConverged(d) => Err(CratermakerError::ConvergenceFailure(format!(
+            "transient_to_projectile failed to converge within {BRENTQ_MAXITER} iterations for transient_diameter={transient_diameter:e} m (last estimate {d:e} m)"
+        ))),
+        BrentqResult::SignError => Err(CratermakerError::InvalidInput(format!(
             "no projectile between {:e} and {:e} m makes a transient crater of diameter {transient_diameter:e} m",
             1e-5 * transient_diameter,
             1.2 * transient_diameter
-        )),
+        ))),
     }
 }
 
 /// The morphology type of a crater.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MorphologyType {
+    /// Bowl-shaped simple crater.
     Simple,
+    /// Transitional (immature complex) crater.
     Transitional,
+    /// Mature complex crater or peak-ring basin.
     Complex,
+    /// Multiring impact basin.
     Multiring,
 }
 
@@ -108,13 +157,15 @@ impl MorphologyType {
     }
 
     /// The type of the given name.
-    pub fn parse(name: &str) -> Result<Self, String> {
+    pub fn parse(name: &str) -> Result<Self> {
         match name {
             "simple" => Ok(MorphologyType::Simple),
             "transitional" => Ok(MorphologyType::Transitional),
             "complex" => Ok(MorphologyType::Complex),
             "multiring" => Ok(MorphologyType::Multiring),
-            _ => Err(format!("unknown morphology type {name:?}")),
+            _ => Err(CratermakerError::InvalidInput(format!(
+                "unknown morphology type {name:?}"
+            ))),
         }
     }
 }
@@ -179,7 +230,7 @@ impl FinalScaling {
     }
 
     /// The factors of a crater, drawn from their distributions (a factor whose standard deviation is 0 is nominal).
-    pub fn draw<R: Rng + ?Sized>(&self, rng: &mut R) -> Result<ScalingFactors, String> {
+    pub fn draw<R: Rng + ?Sized>(&self, rng: &mut R) -> Result<ScalingFactors> {
         let bounded = |rng: &mut R, mean: f64, sigma: f64| {
             if sigma > 0.0 { truncated_normal(rng, mean, sigma, mean - sigma, mean + sigma) } else { Ok(mean) }
         };
@@ -256,7 +307,8 @@ impl FinalScaling {
         }
         if simple_type == MorphologyType::Simple || complex_type == MorphologyType::Simple {
             let p = if monte_carlo { random(rng) } else { 0.5 };
-            let is_simple = p < (complex - factors.transition_diameter).abs() / (simple - complex).abs();
+            let denom = (simple - complex).abs();
+            let is_simple = denom == 0.0 || p < (complex - factors.transition_diameter).abs() / denom;
             return if is_simple { (simple, simple_type) } else { (complex, complex_type) };
         }
         let t = if monte_carlo && random(rng) < 0.5 { simple_type } else { complex_type };

@@ -7,7 +7,6 @@ import warnings
 from pathlib import Path
 
 import numpy as np
-import xarray as xr
 
 import cratermaker
 from cratermaker import Crater, Target
@@ -281,7 +280,7 @@ class TestSimulation(unittest.TestCase):
     def test_resume_reproduces_run(self):
         # A run resumed from its saved state continues exactly as an uninterrupted run would: the state of the random number
         # generator saved with the simulation is restored, not replaced by one freshly seeded (and advanced by the setup)
-        kw = dict(morphology="basicmoon", seed=230982307, grid_level=4, save_actions=[], do_counting=True)
+        kw = {"morphology": "basicmoon", "seed": 230982307, "grid_level": 4, "save_actions": [], "do_counting": True}
 
         def interval_craters(sim_obj, interval):
             _obs, emp = sim_obj.counting.read_saved_output(interval=interval)

@@ -1,8 +1,6 @@
 import tempfile
 import unittest
 
-from numpy.random import default_rng
-
 from cratermaker import Counting, Crater, Morphology, Surface, Target
 
 target = Target(name="Moon")
@@ -97,7 +95,6 @@ class TestCounting(unittest.TestCase):
 
     def test_to_xarray_and_from_xarray_roundtrip(self):
         """Counting.to_xarray and Crater.from_xarray preserve dtypes, missing/optional fields, intervals, and legacy ring skips."""
-        import numpy as np
         import numpy as np
         import xarray as xr
 
@@ -337,10 +334,8 @@ class TestCountingParquetStore(unittest.TestCase):
         """Counting saves to sharded Parquet, reloads exact Crater objects, and migrates legacy NetCDF counting files."""
         import shutil
         import tempfile
-        from pathlib import Path
 
         import numpy as np
-        import xarray as xr
 
         from cratermaker import Simulation, migrate_counting_storage
 
@@ -438,6 +433,25 @@ class TestCountingParquetStore(unittest.TestCase):
             gdf_shp = gpd.read_file(shp_path)
             self.assertEqual(len(gdf_shp), 2)
             self.assertTrue(all(len(c) <= 10 for c in gdf_shp.columns if c != "geometry"))
+
+    def test_depthcount_target_scaled_transition_diameter(self):
+        """DepthCount scales its simple-to-complex transition diameter with target gravity and composition."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            s_moon = Surface("icosphere", grid_level=3, target="Moon", sim_dir=f"{simdir}/moon")
+            s_earth = Surface("icosphere", grid_level=3, target="Earth", sim_dir=f"{simdir}/earth")
+            s_europa = Surface("icosphere", grid_level=3, target="Europa", sim_dir=f"{simdir}/europa")
+            c_moon = Counting("depthcount", surface=s_moon)
+            c_earth = Counting("depthcount", surface=s_earth)
+            c_europa = Counting("depthcount", surface=s_europa)
+            dtr_moon = c_moon._transition_diameter()
+            dtr_earth = c_earth._transition_diameter()
+            dtr_europa = c_europa._transition_diameter()
+            self.assertLess(dtr_earth, dtr_moon)
+            self.assertLess(dtr_europa, dtr_moon)
+            # Visibility threshold for an untyped 5 km crater differs between Earth (complex) and Moon (simple)
+            c5 = Crater.maker(diameter=5000.0)
+            c5._morphology_type = "unknown"
+            self.assertNotAlmostEqual(c_moon.visibility_function(c5), c_earth.visibility_function(c5))
 
 
 if __name__ == "__main__":

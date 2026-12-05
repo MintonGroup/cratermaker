@@ -903,24 +903,24 @@ class TestRealMoon(unittest.TestCase):
     def test_peak_elongation(self):
         """A given elongation stretches the peak along the given bearing."""
         D = 60e3
-        fixed = dict(
-            diameter=D,
-            location=(0, 0),
-            morphology_type="complex",
-            rim_height=1000.0,
-            floor_elevation=-3000.0,
-            floor_radius=18e3,
-            rim_width=3e3,
-            wall_curvature=0.2,
-            floor_blend=0.5,
-            peak_width=3240.0,
-            peak_center_distance=0.0,
-            peak_center_bearing=0.0,
-            peak_elongation=3.0,
-            peak_seed=11,
-            hfield_seed=12,
-            ray_seed=13,
-        )
+        fixed = {
+            "diameter": D,
+            "location": (0, 0),
+            "morphology_type": "complex",
+            "rim_height": 1000.0,
+            "floor_elevation": -3000.0,
+            "floor_radius": 18e3,
+            "rim_width": 3e3,
+            "wall_curvature": 0.2,
+            "floor_blend": 0.5,
+            "peak_width": 3240.0,
+            "peak_center_distance": 0.0,
+            "peak_center_bearing": 0.0,
+            "peak_elongation": 3.0,
+            "peak_seed": 11,
+            "hfield_seed": 12,
+            "ray_seed": 13,
+        }
         moments = {}
         for bearing in (0.0, 90.0):
             change = {}
@@ -1161,6 +1161,17 @@ class TestRealMoon(unittest.TestCase):
             m.counting = "depthcount"
             self.assertEqual(m.counting.simdir, m.simdir)
             self.assertIs(m.counting.rng, m.rng)
+
+    def test_target_scaled_transition_diameter_morphometry(self):
+        """BasicMoon and RealMoon morphometry scale simple/complex/peak-ring/multiring regimes with target transition diameter."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            m_moon = Morphology("basicmoon", target="Moon", sim_dir=f"{simdir}/moon", seed=11)
+            m_earth = Morphology("basicmoon", target="Earth", sim_dir=f"{simdir}/earth", seed=11)
+            # A 6 km crater is simple on the Moon (D_tr ~ 14.4 km) but non-simple on Earth (D_tr ~ 3.4 km)
+            c_moon = m_moon.Crater.maker(diameter=6000.0, monte_carlo=False, compute_nominal=True)
+            c_earth = m_earth.Crater.maker(diameter=6000.0, monte_carlo=False, compute_nominal=True)
+            self.assertEqual(c_moon.morphology_type, "simple")
+            self.assertNotEqual(c_earth.morphology_type, "simple")
 
 
 if __name__ == "__main__":

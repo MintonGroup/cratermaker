@@ -1,8 +1,16 @@
 import unittest
+
 import numpy as np
-import cratermaker
-from cratermaker.utils.montecarlo_utils import *
 from scipy.stats import chisquare, ks_2samp
+
+import cratermaker
+from cratermaker.utils.montecarlo_utils import (
+    bounded_norm,
+    get_random_impact_angle,
+    get_random_location,
+    get_random_size,
+)
+
 
 class TestMonteCarlo(unittest.TestCase):
 
@@ -15,41 +23,41 @@ class TestMonteCarlo(unittest.TestCase):
             size = 1000
             points = get_random_location(size=size)
 
-            lons = points['lon']
-            lats = points['lat']
+            lons = points["lon"]
+            lats = points["lat"]
             self.assertIsInstance(lons[0], np.float64)
             self.assertIsInstance(lats[0], np.float64)
-            self.assertTrue(np.all(-180.0 <= lons) and np.all(lons <= 180.0), msg=f"Longitude range: {np.min(lons)} to {np.max(lons)}")
-            self.assertTrue(np.all(-90.0 <= lats) and np.all(lats <= 90.0), msg=f"Latitude range: {np.min(lats)} to {np.max(lats)}")
-            
+            self.assertTrue(np.all(lons >= -180.0) and np.all(lons <= 180.0), msg=f"Longitude range: {np.min(lons)} to {np.max(lons)}")
+            self.assertTrue(np.all(lats >= -90.0) and np.all(lats <= 90.0), msg=f"Latitude range: {np.min(lats)} to {np.max(lats)}")
+
             # Test Longitude Uniformity
-            
+
             # Set a significance level for your test, commonly 0.05
             alpha = 0.05
-        
-            bins = 20 
+
+            bins = 20
             observed_counts, bins_lon = np.histogram(lons, bins=bins, range=(-180, 180))
             expected_count_lon = size // bins
-            
+
             # Perform the chi-square test
             _, p_value = chisquare(f_obs=observed_counts, f_exp=[expected_count_lon]*bins)
 
             # Assert that the p-value is greater than the significance level
             result = p_value
-            
+
             sin_lats = np.sin(np.deg2rad(lats))
             observed_counts, _ = np.histogram(sin_lats, bins=bins, range=(-1, 1))
             expected_count_lat = size // bins
-            
+
             # Perform the chi-square test
             _, p_value = chisquare(f_obs=observed_counts, f_exp=[expected_count_lat]*bins)
 
             # Assert that the p-value is greater than the significance level
             result = result and p_value > alpha
             trial_results.append(result)
-        self.assertTrue(any(trial_results)) 
+        self.assertTrue(any(trial_results))
         return
-    
+
 
     def test_get_random_impact_angle(self):
         """Test get_random_impact_angle function."""
@@ -77,11 +85,11 @@ class TestMonteCarlo(unittest.TestCase):
         nbins = 10
         size = 10000
         num_realizations = 1000
-        
+
         Dhi = 100.0
         p = 3.0
-        C =  Dhi**p 
-        Dlo = (size/C)**(-1.0/p) 
+        C =  Dhi**p
+        Dlo = (size/C)**(-1.0/p)
         diameters = np.exp(np.linspace(np.log(Dlo), np.log(100*Dhi), nbins))
         model_cdf = C*diameters**-p
 
@@ -92,16 +100,15 @@ class TestMonteCarlo(unittest.TestCase):
             counts, _ = np.histogram(random_sizes, bins=diameters)
             cumulative_counts = np.cumsum(counts[::-1])[::-1]
             all_counts.append(cumulative_counts)
-       
+
         # Assuming 'all_counts' is a list of arrays, each array being the counts for one realization
         observed_counts = np.stack(all_counts)  # Stack all count arrays
 
-        # Calculate the mean and standard deviation of observed counts for each bin
+        # Calculate the mean of observed counts for each bin
         observed_means = np.mean(observed_counts, axis=0)
-        observed_std_devs = np.std(observed_counts, axis=0)
 
         # Calculate the expected standard deviation for each bin from the Poisson distribution
-        expected_counts = model_cdf 
+        expected_counts = model_cdf
         expected_std_devs = np.sqrt(expected_counts)
 
         # Compare observed and expected standard deviations
@@ -109,7 +116,7 @@ class TestMonteCarlo(unittest.TestCase):
             if observed_means[i] == 0:
                 continue
             self.assertAlmostEqual(observed_means[i], expected_counts[i], delta=4*expected_std_devs[i])
-            
+
         # test with invalid diameter shape or size
         diameters = np.array([[100., 56.], [32., 18.]])  # 2D array
         cdf = np.array([1., 0.8, 0.6, 0.4])
@@ -118,7 +125,7 @@ class TestMonteCarlo(unittest.TestCase):
         diameters = np.array([])  # Empty array
         cdf = np.array([])
         with self.assertRaises(ValueError):
-            get_random_size(diameters, cdf) 
+            get_random_size(diameters, cdf)
         diameters = np.array([1.0])  # Single element array
         cdf = np.array([1.0])
         with self.assertRaises(ValueError):
@@ -126,24 +133,24 @@ class TestMonteCarlo(unittest.TestCase):
         diameters = 1.0  # Scalar
         cdf = 1.0
         with self.assertRaises(ValueError):
-            get_random_size(diameters, cdf)                          
+            get_random_size(diameters, cdf)
         diameters = np.array([100., 56., 32., 18.])
         cdf = np.array([0.4, 0.6, 0.8])
         with self.assertRaises(ValueError):
             get_random_size(diameters, cdf)
-        
-        # test the case when the cdf is not monotonically decreasing with increasing diameter 
+
+        # test the case when the cdf is not monotonically decreasing with increasing diameter
         diameters = np.array([100., 56., 32., 18.])
         cdf = np.array([1., 0.8, 0.6, 0.4])
         with self.assertRaises(ValueError):
             get_random_size(diameters, cdf)
-            
+
         # test the case when both size and mu are requested
         diameters = np.logspace(0,3,nbins)
         model_cdf = diameters**-3
         with self.assertRaises(ValueError):
             get_random_size(diameters, model_cdf, size=100, mu=100)
-         
+
         # test the case when negative values are requested
         diameters = np.logspace(0,3,nbins)
         model_cdf = diameters**-3
@@ -157,7 +164,7 @@ class TestMonteCarlo(unittest.TestCase):
             get_random_size(-diameters, model_cdf)
 
         return
-        
+
 
 class TestBoundedNorm(unittest.TestCase):
     def test_matches_scipy_truncnorm(self):
@@ -166,15 +173,15 @@ class TestBoundedNorm(unittest.TestCase):
         from scipy.stats import truncnorm
 
         cases = [
-            dict(loc=0.84, scale=0.04),
-            dict(loc=0.079, scale=0.0001),
-            dict(loc=5.0, scale=2.0, size=1000),
-            dict(loc=5.0, scale=2.0, size=(10, 7)),
-            dict(loc=0.0, scale=1.0, lower_bound=-3.0, upper_bound=0.5, size=500),
-            dict(loc=0.0, scale=1.0, lower_bound=0.5, upper_bound=3.0, size=500),
-            dict(loc=0.0, scale=1.0, lower_bound=-3.0, upper_bound=-0.5, size=500),
-            dict(loc=0.0, scale=1.0, lower_bound=2.0, upper_bound=6.0, size=500),
-            dict(loc=0.0, scale=1.0, lower_bound=-6.0, upper_bound=-2.0, size=500),
+            {"loc": 0.84, "scale": 0.04},
+            {"loc": 0.079, "scale": 0.0001},
+            {"loc": 5.0, "scale": 2.0, "size": 1000},
+            {"loc": 5.0, "scale": 2.0, "size": (10, 7)},
+            {"loc": 0.0, "scale": 1.0, "lower_bound": -3.0, "upper_bound": 0.5, "size": 500},
+            {"loc": 0.0, "scale": 1.0, "lower_bound": 0.5, "upper_bound": 3.0, "size": 500},
+            {"loc": 0.0, "scale": 1.0, "lower_bound": -3.0, "upper_bound": -0.5, "size": 500},
+            {"loc": 0.0, "scale": 1.0, "lower_bound": 2.0, "upper_bound": 6.0, "size": 500},
+            {"loc": 0.0, "scale": 1.0, "lower_bound": -6.0, "upper_bound": -2.0, "size": 500},
         ]
         for case in cases:
             loc, scale, size = case["loc"], case["scale"], case.get("size", 1)
@@ -193,5 +200,5 @@ class TestBoundedNorm(unittest.TestCase):
             self.assertEqual(rng_new.state, rng_ref.state)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

@@ -25,7 +25,7 @@
 Counting
 ========
 
-The :py:class:`~cratermaker.components.counting.Counting` component tracks craters emplaced onto a surface and evaluates which craters remain recognizable over the course of a landscape evolution run. Automated rim fitting (measuring shifted diameters and centers directly from topography) is currently under active development; :py:meth:`~cratermaker.components.counting.Counting.fit_crater` and :py:meth:`~cratermaker.components.counting.Counting.score_rim` remain available as helper interfaces.
+The :py:class:`~cratermaker.components.counting.Counting` component tracks craters emplaced onto a surface and evaluates which craters remain recognizable over the course of a landscape evolution run. During simulation runs, :py:meth:`~cratermaker.components.counting.Counting.tally` measures topographic rim crests and floor depths in parallel in Rust, while :py:meth:`~cratermaker.components.counting.Counting.fit_crater` provides a single-crater helper interface.
 
 Tracking emplaced and observed craters
 --------------------------------------
@@ -49,7 +49,7 @@ The default counting component (:py:class:`~cratermaker.components.counting.dept
 
        \frac{d}{d_0} = \left(\frac{a(D)}{K / r^2 + a(D)}\right)^{p_0},
 
-   where :math:`p_0` is a calibrated universal exponent and :math:`a(D)` is a continuous piecewise function of crater diameter across the simple (:math:`114\text{ m} \le D \le 14.4\text{ km}`) and non-simple (:math:`14.4\text{ km} \le D \le 650\text{ km}`) morphology regimes.
+   where :math:`p_0` is a calibrated universal exponent and :math:`a(D)` is a continuous piecewise function of target-scaled crater diameter across the simple (:math:`114\text{ m} \le D \le 14.4\text{ km}` on the Moon, scaled by target transition diameter on other bodies) and non-simple (:math:`14.4\text{ km} \le D \le 650\text{ km}` lunar-equivalent) morphology regimes.
 3. **Visibility function** (:py:meth:`~cratermaker.components.counting.depthcount.DepthCount.visibility_function`): A crater is removed from ``observed`` once :math:`K \ge K_v`. By default, :math:`K_v` is evaluated directly from the calibrated :math:`K(d/d_0, D)` relation at the recognition cutoff: simple craters become unrecognizable when their measured depth-to-diameter reaches :math:`(d/D)_{\text{cutoff}} = 0.025` (a provisional value, half that of Minton et al., 2019 [#minton2019]_, pending a calibration against human crater counts), naturally capturing both the shallower initial depths of small simple craters (:math:`K_v / r^2 \approx 0.16` below :math:`114\text{ m}`, rising to :math:`0.22` at :math:`1\text{ km}` and :math:`0.24` at :math:`5\text{ km}`) and per-crater Monte Carlo depth scatter. Above :math:`D_{\text{tr}} = 14.4\text{ km}`, non-simple craters and basins—whose fresh :math:`d/D` falls below :math:`0.025` due to collapse and relaxation—transition continuously to a fractional relief retention cutoff. Passing an explicit ``Kv1`` uses the power-law form :math:`K_v = K_{v,1} r^\gamma`.
 
 

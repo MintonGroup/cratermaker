@@ -40,8 +40,8 @@ fn weighted_plane(x: &[f64], y: &[f64], z: &[f64], w: &[f64]) -> Option<(f64, f6
     Some((a, b, zm - a * xm - b * ym))
 }
 
-/// Median of a slice (reordered in place).
-fn median_in_place(v: &mut [f64]) -> f64 {
+/// Median of a slice (reordered in place) in linear time via `select_nth_unstable_by`.
+pub(crate) fn median_in_place(v: &mut [f64]) -> f64 {
     let n = v.len();
     let mid = n / 2;
     let (_, &mut upper, _) = v.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
@@ -92,7 +92,7 @@ pub fn fit_reference_plane(
             *wv = (r - med).abs();
         }
         let s = 1.4826 * median_in_place(&mut work);
-        if !(s > 0.0) {
+        if s.is_nan() || s <= 0.0 {
             break;
         }
         // Residuals are measured from their median: the plane being refined may still be offset by the points it is
@@ -144,7 +144,9 @@ pub fn reference_surface(
 ) -> ArrayResult {
     let n = elevation.len();
     if x.len() != n || y.len() != n || distance.len() != n {
-        return Err("x, y, elevation, and distance must all have the same length".to_string());
+        return Err(crate::CratermakerError::DimensionMismatch(
+            "x, y, elevation, and distance must all have the same length".to_string(),
+        ));
     }
     let Some((a, b, c)) = fit_reference_plane(x, y, elevation, distance, reference_radius) else {
         return Ok(elevation.to_owned());

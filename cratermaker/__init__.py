@@ -7,10 +7,9 @@ Cratermaker is free software: you can redistribute it and/or modify it under the
 """
 
 from cratermaker._version_utils import get_version
+from cratermaker.constants import _COMPONENT_NAMES
 
 __version__ = get_version()
-
-_COMPONENT_NAMES = ["crater", "counting", "morphology", "production", "projectile", "scaling", "surface", "target"]
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "Counting": ("cratermaker.components.counting", "Counting"),
@@ -34,8 +33,8 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
 __all__ = [
     "Simulation",
     "Rng",
+    "Crater",
     "LocalSurface",
-    "Subsurface",
     "cleanup",
     "CratermakerTheme",
     "__version__",

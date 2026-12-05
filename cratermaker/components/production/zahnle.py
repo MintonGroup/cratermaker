@@ -122,6 +122,12 @@ class ZahnleProduction(ModelProduction):
         if version is None:
             version = target_obj.name if target_obj.name in self._PEC_CATALOGUE else "Europa"
 
+        object.__setattr__(self, "_generator_type", "projectile")
+        self.version = version
+        self.case = case
+        self.chronology_mode = chronology
+        self.nj_15 = nj_15
+
         super().__init__(
             target=target_obj,
             rng=rng,
@@ -130,10 +136,6 @@ class ZahnleProduction(ModelProduction):
             **kwargs,
         )
         self.generator_type = "projectile"
-        self.version = version
-        self.case = case
-        self.chronology_mode = chronology
-        self.nj_15 = nj_15
 
     def __str__(self) -> str:
         str_repr = super().__str__()

@@ -1,40 +1,16 @@
-use crate::convert::PyCrater;
+use crate::convert::{PyCrater, getattr_optional, to_py_err};
 use cratermaker_components::counting::rim::RimMeasurement;
 use cratermaker_components::counting::{
-    CountingRegionView, TallyCraterInput, measure_crater_region, remove_crater_ids, tally_craters as tally_craters_rs,
+    CountingRegionView, TallyCraterInput, measure_crater_region, tally_craters as tally_craters_rs,
 };
 use cratermaker_components::crater::Crater;
-use numpy::{PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
-use pyo3::exceptions::{PyAttributeError, PyValueError};
+use numpy::{PyArray1, PyReadonlyArray1, PyReadonlyArray2};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 /// Two arrays of floats, one value per crater.
 type ArrayPair<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
-
-fn getattr_optional<'py, T>(obj: &Bound<'py, PyAny>, name: &str) -> PyResult<Option<T>>
-where
-    T: for<'a> pyo3::FromPyObject<'a, 'py>,
-    for<'a> <T as pyo3::FromPyObject<'a, 'py>>::Error: Into<pyo3::PyErr>,
-{
-    let py = obj.py();
-    match obj.getattr(name) {
-        Ok(val) => {
-            if val.is_none() {
-                Ok(None)
-            } else {
-                Ok(Some(val.extract::<T>().map_err(Into::into)?))
-            }
-        }
-        Err(err) => {
-            if err.is_instance_of::<PyAttributeError>(py) {
-                Ok(None)
-            } else {
-                Err(err)
-            }
-        }
-    }
-}
 
 struct PyCountingRegion<'py> {
     pix: f64,
@@ -81,35 +57,16 @@ impl<'py> PyCountingRegion<'py> {
 /// The rim crest and floor of a crater measured on a region (see `cratermaker_components::counting::rim::measure_rim`), from the
 /// faces tagged with it. Returns (radius, rim_height, floor_elevation), NaN if the crater could not be measured.
 #[pyfunction]
-pub fn measure_crater(region: &Bound<'_, PyAny>, crater: PyCrater) -> PyResult<(f64, f64, f64)> {
+pub fn measure_crater(py: Python<'_>, region: &Bound<'_, PyAny>, crater: PyCrater) -> PyResult<(f64, f64, f64)> {
     let crater: Crater = crater.into();
     let region_py = PyCountingRegion::from_py(region)?;
-    Ok(rim_tuple(measure_crater_region(&region_py.as_view(), &crater).ok()))
+    let view = region_py.as_view();
+    let res = py.detach(|| measure_crater_region(&view, &crater).ok());
+    Ok(rim_tuple(res))
 }
 
 fn rim_tuple(rim: Option<RimMeasurement>) -> (f64, f64, f64) {
     rim.map_or((f64::NAN, f64::NAN, f64::NAN), |m| (m.radius, m.rim_height, m.floor_elevation))
-}
-
-#[pyfunction]
-#[pyo3(signature = (crater_id, remove_ids, face_indices=None))]
-pub fn clear_crater_ids<'py>(
-    py: Python<'py>,
-    crater_id: &Bound<'py, PyArray2<u64>>,
-    remove_ids: PyReadonlyArray1<'py, u64>,
-    face_indices: Option<PyReadonlyArray1<'py, i64>>,
-) -> PyResult<()> {
-    let mut cid_rw = crater_id.readwrite();
-    let mut cid_view = cid_rw.as_array_mut();
-    let rem_v = remove_ids.as_array();
-    let rem_cow = rem_v.as_standard_layout();
-    let rem_slice = rem_cow
-        .as_slice()
-        .ok_or_else(|| PyValueError::new_err("remove_ids must be contiguous"))?;
-    let idx_v = face_indices.as_ref().map(|a| a.as_array());
-
-    py.detach(|| remove_crater_ids(&mut cid_view, rem_slice, idx_v))
-        .map_err(PyValueError::new_err)
 }
 
 /// Measure the observed craters (see `cratermaker_components::counting::tally_craters`) from the global surface arrays and the
@@ -185,7 +142,7 @@ pub fn tally_craters<'py>(
                 tags_complete_in_active,
             )
         })
-        .map_err(PyValueError::new_err)?;
+        .map_err(to_py_err)?;
 
     let rims: Vec<(f64, f64, f64)> = measurements.iter().map(|m| rim_tuple(m.rim)).collect();
     let d = PyDict::new(py);
@@ -207,9 +164,16 @@ pub struct PyDepthCountModel {
 #[pymethods]
 impl PyDepthCountModel {
     #[new]
-    #[pyo3(signature = (d_over_d_cutoff, gamma, kv1=None))]
-    fn new(d_over_d_cutoff: f64, gamma: f64, kv1: Option<f64>) -> Self {
-        Self { inner: cratermaker_components::counting::depthcount::DepthCountModel { d_over_d_cutoff, kv1, gamma } }
+    #[pyo3(signature = (d_over_d_cutoff, gamma, kv1=None, transition_diameter=cratermaker_components::scaling::LUNAR_TRANSITION_DIAMETER))]
+    fn new(d_over_d_cutoff: f64, gamma: f64, kv1: Option<f64>, transition_diameter: f64) -> Self {
+        Self {
+            inner: cratermaker_components::counting::depthcount::DepthCountModel {
+                d_over_d_cutoff,
+                kv1,
+                gamma,
+                transition_diameter,
+            },
+        }
     }
 
     /// The degradation states (m²) of craters and the degradation states at which they are no longer recognized.
@@ -235,22 +199,25 @@ impl PyDepthCountModel {
         if [m.len(), i.len(), t.len()].iter().any(|&l| l != n) {
             return Err(PyValueError::new_err("all arrays must have the same length"));
         }
-        let known = |v: f64| (!v.is_nan()).then_some(v);
-        let (kd, kv): (Vec<f64>, Vec<f64>) = (0..n)
-            .map(|k| {
-                let c = CountedCrater {
-                    diameter: d[k],
-                    measured_d_over_d: known(m[k]),
-                    initial_d_over_d: known(i[k]),
-                    morphology: match t[k] {
-                        0 => CountedType::Simple,
-                        1 => CountedType::NonSimple,
-                        _ => CountedType::Unknown,
-                    },
-                };
-                (self.inner.degradation_state(&c), self.inner.visibility(&c))
-            })
-            .unzip();
+        let model = self.inner;
+        let (kd, kv): (Vec<f64>, Vec<f64>) = py.detach(|| {
+            let known = |v: f64| (!v.is_nan()).then_some(v);
+            (0..n)
+                .map(|k| {
+                    let c = CountedCrater {
+                        diameter: d[k],
+                        measured_d_over_d: known(m[k]),
+                        initial_d_over_d: known(i[k]),
+                        morphology: match t[k] {
+                            0 => CountedType::Simple,
+                            1 => CountedType::NonSimple,
+                            _ => CountedType::Unknown,
+                        },
+                    };
+                    (model.degradation_state(&c), model.visibility(&c))
+                })
+                .unzip()
+        });
         Ok((PyArray1::from_vec(py, kd), PyArray1::from_vec(py, kv)))
     }
 }

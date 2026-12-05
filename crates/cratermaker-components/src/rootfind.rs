@@ -4,13 +4,15 @@
 //! same steps as `scipy.optimize.root_scalar(f, bracket=[a, b], method="brentq")`. Roots can differ from SciPy's in the last bit,
 //! as SciPy's compiled code may fuse some multiply-adds.
 
-/// SciPy's default absolute tolerance for `brentq`.
+use crate::{CratermakerError, Result};
+
+/// Default absolute tolerance for `brentq`.
 pub const BRENTQ_XTOL: f64 = 2e-12;
 
-/// SciPy's default (and minimum allowed) relative tolerance for `brentq`, four times the machine epsilon.
+/// Default (and minimum allowed) relative tolerance for `brentq`, four times machine epsilon.
 pub const BRENTQ_RTOL: f64 = 4.0 * f64::EPSILON;
 
-/// SciPy's default maximum number of iterations for `brentq`.
+/// Default maximum number of iterations for `brentq`.
 pub const BRENTQ_MAXITER: usize = 100;
 
 /// The result of a bracketed root search.
@@ -26,12 +28,9 @@ pub enum BrentqResult {
 
 /// Finds a root of `f` in the bracket `[xa, xb]` with Brent's method.
 ///
-/// This reproduces SciPy's implementation exactly: the same sequence of function evaluations, interpolation and bisection
-/// steps, and convergence test. As in SciPy, a NaN function value is an error.
-///
 /// # Arguments
 ///
-/// * `f` - The function, which may fail with an error message.
+/// * `f` - The function, which may fail with an error.
 /// * `xa`, `xb` - The ends of the bracket.
 /// * `xtol`, `rtol` - Absolute and relative tolerances. The root is accepted when the bracket is narrower than
 ///   `xtol + rtol * |x|`.
@@ -47,16 +46,16 @@ pub fn brentq<F>(
     xtol: f64,
     rtol: f64,
     maxiter: usize,
-) -> Result<BrentqResult, String>
+) -> Result<BrentqResult>
 where
-    F: FnMut(f64) -> Result<f64, String>,
+    F: FnMut(f64) -> Result<f64>,
 {
-    let mut eval = |x: f64| -> Result<f64, String> {
+    let mut eval = |x: f64| -> Result<f64> {
         let fx = f(x)?;
         if fx.is_nan() {
-            return Err(format!(
+            return Err(CratermakerError::ConvergenceFailure(format!(
                 "The function value at x={x:.6} is NaN; solver cannot converge."
-            ));
+            )));
         }
         Ok(fx)
     };
@@ -168,7 +167,7 @@ mod tests {
     #[test]
     fn endpoint_roots_and_sign_errors() {
         let r = brentq(
-            |x| Ok(x),
+            Ok,
             0.0,
             1.0,
             BRENTQ_XTOL,

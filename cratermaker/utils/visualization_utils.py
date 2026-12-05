@@ -1,4 +1,4 @@
-from typing import Any, ClassVar
+from typing import ClassVar
 
 import pyvista as pv
 from pyvista.plotting.themes import DarkTheme

@@ -1,0 +1,191 @@
+//! `BasicMoonCrater` morphometric struct and breccia-lens geometry.
+
+use super::profile::basicmoon_parts_one;
+use crate::morphology::smootherstep;
+
+/// Defines crater dimensions for surface modification computations.
+///
+/// Used to parameterize the final crater size in meters.
+#[derive(Clone, Copy, Debug)]
+pub struct BasicMoonCrater {
+    pub diameter: f64,
+    pub radius: f64,
+    pub transient_radius: Option<f64>,
+    pub floor_elevation: f64,
+    pub floor_radius: f64,
+    pub wall_curvature: f64,
+    pub floor_blend: f64,
+    pub rim_width: f64,
+    pub rim_height: f64,
+    pub frac_ejrim: f64,
+    pub ejprofile: f64,
+    pub peak_height: f64,
+    pub peak_width: f64,
+    pub peak_ring_radius: f64,
+    /// Offset of the center of the central peak or peak ring from the crater center: its distance (m) and bearing (degrees,
+    /// clockwise from north). Used by the realmoon peak model; the basic profile is axisymmetric.
+    pub peak_center_distance: f64,
+    pub peak_center_bearing: f64,
+    /// Elongation of the central peak (the ratio of its long to its short axis, at least 1; peak rings stay circular) and the
+    /// bearing of its long axis (degrees, clockwise from north). Used by the realmoon peak model.
+    pub peak_elongation: f64,
+    pub peak_elongation_bearing: f64,
+    /// Seed of the noise of the realmoon peak model (the columns of the peak and the variation of their critical angle).
+    pub peak_seed: u64,
+    /// Tilt of the crater floor from level (degrees) and the bearing it descends towards (degrees, clockwise from north).
+    pub floor_tilt: f64,
+    pub floor_tilt_bearing: f64,
+    /// Whether the crater has a flat floor that is level (tilted by `floor_tilt`) rather than following the reference plane:
+    /// true for transitional and complex craters, false for simple craters, which follow the local topography.
+    pub level_floor: bool,
+    /// Radius of the crest of the ring scarp (m); 0 for no scarp.
+    pub scarp_radius: f64,
+    /// Height of the crest of the ring scarp above the rest of the profile (m).
+    pub scarp_height: f64,
+    /// Width of the inward-facing face of the ring scarp (m).
+    pub scarp_width: f64,
+}
+
+/// Diameter range (m) over which lunar peak-ring basins transition from local cavity volume conservation (D <= 250 km) to
+/// crustal-thinning and viscoelastic mantle-rebound compensation (D >= 500 km, where multiring scarps set in; Neumann et al.
+/// 2015; Freed et al. 2014; Trowbridge et al. 2020).
+pub const REBOUND_ONSET: (f64, f64) = (250e3, 500e3);
+
+/// Ratio of transient crater depth to transient crater radius (`d_t = D_t / 3 = (2/3) R_t`; Hirabayashi et al. 2018).
+const TRANSIENT_DEPTH_OVER_RADIUS: f64 = 2.0 / 3.0;
+
+/// Maximum breccia lens thickness as a fraction of final floor depth for complex craters (`Kb/Kd - 1 = 0.32/0.19 - 1`;
+/// Richardson & Abramov 2020, Eq. 22).
+pub(super) const COMPLEX_BRECCIA_DEPTH_RATIO: f64 = 0.32 / 0.19 - 1.0;
+
+/// Outer extent of the breccia lens as a fraction of the crater rim radius (Richardson & Abramov 2020, Section 2.4.1), leaving
+/// the outermost ~15% of the crater wall or terrace zone bare rock.
+const BRECCIA_OUTER_RADIUS_FRACTION: f64 = 0.85;
+
+/// Nominal final-to-transient radius ratio for simple craters, used only if `transient_radius` is absent.
+const DEFAULT_SIMPLE_ENLARGEMENT: f64 = 1.19;
+
+impl BasicMoonCrater {
+    /// Gradient (dz/dx east, dz/dy north) of the floor: descending at `floor_tilt` degrees towards `floor_tilt_bearing`.
+    pub fn floor_gradient(&self) -> (f64, f64) {
+        let slope = self.floor_tilt.to_radians().tan();
+        let bearing = self.floor_tilt_bearing.to_radians();
+        (-slope * bearing.sin(), -slope * bearing.cos())
+    }
+
+    /// Whether the crater has a ring scarp (the nested ring fault of a multiring basin).
+    pub fn has_scarp(&self) -> bool {
+        self.scarp_radius > 0.0
+    }
+
+    /// Fraction in `[0, 1]` to which mantle rebound and isostatic adjustment decouple the crater's post-relaxation cavity volume
+    /// from its ejecta volume (`0` below 250 km, rising smoothly across peak-ring basins to `1` at 500 km and for any crater with
+    /// a ring scarp).
+    pub fn rebound_fraction(&self) -> f64 {
+        if self.has_scarp() {
+            return 1.0;
+        }
+        if self.diameter <= REBOUND_ONSET.0 {
+            return 0.0;
+        }
+        if self.diameter >= REBOUND_ONSET.1 {
+            return 1.0;
+        }
+        let u = ((self.diameter / REBOUND_ONSET.0).ln() / (REBOUND_ONSET.1 / REBOUND_ONSET.0).ln())
+            .clamp(0.0, 1.0);
+        u * u * (3.0 - 2.0 * u)
+    }
+
+    /// Ratio of the 1-D axisymmetric ejecta volume to the 1-D net cavity excavation volume on a flat plane (`1.0` when balanced,
+    /// rising above `1.0` across peak-ring basins whose post-relaxation cavity has been shallowed by mantle rebound).
+    pub fn analytic_ejecta_to_cavity_ratio(&self, include_peak: bool) -> f64 {
+        if self.radius.is_nan()
+            || self.radius <= 0.0
+            || self.rim_height.is_nan()
+            || self.rim_height <= 0.0
+        {
+            return 1.0;
+        }
+        let mut c = *self;
+        if !include_peak {
+            c.peak_height = 0.0;
+        }
+        let r_top = c.radius + (12.0 * c.rim_width).max(2.0 * c.radius);
+        let n_steps: usize = 256;
+        let dr = r_top / n_steps as f64;
+        let mut crater_int = 0.0;
+        for i in 0..n_steps {
+            let r = (i as f64 + 0.5) * dr;
+            let (h_crater, _) = basicmoon_parts_one(r, &c);
+            crater_int += r * h_crater;
+        }
+        let excavated = 2.0 * std::f64::consts::PI * crater_int * dr;
+        let ejp = if c.ejprofile.is_nan() {
+            -3.0
+        } else {
+            c.ejprofile.clamp(-6.0, -2.01)
+        };
+        let frac = if c.frac_ejrim.is_nan() {
+            0.3
+        } else {
+            c.frac_ejrim.clamp(0.0, 1.0)
+        };
+        let deposit =
+            frac * 2.0 * std::f64::consts::PI * c.rim_height * c.radius * c.radius / (-ejp - 2.0);
+        if excavated < 0.0 && deposit > 0.0 {
+            (deposit / -excavated).max(1.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// Thickness of the breccia lens beneath the final crater floor at radial distance `r` (m), excluding any central peak or
+    /// peak ring.
+    ///
+    /// Simple craters follow the parabolic transient-cavity breccia lens of Hirabayashi et al. (2018) cut off at the transient
+    /// crater radius `R_t` (Richardson & Abramov 2020, Section 2.4.1), with maximum thickness `max(0, D_t/3 - |floor_elevation|)`.
+    /// Transitional, complex, and basin craters follow Richardson & Abramov (2020, Eq. 22), with maximum thickness
+    /// `(0.32/0.19 - 1) * |floor_elevation|` across the flat floor, tapering smoothly to zero at `0.85 * R` (leaving the outer
+    /// terrace zone bare rock). `rim_scale` warps the rim radius (`1.0` for axisymmetric craters, `R_rim(theta) / R` for
+    /// `RealMoonModel`).
+    #[inline]
+    pub fn breccia_lens_one(&self, r: f64, rim_scale: f64) -> f64 {
+        let radius = self.radius.max(1e-8);
+        let r_eff = radius * rim_scale.max(1e-3);
+        let rho = r / r_eff;
+        let floor_depth = (-self.floor_elevation).max(0.0);
+        if floor_depth.is_nan() || floor_depth <= 0.0 {
+            return 0.0;
+        }
+        if !self.level_floor {
+            let r_t = self
+                .transient_radius
+                .filter(|&rt| rt > 0.0 && rt.is_finite())
+                .unwrap_or(radius / DEFAULT_SIMPLE_ENLARGEMENT);
+            let t_max = (TRANSIENT_DEPTH_OVER_RADIUS * r_t - floor_depth).max(0.0);
+            let rho_outer = (r_t / radius).clamp(0.5, 1.0);
+            if rho >= rho_outer || t_max.is_nan() || t_max <= 0.0 {
+                return 0.0;
+            }
+            let u = rho / rho_outer;
+            return t_max * (1.0 - u * u);
+        }
+
+        let t_max = COMPLEX_BRECCIA_DEPTH_RATIO * floor_depth;
+        let rho_outer = BRECCIA_OUTER_RADIUS_FRACTION;
+        if rho >= rho_outer || t_max.is_nan() || t_max <= 0.0 {
+            return 0.0;
+        }
+        let rho_floor = (self.floor_radius / radius).clamp(0.0, rho_outer);
+        if rho <= rho_floor || rho_outer.is_nan() || rho_floor.is_nan() || rho_outer <= rho_floor {
+            t_max
+        } else {
+            t_max * (1.0 - smootherstep((rho - rho_floor) / (rho_outer - rho_floor)))
+        }
+    }
+}
+
+// Computes a either a crater and/or ejecta 1D profile array from input radial distances and reference elevations using the model of
+// Minton et al. (2026)
+//
+//

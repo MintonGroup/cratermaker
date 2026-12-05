@@ -9,6 +9,12 @@ use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
+type VoronoiMesh<'py> = (
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray2<i64>>,
+);
+
 /// Build the spherical Voronoi dual mesh from unit-sphere points `(n_face, 3)` and
 /// `ConvexHull` simplices `(n_tri, 3)`, optionally merging coincident Voronoi vertices
 /// within `merge_tolerance` (unit-sphere chord distance).
@@ -22,11 +28,7 @@ pub fn build_spherical_voronoi_from_hull<'py>(
     simplices: PyReadonlyArray2<'py, i32>,
     merge_tolerance: f64,
     fill_value: i64,
-) -> PyResult<(
-    Bound<'py, PyArray1<f64>>,
-    Bound<'py, PyArray1<f64>>,
-    Bound<'py, PyArray2<i64>>,
-)> {
+) -> PyResult<VoronoiMesh<'py>> {
     let pts_arr = points.as_array();
     let simp_arr = simplices.as_array();
     if pts_arr.ncols() != 3 {
@@ -66,11 +68,7 @@ pub fn build_icosphere_voronoi<'py>(
     py: Python<'py>,
     gridlevel: usize,
     fill_value: i64,
-) -> PyResult<(
-    Bound<'py, PyArray1<f64>>,
-    Bound<'py, PyArray1<f64>>,
-    Bound<'py, PyArray2<i64>>,
-)> {
+) -> PyResult<VoronoiMesh<'py>> {
     let mesh = py.detach(|| build_ico_rs(gridlevel, fill_value));
     let conn = Array2::from_shape_vec((mesh.n_face, 6), mesh.face_node_connectivity)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -113,13 +111,7 @@ pub fn merge_coincident_nodes<'py>(
     face_node_connectivity: PyReadonlyArray2<'py, i64>,
     tolerance: f64,
     fill_value: i64,
-) -> PyResult<
-    Option<(
-        Bound<'py, PyArray1<f64>>,
-        Bound<'py, PyArray1<f64>>,
-        Bound<'py, PyArray2<i64>>,
-    )>,
-> {
+) -> PyResult<Option<VoronoiMesh<'py>>> {
     let lon_s = node_lon.as_slice()?;
     let lat_s = node_lat.as_slice()?;
     let conn_arr = face_node_connectivity.as_array();
@@ -146,7 +138,7 @@ pub fn merge_coincident_nodes<'py>(
 }
 
 /// Fast Rust 3D unit-sphere KD-tree for nearest-neighbor and spherical-cap radius queries.
-#[pyclass(name = "SphericalKDTree")]
+#[pyclass(name = "SphericalKDTree", module = "cratermaker.bindings.surface_bindings")]
 pub struct PySphericalKDTree {
     inner: SphericalKDTree,
 }
@@ -156,6 +148,7 @@ impl PySphericalKDTree {
     #[new]
     #[pyo3(signature = (x, y, z, radius=1.0))]
     pub fn new(
+        py: Python<'_>,
         x: PyReadonlyArray1<'_, f64>,
         y: PyReadonlyArray1<'_, f64>,
         z: PyReadonlyArray1<'_, f64>,
@@ -167,9 +160,8 @@ impl PySphericalKDTree {
         if xs.len() != ys.len() || xs.len() != zs.len() {
             return Err(PyValueError::new_err("x, y, z must have equal length"));
         }
-        Ok(Self {
-            inner: SphericalKDTree::from_xyz(xs, ys, zs, radius),
-        })
+        let inner = py.detach(|| SphericalKDTree::from_xyz(xs, ys, zs, radius));
+        Ok(Self { inner })
     }
 
     pub fn query_nearest(&self, lon_deg: f64, lat_deg: f64) -> i64 {

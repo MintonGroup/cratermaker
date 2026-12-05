@@ -70,62 +70,9 @@ def _cmd_plot(args: argparse.Namespace) -> int:
 
 
 def _cmd_migrate(args: argparse.Namespace) -> int:
-    from cratermaker.utils.migrate_storage import migrate_counting_storage, migrate_surface_storage
+    from cratermaker.utils.migrate_storage import run_migration_cli
 
-    shard_size = None if args.shard_size <= 0 else args.shard_size
-    verify_opt: bool | str = {"sample": True, "all": "all", "none": False}[args.verify]
-
-    exit_code = 0
-    for p in args.paths:
-        if not args.counting_only:
-            try:
-                res = migrate_surface_storage(
-                    p,
-                    shard_size=shard_size,
-                    storage_precision=args.precision,
-                    verify=verify_opt,
-                    remove_legacy=args.remove_legacy,
-                    overwrite=args.overwrite,
-                    show_progress=not args.quiet,
-                )
-                print(
-                    f"[OK surface] {res['zarr_store_path']} | {res['n_intervals']} intervals -> {res['n_shards']} shards | "
-                    f"{res['original_bytes'] / 1e6:.2f} MB -> {res['zarr_bytes'] / 1e6:.2f} MB "
-                    f"({res['compression_ratio']:.2f}x) | {res['elapsed_seconds']:.1f}s | "
-                    f"verified={res['verified']} | removed_legacy={res['removed_legacy_files']}"
-                )
-            except FileNotFoundError:
-                if args.surface_only:
-                    print(f"[ERROR surface] {p}: No legacy surface*.nc files found", file=sys.stderr)
-                    exit_code = 1
-            except Exception as exc:
-                print(f"[ERROR surface] {p}: {exc}", file=sys.stderr)
-                exit_code = 1
-
-        if not args.surface_only:
-            try:
-                res = migrate_counting_storage(
-                    p,
-                    shard_size=shard_size,
-                    verify=verify_opt,
-                    remove_legacy=args.remove_legacy,
-                    overwrite=args.overwrite,
-                    show_progress=not args.quiet,
-                )
-                print(
-                    f"[OK counting] {res['parquet_store_path']} | {res['n_intervals']} intervals -> {res['n_parquet_files']} parquet files | "
-                    f"{res['original_bytes'] / 1e6:.2f} MB -> {res['parquet_bytes'] / 1e6:.2f} MB "
-                    f"({res['compression_ratio']:.2f}x) | {res['elapsed_seconds']:.1f}s | "
-                    f"verified={res['verified']} | removed_legacy={res['removed_legacy_files']}"
-                )
-            except FileNotFoundError:
-                if args.counting_only:
-                    print(f"[ERROR counting] {p}: No legacy counting *.nc files found", file=sys.stderr)
-                    exit_code = 1
-            except Exception as exc:
-                print(f"[ERROR counting] {p}: {exc}", file=sys.stderr)
-                exit_code = 1
-    return exit_code
+    return run_migration_cli(args)
 
 
 def _dir_size_mb(path: Path) -> float:
@@ -156,7 +103,8 @@ def _cmd_info(args: argparse.Namespace) -> int:
         print(f"  Morphology : {cfg.get('morphology', 'unknown')}")
         print(f"  Interval   : {cfg.get('interval', 'unknown')} (elapsed={cfg.get('elapsed_time')} My, time={cfg.get('time')} My BP)")
 
-    sdir = simdir / "surface"
+    data_dir = simdir / "data"
+    sdir = data_dir if (data_dir / "surface.zarr").exists() or (data_dir / "grid.zarr").exists() else (simdir / "surface")
     if sdir.is_dir():
         zarr_idx = sdir / "surface.zarr" / "cratermaker_index.json"
         if zarr_idx.exists():
@@ -177,7 +125,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
         elif (sdir / "grid.nc").exists():
             print(f"  Grid file  : grid.nc, legacy ({_dir_size_mb(sdir / 'grid.nc'):.2f} MB)")
 
-    cdir = simdir / "counting"
+    cdir = data_dir if (data_dir / "craters.parquet").exists() else (simdir / "counting")
     if cdir.is_dir():
         pq_idx = cdir / "craters.parquet" / "cratermaker_counting_index.json"
         if pq_idx.exists():
@@ -212,7 +160,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "show3d",
         help="Open an interactive 3D PyVista viewer for a saved simulation.",
     )
-    p_show3d.add_argument("simdir", nargs="?", type=Path, default=Path("."), help="Simulation directory (default: .).")
+    p_show3d.add_argument("simdir", nargs="?", type=Path, default=Path(), help="Simulation directory (default: .).")
     p_show3d.add_argument("-i", "--interval", type=int, default=None, help="Initial interval (default: latest).")
     p_show3d.add_argument("-v", "--variable", dest="variable_name", type=str, default=None, help="Face variable to color the surface.")
     p_show3d.add_argument("--cmap", type=str, default=None, help="Colormap name.")
@@ -227,7 +175,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "plot",
         help="Generate a 2D map or hillshade plot of a saved simulation.",
     )
-    p_plot.add_argument("simdir", nargs="?", type=Path, default=Path("."), help="Simulation directory (default: .).")
+    p_plot.add_argument("simdir", nargs="?", type=Path, default=Path(), help="Simulation directory (default: .).")
     p_plot.add_argument("-i", "--interval", type=int, default=None, help="Interval to plot (default: latest).")
     p_plot.add_argument("--style", dest="plot_style", choices=["hillshade", "map"], default="hillshade", help="Plot style (default: hillshade).")
     p_plot.add_argument("-v", "--variable", dest="variable_name", type=str, default=None, help="Face variable to plot.")
@@ -261,7 +209,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "info",
         help="Show summary metadata and storage stats for a saved simulation.",
     )
-    p_info.add_argument("simdir", nargs="?", type=Path, default=Path("."), help="Simulation directory (default: .).")
+    p_info.add_argument("simdir", nargs="?", type=Path, default=Path(), help="Simulation directory (default: .).")
     p_info.set_defaults(func=_cmd_info)
 
     return parser

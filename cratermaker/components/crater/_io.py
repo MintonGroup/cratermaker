@@ -1,0 +1,370 @@
+"""File, CSV, SCC, and xarray Dataset import mixin and helpers for Crater."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+import xarray as xr
+from tqdm import tqdm
+
+if TYPE_CHECKING:
+    from cratermaker.components.crater import Crater
+
+
+def _drop_legacy_rings(crater_data: dict) -> dict | None:
+    """
+    Remove the nested rings of files written by versions that modeled the rings of multiring basins as separate ring craters.
+
+    Those files hold each ring as a row of its own (morphology type "ring", with the id of its crater in "parent") and an
+    "isring" flag on every row. Multiring basins now carry their ring as the ring scarp parameters of the crater, so the ring
+    rows are skipped and the two columns are dropped.
+
+    Parameters
+    ----------
+    crater_data : dict
+        The values of one row of the file.
+
+    Returns
+    -------
+    dict or None
+        The values without the ring columns, or None for a ring row.
+    """
+    if crater_data.get("morphology_type") == "ring":
+        return None
+    return {k: v for k, v in crater_data.items() if k not in ("isring", "parent")}
+
+
+def _convert_tuple_vars(input_dict: dict, inverse: bool = False) -> dict:
+    tuple_map = {
+        "location": ["longitude", "latitude"],
+        "measured_location": ["measured_longitude", "measured_latitude"],
+        "production_ND": ["production_D", "production_N", "production_N_stdev"],
+        "production_time": ["production_time", "production_time_stdev"],
+    }
+    new_dict = {k: v for k, v in input_dict.items() if v is not None and v != ""}
+
+    if inverse:
+        # Process aliases
+        if "production_D" in input_dict and "production_N" in input_dict:
+            prod_diam = input_dict.pop("production_D")
+            nval = input_dict.pop("production_N")
+            nstdev = input_dict.pop("production_N_stdev", 0.0)
+            if nstdev is None or nstdev == "":
+                nstdev = 0.0
+            new_dict["production_ND"] = [prod_diam, nval, nstdev]
+        if "production_time" in input_dict:
+            time_mean = input_dict.pop("production_time")
+            time_stdev = input_dict.pop("production_time_stdev", 0.0)
+            if time_stdev is None or time_stdev == "":
+                time_stdev = 0.0
+            new_dict["production_time"] = [time_mean, time_stdev]
+
+    for tup, varlist in tuple_map.items():
+        if inverse:
+            if any(var in varlist for var in input_dict):
+                if tup not in input_dict:
+                    new_dict[tup] = [None] * len(varlist)
+                for idx, var in enumerate(varlist):
+                    if var != tup and var in input_dict and input_dict[var] is not None:
+                        new_dict[tup][idx] = input_dict.get(var)
+        else:
+            if tup in input_dict:
+                _ = new_dict.pop(tup, None)
+                for idx, var in enumerate(varlist):
+                    new_dict[var] = input_dict[tup][idx]
+    return new_dict
+
+
+class _CraterIOMixin:
+    """File and Dataset import classmethods for :class:`Crater`."""
+
+    @classmethod
+    def from_file(cls, filename: str | Path, conserve_volume: bool = False, **kwargs: Any) -> list[Crater] | None:
+        """
+        Load a list of craters from a file.
+
+        Parameters
+        ----------
+        filename : str | Path
+            The path to the file to load from.
+        conserve_volume : bool, optional
+            Indicate whether to perform a volume conservation operation that will adjust the rim elevation and ejecta thickness values. Default is False.
+        **kwargs : Any
+            |kwargs|
+
+        Returns
+        -------
+        list[Crater] | None
+            A list of Crater objects loaded from the file, or None if no data.
+        """
+        filename = Path(filename)
+        if not filename.exists():
+            raise FileNotFoundError(f"File {filename} does not exist.")
+        extension = filename.suffix.lower().lstrip(".")
+        if extension == "nc":
+            with xr.open_dataset(filename, engine="h5netcdf") as ds:
+                ds.load()
+            craters = cls.from_xarray(ds, conserve_volume=conserve_volume, **kwargs)
+        elif extension == "csv":
+            craters = cls.from_csv_file(filename, conserve_volume=conserve_volume, **kwargs)
+        elif extension == "scc":
+            craters = cls.from_scc_file(filename, conserve_volume=conserve_volume, **kwargs)
+        elif extension == "parquet":
+            import pandas as pd
+
+            df = pd.read_parquet(filename)
+            ds = xr.Dataset.from_dataframe(df)
+            craters = cls.from_xarray(ds, conserve_volume=conserve_volume, **kwargs)
+        else:
+            raise ValueError(
+                f"Unsupported crater file extension '.{extension}'; expected .nc, .csv, .scc, or .parquet."
+            )
+        return craters
+
+    @classmethod
+    def from_csv_file(cls, input_file: Path | str, conserve_volume: bool = False, **kwargs: Any) -> list[Crater]:
+        """
+        Import crater data from a CSV file.
+
+        Parameters
+        ----------
+        input_file : Path | str
+            The path to the CSV file containing crater data.
+        conserve_volume : bool, optional
+            Indicate whether to perform a volume conservation operation that will adjust the rim elevation and ejecta thickness values. Default is False.
+        **kwargs : Any
+            |kwargs|
+
+        Returns
+        -------
+        list[Crater]
+            A list of Crater objects imported from the CSV file.
+        """
+        import csv
+
+        craters = {}
+        input_file = Path(input_file)
+        if not input_file.exists():
+            raise FileNotFoundError(f"Input file '{input_file}' does not exist.")
+        with input_file.open(mode="r", newline="") as csvfile:
+            reader = csv.DictReader(csvfile)
+            for row in reader:
+                crater_data = _convert_tuple_vars(input_dict=row, inverse=True)
+                crater_data = {k: v for k, v in crater_data.items() if v is not None and v != ""}
+                for key, value in crater_data.items():
+                    if key in ["id", "production_sequence"]:
+                        crater_data[key] = int(value)
+                    elif isinstance(value, tuple | list):
+                        vnew = []
+                        for v in value:
+                            if v is None or v == "":
+                                continue
+                            vnew.append(float(v))
+                        if len(vnew) == len(value):
+                            crater_data[key] = vnew
+                        else:
+                            crater_data[key] = None
+                    else:
+                        try:
+                            crater_data[key] = float(value)
+                        except ValueError:
+                            continue
+                crater_data = {k: v for k, v in crater_data.items() if v is not None}
+                crater_data = _drop_legacy_rings(crater_data)
+                if crater_data is None:
+                    continue
+                # Values read from the file take priority over any keyword arguments of the same name
+                crater = cls.maker(**{**kwargs, **crater_data}, conserve_volume=conserve_volume, check_redundant_inputs=False)
+                craters[crater.id] = crater
+
+        return list(craters.values())
+
+    @classmethod
+    def from_scc_file(cls, input_file: Path | str, conserve_volume: bool = False, **kwargs: Any) -> list[Crater]:
+        """
+        Import crater data from a Spatial Crater Count file.
+
+        Parameters
+        ----------
+        input_file : Path | str
+            The path to the SCC file containing crater data.
+        conserve_volume : bool, optional
+            Indicate whether to perform a volume conservation operation that will adjust the rim elevation and ejecta thickness values. Default is False.
+        **kwargs: Any
+            |kwargs|
+
+        Returns
+        -------
+        list[Crater]
+            A list of Crater objects imported from the SCC file.
+        """
+        from craterstats import Spatialcount
+
+        craters = []
+        input_file = Path(input_file)
+        if not input_file.exists():
+            raise FileNotFoundError(f"Input file '{input_file}' does not exist.")
+        if input_file.suffix != ".scc":
+            raise ValueError(f"Input file '{input_file}' is not a .scc file.")
+        scc = Spatialcount(filename=str(input_file))
+        for diam, lon, lat in zip(scc.diam, scc.lon, scc.lat, strict=True):
+            crater = cls.maker(
+                **{**kwargs, "diameter": diam * 1e3, "location": (lon, lat)},
+                conserve_volume=conserve_volume,
+                check_redundant_inputs=False,
+            )
+            craters.append(crater)
+
+        return craters
+
+    @classmethod
+    def from_xarray(
+        cls,
+        dataset: xr.Dataset | dict,
+        interval: int | None = None,
+        conserve_volume: bool = False,
+        **kwargs,
+    ) -> list[Crater]:
+        """
+        Import crater data from an xarray Dataset.
+
+        Parameters
+        ----------
+        dataset : xr.Dataset | dict
+            The xarray Dataset containing crater data or a dictionary of xarray Datasets keyed by interval number.
+        interval : int, optional
+            The interval to import. It selects from a dictionary of datasets, or along the interval coordinate of a dataset that
+            has one. If None, the last interval is used. If the requested interval is missing, an empty list is returned. Default
+            is None.
+        conserve_volume : bool, optional
+            Indicate whether to perform a volume conservation operation that will adjust the rim elevation and ejecta thickness values. Default is False.
+        **kwargs : Any
+            |kwargs|
+
+        Returns
+        -------
+        list[Crater]
+            A list of Crater objects imported from the xarray Dataset.
+        """
+        if isinstance(dataset, dict):
+            if not dataset:
+                return []
+            if interval is None or interval < 0:
+                keys = list(dataset.keys())
+                idx = -1 if interval is None else interval
+                if -len(keys) <= idx < len(keys):
+                    dataset = dataset[keys[idx]]
+                else:
+                    return []
+            elif interval in dataset:
+                dataset = dataset[interval]
+            else:
+                return []
+        if "interval" in dataset.coords:
+            if interval is None:
+                dataset = dataset.isel(interval=-1)
+            elif interval in dataset.interval:
+                dataset = dataset.sel(interval=interval)
+            else:
+                return []
+        dataset.load()
+        if len(dataset) == 0:
+            return []
+        dims = dataset.dims
+        if len(dims) > 1:
+            raise ValueError(f"Dataset has more than one dimension: {dims}. Cannot convert to Crater objects.")
+        dimname = next(iter(dims))
+        n_rows = dataset.sizes[dimname]
+        if n_rows == 0:
+            return []
+
+        from cratermaker.components.morphology import Morphology, MorphologyCrater
+
+        call_kwargs = dict(kwargs)
+        if issubclass(cls, MorphologyCrater):
+            bound_morphology = getattr(cls, "_morphology", None)
+            if bound_morphology is not None:
+                call_kwargs["morphology"] = bound_morphology
+            else:
+                morph_arg = call_kwargs.pop("morphology", None)
+                call_kwargs["morphology"] = Morphology.maker(morph_arg, **call_kwargs)
+
+        def _clean_column(arr: np.ndarray) -> list[Any]:
+            if arr.ndim == 0:
+                v = arr.item()
+                if v is None or v == "" or (isinstance(v, float) and math.isnan(v)):
+                    return [None] * n_rows
+                return [v] * n_rows
+            vals = arr.tolist()
+            if arr.dtype.kind == "f":
+                if not np.isnan(arr).any():
+                    return vals
+                return [None if (v is None or math.isnan(v)) else v for v in vals]
+            if arr.dtype.kind in ("i", "u", "b"):
+                return vals
+            return [
+                None if (v is None or v == "" or (isinstance(v, float) and math.isnan(v))) else v
+                for v in vals
+            ]
+
+        columns: dict[str, list[Any]] = {
+            k: _clean_column(np.asarray(var.values))
+            for k, var in dataset.data_vars.items()
+            if k not in ("isring", "parent")
+        }
+        coord_vals = np.atleast_1d(dataset.coords[dimname].values).tolist()
+        mtype_col = columns.get("morphology_type")
+
+        # Identify tuple component columns once rather than rebuilding dicts in _convert_tuple_vars per row
+        lon_col = columns.pop("longitude", None)
+        lat_col = columns.pop("latitude", None)
+        mlon_col = columns.pop("measured_longitude", None)
+        mlat_col = columns.pop("measured_latitude", None)
+        prod_d_col = columns.pop("production_D", None)
+        prod_n_col = columns.pop("production_N", None)
+        prod_nsd_col = columns.pop("production_N_stdev", None)
+        prod_t_col = columns.pop("production_time", None)
+        prod_tsd_col = columns.pop("production_time_stdev", None)
+        col_items = list(columns.items())
+
+        craters: dict[Any, Crater] = {}
+        for i in tqdm(
+            range(n_rows), desc="Converting xarray Dataset to Crater objects", unit="crater", position=0, leave=False
+        ):
+            if mtype_col is not None and mtype_col[i] == "ring":
+                continue
+
+            crater_data: dict[str, Any] = {k: vals[i] for k, vals in col_items if vals[i] is not None}
+            if lon_col is not None or lat_col is not None:
+                lon_v = lon_col[i] if lon_col is not None else None
+                lat_v = lat_col[i] if lat_col is not None else None
+                if lon_v is not None or lat_v is not None:
+                    crater_data["location"] = [lon_v, lat_v]
+            if mlon_col is not None or mlat_col is not None:
+                mlon_v = mlon_col[i] if mlon_col is not None else None
+                mlat_v = mlat_col[i] if mlat_col is not None else None
+                if mlon_v is not None or mlat_v is not None:
+                    crater_data["measured_location"] = [mlon_v, mlat_v]
+            if prod_d_col is not None and prod_n_col is not None:
+                pd_v, pn_v = prod_d_col[i], prod_n_col[i]
+                if pd_v is not None and pn_v is not None:
+                    pnsd_v = prod_nsd_col[i] if prod_nsd_col is not None and prod_nsd_col[i] is not None else 0.0
+                    crater_data["production_ND"] = [pd_v, pn_v, pnsd_v]
+            if prod_t_col is not None and prod_t_col[i] is not None:
+                ptsd_v = prod_tsd_col[i] if prod_tsd_col is not None and prod_tsd_col[i] is not None else 0.0
+                crater_data["production_time"] = [prod_t_col[i], ptsd_v]
+
+            crater_data[dimname] = coord_vals[i]
+            # Values read from the dataset take priority over any keyword arguments of the same name
+            crater = cls.maker(
+                **{**call_kwargs, **crater_data},
+                conserve_volume=conserve_volume,
+                monte_carlo=False,
+                check_redundant_inputs=False,
+            )
+            craters[crater.id] = crater
+
+        return list(craters.values())

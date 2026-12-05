@@ -39,7 +39,7 @@ impl RaggedDtype {
         }
     }
 
-    pub fn from_str(s: &str) -> Result<Self, String> {
+    pub fn parse(s: &str) -> Result<Self, String> {
         match s {
             "float64" | "f64" => Ok(RaggedDtype::F64),
             "float32" | "f32" => Ok(RaggedDtype::F32),
@@ -50,6 +50,13 @@ impl RaggedDtype {
             "bool" => Ok(RaggedDtype::Bool),
             other => Err(format!("Unsupported ragged dtype: {other}")),
         }
+    }
+}
+
+impl std::str::FromStr for RaggedDtype {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
     }
 }
 
@@ -957,24 +964,24 @@ impl RaggedFaceData {
                 let mut data = Self::new_scalar(n_face, *dtype, csr.attrs.clone());
                 match (&mut data.storage, vals) {
                     (RaggedStorage::U64Lists(lists), RaggedCol::U64(v)) => {
-                        for f in 0..n_face {
+                        for (f, list) in lists.iter_mut().enumerate().take(n_face) {
                             let s = csr.outer_offsets[f] as usize;
                             let e = csr.outer_offsets[f + 1] as usize;
-                            lists[f] = v[s..e].to_vec();
+                            *list = v[s..e].to_vec();
                         }
                     }
                     (RaggedStorage::F64Lists(lists), RaggedCol::F64(v)) => {
-                        for f in 0..n_face {
+                        for (f, list) in lists.iter_mut().enumerate().take(n_face) {
                             let s = csr.outer_offsets[f] as usize;
                             let e = csr.outer_offsets[f + 1] as usize;
-                            lists[f] = v[s..e].to_vec();
+                            *list = v[s..e].to_vec();
                         }
                     }
                     (RaggedStorage::GenericScalar { faces, .. }, col) => {
-                        for f in 0..n_face {
+                        for (f, face_col) in faces.iter_mut().enumerate().take(n_face) {
                             let s = csr.outer_offsets[f] as usize;
                             let e = csr.outer_offsets[f + 1] as usize;
-                            faces[f] = col.slice(s, e);
+                            *face_col = col.slice(s, e);
                         }
                     }
                     _ => return Err("Scalar CSR dtype mismatch".to_string()),

@@ -125,31 +125,29 @@ class Scaling(ComponentBase):
         return scaling
 
     @abstractmethod
-    def projectile_to_transient(self, projectile_diameter: FloatLike, **kwargs: Any) -> np.float64: ...
+    def projectile_to_transient(self, projectile_diameter: FloatLike, **kwargs: Any) -> float: ...
     @abstractmethod
-    def transient_to_projectile(self, transient_diameter: FloatLike, **kwargs: Any) -> np.float64: ...
+    def transient_to_projectile(self, transient_diameter: FloatLike, **kwargs: Any) -> float: ...
     @abstractmethod
-    def transient_to_final(self, transient_diameter: FloatLike, **kwargs: Any) -> tuple[np.float64, str]: ...
+    def transient_to_final(self, transient_diameter: FloatLike, **kwargs: Any) -> tuple[float, str]: ...
     @abstractmethod
-    def final_to_transient(self, final_diameter: FloatLike, morphology_type: str | None = None, **kwargs: Any) -> np.float64: ...
+    def final_to_transient(self, final_diameter: FloatLike, morphology_type: str | None = None, **kwargs: Any) -> tuple[float, str]: ...
     @abstractmethod
     def recompute(self, **kwargs: Any) -> None: ...
 
-    def projectile_to_final(self, projectile_diameter: FloatLike, **kwargs: Any) -> np.float64:
+    def projectile_to_final(self, projectile_diameter: FloatLike, **kwargs: Any) -> tuple[float, str]:
         """
         Computes the final diameter of a crater based on the properties of the projectile and target.
 
         Returns
         -------
-        float
-            The final crater diameter
-        str
-            The morphology type of the crater
+        tuple[float, str]
+            The final crater diameter in meters and the morphology type of the crater.
         """
         transient_diameter = self.projectile_to_transient(projectile_diameter=projectile_diameter, **kwargs)
         return self.transient_to_final(transient_diameter=transient_diameter, **kwargs)
 
-    def final_to_projectile(self, final_diameter: FloatLike, morphology_type: str | None = None, **kwargs: Any) -> np.float64:
+    def final_to_projectile(self, final_diameter: FloatLike, morphology_type: str | None = None, **kwargs: Any) -> float:
         """
         Compute the projectile diameter that could have created a given final crater.
 
@@ -169,6 +167,23 @@ class Scaling(ComponentBase):
         """
         transient_diameter, _ = self.final_to_transient(final_diameter=final_diameter, morphology_type=morphology_type, **kwargs)
         return self.transient_to_projectile(transient_diameter, **kwargs)
+
+    def nominal_final_to_projectile(self, final_diameter: Any) -> float | np.ndarray:
+        """
+        Convert one or more final crater diameters (m) to nominal projectile diameters (m) without advancing ``self.rng``.
+        """
+        is_scalar = np.ndim(final_diameter) == 0
+        arr = np.asarray(final_diameter, dtype=np.float64)
+        flat = arr.ravel()
+        d_tr = float(getattr(self, "transition_nominal", 14.4e3))
+        out = np.array(
+            [
+                float(self.final_to_projectile(float(d), morphology_type="simple" if float(d) < d_tr else "complex"))
+                for d in flat
+            ],
+            dtype=np.float64,
+        )
+        return float(out[0]) if is_scalar else out.reshape(arr.shape)
 
     def __str__(self) -> str:
         str_repr = super().__str__()

@@ -1,18 +1,20 @@
-use crate::convert::{PyBasicMoonCrater, build_crater_event_infos};
+use crate::convert::PyBasicMoonCrater;
 use crate::morphology::form_crater_bindings::{PyCraterRegion, run_form_craters};
 use crate::subsurface::PyCompositionStack;
 use crate::rng::PyRng;
 use cratermaker_components::morphology::basicmoon::{
-    self, BasicMoonCrater, RealMoonPeak, RealMoonPeakGiven, SampledBasicMoonMorphometry,
+    BasicMoonCrater, RealMoonPeak, RealMoonPeakGiven, SampledBasicMoonMorphometry,
 };
 use cratermaker_components::morphology::central_peak::{CentralPeak, PeakModel};
-use cratermaker_components::morphology::form_crater::RealMoonModel;
-use cratermaker_components::morphology::realmoon::{RealMoonField, WallLevels};
-use cratermaker_components::morphology::realmoon_texture::{
-    HfieldDrawJob, HfieldModel, TextureFinishJob, TextureSpec, finish_texture as finish_texture_impl,
-    finish_textures_batch as finish_textures_batch_impl,
+use cratermaker_components::morphology::form_crater::{RealMoonModel, build_crater_event_infos};
+use cratermaker_components::morphology::realmoon::{
+    RealMoonField, WallLevels, compute_min_wavelength_rho,
 };
-use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3, PyReadonlyArray4};
+use cratermaker_components::morphology::realmoon_texture::{
+    HfieldDrawJob, HfieldModel, TextureFinishJob, TextureParams, TextureSpec,
+    finish_texture as finish_texture_impl, finish_textures_batch as finish_textures_batch_impl,
+};
+use numpy::{PyArray1, PyArray2, PyArray3, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3, PyReadonlyArray4};
 use numpy::ndarray::ArrayView1;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -82,7 +84,7 @@ pub fn realmoon_profile<'py>(
                 include_ejecta,
             )
         })
-        .map_err(PyValueError::new_err)?;
+        .map_err(crate::convert::to_py_err)?;
     Ok(PyArray1::from_owned_array(py, result))
 }
 
@@ -144,16 +146,11 @@ pub fn form_craters<'py>(
     }
     let models: Vec<RealMoonModel> = (0..n)
         .map(|i| {
-            let min_area = regions[i]
+            let min_wavelength_rho = regions[i]
                 .getattr("face_area")
-                .and_then(|a| Ok(a.extract::<PyReadonlyArray1<'py, f64>>()?))
-                .map(|arr| arr.as_array().iter().copied().fold(f64::INFINITY, f64::min))
-                .unwrap_or(f64::INFINITY);
-            let min_wavelength_rho = if min_area.is_finite() && min_area > 0.0 && craters[i].radius > 0.0 {
-                2.5 * min_area.sqrt() / craters[i].radius
-            } else {
-                0.0
-            };
+                .and_then(|a| a.extract::<PyReadonlyArray1<'py, f64>>().map_err(Into::into))
+                .map(|arr| compute_min_wavelength_rho(arr.as_array(), craters[i].radius))
+                .unwrap_or(0.0);
             Ok(RealMoonModel {
                 crater: &craters[i],
                 field: RealMoonField {
@@ -286,7 +283,7 @@ pub fn central_peak<'py>(
     let view = region.as_view();
     let change = py
         .detach(|| cratermaker_components::morphology::central_peak::central_peak(&view, &peak, &model))
-        .map_err(PyValueError::new_err)?;
+        .map_err(crate::convert::to_py_err)?;
     Ok(PyArray1::from_owned_array(py, change))
 }
 
@@ -376,88 +373,159 @@ pub fn finish_texture<'py>(
         }
     }
     let spec = TextureSpec {
-        kmin,
-        texture_kmin,
-        texture_slope,
+        params: TextureParams {
+            kmin,
+            texture_kmin,
+            texture_slope,
+            floor_slope,
+            ejecta_kappa_min,
+            ejecta_slope,
+            envelope_wavelength,
+            floor_rho,
+            floor_amplitude,
+            island_kappa_min,
+            island_slope,
+            island_threshold,
+            island_edge,
+            noise_kappa_min,
+            noise_slope,
+            noise_fade,
+        },
         floor_blend,
-        floor_slope,
         ejecta_blend,
         ejecta_rms,
-        ejecta_kappa_min,
-        ejecta_slope,
         envelope_sigma,
-        envelope_wavelength,
-        floor_rho,
-        floor_amplitude,
-        island_kappa_min,
-        island_slope,
-        island_threshold,
-        island_edge,
-        noise_kappa_min,
-        noise_slope,
-        noise_fade,
     };
     let out = py.detach(|| finish_texture_impl(x, rho, &spec, seed));
     Ok(PyArray2::from_owned_array(py, out))
+}
+
+/// Scalar texture parameters extracted from a Python dictionary.
+#[derive(FromPyObject, Clone, Copy, Debug)]
+#[pyo3(from_item_all)]
+struct PyTextureParams {
+    kmin: usize,
+    texture_kmin: usize,
+    texture_slope: f64,
+    floor_slope: f64,
+    ejecta_kappa_min: f64,
+    ejecta_slope: f64,
+    envelope_wavelength: f64,
+    floor_rho: f64,
+    floor_amplitude: f64,
+    island_kappa_min: f64,
+    island_slope: f64,
+    island_threshold: f64,
+    island_edge: f64,
+    noise_kappa_min: f64,
+    noise_slope: f64,
+    noise_fade: f64,
+}
+
+impl From<PyTextureParams> for TextureParams {
+    fn from(p: PyTextureParams) -> Self {
+        Self {
+            kmin: p.kmin,
+            texture_kmin: p.texture_kmin,
+            texture_slope: p.texture_slope,
+            floor_slope: p.floor_slope,
+            ejecta_kappa_min: p.ejecta_kappa_min,
+            ejecta_slope: p.ejecta_slope,
+            envelope_wavelength: p.envelope_wavelength,
+            floor_rho: p.floor_rho,
+            floor_amplitude: p.floor_amplitude,
+            island_kappa_min: p.island_kappa_min,
+            island_slope: p.island_slope,
+            island_threshold: p.island_threshold,
+            island_edge: p.island_edge,
+            noise_kappa_min: p.noise_kappa_min,
+            noise_slope: p.noise_slope,
+            noise_fade: p.noise_fade,
+        }
+    }
+}
+
+/// Named job specification extracted from a Python dictionary for [`finish_textures_batch`].
+#[derive(FromPyObject)]
+#[pyo3(from_item_all)]
+pub struct PyTextureFinishJob<'py> {
+    field: PyReadonlyArray2<'py, f64>,
+    rho: PyReadonlyArray1<'py, f64>,
+    seed: u64,
+    params: PyTextureParams,
+    #[pyo3(default)]
+    floor_blend: Option<PyReadonlyArray1<'py, f64>>,
+    ejecta_blend: PyReadonlyArray1<'py, f64>,
+    ejecta_rms: PyReadonlyArray1<'py, f64>,
+    envelope_sigma: PyReadonlyArray1<'py, f64>,
+    relief: f64,
+}
+
+/// Named job specification extracted from a Python dictionary for [`PyHfieldModel::draw_and_finish_batch`].
+#[derive(FromPyObject)]
+#[pyo3(from_item_all)]
+pub struct PyHfieldDrawJob<'py> {
+    morphology_type: String,
+    diameter: f64,
+    kmax: usize,
+    n_theta: usize,
+    elements: PyReadonlyArray1<'py, i64>,
+    draw_seed: u64,
+    rho: PyReadonlyArray1<'py, f64>,
+    tex_seed: u64,
+    params: PyTextureParams,
+    ejecta_blend: PyReadonlyArray1<'py, f64>,
+    ejecta_rms: PyReadonlyArray1<'py, f64>,
+    envelope_sigma: PyReadonlyArray1<'py, f64>,
+    relief: f64,
 }
 
 /// Finish the textures of a batch of craters in parallel using Rayon, scaling each finished field by `relief`.
 #[pyfunction]
 pub fn finish_textures_batch<'py>(
     py: Python<'py>,
-    jobs: Vec<Bound<'py, pyo3::types::PyTuple>>,
+    jobs: Vec<PyTextureFinishJob<'py>>,
 ) -> PyResult<Vec<Bound<'py, PyArray2<f64>>>> {
-    let mut owned = Vec::with_capacity(jobs.len());
-    for j in jobs {
-        if j.len() != 24 {
-            return Err(PyValueError::new_err(format!("Expected 24-tuple job, got {}", j.len())));
-        }
-        let x: PyReadonlyArray2<'py, f64> = j.get_item(0)?.extract()?;
-        let rho: PyReadonlyArray1<'py, f64> = j.get_item(1)?.extract()?;
-        let floor_blend_opt: Option<PyReadonlyArray1<'py, f64>> = j.get_item(6)?.extract()?;
-        let ejecta_blend_ro: PyReadonlyArray1<'py, f64> = j.get_item(8)?.extract()?;
-        let ejecta_rms_ro: PyReadonlyArray1<'py, f64> = j.get_item(9)?.extract()?;
-        let envelope_sigma_ro: PyReadonlyArray1<'py, f64> = j.get_item(12)?.extract()?;
-
-        owned.push(TextureFinishJob {
-            x: x.as_array().to_owned(),
-            rho: rho.as_array().to_owned(),
-            seed: j.get_item(2)?.extract()?,
-            kmin: j.get_item(3)?.extract()?,
-            texture_kmin: j.get_item(4)?.extract()?,
-            texture_slope: j.get_item(5)?.extract()?,
-            floor_blend: floor_blend_opt.as_ref().map(|a| a.as_array().to_owned()),
-            floor_slope: j.get_item(7)?.extract()?,
-            ejecta_blend: ejecta_blend_ro.as_array().to_owned(),
-            ejecta_rms: ejecta_rms_ro.as_array().to_owned(),
-            ejecta_kappa_min: j.get_item(10)?.extract()?,
-            ejecta_slope: j.get_item(11)?.extract()?,
-            envelope_sigma: envelope_sigma_ro.as_array().to_owned(),
-            envelope_wavelength: j.get_item(13)?.extract()?,
-            floor_rho: j.get_item(14)?.extract()?,
-            floor_amplitude: j.get_item(15)?.extract()?,
-            island_kappa_min: j.get_item(16)?.extract()?,
-            island_slope: j.get_item(17)?.extract()?,
-            island_threshold: j.get_item(18)?.extract()?,
-            island_edge: j.get_item(19)?.extract()?,
-            noise_kappa_min: j.get_item(20)?.extract()?,
-            noise_slope: j.get_item(21)?.extract()?,
-            noise_fade: j.get_item(22)?.extract()?,
-            relief: j.get_item(23)?.extract()?,
-        });
-    }
+    let owned: Vec<TextureFinishJob> = jobs
+        .into_iter()
+        .map(|j| TextureFinishJob {
+            x: j.field.as_array().to_owned(),
+            rho: j.rho.as_array().to_owned(),
+            seed: j.seed,
+            params: j.params.into(),
+            floor_blend: j.floor_blend.as_ref().map(|a| a.as_array().to_owned()),
+            ejecta_blend: j.ejecta_blend.as_array().to_owned(),
+            ejecta_rms: j.ejecta_rms.as_array().to_owned(),
+            envelope_sigma: j.envelope_sigma.as_array().to_owned(),
+            relief: j.relief,
+        })
+        .collect();
 
     let results = py
         .detach(|| finish_textures_batch_impl(&owned))
-        .map_err(PyValueError::new_err)?;
+        .map_err(crate::convert::to_py_err)?;
     Ok(results
         .into_iter()
         .map(|arr| PyArray2::from_owned_array(py, arr))
         .collect())
 }
 
+type HfieldDrawResult<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray2<f64>>);
+type PyDrawnWall<'py> = (
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray3<f64>>,
+    Bound<'py, PyArray1<f64>>,
+);
+type WallHfieldResult<'py> = (
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray2<f64>>,
+    Option<PyDrawnWall<'py>>,
+    Option<Bound<'py, PyArray1<f64>>>,
+    f64,
+);
+
 /// Preloaded H-field EOF model stored in Rust for parallel batch drawing + texture finishing.
-#[pyclass(name = "HfieldModel")]
+#[pyclass(name = "HfieldModel", module = "cratermaker.bindings.realmoon_bindings")]
 pub struct PyHfieldModel {
     inner: HfieldModel,
 }
@@ -498,11 +566,12 @@ impl PyHfieldModel {
             basin_scale_max_diameter,
             rim_lobe_sigma_ln,
         };
-        inner.validate().map_err(PyValueError::new_err)?;
+        inner.validate().map_err(crate::convert::to_py_err)?;
         Ok(Self { inner })
     }
 
     /// Draw a single crater's `(rim, X_field)` in Rust with the GIL released.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_hfield<'py>(
         &self,
         py: Python<'py>,
@@ -512,7 +581,7 @@ impl PyHfieldModel {
         n_theta: usize,
         elements: PyReadonlyArray1<'py, i64>,
         seed: u64,
-    ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray2<f64>>)> {
+    ) -> PyResult<HfieldDrawResult<'py>> {
         let elems: Vec<usize> = elements
             .as_slice()?
             .iter()
@@ -523,10 +592,65 @@ impl PyHfieldModel {
                 self.inner
                     .draw_hfield(morphology_type, diameter, kmax, n_theta, &elems, seed)
             })
-            .map_err(PyValueError::new_err)?;
+            .map_err(crate::convert::to_py_err)?;
         Ok((
             PyArray1::from_owned_array(py, rim),
             PyArray2::from_owned_array(py, x_field),
+        ))
+    }
+
+    /// Draw a complex/basin crater's `(rim, x_field, wall, floor_blend, lowest_rho)` in Rust with the GIL released.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_wall_hfield<'py>(
+        &self,
+        py: Python<'py>,
+        mut rng: PyRefMut<'py, PyRng>,
+        morphology_type: &str,
+        lunar_diameter_eq: f64,
+        crater: PyBasicMoonCrater,
+        kmax: usize,
+        n_theta: usize,
+        elements: PyReadonlyArray1<'py, i64>,
+        draw_seed: u64,
+        rho: PyReadonlyArray1<'py, f64>,
+    ) -> PyResult<WallHfieldResult<'py>> {
+        let crater: BasicMoonCrater = crater.into();
+        let elems: Vec<usize> = elements
+            .as_slice()?
+            .iter()
+            .map(|&v| usize::try_from(v).map_err(|_| PyValueError::new_err("element index must be non-negative")))
+            .collect::<PyResult<_>>()?;
+        let rho_view = rho.as_array();
+        let rng_inner = &mut rng.inner;
+        let (rim, x_field, wall, floor_blend, lowest) = py
+            .detach(|| {
+                self.inner.draw_wall_hfield(
+                    rng_inner,
+                    morphology_type,
+                    lunar_diameter_eq,
+                    &crater,
+                    kmax,
+                    n_theta,
+                    &elems,
+                    draw_seed,
+                    rho_view,
+                )
+            })
+            .map_err(crate::convert::to_py_err)?;
+        let py_wall = wall.map(|w| {
+            (
+                PyArray1::from_owned_array(py, w.nominal),
+                PyArray3::from_owned_array(py, w.levels),
+                PyArray1::from_owned_array(py, w.params),
+            )
+        });
+        let py_fb = floor_blend.map(|fb| PyArray1::from_owned_array(py, fb));
+        Ok((
+            PyArray1::from_owned_array(py, rim),
+            PyArray2::from_owned_array(py, x_field),
+            py_wall,
+            py_fb,
+            lowest,
         ))
     }
 
@@ -534,59 +658,36 @@ impl PyHfieldModel {
     pub fn draw_and_finish_batch<'py>(
         &self,
         py: Python<'py>,
-        jobs: Vec<Bound<'py, pyo3::types::PyTuple>>,
-    ) -> PyResult<Vec<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray2<f64>>)>> {
+        jobs: Vec<PyHfieldDrawJob<'py>>,
+    ) -> PyResult<Vec<HfieldDrawResult<'py>>> {
         let mut owned = Vec::with_capacity(jobs.len());
-        for j in &jobs {
-            if j.len() != 28 {
-                return Err(PyValueError::new_err(format!("Expected 28-tuple draw job, got {}", j.len())));
-            }
-            let elems_ro: PyReadonlyArray1<'py, i64> = j.get_item(4)?.extract()?;
-            let elements: Vec<usize> = elems_ro
+        for j in jobs {
+            let elements: Vec<usize> = j
+                .elements
                 .as_slice()?
                 .iter()
                 .map(|&v| usize::try_from(v).map_err(|_| PyValueError::new_err("element index must be non-negative")))
                 .collect::<PyResult<_>>()?;
-            let rho_ro: PyReadonlyArray1<'py, f64> = j.get_item(6)?.extract()?;
-            let ej_blend_ro: PyReadonlyArray1<'py, f64> = j.get_item(12)?.extract()?;
-            let ej_rms_ro: PyReadonlyArray1<'py, f64> = j.get_item(13)?.extract()?;
-            let env_sig_ro: PyReadonlyArray1<'py, f64> = j.get_item(16)?.extract()?;
-
             owned.push(HfieldDrawJob {
-                morphology_type: j.get_item(0)?.extract()?,
-                diameter: j.get_item(1)?.extract()?,
-                kmax: j.get_item(2)?.extract()?,
-                n_theta: j.get_item(3)?.extract()?,
+                morphology_type: j.morphology_type,
+                diameter: j.diameter,
+                kmax: j.kmax,
+                n_theta: j.n_theta,
                 elements,
-                draw_seed: j.get_item(5)?.extract()?,
-                rho: rho_ro.as_array().to_owned(),
-                tex_seed: j.get_item(7)?.extract()?,
-                kmin: j.get_item(8)?.extract()?,
-                texture_kmin: j.get_item(9)?.extract()?,
-                texture_slope: j.get_item(10)?.extract()?,
-                floor_slope: j.get_item(11)?.extract()?,
-                ejecta_blend: ej_blend_ro.as_array().to_owned(),
-                ejecta_rms: ej_rms_ro.as_array().to_owned(),
-                ejecta_kappa_min: j.get_item(14)?.extract()?,
-                ejecta_slope: j.get_item(15)?.extract()?,
-                envelope_sigma: env_sig_ro.as_array().to_owned(),
-                envelope_wavelength: j.get_item(17)?.extract()?,
-                floor_rho: j.get_item(18)?.extract()?,
-                floor_amplitude: j.get_item(19)?.extract()?,
-                island_kappa_min: j.get_item(20)?.extract()?,
-                island_slope: j.get_item(21)?.extract()?,
-                island_threshold: j.get_item(22)?.extract()?,
-                island_edge: j.get_item(23)?.extract()?,
-                noise_kappa_min: j.get_item(24)?.extract()?,
-                noise_slope: j.get_item(25)?.extract()?,
-                noise_fade: j.get_item(26)?.extract()?,
-                relief: j.get_item(27)?.extract()?,
+                draw_seed: j.draw_seed,
+                rho: j.rho.as_array().to_owned(),
+                tex_seed: j.tex_seed,
+                params: j.params.into(),
+                ejecta_blend: j.ejecta_blend.as_array().to_owned(),
+                ejecta_rms: j.ejecta_rms.as_array().to_owned(),
+                envelope_sigma: j.envelope_sigma.as_array().to_owned(),
+                relief: j.relief,
             });
         }
 
         let results = py
             .detach(|| self.inner.draw_and_finish_batch(&owned))
-            .map_err(PyValueError::new_err)?;
+            .map_err(crate::convert::to_py_err)?;
         Ok(results
             .into_iter()
             .map(|(rim, field)| (PyArray1::from_owned_array(py, rim), PyArray2::from_owned_array(py, field)))
@@ -634,6 +735,7 @@ fn basic_morphometry(rim_height: f64, floor_elevation: f64, peak_width: f64, pea
 #[pyfunction]
 #[pyo3(signature = (
     rng, diameter, morphology_type, rim_height, floor_elevation, peak_width, peak_ring_radius, monte_carlo, *,
+    transition_diameter=cratermaker_components::scaling::LUNAR_TRANSITION_DIAMETER,
     peak_height=None, peak_center_distance=None, peak_center_bearing=None, peak_elongation=None, peak_elongation_bearing=None,
     peak_seed=None, hfield_seed=None
 ))]
@@ -648,6 +750,7 @@ pub fn sample_realmoon_peak<'py>(
     peak_width: f64,
     peak_ring_radius: f64,
     monte_carlo: bool,
+    transition_diameter: f64,
     peak_height: Option<f64>,
     peak_center_distance: Option<f64>,
     peak_center_bearing: Option<f64>,
@@ -666,8 +769,16 @@ pub fn sample_realmoon_peak<'py>(
         hfield_seed,
     };
     let m = basic_morphometry(rim_height, floor_elevation, peak_width, peak_ring_radius);
-    let p = basicmoon::sample_realmoon_peak(&mut rng.inner, diameter, morphology_type, &m, monte_carlo, &given)
-        .map_err(PyValueError::new_err)?;
+    let p = cratermaker_components::morphology::morphometry::sample_realmoon_peak_scaled(
+        &mut rng.inner,
+        diameter,
+        transition_diameter,
+        morphology_type,
+        &m,
+        monte_carlo,
+        &given,
+    )
+    .map_err(crate::convert::to_py_err)?;
     peak_dict(py, &p)
 }
 

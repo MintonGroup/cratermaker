@@ -24,6 +24,48 @@
   {
    "is_class": true,
    "is_explicit": false,
+   "module": "cratermaker.core._sim_plotting",
+   "module_short": "cratermaker.core._sim_plotting",
+   "name": "_SimPlottingMixin"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "_SimPlottingMixin"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "_SimPlottingMixin"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.core._sim_viewer3d",
+   "module_short": "cratermaker.core._sim_viewer3d",
+   "name": "_SimViewer3DMixin"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "_SimViewer3DMixin"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "_SimViewer3DMixin"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
    "module": "cratermaker.core.base",
    "module_short": "cratermaker.core.base",
    "name": "CratermakerBase"
@@ -258,6 +300,48 @@
   {
    "is_class": false,
    "is_explicit": false,
+   "module": "cratermaker.core._sim_plotting",
+   "module_short": "cratermaker.core._sim_plotting",
+   "name": "_SimPlottingMixin.add_save_action"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "_SimPlottingMixin.add_save_action"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "_SimPlottingMixin.add_save_action"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core._sim_viewer3d",
+   "module_short": "cratermaker.core._sim_viewer3d",
+   "name": "_SimViewer3DMixin.add_save_action"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "_SimViewer3DMixin.add_save_action"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "_SimViewer3DMixin.add_save_action"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
    "module": "cratermaker.core.base",
    "module_short": "cratermaker.core.base",
    "name": "CratermakerBase.add_save_action"
@@ -298,6 +382,48 @@
    "module": "cratermaker",
    "module_short": "cratermaker",
    "name": "Simulation.elapsed_time"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core._sim_plotting",
+   "module_short": "cratermaker.core._sim_plotting",
+   "name": "_SimPlottingMixin.elapsed_time"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "_SimPlottingMixin.elapsed_time"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "_SimPlottingMixin.elapsed_time"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core._sim_viewer3d",
+   "module_short": "cratermaker.core._sim_viewer3d",
+   "name": "_SimViewer3DMixin.elapsed_time"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "_SimViewer3DMixin.elapsed_time"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "_SimViewer3DMixin.elapsed_time"
   },
   {
    "is_class": false,
@@ -346,6 +472,48 @@
   {
    "is_class": false,
    "is_explicit": false,
+   "module": "cratermaker.core._sim_plotting",
+   "module_short": "cratermaker.core._sim_plotting",
+   "name": "_SimPlottingMixin.interval"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "_SimPlottingMixin.interval"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "_SimPlottingMixin.interval"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core._sim_viewer3d",
+   "module_short": "cratermaker.core._sim_viewer3d",
+   "name": "_SimViewer3DMixin.interval"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "_SimViewer3DMixin.interval"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "_SimViewer3DMixin.interval"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
    "module": "cratermaker.core.base",
    "module_short": "cratermaker.core.base",
    "name": "CratermakerBase.interval"
@@ -386,6 +554,48 @@
    "module": "cratermaker",
    "module_short": "cratermaker",
    "name": "Simulation.n_observed"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core._sim_plotting",
+   "module_short": "cratermaker.core._sim_plotting",
+   "name": "_SimPlottingMixin.n_observed"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "_SimPlottingMixin.n_observed"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "_SimPlottingMixin.n_observed"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core._sim_viewer3d",
+   "module_short": "cratermaker.core._sim_viewer3d",
+   "name": "_SimViewer3DMixin.n_observed"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "_SimViewer3DMixin.n_observed"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "_SimViewer3DMixin.n_observed"
   },
   {
    "is_class": false,
@@ -434,6 +644,48 @@
   {
    "is_class": false,
    "is_explicit": false,
+   "module": "cratermaker.core._sim_plotting",
+   "module_short": "cratermaker.core._sim_plotting",
+   "name": "_SimPlottingMixin.plot_panels"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "_SimPlottingMixin.plot_panels"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "_SimPlottingMixin.plot_panels"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core._sim_viewer3d",
+   "module_short": "cratermaker.core._sim_viewer3d",
+   "name": "_SimViewer3DMixin.plot_panels"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "_SimViewer3DMixin.plot_panels"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "_SimViewer3DMixin.plot_panels"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
    "module": "cratermaker.core.base",
    "module_short": "cratermaker.core.base",
    "name": "CratermakerBase.plot_panels"
@@ -478,6 +730,48 @@
   {
    "is_class": false,
    "is_explicit": false,
+   "module": "cratermaker.core._sim_plotting",
+   "module_short": "cratermaker.core._sim_plotting",
+   "name": "_SimPlottingMixin.run"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "_SimPlottingMixin.run"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "_SimPlottingMixin.run"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core._sim_viewer3d",
+   "module_short": "cratermaker.core._sim_viewer3d",
+   "name": "_SimViewer3DMixin.run"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "_SimViewer3DMixin.run"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "_SimViewer3DMixin.run"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
    "module": "cratermaker.core.base",
    "module_short": "cratermaker.core.base",
    "name": "CratermakerBase.run"
@@ -518,6 +812,48 @@
    "module": "cratermaker",
    "module_short": "cratermaker",
    "name": "Simulation.surface"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core._sim_plotting",
+   "module_short": "cratermaker.core._sim_plotting",
+   "name": "_SimPlottingMixin.surface"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "_SimPlottingMixin.surface"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "_SimPlottingMixin.surface"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core._sim_viewer3d",
+   "module_short": "cratermaker.core._sim_viewer3d",
+   "name": "_SimViewer3DMixin.surface"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "_SimViewer3DMixin.surface"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "_SimViewer3DMixin.surface"
   },
   {
    "is_class": false,

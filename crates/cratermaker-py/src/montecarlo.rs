@@ -1,5 +1,6 @@
 //! Python bindings for the Monte Carlo sampling of crater populations (`cratermaker_components::montecarlo`).
 
+use crate::convert::to_py_err;
 use crate::rng::PyRng;
 use cratermaker_components::impact;
 use cratermaker_components::montecarlo as mc;
@@ -21,8 +22,12 @@ pub fn sample_diameters<'py>(
     cumulative: PyReadonlyArray1<'py, f64>,
     n: usize,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-    let out = mc::sample_diameters(&mut rng.inner, diameters.as_slice()?, cumulative.as_slice()?, n)
-        .map_err(PyValueError::new_err)?;
+    let d_slice = diameters.as_slice()?;
+    let c_slice = cumulative.as_slice()?;
+    let rng_inner = &mut rng.inner;
+    let out = py
+        .detach(|| mc::sample_diameters(rng_inner, d_slice, c_slice, n))
+        .map_err(to_py_err)?;
     Ok(out.into_pyarray(py))
 }
 
@@ -36,14 +41,14 @@ pub fn population_grids<'py>(
     dmin: f64,
     dmax: f64,
 ) -> PyResult<Population<'py>> {
-    let (t, d) = mc::population_grids(time_start, time_end, dmin, dmax).map_err(PyValueError::new_err)?;
+    let (t, d) = mc::population_grids(time_start, time_end, dmin, dmax).map_err(to_py_err)?;
     Ok((t.into_pyarray(py), d.into_pyarray(py)))
 }
 
 /// A diameter range that spans the given diameters with a margin of 2%, for drawing their formation times.
 #[pyfunction]
 pub fn spanning_diameter_range(diameters: PyReadonlyArray1<'_, f64>) -> PyResult<(f64, f64)> {
-    mc::spanning_diameter_range(diameters.as_slice()?).map_err(PyValueError::new_err)
+    mc::spanning_diameter_range(diameters.as_slice()?).map_err(to_py_err)
 }
 
 fn table(
@@ -51,8 +56,12 @@ fn table(
     diameters: PyReadonlyArray1<'_, f64>,
     cumulative: PyReadonlyArray2<'_, f64>,
 ) -> PyResult<mc::ProductionTable> {
-    mc::ProductionTable::new(times.as_slice()?.to_vec(), diameters.as_slice()?, cumulative.as_array().to_owned())
-        .map_err(PyValueError::new_err)
+    mc::ProductionTable::new(
+        times.as_slice()?.to_vec(),
+        diameters.as_slice()?,
+        cumulative.as_array().to_owned(),
+    )
+    .map_err(to_py_err)
 }
 
 /// A random population formed on `area` from a production function tabulated on a time grid (`n + 1` increasing times)
@@ -67,7 +76,9 @@ pub fn sample_population<'py>(
     cumulative: PyReadonlyArray2<'py, f64>,
     area: f64,
 ) -> PyResult<Population<'py>> {
-    let (d, t) = table(times, diameters, cumulative)?.sample(&mut rng.inner, area).map_err(PyValueError::new_err)?;
+    let tbl = table(times, diameters, cumulative)?;
+    let rng_inner = &mut rng.inner;
+    let (d, t) = py.detach(|| tbl.sample(rng_inner, area)).map_err(to_py_err)?;
     Ok((d.into_pyarray(py), t.into_pyarray(py)))
 }
 
@@ -82,8 +93,11 @@ pub fn sample_population_times<'py>(
     cumulative: PyReadonlyArray2<'py, f64>,
     query: PyReadonlyArray1<'py, f64>,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-    let t = table(times, diameters, cumulative)?.sample_times(&mut rng.inner, query.as_slice()?);
-    Ok(t.map_err(PyValueError::new_err)?.into_pyarray(py))
+    let tbl = table(times, diameters, cumulative)?;
+    let q_slice = query.as_slice()?;
+    let rng_inner = &mut rng.inner;
+    let t = py.detach(|| tbl.sample_times(rng_inner, q_slice)).map_err(to_py_err)?;
+    Ok(t.into_pyarray(py))
 }
 
 /// Random locations, uniform in area, within the given faces. Returns (lon, lat) arrays in degrees.
@@ -102,15 +116,14 @@ pub fn random_locations_on_faces<'py>(
         .iter()
         .map(|&f| usize::try_from(f).map_err(|_| PyValueError::new_err(format!("face index {f} is negative"))))
         .collect::<PyResult<_>>()?;
-    let (lon, lat) = mc::random_locations_on_faces(
-        &mut rng.inner,
-        face_node_connectivity.as_array(),
-        node_x.as_slice()?,
-        node_y.as_slice()?,
-        node_z.as_slice()?,
-        &faces,
-    )
-    .map_err(PyValueError::new_err)?;
+    let fnc = face_node_connectivity.as_array();
+    let nx = node_x.as_slice()?;
+    let ny = node_y.as_slice()?;
+    let nz = node_z.as_slice()?;
+    let rng_inner = &mut rng.inner;
+    let (lon, lat) = py
+        .detach(|| mc::random_locations_on_faces(rng_inner, fnc, nx, ny, nz, &faces))
+        .map_err(to_py_err)?;
     Ok((lon.into_pyarray(py), lat.into_pyarray(py)))
 }
 
@@ -168,9 +181,13 @@ pub fn truncated_normal<'py>(
     upper: f64,
     n: usize,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-    let out = (0..n)
-        .map(|_| cratermaker_components::rng::truncated_normal(&mut rng.inner, loc, scale, lower, upper))
-        .collect::<Result<Vec<f64>, String>>()
-        .map_err(PyValueError::new_err)?;
+    let rng_inner = &mut rng.inner;
+    let out = py
+        .detach(|| {
+            (0..n)
+                .map(|_| cratermaker_components::rng::truncated_normal(rng_inner, loc, scale, lower, upper))
+                .collect::<cratermaker_components::Result<Vec<f64>>>()
+        })
+        .map_err(to_py_err)?;
     Ok(out.into_pyarray(py))
 }

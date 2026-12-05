@@ -20,14 +20,20 @@
 //! a 2-D power spectrum ~ kappa^-(slope + 1) above kappa_min (cycles per rim radius), and sampled bilinearly at the polar grid
 //! points. All random draws come from one generator seeded by `seed`.
 
-use crate::morphology::realmoon::{WALL_TURBULENCE_OCTAVES, raw_turbulence, turbulence_moments};
+use crate::{CratermakerError, Result};
+use crate::fft::{lowpass_periodic, plan};
+use crate::morphology::basicmoon::BasicMoonCrater;
+use crate::morphology::realmoon::{
+    DrawnWallLevels, FLOOR_FIELD_FADE, WALL_FIELD_KMIN, WALL_TURBULENCE_OCTAVES,
+    draw_wall_levels, raw_turbulence, turbulence_moments,
+};
 use crate::morphology::{cosine_step, standard_normal};
+use crate::rng::SimRng;
 use noise::SuperSimplex;
 use ndarray::prelude::*;
 use rand::prelude::*;
 use rand_chacha::ChaCha8Rng;
 use rustfft::num_complex::Complex;
-use crate::fft::plan;
 use std::collections::HashMap;
 use std::f64::consts::TAU;
 
@@ -38,27 +44,20 @@ const EJECTA_FAR_BLEND: (f64, f64) = (1.9, 2.2);
 /// The points per wavelength of the grid the envelope's turbulence is evaluated on (see `texture_envelope`).
 const ENVELOPE_POINTS_PER_WAVELENGTH: f64 = 20.0;
 
-/// The parameters of the texture (see the module documentation).
-pub struct TextureSpec<'a> {
+/// Scalar texture parameters shared across [`TextureSpec`], [`TextureFinishJob`], and [`HfieldDrawJob`].
+#[derive(Clone, Copy, Debug)]
+pub struct TextureParams {
     /// The lowest azimuthal wavenumber of the field's texture.
     pub kmin: usize,
     /// The lowest azimuthal wavenumber of the texture of a crater without wall levels (and of the floor's).
     pub texture_kmin: usize,
     /// The spectral slope of the isotropic texture.
     pub texture_slope: f64,
-    /// The weight of the floor's own texture at each rho (craters with wall levels), or None.
-    pub floor_blend: Option<ArrayView1<'a, f64>>,
     /// The spectral slope of the floor's texture.
     pub floor_slope: f64,
-    /// The weight of the ejecta texture at each rho.
-    pub ejecta_blend: ArrayView1<'a, f64>,
-    /// The rms of the ejecta texture at each rho.
-    pub ejecta_rms: ArrayView1<'a, f64>,
     /// The lowest wavenumber (cycles per rim radius) and the spectral slope of the ejecta texture.
     pub ejecta_kappa_min: f64,
     pub ejecta_slope: f64,
-    /// The strength of the turbulence envelope at each rho.
-    pub envelope_sigma: ArrayView1<'a, f64>,
     /// The largest wavelength of the envelope's turbulence (rim radii).
     pub envelope_wavelength: f64,
     /// The radius of the floor (rim radii) and the rms of its islands of roughness (units of the relief).
@@ -77,35 +76,50 @@ pub struct TextureSpec<'a> {
     pub noise_fade: f64,
 }
 
+/// The parameters of the texture (see the module documentation).
+pub struct TextureSpec<'a> {
+    /// Scalar spectral, envelope, and floor-island parameters.
+    pub params: TextureParams,
+    /// The weight of the floor's own texture at each rho (craters with wall levels), or None.
+    pub floor_blend: Option<ArrayView1<'a, f64>>,
+    /// The weight of the ejecta texture at each rho.
+    pub ejecta_blend: ArrayView1<'a, f64>,
+    /// The rms of the ejecta texture at each rho.
+    pub ejecta_rms: ArrayView1<'a, f64>,
+    /// The strength of the turbulence envelope at each rho.
+    pub envelope_sigma: ArrayView1<'a, f64>,
+}
+
 /// Finish the texture of a drawn field (n_theta x n_rho; see the module documentation).
 pub fn finish_texture(x: ArrayView2<'_, f64>, rho: ArrayView1<'_, f64>, spec: &TextureSpec<'_>, seed: u64) -> Array2<f64> {
     let (n_theta, n_rho) = x.dim();
     if n_theta == 0 || n_rho == 0 {
         return x.to_owned();
     }
+    let p = &spec.params;
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     // 1. The isotropic texture (and the floor's own, for craters with wall levels), out to where the ejecta texture replaces it
     let inner = spec.ejecta_blend.iter().position(|&w| w >= 1.0).map_or(n_rho, |j| j + 1);
     let (x_in, rho_in) = (x.slice(s![.., ..inner]), rho.slice(s![..inner]));
     let mut field = Array2::<f64>::zeros((n_theta, n_rho));
-    field.slice_mut(s![.., ..inner]).assign(&isotropic_texture(&mut rng, x_in, rho_in, spec.kmin, spec.texture_slope));
-    let mut envelope_kmin = spec.kmin;
+    field.slice_mut(s![.., ..inner]).assign(&isotropic_texture(&mut rng, x_in, rho_in, p.kmin, p.texture_slope));
+    let mut envelope_kmin = p.kmin;
     if let Some(blend) = spec.floor_blend
         && blend.iter().any(|&w| w > 0.0)
     {
-        let floor = isotropic_texture(&mut rng, x_in, rho_in, spec.texture_kmin, spec.floor_slope);
+        let floor = isotropic_texture(&mut rng, x_in, rho_in, p.texture_kmin, p.floor_slope);
         for j in 0..inner {
             let w = blend[j];
             for i in 0..n_theta {
                 field[[i, j]] = w * floor[[i, j]] + (1.0 - w) * field[[i, j]];
             }
         }
-        envelope_kmin = spec.texture_kmin;
+        envelope_kmin = p.texture_kmin;
     }
     // 2. The ejecta texture
     let has_ejecta = (0..n_rho).any(|j| spec.ejecta_blend[j] > 0.0 && spec.ejecta_rms[j] > 0.0);
     if has_ejecta {
-        let ejecta = ejecta_plane(&mut rng, n_theta, rho, spec.ejecta_kappa_min, spec.ejecta_slope);
+        let ejecta = ejecta_plane(&mut rng, n_theta, rho, p.ejecta_kappa_min, p.ejecta_slope);
         for j in 0..n_rho {
             let (w, rms) = (spec.ejecta_blend[j], spec.ejecta_rms[j]);
             for i in 0..n_theta {
@@ -124,9 +138,9 @@ pub fn finish_texture(x: ArrayView2<'_, f64>, rho: ArrayView1<'_, f64>, spec: &T
         }
     }
     // 3. The turbulence envelope
-    texture_envelope(&mut rng, &mut field, rho, envelope_kmin, spec.envelope_sigma, spec.envelope_wavelength);
+    texture_envelope(&mut rng, &mut field, rho, envelope_kmin, spec.envelope_sigma, p.envelope_wavelength);
     // 4. The floor
-    floor_roughness(&mut rng, &mut field, rho, spec);
+    floor_roughness(&mut rng, &mut field, rho, p);
     field
 }
 
@@ -136,7 +150,7 @@ fn normals(rng: &mut ChaCha8Rng, n: usize) -> Vec<f64> {
 }
 
 /// The part of the field at azimuthal wavenumbers |k| < kmin (its broad structure), column by column.
-fn broad_part(x: ArrayView2<'_, f64>, kmin: usize) -> Array2<f64> {
+pub(crate) fn broad_part(x: ArrayView2<'_, f64>, kmin: usize) -> Array2<f64> {
     let (n_theta, n_rho) = x.dim();
     let forward = plan(n_theta, false);
     let inverse = plan(n_theta, true);
@@ -384,10 +398,10 @@ fn texture_envelope(
 }
 
 /// The floor (rho < floor_rho) made flat, with islands of roughness standing up from it (see the module documentation).
-fn floor_roughness(rng: &mut ChaCha8Rng, field: &mut Array2<f64>, rho: ArrayView1<'_, f64>, spec: &TextureSpec<'_>) {
+fn floor_roughness(rng: &mut ChaCha8Rng, field: &mut Array2<f64>, rho: ArrayView1<'_, f64>, p: &TextureParams) {
     let n_theta = field.nrows();
-    let inside: Vec<usize> = (0..rho.len()).filter(|&j| rho[j] < spec.floor_rho).collect();
-    if spec.floor_rho <= 0.0 || inside.len() < 2 || rho.len() < 2 {
+    let inside: Vec<usize> = (0..rho.len()).filter(|&j| rho[j] < p.floor_rho).collect();
+    if p.floor_rho <= 0.0 || inside.len() < 2 || rho.len() < 2 {
         return;
     }
     let r = Array1::from_iter(inside.iter().map(|&j| rho[j]));
@@ -396,26 +410,26 @@ fn floor_roughness(rng: &mut ChaCha8Rng, field: &mut Array2<f64>, rho: ArrayView
     let total_area = area.iter().sum::<f64>() * n_theta as f64;
     let fade: Vec<f64> = r
         .iter()
-        .map(|&v| cosine_step(v, spec.floor_rho, (1.0 - spec.noise_fade) * spec.floor_rho))
+        .map(|&v| cosine_step(v, p.floor_rho, (1.0 - p.noise_fade) * p.floor_rho))
         .collect();
     // The floor is flat: it keeps only the broad structure of the field (k < texture_kmin)
     let sub = field.select(Axis(1), &inside);
-    let low = broad_part(sub.view(), spec.texture_kmin);
+    let low = broad_part(sub.view(), p.texture_kmin);
     for (c, &j) in inside.iter().enumerate() {
         for i in 0..n_theta {
             field[[i, j]] = low[[i, c]] + (sub[[i, c]] - low[[i, c]]) * (1.0 - fade[c]);
         }
     }
-    if !(spec.floor_amplitude > 0.0) {
+    if p.floor_amplitude.is_nan() || p.floor_amplitude <= 0.0 {
         return;
     }
     // The islands
-    let z = plane_field(rng, n_theta, r.view(), spec.island_kappa_min, spec.island_slope);
+    let z = plane_field(rng, n_theta, r.view(), p.island_kappa_min, p.island_slope);
     let weighted = |f: &dyn Fn(usize, usize) -> f64| -> f64 {
         let mut s = 0.0;
-        for c in 0..r.len() {
+        for (c, &area_c) in area.iter().enumerate().take(r.len()) {
             for i in 0..n_theta {
-                s += area[c] * f(i, c);
+                s += area_c * f(i, c);
             }
         }
         s / total_area
@@ -424,11 +438,11 @@ fn floor_roughness(rng: &mut ChaCha8Rng, field: &mut Array2<f64>, rho: ArrayView
     let sd = weighted(&|i, c| (z[[i, c]] - mean).powi(2)).sqrt();
     let sd = if sd > 0.0 { sd } else { 1.0 };
     // Their roughness stands up from the flat floor and never dips below it: the magnitude of the fine noise
-    let fine = plane_field(rng, n_theta, r.view(), spec.noise_kappa_min, spec.noise_slope);
+    let fine = plane_field(rng, n_theta, r.view(), p.noise_kappa_min, p.noise_slope);
     let mut noise = Array2::<f64>::zeros((n_theta, r.len()));
     for c in 0..r.len() {
         for i in 0..n_theta {
-            let mask = (((z[[i, c]] - mean) / sd - spec.island_threshold) / spec.island_edge).clamp(0.0, 1.0);
+            let mask = (((z[[i, c]] - mean) / sd - p.island_threshold) / p.island_edge).clamp(0.0, 1.0);
             noise[[i, c]] = fade[c] * mask * fine[[i, c]].abs();
         }
     }
@@ -436,11 +450,23 @@ fn floor_roughness(rng: &mut ChaCha8Rng, field: &mut Array2<f64>, rho: ArrayView
     if rms > 0.0 {
         for (c, &j) in inside.iter().enumerate() {
             for i in 0..n_theta {
-                field[[i, j]] += spec.floor_amplitude * noise[[i, c]] / rms;
+                field[[i, j]] += p.floor_amplitude * noise[[i, c]] / rms;
             }
         }
     }
 }
+
+/// `(rim, x_field, wall, floor_blend, lowest_rho)` returned by [`HfieldModel::draw_wall_hfield`].
+pub type WallHfieldDraw = (
+    Array1<f64>,
+    Array2<f64>,
+    Option<DrawnWallLevels>,
+    Option<Array1<f64>>,
+    f64,
+);
+
+/// `(rim, field)` pair drawn and finished by [`HfieldModel`].
+pub type HfieldDrawPair = (Array1<f64>, Array2<f64>);
 
 /// Preloaded H-field empirical orthogonal function model for fast Rust-side drawing of rim outlines and fields.
 pub struct HfieldModel {
@@ -462,26 +488,11 @@ pub struct TextureFinishJob {
     pub x: Array2<f64>,
     pub rho: Array1<f64>,
     pub seed: u64,
-    pub kmin: usize,
-    pub texture_kmin: usize,
-    pub texture_slope: f64,
+    pub params: TextureParams,
     pub floor_blend: Option<Array1<f64>>,
-    pub floor_slope: f64,
     pub ejecta_blend: Array1<f64>,
     pub ejecta_rms: Array1<f64>,
-    pub ejecta_kappa_min: f64,
-    pub ejecta_slope: f64,
     pub envelope_sigma: Array1<f64>,
-    pub envelope_wavelength: f64,
-    pub floor_rho: f64,
-    pub floor_amplitude: f64,
-    pub island_kappa_min: f64,
-    pub island_slope: f64,
-    pub island_threshold: f64,
-    pub island_edge: f64,
-    pub noise_kappa_min: f64,
-    pub noise_slope: f64,
-    pub noise_fade: f64,
     pub relief: f64,
 }
 
@@ -495,30 +506,15 @@ pub struct HfieldDrawJob {
     pub draw_seed: u64,
     pub rho: Array1<f64>,
     pub tex_seed: u64,
-    pub kmin: usize,
-    pub texture_kmin: usize,
-    pub texture_slope: f64,
-    pub floor_slope: f64,
+    pub params: TextureParams,
     pub ejecta_blend: Array1<f64>,
     pub ejecta_rms: Array1<f64>,
-    pub ejecta_kappa_min: f64,
-    pub ejecta_slope: f64,
     pub envelope_sigma: Array1<f64>,
-    pub envelope_wavelength: f64,
-    pub floor_rho: f64,
-    pub floor_amplitude: f64,
-    pub island_kappa_min: f64,
-    pub island_slope: f64,
-    pub island_threshold: f64,
-    pub island_edge: f64,
-    pub noise_kappa_min: f64,
-    pub noise_slope: f64,
-    pub noise_fade: f64,
     pub relief: f64,
 }
 
 /// Finish a batch of RealMoon texture fields in parallel via Rayon and scale each by its relief.
-pub fn finish_textures_batch(jobs: &[TextureFinishJob]) -> Result<Vec<Array2<f64>>, String> {
+pub fn finish_textures_batch(jobs: &[TextureFinishJob]) -> Result<Vec<Array2<f64>>> {
     use rayon::prelude::*;
     for (idx, job) in jobs.iter().enumerate() {
         let n_rho = job.x.ncols();
@@ -527,43 +523,28 @@ pub fn finish_textures_batch(jobs: &[TextureFinishJob]) -> Result<Vec<Array2<f64
             || job.ejecta_rms.len() != n_rho
             || job.envelope_sigma.len() != n_rho
         {
-            return Err(format!(
+            return Err(CratermakerError::DimensionMismatch(format!(
                 "finish_textures_batch job {idx}: rho/ejecta_blend/ejecta_rms/envelope_sigma must match x columns ({n_rho})"
-            ));
+            )));
         }
         if let Some(ref fb) = job.floor_blend
             && fb.len() != n_rho
         {
-            return Err(format!(
+            return Err(CratermakerError::DimensionMismatch(format!(
                 "finish_textures_batch job {idx}: floor_blend length ({}) must match x columns ({n_rho})",
                 fb.len()
-            ));
+            )));
         }
     }
     Ok(jobs
         .par_iter()
         .map(|job| {
             let spec = TextureSpec {
-                kmin: job.kmin,
-                texture_kmin: job.texture_kmin,
-                texture_slope: job.texture_slope,
+                params: job.params,
                 floor_blend: job.floor_blend.as_ref().map(|a| a.view()),
-                floor_slope: job.floor_slope,
                 ejecta_blend: job.ejecta_blend.view(),
                 ejecta_rms: job.ejecta_rms.view(),
-                ejecta_kappa_min: job.ejecta_kappa_min,
-                ejecta_slope: job.ejecta_slope,
                 envelope_sigma: job.envelope_sigma.view(),
-                envelope_wavelength: job.envelope_wavelength,
-                floor_rho: job.floor_rho,
-                floor_amplitude: job.floor_amplitude,
-                island_kappa_min: job.island_kappa_min,
-                island_slope: job.island_slope,
-                island_threshold: job.island_threshold,
-                island_edge: job.island_edge,
-                noise_kappa_min: job.noise_kappa_min,
-                noise_slope: job.noise_slope,
-                noise_fade: job.noise_fade,
             };
             let mut out = finish_texture(job.x.view(), job.rho.view(), &spec, job.seed);
             if job.relief != 1.0 {
@@ -576,15 +557,17 @@ pub fn finish_textures_batch(jobs: &[TextureFinishJob]) -> Result<Vec<Array2<f64
 
 impl HfieldModel {
     /// Validate that the model contains the required `"complex"` fallback morphology type.
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<()> {
         if !self.nodes_by_type.contains_key("complex") {
-            return Err("HfieldModel nodes_by_type must contain 'complex' morphology type".to_string());
+            return Err(CratermakerError::InvalidInput(
+                "HfieldModel nodes_by_type must contain 'complex' morphology type".to_string(),
+            ));
         }
         Ok(())
     }
 
     /// Bracketing model nodes and linear-in-ln(D) interpolation weights for `(morphology_type, diameter)`.
-    pub fn bracketing_nodes(&self, morphology_type: &str, diameter: f64) -> Result<[(usize, f64); 2], String> {
+    pub fn bracketing_nodes(&self, morphology_type: &str, diameter: f64) -> Result<[(usize, f64); 2]> {
         let key = match morphology_type {
             "basin" | "peakring" | "ring" | "multiring" => "complex",
             other => other,
@@ -593,9 +576,11 @@ impl HfieldModel {
             .nodes_by_type
             .get(key)
             .or_else(|| self.nodes_by_type.get("complex"))
-            .ok_or_else(|| "HfieldModel must contain 'complex' morphology type".to_string())?;
+            .ok_or_else(|| CratermakerError::InvalidInput("HfieldModel must contain 'complex' morphology type".to_string()))?;
         if nodes.is_empty() || nodes.len() != log_d.len() {
-            return Err("HfieldModel nodes_by_type entry is empty or mismatched".to_string());
+            return Err(CratermakerError::InvalidInput(
+                "HfieldModel nodes_by_type entry is empty or mismatched".to_string(),
+            ));
         }
         let x = diameter.max(1e-12).ln();
         if nodes.len() == 1 || x <= log_d[0] {
@@ -621,14 +606,16 @@ impl HfieldModel {
         n_theta: usize,
         elements: &[usize],
         seed: u64,
-    ) -> Result<(Array1<f64>, Array2<f64>), String> {
+    ) -> Result<(Array1<f64>, Array2<f64>)> {
         let n_elem = elements.len();
         if n_theta == 0 || n_elem == 0 {
             return Ok((Array1::zeros(n_theta), Array2::zeros((n_theta, n_elem.saturating_sub(1)))));
         }
         let n_elem_total = self.eigenvector.dim().2;
         if let Some(&bad) = elements.iter().find(|&&e| e >= n_elem_total) {
-            return Err(format!("H-field element index {bad} out of range [0, {n_elem_total})"));
+            return Err(CratermakerError::IndexOutOfBounds(format!(
+                "H-field element index {bad} out of range [0, {n_elem_total})"
+            )));
         }
         let n_modes = self.scale.dim().2;
         let n_half = n_theta / 2 + 1;
@@ -644,7 +631,7 @@ impl HfieldModel {
         let mut w_row = vec![Complex::new(0.0_f64, 0.0_f64); n_modes];
 
         for &(node, weight) in &bracket {
-            if !(weight > 0.0) {
+            if weight.is_nan() || weight <= 0.0 {
                 continue;
             }
             let sqrt_w = weight.sqrt() * inv_sqrt2;
@@ -703,7 +690,7 @@ impl HfieldModel {
                 buf[k] = c;
                 buf[n_theta - k] = c.conj();
             }
-            if n_theta % 2 == 0 && kmax == n_theta / 2 {
+            if n_theta.is_multiple_of(2) && kmax == n_theta / 2 {
                 buf[n_theta / 2] = f_mat[(n_theta / 2) * n_elem + ei];
             }
             ifft.process(&mut buf);
@@ -712,6 +699,78 @@ impl HfieldModel {
             }
         }
         Ok((rim, x_field))
+    }
+
+    /// Draw the H-field, stacked wall levels, floor blend, and smooth crest rim outline for a complex crater or basin.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_wall_hfield(
+        &self,
+        rng: &mut SimRng,
+        morphology_type: &str,
+        lunar_diameter_eq: f64,
+        crater: &BasicMoonCrater,
+        kmax: usize,
+        n_theta: usize,
+        elements: &[usize],
+        draw_seed: u64,
+        rho: ArrayView1<'_, f64>,
+    ) -> Result<WallHfieldDraw> {
+        let n_rho = rho.len();
+        let (mut rim, x_model) =
+            self.draw_hfield(morphology_type, lunar_diameter_eq, kmax, n_theta, elements, draw_seed)?;
+        let n_model_cols = x_model.ncols();
+        if n_rho < n_model_cols {
+            return Err(CratermakerError::DimensionMismatch(format!(
+                "rho length ({n_rho}) cannot be smaller than model field columns ({n_model_cols})"
+            )));
+        }
+        let full = if n_rho > n_model_cols {
+            let mut pad = Array2::<f64>::zeros((n_theta, n_rho));
+            pad.slice_mut(s![.., ..n_model_cols]).assign(&x_model);
+            pad
+        } else {
+            x_model
+        };
+        let low = broad_part(full.view(), WALL_FIELD_KMIN + 1);
+        let mut x_field = &full - &low;
+
+        let drawn = draw_wall_levels(rng, crater, lunar_diameter_eq, n_theta)?;
+        let lowest = drawn
+            .as_ref()
+            .and_then(|w| w.nominal.last().copied())
+            .unwrap_or(crater.floor_radius / crater.radius);
+        let floor = Array1::from_iter(
+            rho.iter()
+                .map(|&r| cosine_step(r, lowest, lowest - FLOOR_FIELD_FADE)),
+        );
+        for j in 0..n_rho {
+            let fw = floor[j];
+            if fw != 0.0 {
+                let keep = 1.0 - fw;
+                for i in 0..n_theta {
+                    x_field[[i, j]] = fw * full[[i, j]] + keep * x_field[[i, j]];
+                }
+            }
+        }
+        let floor_blend = if floor.iter().any(|&v| v != 0.0) {
+            Some(floor)
+        } else {
+            None
+        };
+        if let Some(ref w) = drawn {
+            let n_levels = w.nominal.len();
+            let mut ln_crest: Vec<f64> = (0..n_theta)
+                .map(|t| {
+                    let max_r = (0..n_levels)
+                        .map(|j| w.levels[[0, j, t]])
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    max_r.max(1e-12).ln()
+                })
+                .collect();
+            lowpass_periodic(&mut ln_crest, self.kmax_rim);
+            rim = Array1::from_iter(ln_crest.into_iter().map(f64::exp));
+        }
+        Ok((rim, x_field, drawn, floor_blend, lowest))
     }
 
     /// Draw and finish a single non-wall crater's `(rim, finished_field)` end-to-end in Rust.
@@ -728,22 +787,22 @@ impl HfieldModel {
         spec: &TextureSpec<'_>,
         tex_seed: u64,
         relief: f64,
-    ) -> Result<(Array1<f64>, Array2<f64>), String> {
+    ) -> Result<(Array1<f64>, Array2<f64>)> {
         let n_rho = rho.len();
         if spec.ejecta_blend.len() != n_rho
             || spec.ejecta_rms.len() != n_rho
             || spec.envelope_sigma.len() != n_rho
         {
-            return Err(format!(
+            return Err(CratermakerError::DimensionMismatch(format!(
                 "ejecta_blend, ejecta_rms, and envelope_sigma must match rho length ({n_rho})"
-            ));
+            )));
         }
         let (rim, x_model) = self.draw_hfield(morphology_type, diameter, kmax, n_theta, elements, draw_seed)?;
         let n_model_cols = x_model.ncols();
         if n_rho < n_model_cols {
-            return Err(format!(
+            return Err(CratermakerError::DimensionMismatch(format!(
                 "rho length ({n_rho}) cannot be smaller than model field columns ({n_model_cols})"
-            ));
+            )));
         }
         let x_full = if n_rho > n_model_cols {
             let mut pad = Array2::<f64>::zeros((n_theta, n_rho));
@@ -760,31 +819,16 @@ impl HfieldModel {
     }
 
     /// Draw and finish a batch of non-wall craters in parallel via Rayon.
-    pub fn draw_and_finish_batch(&self, jobs: &[HfieldDrawJob]) -> Result<Vec<(Array1<f64>, Array2<f64>)>, String> {
+    pub fn draw_and_finish_batch(&self, jobs: &[HfieldDrawJob]) -> Result<Vec<HfieldDrawPair>> {
         use rayon::prelude::*;
         jobs.par_iter()
             .map(|job| {
                 let spec = TextureSpec {
-                    kmin: job.kmin,
-                    texture_kmin: job.texture_kmin,
-                    texture_slope: job.texture_slope,
+                    params: job.params,
                     floor_blend: None,
-                    floor_slope: job.floor_slope,
                     ejecta_blend: job.ejecta_blend.view(),
                     ejecta_rms: job.ejecta_rms.view(),
-                    ejecta_kappa_min: job.ejecta_kappa_min,
-                    ejecta_slope: job.ejecta_slope,
                     envelope_sigma: job.envelope_sigma.view(),
-                    envelope_wavelength: job.envelope_wavelength,
-                    floor_rho: job.floor_rho,
-                    floor_amplitude: job.floor_amplitude,
-                    island_kappa_min: job.island_kappa_min,
-                    island_slope: job.island_slope,
-                    island_threshold: job.island_threshold,
-                    island_edge: job.island_edge,
-                    noise_kappa_min: job.noise_kappa_min,
-                    noise_slope: job.noise_slope,
-                    noise_fade: job.noise_fade,
                 };
                 self.draw_and_finish_one(
                     &job.morphology_type,
@@ -809,26 +853,28 @@ mod tests {
 
     fn spec<'a>(zeros: &'a Array1<f64>, ones: &'a Array1<f64>) -> TextureSpec<'a> {
         TextureSpec {
-            kmin: 8,
-            texture_kmin: 8,
-            texture_slope: 3.0,
+            params: TextureParams {
+                kmin: 8,
+                texture_kmin: 8,
+                texture_slope: 3.0,
+                floor_slope: 2.0,
+                ejecta_kappa_min: 0.5,
+                ejecta_slope: 2.5,
+                envelope_wavelength: 2.1,
+                floor_rho: 0.3,
+                floor_amplitude: 0.01,
+                island_kappa_min: 4.0,
+                island_slope: 3.0,
+                island_threshold: 0.0,
+                island_edge: 1.0,
+                noise_kappa_min: 1.0 / 0.3,
+                noise_slope: 3.0,
+                noise_fade: 0.3,
+            },
             floor_blend: None,
-            floor_slope: 2.0,
             ejecta_blend: zeros.view(),
             ejecta_rms: zeros.view(),
-            ejecta_kappa_min: 0.5,
-            ejecta_slope: 2.5,
             envelope_sigma: ones.view(),
-            envelope_wavelength: 2.1,
-            floor_rho: 0.3,
-            floor_amplitude: 0.01,
-            island_kappa_min: 4.0,
-            island_slope: 3.0,
-            island_threshold: 0.0,
-            island_edge: 1.0,
-            noise_kappa_min: 1.0 / 0.3,
-            noise_slope: 3.0,
-            noise_fade: 0.3,
         }
     }
 
@@ -838,7 +884,7 @@ mod tests {
         let rho = Array1::linspace(0.0, 2.0, n_rho);
         let zeros = Array1::<f64>::zeros(n_rho);
         let mut s = spec(&zeros, &zeros);
-        s.floor_rho = 0.0;
+        s.params.floor_rho = 0.0;
         // A field with broad structure (k = 2) and texture (k = 12)
         let x = Array2::from_shape_fn((n_theta, n_rho), |(i, j)| {
             let t = (i as f64 + 0.5) * TAU / n_theta as f64;
@@ -867,7 +913,7 @@ mod tests {
         assert!(y.iter().all(|&v| v >= -1e-12));
         assert!(y.iter().any(|&v| v > 0.0));
         for j in 0..n_rho {
-            if rho[j] >= s.floor_rho {
+            if rho[j] >= s.params.floor_rho {
                 assert!(y.column(j).iter().all(|&v| v == 0.0));
             }
         }

@@ -87,7 +87,7 @@ class HiResLocalSurface(Surface):
         object.__setattr__(self, "_superdomain_function_exponent", None)
         super().__init__(target=target, simdir=simdir, **kwargs)
 
-        self.pix = pix
+        self.resolution = pix
         self.local_radius = local_radius
         if local_location is None:
             local_location = (0.0, 0.0)
@@ -488,7 +488,6 @@ class HiResLocalSurface(Surface):
         """
         from scipy.optimize import curve_fit
 
-        from cratermaker import Crater
 
         morphology = Morphology.maker(morphology, surface=self, target=self.target, **kwargs)
         # The ejecta reach is that of the nominal basicmoon crater, with the simulation's scaling (and so its projectiles), and
@@ -624,6 +623,11 @@ class HiResLocalSurface(Surface):
         axis_norm = np.linalg.norm(axis)
 
         if axis_norm < 1e-10:
+            if target[2] < 0.0:
+                pts = np.array(points, copy=True)
+                pts[:, 1] = -pts[:, 1]
+                pts[:, 2] = -pts[:, 2]
+                return pts
             return points
 
         axis /= axis_norm
@@ -632,6 +636,31 @@ class HiResLocalSurface(Surface):
         rotvec = axis * angle
         rotation = Rotation.from_rotvec(rotvec)
         return rotation.apply(points)
+
+    def _build_superdomain_rings(self, theta_start: float) -> list[list[float]]:
+        """Generate staggered concentric superdomain rings on the unit sphere from ``theta_start`` to ``pi``."""
+        r = self.radius
+        theta = float(theta_start)
+        exterior_points: list[list[float]] = []
+        ring_idx = 0
+        while theta < np.pi:
+            arc_distance = r * theta
+            pix_local = self.superdomain_function(arc_distance)
+            if (np.pi * r - arc_distance) < pix_local:
+                break
+            theta_next = theta + pix_local / r
+            sin_theta = np.sin(theta)
+            cos_theta = np.cos(theta)
+            n_phi = max(1, int(round(2 * np.pi * r * sin_theta / pix_local)))
+            # Stagger alternating rings by half an azimuthal step so adjacent rings do not
+            # form cocircular rectangles that alternate between quads and triangles in the dual mesh.
+            phi_offset = (np.pi / n_phi) if (ring_idx % 2 == 1) else 0.0
+            phi = (np.linspace(0, 2 * np.pi, n_phi, endpoint=False) + phi_offset) % (2 * np.pi)
+            ring_pts = np.column_stack((sin_theta * np.cos(phi), sin_theta * np.sin(phi), np.full_like(phi, cos_theta)))
+            exterior_points.extend(ring_pts.tolist())
+            theta = theta_next
+            ring_idx += 1
+        return exterior_points
 
     def _generate_face_distribution(self, **kwargs: Any) -> NDArray:
         """
@@ -654,31 +683,6 @@ class HiResLocalSurface(Surface):
             theta = (n + 0.5) * delta
             return np.column_stack([cos_lat * np.sin(lon), np.sin(lat), cos_lat * np.cos(lon)]), theta
 
-        def _exterior_distribution(theta, ring_idx):
-            r = self.radius
-            arc_distance = r * theta
-            pix_local = self.superdomain_function(arc_distance)
-            if (np.pi * r - arc_distance) < pix_local:
-                return [], np.pi
-
-            theta_next = theta + pix_local / r
-
-            sin_theta = np.sin(theta)
-            cos_theta = np.cos(theta)
-
-            n_phi = max(1, int(round(2 * np.pi * r * sin_theta / pix_local)))
-            # Stagger alternating rings by half an azimuthal step so adjacent rings do not
-            # form cocircular rectangles that alternate between quads and triangles in the dual mesh.
-            phi_offset = (np.pi / n_phi) if (ring_idx % 2 == 1) else 0.0
-            phi = (np.linspace(0, 2 * np.pi, n_phi, endpoint=False) + phi_offset) % (2 * np.pi)
-
-            x = sin_theta * np.cos(phi)
-            y = sin_theta * np.sin(phi)
-            z = np.full_like(phi, cos_theta)
-
-            points = np.column_stack((x, y, z))
-            return points.tolist(), theta_next
-
         if self.pix / self.target.radius < _PIX_THRESHOLD_FACTOR:
             raise ValueError(f"the value of pix is too small. Must be > {_PIX_THRESHOLD_FACTOR * self.target.radius}")
         print(f"Center of local region: {self.local_location}")
@@ -688,12 +692,7 @@ class HiResLocalSurface(Surface):
         interior_points, theta = _interior_points()
         print(f"Generated {len(interior_points)} points in the local region.")
 
-        exterior_points = []
-        ring_idx = 0
-        while theta < np.pi:
-            new_points, theta = _exterior_distribution(theta, ring_idx)
-            exterior_points.extend(new_points)
-            ring_idx += 1
+        exterior_points = self._build_superdomain_rings(theta)
         print(f"Generated {len(exterior_points)} points in the superdomain region.")
         points = np.concatenate((interior_points, np.array(exterior_points)))
         # decimals = max(12, -int(np.floor(np.log10(self.pix / self.radius))))
@@ -820,17 +819,26 @@ class HiResLocalSurface(Surface):
         return
 
     @parameter
-    def pix(self) -> FloatLike:
+    def resolution(self) -> FloatLike:
         """
-        The approximate face size for a cell of the mesh.
+        The approximate face size for a cell of the local mesh in meters.
         """
         return self._pix
 
-    @pix.setter
-    def pix(self, value: FloatLike):
+    @resolution.setter
+    def resolution(self, value: FloatLike) -> None:
         if not isinstance(value, FloatLike) or np.isnan(value) or np.isinf(value) or value <= 0:
             raise TypeError("pix must be a positive float")
         self._pix = value
+
+    @property
+    def pix(self) -> FloatLike:
+        """Alias for :py:attr:`resolution`."""
+        return self._pix
+
+    @pix.setter
+    def pix(self, value: FloatLike) -> None:
+        self.resolution = value
 
     @parameter
     def local_radius(self) -> FloatLike:
@@ -1004,7 +1012,7 @@ class LocalHiResLocalSurface(LocalSurface):
         else:
             return super().add_tag(name=name, tag=tag, long_name=long_name, **kwargs)
 
-    def apply_diffusion(self, kdiff: FloatLike | NDArray) -> None:
+    def apply_diffusion(self, kdiff: FloatLike | NDArray, track_regolith: bool = False) -> None:
         """
         Apply diffusion to the surface.
 
@@ -1014,6 +1022,8 @@ class LocalHiResLocalSurface(LocalSurface):
             The degradation state of the surface, which is the product of diffusivity and time. It can be a scalar or an array of the same size as the number of faces in the grid.
             If it is a scalar, the same value is applied to all faces. If it is an array, it must have the same size as the number of faces in the grid.
             The value of kdiff must be greater than 0.0.
+        track_regolith : bool, optional
+            Whether diffusive erosion/deposition updates regolith thickness. Default is False.
 
         Notes
         -----
@@ -1022,7 +1032,7 @@ class LocalHiResLocalSurface(LocalSurface):
         if self.local_overlap:
             if not np.isscalar(kdiff):
                 kdiff = kdiff[self.face_mask]
-            self.local_overlap.apply_diffusion(kdiff)
+            self.local_overlap.apply_diffusion(kdiff, track_regolith=track_regolith)
         return
 
     def slope_collapse(self, critical_slope_angle: FloatLike = 40.0) -> NDArray:

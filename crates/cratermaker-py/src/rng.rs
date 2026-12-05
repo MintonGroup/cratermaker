@@ -1,5 +1,6 @@
 //! Python bindings for the simulation random number generator (`cratermaker_components::rng`) and the crater id hash.
 
+use crate::convert::to_py_err;
 use cratermaker_components::crater::crater_id as crater_id_rs;
 use cratermaker_components::rng::{self, GENERATOR_NAME, RngState, SimRng};
 use numpy::ndarray::{ArrayD, IxDyn};
@@ -46,10 +47,6 @@ where
     }
 }
 
-fn value_err(e: String) -> PyErr {
-    PyValueError::new_err(e)
-}
-
 /// The random number generator of a simulation: a ChaCha8 stream (the Rust `rand_chacha` crate).
 ///
 /// Parameters
@@ -80,7 +77,7 @@ impl PyRng {
         let s = rng::get_state(&self.inner);
         let d = PyDict::new(py);
         d.set_item("generator", GENERATOR_NAME)?;
-        d.set_item("seed", s.seed.iter().map(|b| format!("{b:02x}")).collect::<String>())?;
+        d.set_item("seed", s.seed_hex())?;
         d.set_item("stream", s.stream)?;
         d.set_item("word_pos", s.word_pos)?;
         Ok(d)
@@ -93,21 +90,10 @@ impl PyRng {
             d.get_item(k)?.ok_or_else(|| PyValueError::new_err(format!("rng_state has no '{k}' entry")))
         };
         let generator: String = get("generator")?.extract()?;
-        if generator != GENERATOR_NAME {
-            return Err(PyValueError::new_err(format!(
-                "rng_state is for the generator '{generator}', not '{GENERATOR_NAME}'"
-            )));
-        }
         let hex: String = get("seed")?.extract()?;
-        if hex.len() != 64 {
-            return Err(PyValueError::new_err("rng_state 'seed' must be 64 hex digits"));
-        }
-        let mut seed = [0u8; 32];
-        for (i, b) in seed.iter_mut().enumerate() {
-            *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)
-                .map_err(|_| PyValueError::new_err("rng_state 'seed' must be 64 hex digits"))?;
-        }
-        let state = RngState { seed, stream: get("stream")?.extract()?, word_pos: get("word_pos")?.extract()? };
+        let stream: u64 = get("stream")?.extract()?;
+        let word_pos: u128 = get("word_pos")?.extract()?;
+        let state = RngState::from_parts(&generator, &hex, stream, word_pos).map_err(to_py_err)?;
         self.inner = rng::from_state(&state);
         Ok(())
     }
@@ -137,13 +123,15 @@ impl PyRng {
             Some(h) => (low, h),
             None => (0, low),
         };
-        draw_into(py, size, || rng::integer(&mut self.inner, low, high).map_err(value_err))
+        draw_into(py, size, || rng::integer(&mut self.inner, low, high).map_err(to_py_err))
     }
 
     /// Poisson deviates with mean `lam`.
     #[pyo3(signature = (lam=1.0, size=None))]
     fn poisson<'py>(&mut self, py: Python<'py>, lam: f64, size: Option<Size>) -> PyResult<Bound<'py, PyAny>> {
-        draw_into(py, size, || rng::poisson(&mut self.inner, lam).map(|k| k as i64).map_err(value_err))
+        draw_into(py, size, || {
+            rng::poisson(&mut self.inner, lam).map(|k| k as i64).map_err(to_py_err)
+        })
     }
 
     /// Indices in [0, n), uniform, or with the probabilities `p` (normalized to sum to 1) if given.
@@ -159,13 +147,13 @@ impl PyRng {
             return Err(PyValueError::new_err("cannot choose from an empty population"));
         }
         match p {
-            None => draw_into(py, size, || rng::integer(&mut self.inner, 0, n as i128).map_err(value_err)),
+            None => draw_into(py, size, || rng::integer(&mut self.inner, 0, n as i128).map_err(to_py_err)),
             Some(p) => {
                 let p = p.as_slice()?;
                 if p.len() != n {
                     return Err(PyValueError::new_err(format!("p has {} entries but the population has {n}", p.len())));
                 }
-                let cdf = rng::weights_to_cdf(p).map_err(value_err)?;
+                let cdf = rng::weights_to_cdf(p).map_err(to_py_err)?;
                 draw_into(py, size, || Ok(rng::weighted_index(&mut self.inner, &cdf) as i64))
             }
         }
@@ -191,14 +179,16 @@ pub fn crater_ids<'py>(py: Python<'py>, values: numpy::PyReadonlyArray2<'py, f64
     if values.ncols() != n_fields {
         return Err(PyValueError::new_err(format!("crater_ids needs {n_fields} columns, not {}", values.ncols())));
     }
-    let ids: Vec<u64> = values
-        .rows()
-        .into_iter()
-        .map(|row| {
-            let fields: Vec<Option<f64>> = row.iter().map(|&v| if v.is_nan() { None } else { Some(v) }).collect();
-            crater_id_rs(&fields)
-        })
-        .collect();
+    let ids: Vec<u64> = py.detach(|| {
+        values
+            .rows()
+            .into_iter()
+            .map(|row| {
+                let fields: Vec<Option<f64>> = row.iter().map(|&v| if v.is_nan() { None } else { Some(v) }).collect();
+                crater_id_rs(&fields)
+            })
+            .collect()
+    });
     Ok(ids.into_pyarray(py))
 }
 

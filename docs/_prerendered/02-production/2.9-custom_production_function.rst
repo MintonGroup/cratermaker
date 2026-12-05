@@ -97,7 +97,6 @@ References
 
  .. code-block:: none
 
-    Converted legacy grid file grid.nc to grid.zarr
     Creating a new grid
     Generating a mesh with icosphere level 8.
 
@@ -130,8 +129,8 @@ References
             """The number of craters per 10⁶ km² larger than the diameter (m) on a surface of the given age (My)."""
             t = 4570.0 - age  # Time since the formation of the Solar System
             time_terms = [np.exp(-((t / 6.0) ** 0.45)), np.exp(-((t / 65.0) ** 0.6)), age]
-            size_terms = [n1 * (diameter / 1000.0) ** -slope for n1, slope in zip(N1, SLOPE)]
-            return sum(s * f for s, f in zip(size_terms, time_terms))
+            size_terms = [n1 * (diameter / 1000.0) ** -slope for n1, slope in zip(N1, SLOPE, strict=True)]
+            return sum(s * f for s, f in zip(size_terms, time_terms, strict=True))
 
         def _function(self, diameter, time_start, time_end, **kwargs):
             # The craters formed between the two times, converted from per 10⁶ km² to per m²
@@ -155,13 +154,13 @@ References
         # built-in functions have a fixed size distribution, so their two curves have the same shape; ours do not. The points with
         # error bars are the crater density at the Chang'e-5 landing site, whose basalts are 1963 My old (Che et al., 2021), and the
         # density of craters larger than 20 km on the 3.92 Gy old Fra Mauro and Imbrium highlands (Orgel et al., 2018).
-        nesvorny = Production.maker("nesvorny2023")
-        neukum = Production.maker("neukum")
-        robbins = Production.maker("robbins")
+        nesvorny = Production("nesvorny2023")
+        neukum = Production("neukum")
+        robbins = Production("robbins")
 
         ages = np.linspace(0.0, 4500.0, 1000)
         fig, axes = plt.subplots(1, 2, figsize=(11, 4.5), layout="constrained")
-        for ax, diameter in zip(axes, (1e3, 20e3)):
+        for ax, diameter in zip(axes, (1e3, 20e3), strict=True):
             for production, label, color in [
                 (nesvorny, "Nesvorný et al. (2023)", "#257de0"),
                 (neukum, "Neukum et al. (2001)", "#f47230"),
@@ -212,7 +211,7 @@ References
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 25.367 seconds)
+   **Total running time of the script:** (0 minutes 4.630 seconds)
 
 
 .. _sphx_glr_download_auto_examples_02-production_2.9-custom_production_function.py:

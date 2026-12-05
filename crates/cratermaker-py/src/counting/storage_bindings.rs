@@ -109,12 +109,18 @@ fn col_data_to_py<'py>(py: Python<'py>, col: ColData) -> PyResult<Bound<'py, PyA
             if v.iter().all(|x| x.is_some()) {
                 let out: Vec<i64> = v.into_iter().map(|x| x.unwrap()).collect();
                 Ok(PyArray1::from_vec(py, out).into_any())
-            } else {
+            } else if v.iter().flatten().all(|&n| n.unsigned_abs() <= (1u64 << 53)) {
                 let out: Vec<f64> = v
                     .into_iter()
                     .map(|x| x.map(|n| n as f64).unwrap_or(f64::NAN))
                     .collect();
                 Ok(PyArray1::from_vec(py, out).into_any())
+            } else {
+                let list = PyList::empty(py);
+                for x in v {
+                    list.append(x)?;
+                }
+                Ok(list.into_any())
             }
         }
         ColData::U64(v) => {
@@ -122,11 +128,12 @@ fn col_data_to_py<'py>(py: Python<'py>, col: ColData) -> PyResult<Bound<'py, PyA
                 let out: Vec<u64> = v.into_iter().map(|x| x.unwrap()).collect();
                 Ok(PyArray1::from_vec(py, out).into_any())
             } else {
-                let out: Vec<f64> = v
-                    .into_iter()
-                    .map(|x| x.map(|n| n as f64).unwrap_or(f64::NAN))
-                    .collect();
-                Ok(PyArray1::from_vec(py, out).into_any())
+                // Preserve exact 64-bit integer precision (values > 2^53 must never be cast to f64)
+                let list = PyList::empty(py);
+                for x in v {
+                    list.append(x)?;
+                }
+                Ok(list.into_any())
             }
         }
         ColData::Bool(v) => {
@@ -164,7 +171,7 @@ fn crater_table_to_py<'py>(
 }
 
 /// Pure-Rust Apache Parquet sharded store for Cratermaker `Counting` data.
-#[pyclass(name = "CountingStore")]
+#[pyclass(name = "CountingStore", module = "cratermaker.bindings.counting_bindings")]
 pub struct PyCountingStore {
     inner: CountingStore,
 }
@@ -173,15 +180,17 @@ pub struct PyCountingStore {
 impl PyCountingStore {
     #[new]
     #[pyo3(signature = (store_dir, shard_size=Some(50)))]
-    pub fn new(store_dir: String, shard_size: Option<usize>) -> PyResult<Self> {
-        let inner = CountingStore::open_or_create(&store_dir, shard_size)
-            .map_err(|e| PyErr::new::<PyRuntimeError, _>(e))?;
+    pub fn new(py: Python<'_>, store_dir: String, shard_size: Option<usize>) -> PyResult<Self> {
+        let inner = py
+            .detach(|| CountingStore::open_or_create(&store_dir, shard_size))
+            .map_err(PyRuntimeError::new_err)?;
         Ok(Self { inner })
     }
 
     #[pyo3(signature = (interval, observed=None, emplaced=None, time_variables=None, flush=true))]
     pub fn save_interval(
         &mut self,
+        py: Python<'_>,
         interval: i64,
         observed: Option<&Bound<'_, PyAny>>,
         emplaced: Option<&Bound<'_, PyAny>>,
@@ -205,15 +214,14 @@ impl PyCountingStore {
                 }
             }
         }
-        self.inner
-            .save_interval(interval, obs_tbl.as_ref(), emp_tbl.as_ref(), &tv_map, flush)
-            .map_err(|e| PyErr::new::<PyRuntimeError, _>(e))
+        let inner = &mut self.inner;
+        py.detach(|| inner.save_interval(interval, obs_tbl.as_ref(), emp_tbl.as_ref(), &tv_map, flush))
+            .map_err(PyRuntimeError::new_err)
     }
 
-    pub fn flush(&mut self) -> PyResult<()> {
-        self.inner
-            .flush()
-            .map_err(|e| PyErr::new::<PyRuntimeError, _>(e))
+    pub fn flush(&mut self, py: Python<'_>) -> PyResult<()> {
+        let inner = &mut self.inner;
+        py.detach(|| inner.flush()).map_err(PyRuntimeError::new_err)
     }
 
     pub fn load_observed<'py>(
@@ -221,10 +229,10 @@ impl PyCountingStore {
         py: Python<'py>,
         interval: i64,
     ) -> PyResult<Bound<'py, PyTuple>> {
-        let tbl = self
-            .inner
-            .load_observed(interval)
-            .map_err(|e| PyErr::new::<PyRuntimeError, _>(e))?;
+        let inner = &self.inner;
+        let tbl = py
+            .detach(|| inner.load_observed(interval))
+            .map_err(PyRuntimeError::new_err)?;
         crater_table_to_py(py, tbl)
     }
 
@@ -233,10 +241,10 @@ impl PyCountingStore {
         py: Python<'py>,
         interval: i64,
     ) -> PyResult<Bound<'py, PyTuple>> {
-        let tbl = self
-            .inner
-            .load_emplaced(interval)
-            .map_err(|e| PyErr::new::<PyRuntimeError, _>(e))?;
+        let inner = &self.inner;
+        let tbl = py
+            .detach(|| inner.load_emplaced(interval))
+            .map_err(PyRuntimeError::new_err)?;
         crater_table_to_py(py, tbl)
     }
 
@@ -262,9 +270,9 @@ impl PyCountingStore {
         Ok(outer)
     }
 
-    pub fn truncate_from(&mut self, interval: i64) -> PyResult<()> {
-        self.inner
-            .truncate_from(interval)
-            .map_err(|e| PyErr::new::<PyRuntimeError, _>(e))
+    pub fn truncate_from(&mut self, py: Python<'_>, interval: i64) -> PyResult<()> {
+        let inner = &mut self.inner;
+        py.detach(|| inner.truncate_from(interval))
+            .map_err(PyRuntimeError::new_err)
     }
 }

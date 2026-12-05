@@ -2,27 +2,31 @@ from __future__ import annotations
 
 import functools
 import math
-from dataclasses import Field, asdict, dataclass, field, fields
+from dataclasses import Field, dataclass, field, fields
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-import xarray as xr
-from tqdm import tqdm
 
 from cratermaker.bindings import rng_bindings
+from cratermaker.components.crater._gis import _CraterGISMixin
+from cratermaker.components.crater._io import (
+    _convert_tuple_vars as _convert_tuple_vars,
+)
+from cratermaker.components.crater._io import (
+    _CraterIOMixin,
+)
+from cratermaker.components.crater._io import (
+    _drop_legacy_rings as _drop_legacy_rings,
+)
 from cratermaker.constants import _VBIG, PairOfFloats
 from cratermaker.core.base import ComponentBase, CratermakerBase, import_components
 from cratermaker.core.rng import Rng
 from cratermaker.utils.general_utils import format_large_units, validate_and_normalize_location
 
 if TYPE_CHECKING:
-    from geopandas import GeoSeries
-    from vtk import vtkPolyData
-
     from cratermaker.components.projectile import Projectile
     from cratermaker.components.scaling import Scaling
-    from cratermaker.components.surface import Surface
     from cratermaker.components.target import Target
 
 
@@ -428,7 +432,7 @@ def _dataclass_fields(cls: type) -> tuple[Field, ...]:
     return fields(cls)
 
 
-class Crater(ComponentBase):
+class Crater(_CraterGISMixin, _CraterIOMixin, ComponentBase):
     _registry: dict[str, Crater] = {}
     _dispatch_via_maker: bool = False
 
@@ -843,6 +847,19 @@ class Crater(ComponentBase):
             else:
                 make_copy = True
 
+        if projectile_vertical_velocity is not None and not make_copy:
+            pvv_val = float(projectile_vertical_velocity)
+            if projectile_angle is not None and projectile_velocity is None:
+                sin_ang = math.sin(math.radians(float(projectile_angle)))
+                if sin_ang <= 0.0:
+                    raise ValueError("projectile_angle must be in (0, 90] when projectile_vertical_velocity is provided.")
+                projectile_velocity = pvv_val / sin_ang
+            elif projectile_velocity is not None and projectile_angle is None:
+                pv_val = float(projectile_velocity)
+                if pv_val <= 0.0 or pvv_val < 0.0 or pvv_val > pv_val:
+                    raise ValueError("projectile_vertical_velocity must satisfy 0 <= v_vert <= projectile_velocity.")
+                projectile_angle = math.degrees(math.asin(min(1.0, max(0.0, pvv_val / pv_val))))
+
         if projectile_mean_velocity is not None and (projectile_velocity is not None or projectile_vertical_velocity is not None):
             if check_redundant_inputs:
                 raise ValueError("projectile_mean_velocity cannot be used with projectile_velocity or projectile_vertical_velocity")
@@ -1023,7 +1040,14 @@ class Crater(ComponentBase):
             }
             # Only resolve the projectile model here. The projectile's properties are drawn once, by new_projectile below, after
             # any monte_carlo override has been applied.
-            projectile = Projectile.maker(projectile, target=target, **kwargs)
+            proj_maker_kwargs = dict(kwargs)
+            if projectile_mean_velocity is not None:
+                proj_maker_kwargs["projectile_mean_velocity"] = projectile_mean_velocity
+            projectile = Projectile.maker(projectile, target=target, **proj_maker_kwargs)
+            orig_proj_mean_vel = None
+            if projectile_mean_velocity is not None and float(projectile.mean_velocity) != float(projectile_mean_velocity):
+                orig_proj_mean_vel = projectile.mean_velocity
+                projectile.mean_velocity = projectile_mean_velocity
 
             scaling = Scaling.maker(
                 scaling,
@@ -1037,18 +1061,31 @@ class Crater(ComponentBase):
                 scaling.monte_carlo = monte_carlo
                 projectile.monte_carlo = monte_carlo
                 if not monte_carlo and projectile_monte_carlo_orig:
-                    # Turning off Monte Carlo sampling for this crater gives the nominal impact: vertical and due north, unless
+                    # Turning off Monte Carlo sampling for this crater gives the nominal impact: 45 deg and due north, unless
                     # an angle or direction was given. (The projectile model's own angle and direction were drawn for an
                     # earlier crater, so they are not nominal.)
                     if projectile_args["projectile_angle"] is None:
-                        projectile_args["projectile_angle"] = 90.0
+                        projectile_args["projectile_angle"] = 45.0
                     if projectile_args["projectile_direction"] is None:
                         projectile_args["projectile_direction"] = 0.0
 
-            scaling.projectile = scaling.projectile.new_projectile(
-                **projectile_args,
-            )
+            try:
+                scaling.projectile = scaling.projectile.new_projectile(
+                    **projectile_args,
+                )
+            finally:
+                if orig_proj_mean_vel is not None:
+                    projectile.mean_velocity = orig_proj_mean_vel
             projectile = scaling.projectile
+            if (
+                projectile_vertical_velocity is not None
+                and args["projectile_velocity"] is None
+                and args["projectile_angle"] is None
+            ):
+                sin_ang = math.sin(math.radians(float(projectile.angle)))
+                if sin_ang <= 0.0:
+                    raise ValueError("Sampled projectile_angle must be positive to infer velocity from vertical velocity.")
+                object.__setattr__(projectile, "_velocity", float(projectile_vertical_velocity) / sin_ang)
 
             scaling.recompute()
             target = scaling.target
@@ -1188,380 +1225,6 @@ class Crater(ComponentBase):
         args["name"] = str(name) if name is not None else None
         args = {**args, **kwargs}  # Add any remaining kwargs to the arguments passed to the constructor
         return cls(**args)
-
-    def to_geoseries(
-        self,
-        n: int = 121,
-        surface: Surface | None = None,
-        split_antimeridian: bool = True,
-        use_measured_properties: bool = True,
-        follow_topography: bool = True,
-        **kwargs: Any,
-    ) -> GeoSeries:
-        """
-        Geodesic ellipse on a sphere: for each bearing theta from the center, we shoot a geodesic with distance r(theta) = (a*b)/sqrt((b*ct)^2 + (a*st)^2), then rotate all bearings by the crater's orientation.
-
-        Each vertex has the elevation of the surface beneath it (that of its nearest node), so the outline follows the topography,
-        unless `follow_topography` is False.
-
-        Parameters
-        ----------
-        n : int, optional
-            Number of points to use for the polygon, by default 121 (every 3 degrees plus the end point).
-        surface : Surface | None, optional
-            Surface object providing planetary radius and CRS.
-        split_antimeridian : bool, optional
-            If True, split the polygon into a GeometryCollection if it crosses the antimeridian, by default True.
-        use_measured_properties : bool, optional
-            If True, use the current measured crater properties (semimajor_axis, semiminor_axis, location, orientation) instead of the initial ones, by default True.
-        follow_topography : bool, optional
-            If True, each vertex has the elevation of the surface beneath it. If False, the vertices have zero elevation (for
-            callers that set the elevations of many outlines at once). Default is True.
-        **kwargs : Any
-            |kwargs|
-
-        Returns
-        -------
-        geopandas.GeoSeries
-            A GeoSeries containing a Shapely Polygon in lon/lat degrees.
-        """
-        from pyproj import Geod
-        from shapely.geometry import GeometryCollection, LineString, Polygon
-        from shapely.ops import split
-
-        from cratermaker.components.surface import Surface
-
-        if surface is None and getattr(self, "morphology", None) is not None:
-            surface = self.morphology.surface
-        surface = Surface.maker(surface)
-        geod = Geod(a=surface.target.radius, b=surface.target.radius)
-        theta = np.linspace(0.0, 360.0, num=n, endpoint=True)
-        if use_measured_properties:
-            a = self.measured_semimajor_axis
-            b = self.measured_semiminor_axis
-            lon, lat = self.measured_location
-            phi = self.measured_orientation
-        else:
-            a = self.semimajor_axis
-            b = self.semiminor_axis
-            lon, lat = self.location
-            phi = self.orientation
-
-        # Polar radius of an axis-aligned ellipse in a Euclidean tangent plane
-        ct = np.cos(np.deg2rad(theta))
-        st = np.sin(np.deg2rad(theta))
-        r = (a * b) / np.sqrt((b * ct) ** 2 + (a * st) ** 2)
-
-        # Bearings (from east, CCW) rotated by azimuth
-        bearings = theta + phi % 360.0
-
-        # Forward geodesic for each bearing/distance
-        poly_lon, poly_lat, _ = geod.fwd(lon * np.ones_like(bearings), lat * np.ones_like(bearings), bearings, r)
-
-        # The elevation of each vertex is that of the surface beneath it (its nearest node), so the outline follows the topography
-        if follow_topography:
-            z = np.asarray(surface.node_elevation)[surface.find_nearest_nodes(poly_lon, poly_lat)]
-        else:
-            z = np.zeros_like(poly_lon)
-
-        # Correct for potential antimeridian crossing
-        if split_antimeridian and np.ptp(poly_lon) > 180.0:
-            center_sign = np.sign(lon)
-            poly_lon = np.where(np.sign(poly_lon) != center_sign, poly_lon + 360.0 * center_sign, poly_lon)
-            poly = Polygon(zip(poly_lon, poly_lat, z, strict=True))
-            merdian_lon = 180.0 * center_sign
-            meridian = LineString([(merdian_lon, -90.0), (merdian_lon, 90.0)])
-            poly = split(poly, meridian)
-
-            def lon_flip(lon, lat, z=None):
-                lon = np.where(np.abs(lon) >= 180.0, lon - 360.0 * np.sign(lon), lon)
-                return lon, lat
-
-            new_geoms = []
-            for p in poly.geoms:
-                if np.abs(p.centroid.x) > 180.0:
-                    from shapely import transform
-
-                    p = transform(p, lon_flip, interleaved=False)
-                new_geoms.append(p)
-            poly = GeometryCollection(new_geoms)
-
-        else:
-            poly = Polygon(zip(poly_lon, poly_lat, z, strict=True))
-
-        from geopandas import GeoSeries
-
-        return GeoSeries([poly], crs=surface.crs)
-
-    @classmethod
-    def from_file(cls, filename: str | Path, conserve_volume: bool = False, **kwargs: Any) -> list[Crater] | None:
-        """
-        Load a list of craters from a file.
-
-        Parameters
-        ----------
-        filename : str | Path
-            The path to the file to load from.
-        conserve_volume : bool, optional
-            Indicate whether to perform a volume conservation operation that will adjust the rim elevation and ejecta thickness values. Default is False.
-        **kwargs : Any
-            |kwargs|
-
-        Returns
-        -------
-        list[Crater] | None
-            A list of Crater objects loaded from the file, or None if no data.
-        """
-        filename = Path(filename)
-        if not filename.exists():
-            raise FileNotFoundError(f"File {filename} does not exist.")
-        extension = filename.suffix.lower().lstrip(".")
-        if extension == "nc":
-            ds = xr.open_dataset(filename, engine="h5netcdf")
-            craters = cls.from_xarray(ds, conserve_volume=conserve_volume, **kwargs)
-        elif extension == "csv":
-            craters = cls.from_csv_file(filename, conserve_volume=conserve_volume, **kwargs)
-        elif extension == "scc":
-            craters = cls.from_scc_file(filename, conserve_volume=conserve_volume, **kwargs)
-        return craters
-
-    @classmethod
-    def from_csv_file(cls, input_file: Path | str, conserve_volume: bool = False, **kwargs: Any) -> list[Crater]:
-        """
-        Import crater data from a CSV file.
-
-        Parameters
-        ----------
-        input_file : Path | str
-            The path to the CSV file containing crater data.
-        conserve_volume : bool, optional
-            Indicate whether to perform a volume conservation operation that will adjust the rim elevation and ejecta thickness values. Default is False.
-        **kwargs : Any
-            |kwargs|
-
-        Returns
-        -------
-        list[Crater]
-            A list of Crater objects imported from the CSV file.
-        """
-        import csv
-
-        craters = {}
-        input_file = Path(input_file)
-        if not input_file.exists():
-            raise FileNotFoundError(f"Input file '{input_file}' does not exist.")
-        with input_file.open(mode="r", newline="") as csvfile:
-            reader = csv.DictReader(csvfile)
-            for row in reader:
-                crater_data = _convert_tuple_vars(input_dict=row, inverse=True)
-                crater_data = {k: v for k, v in crater_data.items() if v is not None and v != ""}
-                for key, value in crater_data.items():
-                    if key in ["id", "production_sequence"]:
-                        crater_data[key] = int(value)
-                    elif isinstance(value, tuple | list):
-                        vnew = []
-                        for v in value:
-                            if v is None or v == "":
-                                continue
-                            vnew.append(float(v))
-                        if len(vnew) == len(value):
-                            crater_data[key] = vnew
-                        else:
-                            crater_data[key] = None
-                    else:
-                        try:
-                            crater_data[key] = float(value)
-                        except ValueError:
-                            continue
-                crater_data = {k: v for k, v in crater_data.items() if v is not None}
-                crater_data = _drop_legacy_rings(crater_data)
-                if crater_data is None:
-                    continue
-                # Values read from the file take priority over any keyword arguments of the same name
-                crater = cls.maker(**{**kwargs, **crater_data}, conserve_volume=conserve_volume, check_redundant_inputs=False)
-                craters[crater.id] = crater
-
-        return list(craters.values())
-
-    @classmethod
-    def from_scc_file(cls, input_file: Path | str, conserve_volume: bool = False, **kwargs: Any) -> list[Crater]:
-        """
-        Import crater data from a Spatial Crater Count file.
-
-        Parameters
-        ----------
-        input_file : Path | str
-            The path to the SCC file containing crater data.
-        conserve_volume : bool, optional
-            Indicate whether to perform a volume conservation operation that will adjust the rim elevation and ejecta thickness values. Default is False.
-        **kwargs: Any
-            |kwargs|
-
-        Returns
-        -------
-        list[Crater]
-            A list of Crater objects imported from the SCC file.
-        """
-        from craterstats import Spatialcount
-
-        craters = []
-        input_file = Path(input_file)
-        if not input_file.exists():
-            raise FileNotFoundError(f"Input file '{input_file}' does not exist.")
-        if input_file.suffix != ".scc":
-            raise ValueError(f"Input file '{input_file}' is not a .scc file.")
-        scc = Spatialcount(filename=str(input_file))
-        for diam, lon, lat in zip(scc.diam, scc.lon, scc.lat, strict=True):
-            crater = cls.maker(
-                **{**kwargs, "diameter": diam * 1e3, "location": (lon, lat)},
-                conserve_volume=conserve_volume,
-                check_redundant_inputs=False,
-            )
-            craters.append(crater)
-
-        return craters
-
-    @classmethod
-    def from_xarray(
-        cls,
-        dataset: xr.Dataset | dict,
-        interval: int | None = None,
-        conserve_volume: bool = False,
-        **kwargs,
-    ) -> list[Crater]:
-        """
-        Import crater data from an xarray Dataset.
-
-        Parameters
-        ----------
-        dataset : xr.Dataset | dict
-            The xarray Dataset containing crater data or a dictionary of xarray Datasets keyed by interval number.
-        interval : int, optional
-            The interval to import. It selects from a dictionary of datasets, or along the interval coordinate of a dataset that
-            has one. If None, the last interval is used. If the requested interval is missing, an empty list is returned. Default
-            is None.
-        conserve_volume : bool, optional
-            Indicate whether to perform a volume conservation operation that will adjust the rim elevation and ejecta thickness values. Default is False.
-        **kwargs : Any
-            |kwargs|
-
-        Returns
-        -------
-        list[Crater]
-            A list of Crater objects imported from the xarray Dataset.
-        """
-        if type(dataset) is dict:
-            if interval is None:
-                dataset = dataset[-1]
-            elif interval in dataset:
-                dataset = dataset[interval]
-            else:
-                return []
-        if "interval" in dataset.coords:
-            if interval is None:
-                dataset = dataset.isel(interval=-1)
-            elif interval in dataset.interval:
-                dataset = dataset.sel(interval=interval)
-            else:
-                return []
-        dataset.load()
-        if len(dataset) == 0:
-            return []
-        dims = dataset.dims
-        if len(dims) > 1:
-            raise ValueError(f"Dataset has more than one dimension: {dims}. Cannot convert to Crater objects.")
-        dimname = next(iter(dims))
-        n_rows = dataset.sizes[dimname]
-        if n_rows == 0:
-            return []
-
-        from cratermaker.components.morphology import Morphology, MorphologyCrater
-
-        call_kwargs = dict(kwargs)
-        if issubclass(cls, MorphologyCrater):
-            bound_morphology = getattr(cls, "_morphology", None)
-            if bound_morphology is not None:
-                call_kwargs["morphology"] = bound_morphology
-            else:
-                morph_arg = call_kwargs.pop("morphology", None)
-                call_kwargs["morphology"] = Morphology.maker(morph_arg, **call_kwargs)
-
-        def _clean_column(arr: np.ndarray) -> list[Any]:
-            if arr.ndim == 0:
-                v = arr.item()
-                if v is None or v == "" or (isinstance(v, float) and math.isnan(v)):
-                    return [None] * n_rows
-                return [v] * n_rows
-            vals = arr.tolist()
-            if arr.dtype.kind == "f":
-                if not np.isnan(arr).any():
-                    return vals
-                return [None if (v is None or math.isnan(v)) else v for v in vals]
-            if arr.dtype.kind in ("i", "u", "b"):
-                return vals
-            return [
-                None if (v is None or v == "" or (isinstance(v, float) and math.isnan(v))) else v
-                for v in vals
-            ]
-
-        columns: dict[str, list[Any]] = {
-            k: _clean_column(np.asarray(var.values))
-            for k, var in dataset.data_vars.items()
-            if k not in ("isring", "parent")
-        }
-        coord_vals = np.atleast_1d(dataset.coords[dimname].values).tolist()
-        mtype_col = columns.get("morphology_type")
-
-        # Identify tuple component columns once rather than rebuilding dicts in _convert_tuple_vars per row
-        lon_col = columns.pop("longitude", None)
-        lat_col = columns.pop("latitude", None)
-        mlon_col = columns.pop("measured_longitude", None)
-        mlat_col = columns.pop("measured_latitude", None)
-        prod_d_col = columns.pop("production_D", None)
-        prod_n_col = columns.pop("production_N", None)
-        prod_nsd_col = columns.pop("production_N_stdev", None)
-        prod_t_col = columns.pop("production_time", None)
-        prod_tsd_col = columns.pop("production_time_stdev", None)
-        col_items = list(columns.items())
-
-        craters: dict[Any, Crater] = {}
-        for i in tqdm(
-            range(n_rows), desc="Converting xarray Dataset to Crater objects", unit="crater", position=0, leave=False
-        ):
-            if mtype_col is not None and mtype_col[i] == "ring":
-                continue
-
-            crater_data: dict[str, Any] = {k: vals[i] for k, vals in col_items if vals[i] is not None}
-            if lon_col is not None or lat_col is not None:
-                lon_v = lon_col[i] if lon_col is not None else None
-                lat_v = lat_col[i] if lat_col is not None else None
-                if lon_v is not None or lat_v is not None:
-                    crater_data["location"] = [lon_v, lat_v]
-            if mlon_col is not None or mlat_col is not None:
-                mlon_v = mlon_col[i] if mlon_col is not None else None
-                mlat_v = mlat_col[i] if mlat_col is not None else None
-                if mlon_v is not None or mlat_v is not None:
-                    crater_data["measured_location"] = [mlon_v, mlat_v]
-            if prod_d_col is not None and prod_n_col is not None:
-                pd_v, pn_v = prod_d_col[i], prod_n_col[i]
-                if pd_v is not None and pn_v is not None:
-                    pnsd_v = prod_nsd_col[i] if prod_nsd_col is not None and prod_nsd_col[i] is not None else 0.0
-                    crater_data["production_ND"] = [pd_v, pn_v, pnsd_v]
-            if prod_t_col is not None and prod_t_col[i] is not None:
-                ptsd_v = prod_tsd_col[i] if prod_tsd_col is not None and prod_tsd_col[i] is not None else 0.0
-                crater_data["production_time"] = [prod_t_col[i], ptsd_v]
-
-            crater_data[dimname] = coord_vals[i]
-            # Values read from the dataset take priority over any keyword arguments of the same name
-            crater = cls.maker(
-                **{**call_kwargs, **crater_data},
-                conserve_volume=conserve_volume,
-                monte_carlo=False,
-                check_redundant_inputs=False,
-            )
-            craters[crater.id] = crater
-
-        return list(craters.values())
 
     @property
     def final_diameter(self) -> float | None:
@@ -1772,69 +1435,6 @@ class Crater(ComponentBase):
         """The direction of the projectile in degrees, measured clockwise from north. This is the same as `orientation`."""
         return self._fixed.projectile_direction
 
-
-def _drop_legacy_rings(crater_data: dict) -> dict | None:
-    """
-    Remove the nested rings of files written by versions that modeled the rings of multiring basins as separate ring craters.
-
-    Those files hold each ring as a row of its own (morphology type "ring", with the id of its crater in "parent") and an
-    "isring" flag on every row. Multiring basins now carry their ring as the ring scarp parameters of the crater, so the ring
-    rows are skipped and the two columns are dropped.
-
-    Parameters
-    ----------
-    crater_data : dict
-        The values of one row of the file.
-
-    Returns
-    -------
-    dict or None
-        The values without the ring columns, or None for a ring row.
-    """
-    if crater_data.get("morphology_type") == "ring":
-        return None
-    return {k: v for k, v in crater_data.items() if k not in ("isring", "parent")}
-
-
-def _convert_tuple_vars(input_dict: dict, inverse: bool = False) -> dict:
-    tuple_map = {
-        "location": ["longitude", "latitude"],
-        "measured_location": ["measured_longitude", "measured_latitude"],
-        "production_ND": ["production_D", "production_N", "production_N_stdev"],
-        "production_time": ["production_time", "production_time_stdev"],
-    }
-    new_dict = {k: v for k, v in input_dict.items() if v is not None and v != ""}
-
-    if inverse:
-        # Process aliases
-        if "production_D" in input_dict and "production_N" in input_dict:
-            prod_diam = input_dict.pop("production_D")
-            nval = input_dict.pop("production_N")
-            nstdev = input_dict.pop("production_N_stdev", 0.0)
-            if nstdev is None or nstdev == "":
-                nstdev = 0.0
-            new_dict["production_ND"] = [prod_diam, nval, nstdev]
-        if "production_time" in input_dict:
-            time_mean = input_dict.pop("production_time")
-            time_stdev = input_dict.pop("production_time_stdev", 0.0)
-            if time_stdev is None or time_stdev == "":
-                time_stdev = 0.0
-            new_dict["production_time"] = [time_mean, time_stdev]
-
-    for tup, varlist in tuple_map.items():
-        if inverse:
-            if any(var in varlist for var in input_dict):
-                if tup not in input_dict:
-                    new_dict[tup] = [None] * len(varlist)
-                for idx, var in enumerate(varlist):
-                    if var != tup and var in input_dict and input_dict[var] is not None:
-                        new_dict[tup][idx] = input_dict.get(var)
-        else:
-            if tup in input_dict:
-                _ = new_dict.pop(tup, None)
-                for idx, var in enumerate(varlist):
-                    new_dict[var] = input_dict[tup][idx]
-    return new_dict
 
 
 import_components(__name__, __path__)

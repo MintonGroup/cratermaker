@@ -329,6 +329,7 @@ class SFDPlot(AnalysisPlot):
         counting: Any | None = None,
         interval: int | None = None,
         production: Production | None = None,
+        scaling: Any | None = None,
         elapsed_n1: float | None = None,
         time_start: float | None = None,
         time_end: float = 0.0,
@@ -348,6 +349,10 @@ class SFDPlot(AnalysisPlot):
         self._counting = counting
         self._interval = interval
         self._production = production
+        if scaling is None and counting is not None:
+            morph = getattr(counting, "morphology", None)
+            scaling = getattr(morph, "scaling", None) if morph is not None else None
+        self._scaling = scaling
         self._elapsed_n1 = elapsed_n1
         self._time_start = time_start
         self._time_end = time_end
@@ -905,6 +910,7 @@ class SFDPlot(AnalysisPlot):
                         elapsed_n1=ref["elapsed_n1"],
                         time_start=ref["time_start"],
                         time_end=ref["time_end"],
+                        scaling=self._scaling,
                     )
                     * yfac
                 )
@@ -956,7 +962,12 @@ class SFDPlot(AnalysisPlot):
                 for age in ref["ages_my"]:
                     y_p = (
                         evaluate_production_sfd(
-                            prod, d_grid_m, presentation=self.y_axis, time_start=age, time_end=0.0
+                            prod,
+                            d_grid_m,
+                            presentation=self.y_axis,
+                            time_start=age,
+                            time_end=0.0,
+                            scaling=self._scaling,
                         )
                         * yfac
                     )
@@ -1013,10 +1024,23 @@ class SFDPlot(AnalysisPlot):
         yfac = self._y_from_si_factor
         d_region_m = 2.0 * float(np.sqrt(area_m2 / np.pi))
 
-        d_min_attr = getattr(self, "d_min", None)
-        d_max_attr = getattr(self, "d_max", None)
+        d_min_attr = self._default_d_min
+        d_max_attr = self._default_d_max
         d_lo_m = float(d_min_attr) if d_min_attr is not None else max(d_comp * 0.5, d_region_m * 1e-3, 1.0)
-        d_hi_m = float(d_max_attr) if d_max_attr is not None else max(d_region_m, d_lo_m * 50.0)
+        if d_max_attr is not None:
+            d_hi_m = float(d_max_attr)
+        else:
+            d_hi_m = max(d_region_m, d_lo_m * 50.0)
+            if hasattr(cnt, "get_diameters"):
+                try:
+                    emp_d = np.asarray(
+                        cnt.get_diameters("emplaced", interval=self._interval, use_measured_properties=False),
+                        dtype=np.float64,
+                    )
+                    if emp_d.size > 0:
+                        d_hi_m = max(d_hi_m, float(np.nanmax(emp_d)) * 1.25)
+                except (ValueError, TypeError, KeyError, AttributeError, OSError, RuntimeError):
+                    emp_d = None
         if d_hi_m <= d_lo_m:
             d_hi_m = d_lo_m * 50.0
 

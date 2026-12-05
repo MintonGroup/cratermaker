@@ -9,431 +9,30 @@
 //!   - `keyframe/<var>`: Full Zarr v3 typed arrays (directly readable by `xarray.open_zarr`).
 //!   - `deltas/<interval:06d>/`: Per-variable adaptive XOR deltas (`unchanged`, `sparse_xor`, or `dense_xor` with byte-shuffle).
 
+
+mod codec;
+
+pub use codec::{VarData, VarPayload};
+pub(crate) use codec::{ensure_group, read_typed_array, write_typed_array};
+
+use codec::{
+    DeltaEncoding, DeltaVarMeta, RaggedDatasetMeta, RaggedShardEntry, ShardEntry,
+    StoreManifest, VarSchema, ZSTD_LEVEL, compute_delta,
+};
+use crate::storage_common::{
+    apply_sparse_xor_inplace, byte_unshuffle_xor_inplace, dir_disk_bytes,
+    query_time_variables, read_json_if_exists, write_json_atomic,
+};
 use crate::surface::ragged::{RaggedCol, RaggedCsr, RaggedDtype, RaggedFaceData, RaggedSchema};
-use rayon::prelude::*;
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use zarrs::array::codec::ZstdCodec;
-use zarrs::array::{Array, ArrayBuilder, DataType, FillValue, data_type};
+use zarrs::array::{Array, ArrayBuilder, FillValue, data_type};
 use zarrs::filesystem::FilesystemStore;
 use zarrs::group::GroupBuilder;
 use zarrs::storage::ReadableWritableListableStorage;
-
-/// Fraction of changed elements at or below which we use `sparse_xor` instead of `dense_xor`.
-const SPARSE_THRESHOLD: f64 = 0.25;
-/// Default Zstd compression level (fast + strong compression on byte-shuffled data).
-const ZSTD_LEVEL: i32 = 3;
-
-/// Typed contiguous array data stored in `SurfaceStore`.
-#[derive(Clone, Debug, PartialEq)]
-pub enum VarData {
-    F64(Vec<f64>),
-    F32(Vec<f32>),
-    U64(Vec<u64>),
-    I64(Vec<i64>),
-    U32(Vec<u32>),
-    I32(Vec<i32>),
-    Bool(Vec<u8>),
-}
-
-impl VarData {
-    pub fn dtype_str(&self) -> &'static str {
-        match self {
-            VarData::F64(_) => "float64",
-            VarData::F32(_) => "float32",
-            VarData::U64(_) => "uint64",
-            VarData::I64(_) => "int64",
-            VarData::U32(_) => "uint32",
-            VarData::I32(_) => "int32",
-            VarData::Bool(_) => "bool",
-        }
-    }
-
-    pub fn itemsize(&self) -> usize {
-        match self {
-            VarData::F64(_) | VarData::U64(_) | VarData::I64(_) => 8,
-            VarData::F32(_) | VarData::U32(_) | VarData::I32(_) => 4,
-            VarData::Bool(_) => 1,
-        }
-    }
-
-    pub fn len(&self) -> usize {
-        match self {
-            VarData::F64(v) => v.len(),
-            VarData::F32(v) => v.len(),
-            VarData::U64(v) => v.len(),
-            VarData::I64(v) => v.len(),
-            VarData::U32(v) => v.len(),
-            VarData::I32(v) => v.len(),
-            VarData::Bool(v) => v.len(),
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    pub fn nbytes(&self) -> usize {
-        self.len() * self.itemsize()
-    }
-
-    fn zarr_data_type(&self) -> DataType {
-        match self {
-            VarData::F64(_) => data_type::float64(),
-            VarData::F32(_) => data_type::float32(),
-            VarData::U64(_) => data_type::uint64(),
-            VarData::I64(_) => data_type::int64(),
-            VarData::U32(_) => data_type::uint32(),
-            VarData::I32(_) => data_type::int32(),
-            VarData::Bool(_) => data_type::bool(),
-        }
-    }
-
-    fn zarr_fill_value(&self) -> FillValue {
-        match self {
-            VarData::F64(_) => FillValue::from(0.0f64),
-            VarData::F32(_) => FillValue::from(0.0f32),
-            VarData::U64(_) => FillValue::from(0u64),
-            VarData::I64(_) => FillValue::from(0i64),
-            VarData::U32(_) => FillValue::from(0u32),
-            VarData::I32(_) => FillValue::from(0i32),
-            VarData::Bool(_) => FillValue::from(false),
-        }
-    }
-
-    /// View underlying elements as raw little-endian bytes for bitwise XOR.
-    pub fn to_le_bytes(&self) -> Vec<u8> {
-        match self {
-            VarData::F64(v) => {
-                let mut out = vec![0u8; v.len() * 8];
-                out.par_chunks_exact_mut(8)
-                    .zip(v.par_iter())
-                    .for_each(|(dst, &x)| dst.copy_from_slice(&x.to_bits().to_le_bytes()));
-                out
-            }
-            VarData::F32(v) => {
-                let mut out = vec![0u8; v.len() * 4];
-                out.par_chunks_exact_mut(4)
-                    .zip(v.par_iter())
-                    .for_each(|(dst, &x)| dst.copy_from_slice(&x.to_bits().to_le_bytes()));
-                out
-            }
-            VarData::U64(v) => {
-                let mut out = vec![0u8; v.len() * 8];
-                out.par_chunks_exact_mut(8)
-                    .zip(v.par_iter())
-                    .for_each(|(dst, &x)| dst.copy_from_slice(&x.to_le_bytes()));
-                out
-            }
-            VarData::I64(v) => {
-                let mut out = vec![0u8; v.len() * 8];
-                out.par_chunks_exact_mut(8)
-                    .zip(v.par_iter())
-                    .for_each(|(dst, &x)| dst.copy_from_slice(&x.to_le_bytes()));
-                out
-            }
-            VarData::U32(v) => {
-                let mut out = vec![0u8; v.len() * 4];
-                out.par_chunks_exact_mut(4)
-                    .zip(v.par_iter())
-                    .for_each(|(dst, &x)| dst.copy_from_slice(&x.to_le_bytes()));
-                out
-            }
-            VarData::I32(v) => {
-                let mut out = vec![0u8; v.len() * 4];
-                out.par_chunks_exact_mut(4)
-                    .zip(v.par_iter())
-                    .for_each(|(dst, &x)| dst.copy_from_slice(&x.to_le_bytes()));
-                out
-            }
-            VarData::Bool(v) => v.clone(),
-        }
-    }
-
-    pub fn from_le_bytes(dtype: &str, bytes: &[u8]) -> Result<Self, String> {
-        match dtype {
-            "float64" => Ok(VarData::F64(
-                bytes
-                    .par_chunks_exact(8)
-                    .map(|c| f64::from_bits(u64::from_le_bytes(c.try_into().unwrap())))
-                    .collect(),
-            )),
-            "float32" => Ok(VarData::F32(
-                bytes
-                    .par_chunks_exact(4)
-                    .map(|c| f32::from_bits(u32::from_le_bytes(c.try_into().unwrap())))
-                    .collect(),
-            )),
-            "uint64" => Ok(VarData::U64(
-                bytes
-                    .par_chunks_exact(8)
-                    .map(|c| u64::from_le_bytes(c.try_into().unwrap()))
-                    .collect(),
-            )),
-            "int64" => Ok(VarData::I64(
-                bytes
-                    .par_chunks_exact(8)
-                    .map(|c| i64::from_le_bytes(c.try_into().unwrap()))
-                    .collect(),
-            )),
-            "uint32" => Ok(VarData::U32(
-                bytes
-                    .par_chunks_exact(4)
-                    .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
-                    .collect(),
-            )),
-            "int32" => Ok(VarData::I32(
-                bytes
-                    .par_chunks_exact(4)
-                    .map(|c| i32::from_le_bytes(c.try_into().unwrap()))
-                    .collect(),
-            )),
-            "bool" => Ok(VarData::Bool(bytes.to_vec())),
-            other => Err(format!("Unsupported dtype: {other}")),
-        }
-    }
-}
-
-/// Complete variable payload (data + dimensions + shape + metadata attributes).
-#[derive(Clone, Debug)]
-pub struct VarPayload {
-    pub dims: Vec<String>,
-    pub shape: Vec<usize>,
-    pub attrs: serde_json::Map<String, serde_json::Value>,
-    pub data: VarData,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct VarSchema {
-    dims: Vec<String>,
-    shape: Vec<usize>,
-    dtype: String,
-    attrs: serde_json::Map<String, serde_json::Value>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum DeltaEncoding {
-    Unchanged,
-    SparseXor,
-    DenseXor,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct DeltaVarMeta {
-    encoding: DeltaEncoding,
-    nnz: usize,
-    itemsize: usize,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct ShardEntry {
-    shard_name: String,
-    keyframe_interval: i64,
-    intervals: Vec<i64>,
-    schema: BTreeMap<String, VarSchema>,
-    keyframe_bytes: u64,
-    cum_delta_bytes: u64,
-    /// Per-interval delta encoding map: interval -> (var_name -> DeltaVarMeta)
-    deltas: BTreeMap<i64, BTreeMap<String, DeltaVarMeta>>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct RaggedDatasetMeta {
-    schema: RaggedSchema,
-    n_face: usize,
-    attrs: serde_json::Map<String, serde_json::Value>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct RaggedShardEntry {
-    shard_name: String,
-    keyframe_interval: i64,
-    intervals: Vec<i64>,
-    datasets: BTreeMap<String, RaggedDatasetMeta>,
-    /// Per-interval map: interval -> (dataset_name -> number of changed faces; 0 = unchanged)
-    deltas: BTreeMap<i64, BTreeMap<String, usize>>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct StoreManifest {
-    format: String,
-    shard_size: Option<usize>,
-    storage_precision: Option<f64>,
-    has_latest_exact: bool,
-    static_vars: BTreeMap<String, VarSchema>,
-    time_variables: BTreeMap<i64, BTreeMap<String, f64>>,
-    shards: Vec<ShardEntry>,
-    #[serde(default)]
-    ragged_shards: Vec<RaggedShardEntry>,
-}
-
-impl Default for StoreManifest {
-    fn default() -> Self {
-        Self {
-            format: "cratermaker-zarr-sharded-xor-v1".to_string(),
-            shard_size: Some(50),
-            storage_precision: None,
-            has_latest_exact: false,
-            static_vars: BTreeMap::new(),
-            time_variables: BTreeMap::new(),
-            shards: Vec::new(),
-            ragged_shards: Vec::new(),
-        }
-    }
-}
-
-/// Byte-shuffle: transpose `[n_elems, itemsize]` -> `[itemsize, n_elems]` in parallel.
-fn byte_shuffle(bytes: &[u8], itemsize: usize) -> Vec<u8> {
-    if itemsize <= 1 || bytes.is_empty() {
-        return bytes.to_vec();
-    }
-    let n = bytes.len() / itemsize;
-    let mut out = vec![0u8; bytes.len()];
-    out.par_chunks_exact_mut(n)
-        .enumerate()
-        .for_each(|(b, plane)| {
-            for i in 0..n {
-                plane[i] = bytes[i * itemsize + b];
-            }
-        });
-    out
-}
-
-/// Inverse byte-shuffle + XOR directly into `target` in parallel.
-fn byte_unshuffle_xor_inplace(target: &mut [u8], shuffled_xor: &[u8], itemsize: usize) {
-    if target.is_empty() {
-        return;
-    }
-    if itemsize <= 1 {
-        target
-            .par_iter_mut()
-            .zip(shuffled_xor.par_iter())
-            .for_each(|(t, &x)| *t ^= x);
-        return;
-    }
-    let n = target.len() / itemsize;
-    target
-        .par_chunks_exact_mut(itemsize)
-        .enumerate()
-        .for_each(|(i, dst)| {
-            for b in 0..itemsize {
-                dst[b] ^= shuffled_xor[b * n + i];
-            }
-        });
-}
-
-/// Apply sparse XOR `(indices, xor_bytes)` directly into `target`.
-fn apply_sparse_xor_inplace(target: &mut [u8], indices: &[u32], xor_bytes: &[u8], itemsize: usize) {
-    for (k, &idx) in indices.iter().enumerate() {
-        let off = (idx as usize) * itemsize;
-        let xoff = k * itemsize;
-        for b in 0..itemsize {
-            target[off + b] ^= xor_bytes[xoff + b];
-        }
-    }
-}
-
-/// Compute XOR delta between `old_data` and `new_data`, optionally applying `precision` tolerance
-/// for floating-point variables without cumulative drift.
-///
-/// Returns `(encoding, nnz, effective_reconstructed_data, sparse_indices, delta_payload_bytes)`.
-fn compute_delta(
-    old_data: &VarData,
-    new_data: &VarData,
-    precision: Option<f64>,
-) -> Result<(DeltaEncoding, usize, VarData, Vec<u32>, Vec<u8>), String> {
-    if old_data.dtype_str() != new_data.dtype_str() || old_data.len() != new_data.len() {
-        return Err("Variable dtype or length mismatch during delta computation".to_string());
-    }
-    let n = new_data.len();
-    let itemsize = new_data.itemsize();
-
-    // Determine effective reconstructed data (quantized if precision is set on floats)
-    let effective_new = match (old_data, new_data, precision) {
-        (VarData::F64(old_v), VarData::F64(new_v), Some(tol)) if tol > 0.0 => {
-            let eff: Vec<f64> = old_v
-                .par_iter()
-                .zip(new_v.par_iter())
-                .map(|(&o, &nv)| {
-                    if (nv - o).abs() < tol && nv.is_finite() && o.is_finite() {
-                        o
-                    } else {
-                        nv
-                    }
-                })
-                .collect();
-            VarData::F64(eff)
-        }
-        (VarData::F32(old_v), VarData::F32(new_v), Some(tol)) if tol > 0.0 => {
-            let tolf = tol as f32;
-            let eff: Vec<f32> = old_v
-                .par_iter()
-                .zip(new_v.par_iter())
-                .map(|(&o, &nv)| {
-                    if (nv - o).abs() < tolf && nv.is_finite() && o.is_finite() {
-                        o
-                    } else {
-                        nv
-                    }
-                })
-                .collect();
-            VarData::F32(eff)
-        }
-        _ => new_data.clone(),
-    };
-
-    let old_bytes = old_data.to_le_bytes();
-    let new_bytes = effective_new.to_le_bytes();
-
-    // Compute element-wise XOR bytes and count non-zero elements in parallel
-    let mut xor_bytes = vec![0u8; old_bytes.len()];
-    xor_bytes
-        .par_iter_mut()
-        .zip(old_bytes.par_iter().zip(new_bytes.par_iter()))
-        .for_each(|(dst, (&o, &nv))| *dst = o ^ nv);
-
-    let changed_indices: Vec<u32> = (0..n)
-        .into_par_iter()
-        .filter_map(|i| {
-            let off = i * itemsize;
-            let mut nz = 0u8;
-            for b in 0..itemsize {
-                nz |= xor_bytes[off + b];
-            }
-            if nz != 0 { Some(i as u32) } else { None }
-        })
-        .collect();
-
-    let nnz = changed_indices.len();
-    if nnz == 0 {
-        return Ok((DeltaEncoding::Unchanged, 0, effective_new, Vec::new(), Vec::new()));
-    }
-
-    if n > 0 && (nnz as f64 / n as f64) <= SPARSE_THRESHOLD {
-        let mut sparse_xor = vec![0u8; nnz * itemsize];
-        sparse_xor
-            .par_chunks_exact_mut(itemsize)
-            .zip(changed_indices.par_iter())
-            .for_each(|(dst, &idx)| {
-                let off = (idx as usize) * itemsize;
-                dst.copy_from_slice(&xor_bytes[off..off + itemsize]);
-            });
-        Ok((
-            DeltaEncoding::SparseXor,
-            nnz,
-            effective_new,
-            changed_indices,
-            sparse_xor,
-        ))
-    } else {
-        let shuffled = byte_shuffle(&xor_bytes, itemsize);
-        Ok((DeltaEncoding::DenseXor, nnz, effective_new, Vec::new(), shuffled))
-    }
-}
 
 /// Pure-Rust Zarr v3 sharded surface store.
 pub struct SurfaceStore {
@@ -448,134 +47,6 @@ pub struct SurfaceStore {
     last_ragged: BTreeMap<String, RaggedFaceData>,
 }
 
-/// Create (or overwrite the metadata of) a Zarr v3 group at `path`.
-pub(crate) fn ensure_group(store: &ReadableWritableListableStorage, path: &str) -> Result<(), String> {
-    let group = GroupBuilder::new()
-        .build(store.clone(), path)
-        .map_err(|e| format!("Failed to build Zarr group {path}: {e}"))?;
-    group
-        .store_metadata()
-        .map_err(|e| format!("Failed to write Zarr group metadata {path}: {e}"))?;
-    Ok(())
-}
-
-/// Write `payload` as a single-chunk, Zstd-compressed Zarr v3 array at `path` (with dimension names and
-/// `_ARRAY_DIMENSIONS` for xarray interoperability). Returns the compressed bytes on disk.
-pub(crate) fn write_typed_array(
-store: &ReadableWritableListableStorage,
-root_dir: &Path,
-path: &str,
-payload: &VarPayload,
-) -> Result<u64, String> {
-    let shape_u64: Vec<u64> = payload.shape.iter().map(|&s| s as u64).collect();
-    let chunk_shape: Vec<u64> = shape_u64.iter().map(|&s| s.max(1)).collect();
-    let mut builder = ArrayBuilder::new(
-        shape_u64.clone(),
-        chunk_shape,
-        payload.data.zarr_data_type(),
-        payload.data.zarr_fill_value(),
-    );
-    builder.bytes_to_bytes_codecs(vec![Arc::new(ZstdCodec::new(ZSTD_LEVEL, false))]);
-    builder.dimension_names(Some(payload.dims.clone()));
-
-    let mut attrs = payload.attrs.clone();
-    // Also store _ARRAY_DIMENSIONS for xarray / zarr interoperability
-    attrs.insert(
-        "_ARRAY_DIMENSIONS".to_string(),
-        serde_json::json!(payload.dims),
-    );
-    builder.attributes(attrs);
-
-    let array = builder
-        .build(store.clone(), path)
-        .map_err(|e| format!("Failed to build Zarr array {path}: {e}"))?;
-    array
-        .store_metadata()
-        .map_err(|e| format!("Failed to store metadata for {path}: {e}"))?;
-
-    if !payload.data.is_empty() {
-        let chunk_idx = vec![0u64; payload.shape.len()];
-        match &payload.data {
-            VarData::F64(v) => array.store_chunk(&chunk_idx, v.as_slice()),
-            VarData::F32(v) => array.store_chunk(&chunk_idx, v.as_slice()),
-            VarData::U64(v) => array.store_chunk(&chunk_idx, v.as_slice()),
-            VarData::I64(v) => array.store_chunk(&chunk_idx, v.as_slice()),
-            VarData::U32(v) => array.store_chunk(&chunk_idx, v.as_slice()),
-            VarData::I32(v) => array.store_chunk(&chunk_idx, v.as_slice()),
-            VarData::Bool(v) => {
-                let bv: Vec<bool> = v.iter().map(|&x| x != 0).collect();
-                array.store_chunk(&chunk_idx, bv.as_slice())
-            }
-        }
-        .map_err(|e| format!("Failed to write chunk for {path}: {e}"))?;
-    }
-
-    // Compute compressed chunk size on disk
-    let rel = path.trim_start_matches('/');
-    let disk_dir = root_dir.join(rel);
-    Ok(dir_disk_bytes(&disk_dir))
-}
-
-/// Read a single-chunk Zarr v3 array of the given `dtype` and `shape` written by [`write_typed_array`].
-pub(crate) fn read_typed_array(
-store: &ReadableWritableListableStorage,
-path: &str,
-dtype: &str,
-shape: &[usize],
-) -> Result<VarData, String> {
-    let array = Array::open(store.clone(), path)
-        .map_err(|e| format!("Failed to open Zarr array {path}: {e}"))?;
-    let total: usize = shape.iter().product();
-    if total == 0 {
-        return VarData::from_le_bytes(dtype, &[]);
-    }
-    let chunk_idx = vec![0u64; shape.len()];
-    match dtype {
-        "float64" => {
-            let v: Vec<f64> = array
-                .retrieve_chunk(&chunk_idx)
-                .map_err(|e| format!("Failed to read {path}: {e}"))?;
-            Ok(VarData::F64(v))
-        }
-        "float32" => {
-            let v: Vec<f32> = array
-                .retrieve_chunk(&chunk_idx)
-                .map_err(|e| format!("Failed to read {path}: {e}"))?;
-            Ok(VarData::F32(v))
-        }
-        "uint64" => {
-            let v: Vec<u64> = array
-                .retrieve_chunk(&chunk_idx)
-                .map_err(|e| format!("Failed to read {path}: {e}"))?;
-            Ok(VarData::U64(v))
-        }
-        "int64" => {
-            let v: Vec<i64> = array
-                .retrieve_chunk(&chunk_idx)
-                .map_err(|e| format!("Failed to read {path}: {e}"))?;
-            Ok(VarData::I64(v))
-        }
-        "uint32" => {
-            let v: Vec<u32> = array
-                .retrieve_chunk(&chunk_idx)
-                .map_err(|e| format!("Failed to read {path}: {e}"))?;
-            Ok(VarData::U32(v))
-        }
-        "int32" => {
-            let v: Vec<i32> = array
-                .retrieve_chunk(&chunk_idx)
-                .map_err(|e| format!("Failed to read {path}: {e}"))?;
-            Ok(VarData::I32(v))
-        }
-        "bool" => {
-            let v: Vec<bool> = array
-                .retrieve_chunk(&chunk_idx)
-                .map_err(|e| format!("Failed to read {path}: {e}"))?;
-            Ok(VarData::Bool(v.into_iter().map(u8::from).collect()))
-        }
-        other => Err(format!("Unsupported dtype {other} at {path}")),
-    }
-}
 
 impl SurfaceStore {
     /// Open an existing `surface.zarr` store or create a new one.
@@ -591,11 +62,8 @@ impl SurfaceStore {
             .map_err(|e| format!("Failed to open FilesystemStore: {e}"))?;
         let store: ReadableWritableListableStorage = Arc::new(fs_store);
 
-        let manifest_path = root_dir.join("cratermaker_index.json");
-        let manifest = if manifest_path.exists() {
-            let txt = fs::read_to_string(&manifest_path)
-                .map_err(|e| format!("Failed to read manifest: {e}"))?;
-            serde_json::from_str(&txt).map_err(|e| format!("Failed to parse manifest: {e}"))?
+        let manifest = if let Some(m) = read_json_if_exists(&root_dir, "cratermaker_index.json")? {
+            m
         } else {
             // Initialize Zarr v3 root group
             let mut root_group = GroupBuilder::new()
@@ -633,13 +101,7 @@ impl SurfaceStore {
     }
 
     fn write_manifest_atomic(root_dir: &Path, manifest: &StoreManifest) -> Result<(), String> {
-        let target = root_dir.join("cratermaker_index.json");
-        let tmp = root_dir.join(".cratermaker_index.json.tmp");
-        let json =
-            serde_json::to_string_pretty(manifest).map_err(|e| format!("Manifest serialize error: {e}"))?;
-        fs::write(&tmp, json).map_err(|e| format!("Failed to write temp manifest: {e}"))?;
-        fs::rename(&tmp, &target).map_err(|e| format!("Failed to rename manifest: {e}"))?;
-        Ok(())
+        write_json_atomic(root_dir, "cratermaker_index.json", manifest)
     }
 
     fn save_manifest(&self) -> Result<(), String> {
@@ -754,10 +216,10 @@ impl SurfaceStore {
     ) -> Result<BTreeMap<String, VarPayload>, String> {
         let mut out = BTreeMap::new();
         for (name, schema) in &self.manifest.static_vars {
-            if let Some(filter) = var_names {
-                if !filter.contains(name) {
-                    continue;
-                }
+            if let Some(filter) = var_names
+                && !filter.contains(name)
+            {
+                continue;
             }
             let path = format!("/static/{name}");
             let data = self.read_typed_array(&path, schema)?;
@@ -864,21 +326,20 @@ impl SurfaceStore {
         time_variables: &BTreeMap<String, f64>,
     ) -> Result<bool, String> {
         // If overwriting or rewinding to an existing/earlier interval, truncate cleanly first
-        if let Some(&max_iv) = self.get_saved_interval_numbers().last() {
-            if interval <= max_iv {
-                self.truncate_from(interval)?;
-            }
+        if let Some(&max_iv) = self.get_saved_interval_numbers().last()
+            && interval <= max_iv
+        {
+            self.truncate_from(interval)?;
         }
 
         // Warm in-memory cache if reopening an existing store on disk
-        if self.last_interval.is_none() {
-            if let Some(last_shard) = self.manifest.shards.last() {
-                if let Some(&prev_iv) = last_shard.intervals.last() {
-                    let loaded = self.load_interval_raw(prev_iv, None, false)?;
-                    self.last_reconstructed = loaded.into_iter().map(|(k, v)| (k, v.data)).collect();
-                    self.last_interval = Some(prev_iv);
-                }
-            }
+        if self.last_interval.is_none()
+            && let Some(last_shard) = self.manifest.shards.last()
+            && let Some(&prev_iv) = last_shard.intervals.last()
+        {
+            let loaded = self.load_interval_raw(prev_iv, None, false)?;
+            self.last_reconstructed = loaded.into_iter().map(|(k, v)| (k, v.data)).collect();
+            self.last_interval = Some(prev_iv);
         }
 
         let new_schema: BTreeMap<String, VarSchema> = vars
@@ -900,10 +361,10 @@ impl SurfaceStore {
         let mut need_new_shard = self.manifest.shards.is_empty() || self.last_interval.is_none();
         if !need_new_shard {
             let active = self.manifest.shards.last().unwrap();
-            if let Some(max_count) = self.manifest.shard_size {
-                if active.intervals.len() >= max_count {
-                    need_new_shard = true;
-                }
+            if let Some(max_count) = self.manifest.shard_size
+                && active.intervals.len() >= max_count
+            {
+                need_new_shard = true;
             }
             if !need_new_shard && active.schema.len() != new_schema.len() {
                 need_new_shard = true;
@@ -1056,16 +517,7 @@ impl SurfaceStore {
 
     /// Return time variables for a specific interval (or all intervals if `None`).
     pub fn get_time_variables(&self, interval: Option<i64>) -> BTreeMap<i64, BTreeMap<String, f64>> {
-        match interval {
-            Some(iv) => {
-                let mut m = BTreeMap::new();
-                if let Some(tv) = self.manifest.time_variables.get(&iv) {
-                    m.insert(iv, tv.clone());
-                }
-                m
-            }
-            None => self.manifest.time_variables.clone(),
-        }
+        query_time_variables(&self.manifest.time_variables, interval)
     }
 
     fn find_shard(&self, interval: i64) -> Result<(&ShardEntry, usize), String> {
@@ -1097,10 +549,10 @@ impl SurfaceStore {
         if allow_latest_exact && is_latest && self.manifest.has_latest_exact {
             let mut out = BTreeMap::new();
             for (name, schema) in &shard.schema {
-                if let Some(filter) = var_names {
-                    if !filter.contains(name) {
-                        continue;
-                    }
+                if let Some(filter) = var_names
+                    && !filter.contains(name)
+                {
+                    continue;
                 }
                 let data = self.read_typed_array(&format!("/latest/{name}"), schema)?;
                 out.insert(
@@ -1122,10 +574,10 @@ impl SurfaceStore {
         let mut selected_schemas: BTreeMap<String, &VarSchema> = BTreeMap::new();
 
         for (name, schema) in &shard.schema {
-            if let Some(filter) = var_names {
-                if !filter.contains(name) {
-                    continue;
-                }
+            if let Some(filter) = var_names
+                && !filter.contains(name)
+            {
+                continue;
             }
             let data = self.read_typed_array(&format!("{kf_prefix}/{name}"), schema)?;
             byte_buffers.insert(name.clone(), data.to_le_bytes());
@@ -1239,10 +691,10 @@ impl SurfaceStore {
 
             let mut out = BTreeMap::new();
             for (name, schema) in &shard_to.schema {
-                if let Some(filter) = var_names {
-                    if !filter.contains(name) {
-                        continue;
-                    }
+                if let Some(filter) = var_names
+                    && !filter.contains(name)
+                {
+                    continue;
                 }
                 if let Some(cur_payload) = current_state.get(name) {
                     let mut buf = cur_payload.data.to_le_bytes();
@@ -1262,7 +714,7 @@ impl SurfaceStore {
                     );
                 } else {
                     // Variable wasn't in current_state -> fall back to loading it cleanly
-                    let loaded = self.load_interval_raw(to_interval, Some(&[name.clone()]), true)?;
+                    let loaded = self.load_interval_raw(to_interval, Some(std::slice::from_ref(name)), true)?;
                     if let Some(p) = loaded.into_iter().next() {
                         out.insert(p.0, p.1);
                     }
@@ -1415,25 +867,23 @@ impl SurfaceStore {
             .last()
             .and_then(|s| s.intervals.last())
             .copied()
+            && interval <= last_iv
         {
-            if interval <= last_iv {
-                self.truncate_ragged_from(interval)?;
-            }
+            self.truncate_ragged_from(interval)?;
         }
 
         // Warm cache on reopen
-        if self.last_ragged_interval.is_none() {
-            if let Some(last_iv) = self
+        if self.last_ragged_interval.is_none()
+            && let Some(last_iv) = self
                 .manifest
                 .ragged_shards
                 .last()
                 .and_then(|s| s.intervals.last())
                 .copied()
-            {
-                let loaded = self.load_ragged_interval(last_iv, None)?;
-                self.last_ragged = loaded;
-                self.last_ragged_interval = Some(last_iv);
-            }
+        {
+            let loaded = self.load_ragged_interval(last_iv, None)?;
+            self.last_ragged = loaded;
+            self.last_ragged_interval = Some(last_iv);
         }
 
         let new_datasets: BTreeMap<String, RaggedDatasetMeta> = ragged_map
@@ -1454,10 +904,10 @@ impl SurfaceStore {
             self.manifest.ragged_shards.is_empty() || self.last_ragged_interval.is_none();
         if !need_new_shard {
             let active = self.manifest.ragged_shards.last().unwrap();
-            if let Some(sz) = self.manifest.shard_size {
-                if active.intervals.len() >= sz {
-                    need_new_shard = true;
-                }
+            if let Some(sz) = self.manifest.shard_size
+                && active.intervals.len() >= sz
+            {
+                need_new_shard = true;
             }
             if !need_new_shard && active.datasets.len() != new_datasets.len() {
                 need_new_shard = true;
@@ -1567,10 +1017,10 @@ impl SurfaceStore {
 
         let mut out = BTreeMap::new();
         for (name, meta) in &shard.datasets {
-            if let Some(filter) = names {
-                if !filter.contains(name) {
-                    continue;
-                }
+            if let Some(filter) = names
+                && !filter.contains(name)
+            {
+                continue;
             }
             let kf_csr = self.read_ragged_csr(&format!("{kf_prefix}/{name}"), meta, meta.n_face)?;
             let mut rdata = RaggedFaceData::from_csr(&kf_csr)?;
@@ -1595,21 +1045,6 @@ impl SurfaceStore {
         }
         Ok(out)
     }
-}
-
-fn dir_disk_bytes(dir: &Path) -> u64 {
-    let mut total = 0u64;
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                total += dir_disk_bytes(&p);
-            } else if let Ok(meta) = p.metadata() {
-                total += meta.len();
-            }
-        }
-    }
-    total
 }
 
 #[cfg(test)]

@@ -2,14 +2,161 @@
 
 use crate::surface::ragged_bindings::PyRaggedFaceData;
 use cratermaker_components::subsurface::composition::{
-    CompositionStack, MaterialSpec, TransportMode,
+    CompositionStack, MaterialSpec, PoissonMixingPlan, SecondaryMixingParams, TransportMode,
 };
 use numpy::{PyArray1, PyArray2, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
+use std::collections::HashMap;
 
-#[pyclass(name = "CompositionStack")]
+/// Compute Abramov et al. (2012) / Huang et al. (2018) impact melt volume fraction `V_melt / V_tc`.
+#[pyfunction]
+pub fn abramov_melt_fraction(
+    projectile_diameter: f64,
+    gravity: f64,
+    impact_velocity: f64,
+    melt_energy: f64,
+) -> f64 {
+    cratermaker_components::subsurface::abramov_melt_fraction(
+        projectile_diameter,
+        gravity,
+        impact_velocity,
+        melt_energy,
+    )
+}
+
+/// Cached quadrature plan for subpixel primary + Minton/Costello secondary Poisson overturning.
+#[pyclass(name = "PoissonMixingPlan", module = "cratermaker.bindings.subsurface_bindings")]
+pub struct PyPoissonMixingPlan {
+    pub inner: PoissonMixingPlan,
+}
+
+#[pymethods]
+impl PyPoissonMixingPlan {
+    #[new]
+    #[pyo3(signature = (
+        bin_face_indices, bin_max_sizes, smallest_length, target_radius, excavation_ratio,
+        include_secondaries, secondary_mixing_factor, sec_max_frac, sec_d_min, sec_h_ratio, sec_kp1,
+        fe=None, degradation_params=None, radial_d_min=None, radial_r_max=None, custom_secondary_kd=None
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn new<'py>(
+        py: Python<'py>,
+        bin_face_indices: Vec<PyReadonlyArray1<'py, i64>>,
+        bin_max_sizes: Vec<f64>,
+        smallest_length: f64,
+        target_radius: f64,
+        excavation_ratio: f64,
+        include_secondaries: bool,
+        secondary_mixing_factor: f64,
+        sec_max_frac: f64,
+        sec_d_min: f64,
+        sec_h_ratio: f64,
+        sec_kp1: f64,
+        fe: Option<f64>,
+        degradation_params: Option<HashMap<String, f64>>,
+        radial_d_min: Option<PyReadonlyArray1<'py, f64>>,
+        radial_r_max: Option<PyReadonlyArray1<'py, f64>>,
+        custom_secondary_kd: Option<Vec<Option<Vec<f64>>>>,
+    ) -> PyResult<Self> {
+        let fi_owned: Vec<Vec<i64>> = bin_face_indices
+            .iter()
+            .map(|a| a.as_array().to_vec())
+            .collect();
+        let sec_params = SecondaryMixingParams {
+            max_frac: sec_max_frac,
+            d_min: sec_d_min,
+            h_ratio: sec_h_ratio,
+            kp1: sec_kp1,
+        };
+        let deg = crate::morphology::form_crater_bindings::parse_degradation_params(
+            fe,
+            degradation_params.as_ref(),
+        )?;
+        let rad_owned = match (radial_d_min, radial_r_max) {
+            (Some(d), Some(r)) => Some((d.as_array().to_vec(), r.as_array().to_vec())),
+            _ => None,
+        };
+        let inner = py.detach(|| {
+            let rad_ref = rad_owned
+                .as_ref()
+                .map(|(d, r)| (d.as_slice(), r.as_slice()));
+            PoissonMixingPlan::build(
+                fi_owned,
+                &bin_max_sizes,
+                smallest_length,
+                target_radius,
+                excavation_ratio,
+                include_secondaries,
+                secondary_mixing_factor,
+                &sec_params,
+                &deg,
+                rad_ref,
+                custom_secondary_kd.as_deref(),
+            )
+        });
+        Ok(Self { inner })
+    }
+
+    #[staticmethod]
+    #[allow(clippy::too_many_arguments)]
+    pub fn secondary_midpoints<'py>(
+        py: Python<'py>,
+        bin_face_counts: Vec<usize>,
+        bin_max_sizes: Vec<f64>,
+        smallest_length: f64,
+        excavation_ratio: f64,
+        include_secondaries: bool,
+        sec_max_frac: f64,
+        sec_d_min: f64,
+        sec_h_ratio: f64,
+        sec_kp1: f64,
+        has_radial_profile: bool,
+    ) -> Vec<Option<Bound<'py, PyArray1<f64>>>> {
+        let sec_params = SecondaryMixingParams {
+            max_frac: sec_max_frac,
+            d_min: sec_d_min,
+            h_ratio: sec_h_ratio,
+            kp1: sec_kp1,
+        };
+        PoissonMixingPlan::secondary_midpoints(
+            &bin_face_counts,
+            &bin_max_sizes,
+            smallest_length,
+            excavation_ratio,
+            include_secondaries,
+            &sec_params,
+            has_radial_profile,
+        )
+        .into_iter()
+        .map(|opt| opt.map(|arr| PyArray1::from_owned_array(py, arr)))
+        .collect()
+    }
+
+    #[getter]
+    pub fn num_bins(&self) -> usize {
+        self.inner.bins.len()
+    }
+
+    #[getter]
+    pub fn crater_edges<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_owned_array(py, self.inner.crater_edges.clone())
+    }
+
+    pub fn has_active_overturn(&self, n_formed: PyReadonlyArray1<'_, f64>) -> PyResult<bool> {
+        Ok(self.inner.has_active_overturn(n_formed.as_slice()?))
+    }
+}
+
+type SampledCore<'py> = (
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray2<f64>>,
+    Bound<'py, PyArray1<f64>>,
+);
+type AgeDistribution<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
+
+#[pyclass(name = "CompositionStack", module = "cratermaker.bindings.subsurface_bindings")]
 pub struct PyCompositionStack {
     pub inner: CompositionStack,
 }
@@ -117,17 +264,7 @@ impl PyCompositionStack {
     }
 
     pub fn set_transport_mode(&mut self, mode: &str) -> PyResult<()> {
-        self.inner.transport_mode = match mode.to_lowercase().as_str() {
-            "inverted_stratigraphy" | "maxwell_z" | "inverted" => {
-                TransportMode::InvertedStratigraphy
-            }
-            "well_mixed" | "mixed" => TransportMode::WellMixed,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "Unknown transport mode {other:?}; expected 'maxwell_z'/'inverted_stratigraphy' or 'well_mixed'"
-                )));
-            }
-        };
+        self.inner.transport_mode = TransportMode::parse(mode).map_err(PyValueError::new_err)?;
         Ok(())
     }
 
@@ -161,9 +298,9 @@ impl PyCompositionStack {
             Some(a) => Some(a.as_slice()?),
             None => None,
         };
-        let arr = self
-            .inner
-            .surface_fraction(material, depth, fi)
+        let inner = &self.inner;
+        let arr = py
+            .detach(|| inner.surface_fraction(material, depth, fi))
             .map_err(PyValueError::new_err)?;
         Ok(PyArray1::from_owned_array(py, arr))
     }
@@ -179,9 +316,9 @@ impl PyCompositionStack {
             Some(a) => Some(a.as_slice()?),
             None => None,
         };
-        let arr = self
-            .inner
-            .surface_albedo(depth, fi)
+        let inner = &self.inner;
+        let arr = py
+            .detach(|| inner.surface_albedo(depth, fi))
             .map_err(PyValueError::new_err)?;
         Ok(PyArray1::from_owned_array(py, arr))
     }
@@ -197,7 +334,8 @@ impl PyCompositionStack {
             Some(a) => Some(a.as_slice()?),
             None => None,
         };
-        let arr = self.inner.regolith_thickness(threshold, fi);
+        let inner = &self.inner;
+        let arr = py.detach(|| inner.regolith_thickness(threshold, fi));
         Ok(PyArray1::from_owned_array(py, arr))
     }
 
@@ -211,7 +349,8 @@ impl PyCompositionStack {
             Some(a) => Some(a.as_slice()?),
             None => None,
         };
-        let arr = self.inner.fragmented_thickness(fi);
+        let inner = &self.inner;
+        let arr = py.detach(|| inner.fragmented_thickness(fi));
         Ok(PyArray1::from_owned_array(py, arr))
     }
 
@@ -226,9 +365,9 @@ impl PyCompositionStack {
             Some(a) => Some(a.as_slice()?),
             None => None,
         };
-        let arr = self
-            .inner
-            .material_thickness(material, fi)
+        let inner = &self.inner;
+        let arr = py
+            .detach(|| inner.material_thickness(material, fi))
             .map_err(PyValueError::new_err)?;
         Ok(PyArray1::from_owned_array(py, arr))
     }
@@ -244,7 +383,8 @@ impl PyCompositionStack {
             Some(a) => Some(a.as_slice()?),
             None => None,
         };
-        let arr = self.inner.surface_fragmented_fraction(depth, fi);
+        let inner = &self.inner;
+        let arr = py.detach(|| inner.surface_fragmented_fraction(depth, fi));
         Ok(PyArray1::from_owned_array(py, arr))
     }
 
@@ -253,27 +393,11 @@ impl PyCompositionStack {
         py: Python<'py>,
         face_index: usize,
         max_depth: f64,
-    ) -> PyResult<(
-        Bound<'py, PyArray1<f64>>,
-        Bound<'py, PyArray2<f64>>,
-        Bound<'py, PyArray1<f64>>,
-    )> {
-        let core = self
+    ) -> PyResult<SampledCore<'py>> {
+        let (thicks, fracs, frags) = self
             .inner
-            .sample_core(face_index, max_depth)
+            .sample_core_arrays(face_index, max_depth)
             .map_err(PyValueError::new_err)?;
-        let n_layers = core.len();
-        let nm = self.inner.n_materials();
-        let mut thicks = Vec::with_capacity(n_layers);
-        let mut fracs = numpy::ndarray::Array2::<f64>::zeros((n_layers, nm));
-        let mut frags = Vec::with_capacity(n_layers);
-        for (i, (t, fvec, frag)) in core.into_iter().enumerate() {
-            thicks.push(t);
-            frags.push(frag);
-            for (m, v) in fvec.into_iter().enumerate() {
-                fracs[[i, m]] = v;
-            }
-        }
         Ok((
             PyArray1::from_vec(py, thicks),
             PyArray2::from_owned_array(py, fracs),
@@ -289,20 +413,21 @@ impl PyCompositionStack {
         self.inner.memory_bytes()
     }
 
-    pub fn apply_vertical_mixing(&mut self, mixing_depths: PyReadonlyArray1<'_, f64>) -> PyResult<()> {
-        self.inner
-            .apply_vertical_mixing(mixing_depths.as_slice()?)
+    pub fn apply_vertical_mixing(
+        &mut self,
+        py: Python<'_>,
+        mixing_depths: PyReadonlyArray1<'_, f64>,
+    ) -> PyResult<()> {
+        let depths = mixing_depths.as_slice()?;
+        let inner = &mut self.inner;
+        py.detach(|| inner.apply_vertical_mixing(depths))
             .map_err(PyValueError::new_err)
     }
 
     pub fn set_secondary_mixing_factor(&mut self, factor: f64) -> PyResult<()> {
-        if !factor.is_finite() || factor < 0.0 {
-            return Err(PyValueError::new_err(
-                "secondary_mixing_factor must be finite and non-negative",
-            ));
-        }
-        self.inner.secondary_mixing_factor = factor;
-        Ok(())
+        self.inner
+            .set_secondary_mixing_factor(factor)
+            .map_err(PyValueError::new_err)
     }
 
     #[getter]
@@ -318,22 +443,9 @@ impl PyCompositionStack {
         h_ratio: Option<f64>,
         kp1: Option<f64>,
     ) -> PyResult<()> {
-        let mut p = self.inner.secondary_mixing_params;
-        if let Some(v) = max_frac {
-            p.max_frac = v;
-        }
-        if let Some(v) = d_min {
-            p.d_min = v;
-        }
-        if let Some(v) = h_ratio {
-            p.h_ratio = v;
-        }
-        if let Some(v) = kp1 {
-            p.kp1 = v;
-        }
-        p.validate().map_err(PyValueError::new_err)?;
-        self.inner.secondary_mixing_params = p;
-        Ok(())
+        self.inner
+            .set_secondary_mixing_params_partial(max_frac, d_min, h_ratio, kp1)
+            .map_err(PyValueError::new_err)
     }
 
     #[pyo3(signature = (ejecta=None, breccia=None))]
@@ -368,25 +480,29 @@ impl PyCompositionStack {
         !self.inner.glass_productions.is_empty()
     }
 
+    pub fn clear_glass_productions(&mut self) {
+        self.inner.clear_glass_productions();
+    }
+
     pub fn apply_poisson_mixing(
         &mut self,
+        py: Python<'_>,
         face_indices: PyReadonlyArray1<'_, i64>,
         depths: PyReadonlyArray1<'_, f64>,
         probs: PyReadonlyArray1<'_, f64>,
         seed: u64,
     ) -> PyResult<usize> {
-        self.inner
-            .apply_poisson_mixing(
-                face_indices.as_slice()?,
-                depths.as_slice()?,
-                probs.as_slice()?,
-                seed,
-            )
+        let fi = face_indices.as_slice()?;
+        let dp = depths.as_slice()?;
+        let pr = probs.as_slice()?;
+        let inner = &mut self.inner;
+        py.detach(|| inner.apply_poisson_mixing(fi, dp, pr, seed))
             .map_err(PyValueError::new_err)
     }
 
     pub fn apply_poisson_mixing_binned(
         &mut self,
+        py: Python<'_>,
         bin_indices: Vec<PyReadonlyArray1<'_, i64>>,
         bin_depths: Vec<PyReadonlyArray1<'_, f64>>,
         bin_probs: Vec<PyReadonlyArray1<'_, f64>>,
@@ -404,8 +520,8 @@ impl PyCompositionStack {
             .iter()
             .map(|a| a.as_slice())
             .collect::<Result<_, _>>()?;
-        self.inner
-            .apply_poisson_mixing_binned(&fi_slices, &d_slices, &p_slices, seed)
+        let inner = &mut self.inner;
+        py.detach(|| inner.apply_poisson_mixing_binned(&fi_slices, &d_slices, &p_slices, seed))
             .map_err(PyValueError::new_err)
     }
 
@@ -510,30 +626,46 @@ impl PyCompositionStack {
         material: &str,
         depth: f64,
         face_indices: Option<PyReadonlyArray1<'py, i64>>,
-    ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
+    ) -> PyResult<AgeDistribution<'py>> {
         let fi = match &face_indices {
             Some(a) => Some(a.as_slice()?),
             None => None,
         };
-        let (centers, hist) = self
-            .inner
-            .age_distribution(material, depth, fi)
+        let inner = &self.inner;
+        let (centers, hist) = py
+            .detach(|| inner.age_distribution(material, depth, fi))
             .map_err(PyValueError::new_err)?;
         Ok((PyArray1::from_vec(py, centers), PyArray1::from_vec(py, hist)))
     }
 
-    pub fn to_ragged(&self) -> PyResult<PyRaggedFaceData> {
-        let rdata = self
-            .inner
-            .to_ragged_face_data()
+    pub fn to_ragged(&self, py: Python<'_>) -> PyResult<PyRaggedFaceData> {
+        let inner = &self.inner;
+        let rdata = py
+            .detach(|| inner.to_ragged_face_data())
             .map_err(PyValueError::new_err)?;
         Ok(PyRaggedFaceData { inner: rdata })
     }
 
     #[staticmethod]
-    pub fn from_ragged(rdata: &PyRaggedFaceData) -> PyResult<Self> {
-        let stack = CompositionStack::from_ragged_face_data(&rdata.inner)
+    pub fn from_ragged(py: Python<'_>, rdata: &PyRaggedFaceData) -> PyResult<Self> {
+        let r_inner = &rdata.inner;
+        let stack = py
+            .detach(|| CompositionStack::from_ragged_face_data(r_inner))
             .map_err(PyValueError::new_err)?;
         Ok(Self { inner: stack })
+    }
+
+    pub fn apply_poisson_mixing_plan(
+        &mut self,
+        py: Python<'_>,
+        plan: &PyPoissonMixingPlan,
+        n_formed: PyReadonlyArray1<'_, f64>,
+        seed: u64,
+    ) -> PyResult<usize> {
+        let nf = n_formed.as_slice()?;
+        let p_inner = &plan.inner;
+        let s_inner = &mut self.inner;
+        py.detach(|| s_inner.apply_poisson_mixing_plan(p_inner, nf, seed))
+            .map_err(crate::convert::to_py_err)
     }
 }

@@ -18,14 +18,25 @@ concurrency:
 
 jobs:
   rust_tests:
-    name: Rust unit tests
+    name: Rust checks and unit tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
       - uses: Swatinem/rust-cache@v2
-      - name: Run cratermaker-components tests
-        run: cargo test -p cratermaker-components
+      - name: Check workspace targets with Clippy
+        env:
+          PYO3_PYTHON: python3
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run workspace Rust unit tests
+        env:
+          PYO3_PYTHON: python3
+        run: cargo test --workspace
 
   python_tests:
     name: Python tests (${{ matrix.dep-resolution }}, py${{ matrix.python-version }})
@@ -33,14 +44,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13"]
+        python-version: ["3.12", "3.13", "3.14"]
         dep-resolution: ["latest"]
         include:
           # On weekly schedule or manual dispatch, also verify declared minimum dependency bounds
           - python-version: "3.12"
             dep-resolution: "lowest-direct"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: matrix.dep-resolution == 'latest' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
       - uses: dtolnay/rust-toolchain@stable
         if: matrix.dep-resolution == 'latest' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -51,10 +62,6 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install system OpenSSL headers
-        if: matrix.dep-resolution == 'latest' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
-
       - name: Create venv and install dependencies (${{ matrix.dep-resolution }})
         if: matrix.dep-resolution == 'latest' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: |
@@ -63,9 +70,13 @@ jobs:
             uv pip install --resolution lowest-direct --no-build-isolation "maturin>=1.8,<2.0"
             uv pip install --resolution lowest-direct -e ".[tests]"
           else
-            uv pip install "maturin>=1.8,<2.0"
+            uv pip install "maturin>=1.8,<2.0" "ruff>=0.8"
             uv pip install -e ".[tests]"
           fi
+
+      - name: Lint Python codebase with Ruff
+        if: matrix.dep-resolution == 'latest' && matrix.python-version == '3.13'
+        run: .venv/bin/ruff check cratermaker tests examples
 
       - name: Print resolved dependency versions
         if: matrix.dep-resolution == 'latest' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -76,5 +87,4 @@ jobs:
         env:
           MPLBACKEND: Agg
           PYVISTA_OFF_SCREEN: "true"
-        run: |
-          .venv/bin/pytest -m "not network"
+        run: .venv/bin/pytest -m "not network"

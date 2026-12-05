@@ -2,8 +2,6 @@ import math
 from pathlib import Path
 from typing import Any
 
-from numpy.typing import NDArray
-
 from cratermaker.components.surface import Surface
 from cratermaker.components.target import Target
 from cratermaker.utils.general_utils import format_large_units, parameter
@@ -65,17 +63,28 @@ class IcosphereSurface(Surface):
             _warn_deprecated("gridlevel", "grid_level", external_only=True)
         level = grid_level if grid_level is not None else (gridlevel if gridlevel is not None else 8)
         super().__init__(target=target, simdir=simdir, **kwargs)
-        self.gridlevel = level
+        self.grid_level = level
         self._load_from_files(reset=reset, regrid=regrid, **kwargs)
 
-    @property
+    @parameter
     def grid_level(self) -> int:
-        """Alias for :py:attr:`gridlevel`."""
-        return self.gridlevel
+        """The subdivision level of the icosphere."""
+        return self._gridlevel
 
     @grid_level.setter
     def grid_level(self, value: int) -> None:
-        self.gridlevel = value
+        if value < 0:
+            raise ValueError("The value of gridlevel must be a non-negative integer.")
+        self._gridlevel = int(value)
+
+    @property
+    def gridlevel(self) -> int:
+        """Alias for :py:attr:`grid_level`."""
+        return self._gridlevel
+
+    @gridlevel.setter
+    def gridlevel(self, value: int) -> None:
+        self.grid_level = value
 
     def __str__(self) -> str:
         str_repr = super().__str__()
@@ -109,17 +118,6 @@ class IcosphereSurface(Surface):
             int(INT_FILL_VALUE),
         )
         self._save_grid(node_lon, node_lat, face_node_conn)
-
-    @parameter
-    def gridlevel(self) -> int:
-        """The subdivision level of the icosphere."""
-        return self._gridlevel
-
-    @gridlevel.setter
-    def gridlevel(self, value: int) -> None:
-        if value < 0:
-            raise ValueError("The value of gridlevel must be a non-negative integer.")
-        self._gridlevel = int(value)
 
     @property
     def pix(self) -> float:

@@ -90,6 +90,10 @@ class KuiperBeltProduction(ModelProduction):
         if version is None:
             version = target_obj.name if target_obj.name in self._ELBOW_FLUX_PER_M2_PER_MY else "Pluto"
 
+        object.__setattr__(self, "_generator_type", "projectile")
+        self.version = version
+        self.chronology_mode = chronology
+
         super().__init__(
             target=target_obj,
             rng=rng,
@@ -98,8 +102,6 @@ class KuiperBeltProduction(ModelProduction):
             **kwargs,
         )
         self.generator_type = "projectile"
-        self.version = version
-        self.chronology_mode = chronology
 
     def __str__(self) -> str:
         str_repr = super().__str__()

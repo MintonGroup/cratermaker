@@ -1,22 +1,40 @@
-from typing import Any
-from warnings import warn
+from __future__ import annotations
 
-from cratermaker.components.projectile import Projectile
-from cratermaker.components.target import Target
-from cratermaker.constants import FloatLike
-from cratermaker.core.rng import Rng
+from cratermaker.components.projectile import CataloguedProjectile, Projectile
 
 
 @Projectile.register("comets")
-class CometProjectiles(Projectile):
-    """Projectile model for outer solar system cometary and KBO impactor populations."""
+class CometProjectiles(CataloguedProjectile):
+    """
+    Projectile model for outer solar system cometary and Kuiper Belt impactor populations.
 
+    Notes
+    -----
+    Mean impact velocities for outer solar system satellites and Pluto/Charon come from Table 1 of
+    Zahnle et al. (2003) [#com_z03]_, for Arrokoth from Greenstreet et al. (2019) [#com_g19]_, and for
+    macroscopic Jupiter-family comet (JFC) impacts in the inner solar system from Jeffers et al. (2001) [#com_j01]_
+    and Anslow et al. (2023) [#com_a23]_.
+
+    References
+    ----------
+    .. [#com_z03] Zahnle, K., Schenk, P., Levison, H., Dones, L., 2003. Cratering rates in the outer Solar System. Icarus 163, 263-289. `doi:10.1016/S0019-1035(03)00048-4 <https://doi.org/10.1016/S0019-1035(03)00048-4>`_
+    .. [#com_g19] Greenstreet, S., Gladman, B., McKinnon, W.B., Kavelaars, J.J., Singer, K.N., 2019. Crater Density Predictions for New Horizons Flyby Target 2014 MU69. The Astrophysical Journal Letters 872, L5. `doi:10.3847/2041-8213/ab01db <https://doi.org/10.3847/2041-8213/ab01db>`_
+    .. [#com_j01] Jeffers, S.V., Manley, S.P., Bailey, M.E., Asher, D.J., 2001. Near-Earth object velocity distributions and consequences for terrestrial cratering. Monthly Notices of the Royal Astronomical Society 327, 126-132. `doi:10.1046/j.1365-8711.2001.04747.x <https://doi.org/10.1046/j.1365-8711.2001.04747.x>`_
+    .. [#com_a23] Anslow, R.J., Bonsor, A., Rimmer, P.B., 2023. Can comets deliver prebiotic molecules to rocky exoplanets? Proceedings of the Royal Society A 479, 20230434. `doi:10.1098/rspa.2023.0434 <https://doi.org/10.1098/rspa.2023.0434>`_
+    """
+
+    _default_density = 500.0
+    _fallback_target_key = "KBO"
     _catalogue = {
-        "Mercury": 18400.0,
-        "Venus": 26300.0,
-        "Earth": 17670.0,
-        "Moon": 17670.0,
-        "Mars": 14210.0,
+        "Mercury": 42500.0,
+        "Venus": 28700.0,
+        "Earth": 24000.0,
+        "Moon": 21300.0,
+        "Mars": 17000.0,
+        "Phobos": 16600.0,
+        "Deimos": 16400.0,
+        "Vesta": 10500.0,
+        "Ceres": 8800.0,
         "Metis": 59000.0,
         "Amalthea": 50000.0,
         "Thebe": 45000.0,
@@ -70,102 +88,3 @@ class CometProjectiles(Projectile):
         "Arrokoth": 500.0,
         "KBO": 1800.0,
     }
-
-    def __init__(
-        self,
-        monte_carlo: bool = True,
-        projectile_density: FloatLike | None = None,
-        projectile_angle: FloatLike | None = None,
-        projectile_direction: FloatLike | None = None,
-        projectile_location: tuple[FloatLike, FloatLike] | None = None,
-        target: Target | str | None = None,
-        rng: Rng | None = None,
-        rng_seed: int | None = None,
-        rng_state: dict | None = None,
-        **kwargs: Any,
-    ):
-        """
-        An operations class for computing the projectile properties of a comet source population.
-
-        Parameters
-        ----------
-        monte_carlo : bool, default True
-            Flag that determines whether to sample impact velocities, angles, and directions from distributions. If set to False, the projectile projectile_velocity will be the mean projectile_velocity for the given target body.
-        projectile_density : float
-            The projectile_density of the projectile in kg/m³. Default is 500.0 kg/m³.
-        projectile_angle : float, optional
-            The impact projectile_angle in degrees. Default is 90.0 degrees (vertical impact) if `monte_carlo` is False. If `monte_carlo` is True, this value is ignored.
-        projectile_direction : float | None
-            The impact projectile_direction in degrees. Default is 0.0 degrees (due North) if `monte_carlo` is False. If `monte_carlo` is True, this value is ignored.`
-        projectile_location : tuple[float, float] | None
-            The impact projectile_location as a tuple of (longitude, latitude) in degrees. Default is (0.0, 0.0) (the equator and prime meridian) if `monte_carlo` is False. If `monte_carlo` is True, this value is ignored.
-        target : Target or str.
-            The name of the target body for the impact. Default is "Moon"
-        rng : Rng | None
-            |rng|
-        rng_seed : int | None
-            The random rng_seed for the simulation if rng is not provided. If None, a random rng_seed is used.
-        rng_state : dict, optional
-            |rng_state|
-
-        Notes
-        -----
-        The comets are assumed to be Jupiter-family Comets. The mean impact velocities for outer solar system bodies come from Table 1 of Zahnle et al. (2003) [#]_, and for inner solar system bodies, Table 2 of Borin et al. (2017) [#]_.
-
-        References
-        ----------
-        .. [#] Zahnle, K., Schenk, P., Levison, H., Dones, L., 2003. Cratering rates in the outer Solar System. Icarus 163, 263-289. `doi:10.1016/S0019-1035(03)00048-4 <https://doi.org/10.1016/S0019-1035(03)00048-4>`_
-        .. [#] Borin, P., Cremonese, G., Marzari, F., Lucchetti, A., 2017. Asteroidal and cometary dust flux in the inner solar system. Astronomy & Astrophysics 605, A94. `doi:10.1051/0004-6361/201730617 <https://doi.org/10.1051/0004-6361/201730617>`_
-
-
-        **kwargs : Any
-            |kwargs|
-        """
-        projectile_density = 500.0 if projectile_density is None else projectile_density
-        kwargs.pop("projectile_mean_velocity", None)
-        projectile_velocity = kwargs.pop("projectile_velocity", None)
-        target_obj = target if isinstance(target, Target) else Target.maker(target, **kwargs)
-        self._target = target_obj
-        projectile_mean_velocity = self._set_mean_velocity()
-        if not monte_carlo:
-            projectile_velocity = projectile_mean_velocity if projectile_velocity is None else projectile_velocity
-            projectile_angle = 45.0 if projectile_angle is None else projectile_angle
-            projectile_direction = 0.0 if projectile_direction is None else projectile_direction
-            projectile_location = (0.0, 0.0) if projectile_location is None else projectile_location
-        super().__init__(
-            monte_carlo=monte_carlo,
-            projectile_mean_velocity=projectile_mean_velocity,
-            projectile_velocity=projectile_velocity,
-            projectile_angle=projectile_angle,
-            projectile_direction=projectile_direction,
-            projectile_location=projectile_location,
-            projectile_density=projectile_density,
-            target=target_obj,
-            rng=rng,
-            rng_seed=rng_seed,
-            rng_state=rng_state,
-            **kwargs,
-        )
-
-    def __str__(self) -> str:
-        str_repr = super().__str__()
-        str_repr += f"Target: {self.target.name}\n"
-        return str_repr
-
-    def _set_mean_velocity(self):
-        """
-        Sets the mean projectile_velocity of the projectile in m/s based on the target body.
-
-        Returns
-        -------
-        float
-        """
-        if self.target.name in self.__class__._catalogue:
-            pmv = float(self.__class__._catalogue[self.target.name])
-        else:
-            warn(
-                f"Target {self.target.name} not found in known targets. Known targets include {list(self.__class__._catalogue.keys())}. Defaulting to KBO.",
-                stacklevel=2,
-            )
-            pmv = float(self.__class__._catalogue["KBO"])
-        return pmv

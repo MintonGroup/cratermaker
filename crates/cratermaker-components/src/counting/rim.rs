@@ -16,6 +16,8 @@
 //! peak ring.
 
 use super::TAG_EXTENT;
+use crate::surface::reference::median_in_place as median;
+use crate::{CratermakerError, Result};
 use nalgebra::{DMatrix, DVector};
 use std::f64::consts::TAU;
 
@@ -62,25 +64,34 @@ pub struct RimMeasurement {
     pub floor_elevation: f64,
 }
 
-/// The polar grid of the elevations around a crater: bearings by radii, the radii in units of the reference radius.
+/// The polar grid of the elevations around a crater: `n_theta` bearings by `n_r` radii, stored contiguously row-major.
 struct PolarGrid {
     n_theta: usize,
+    n_r: usize,
     radial_spacing: f64,
-    /// The elevation at each bearing (rows) and radius (columns), filled where no face falls.
-    elevation: Vec<Vec<f64>>,
+    /// Flattened row-major `(n_theta, n_r)` elevation array, filled where no face falls.
+    elevation: Vec<f64>,
     /// Whether any face falls within [`RIM_SEARCH`] at each bearing.
     has_rim_data: Vec<bool>,
 }
 
 impl PolarGrid {
+    #[inline]
     fn n_r(&self) -> usize {
-        self.elevation[0].len()
+        self.n_r
     }
 
+    #[inline]
+    fn row(&self, i: usize) -> &[f64] {
+        &self.elevation[i * self.n_r..(i + 1) * self.n_r]
+    }
+
+    #[inline]
     fn radius(&self, j: usize) -> f64 {
         j as f64 * self.radial_spacing
     }
 
+    #[inline]
     fn bin(&self, s: f64) -> usize {
         (s / self.radial_spacing).ceil() as usize
     }
@@ -91,8 +102,9 @@ impl PolarGrid {
         let n_theta = ((TAU * reference_radius / pix).round() as usize).clamp(MIN_BEARINGS, MAX_BEARINGS);
         let radial_spacing = (FACES_PER_RADIAL_BIN * pix / reference_radius).max(MIN_RADIAL_SPACING);
         let n_r = (TAG_EXTENT / radial_spacing).floor() as usize + 1;
-        let mut sum = vec![vec![0.0; n_r]; n_theta];
-        let mut count = vec![vec![0u32; n_r]; n_theta];
+        let total = n_theta * n_r;
+        let mut sum = vec![0.0; total];
+        let mut count = vec![0u32; total];
         for ((&z, &d), &b) in elevation.iter().zip(distance).zip(bearing) {
             if !(z.is_finite() && d.is_finite() && b.is_finite()) {
                 continue;
@@ -102,64 +114,77 @@ impl PolarGrid {
                 continue;
             }
             let i = ((b.rem_euclid(TAU) / TAU * n_theta as f64) as usize).min(n_theta - 1);
-            sum[i][j] += z;
-            count[i][j] += 1;
+            let idx = i * n_r + j;
+            sum[idx] += z;
+            count[idx] += 1;
         }
-        let mut grid = vec![vec![f64::NAN; n_r]; n_theta];
-        for i in 0..n_theta {
-            for j in 0..n_r {
-                if count[i][j] > 0 {
-                    grid[i][j] = sum[i][j] / count[i][j] as f64;
-                }
+        let mut grid = vec![f64::NAN; total];
+        for idx in 0..total {
+            if count[idx] > 0 {
+                grid[idx] = sum[idx] / count[idx] as f64;
             }
         }
-        let j_search = ((RIM_SEARCH.0 / radial_spacing).ceil() as usize, ((RIM_SEARCH.1 / radial_spacing).floor() as usize).min(n_r - 1));
-        let has_rim_data = (0..n_theta).map(|i| (j_search.0..=j_search.1).any(|j| count[i][j] > 0)).collect();
+        let j_search = (
+            (RIM_SEARCH.0 / radial_spacing).ceil() as usize,
+            ((RIM_SEARCH.1 / radial_spacing).floor() as usize).min(n_r - 1),
+        );
+        let has_rim_data = (0..n_theta)
+            .map(|i| (j_search.0..=j_search.1).any(|j| count[i * n_r + j] > 0))
+            .collect();
 
         // Fill along each ring that has faces, then along each bearing
+        let mut known: Vec<usize> = Vec::with_capacity(n_theta);
         for j in 0..n_r {
-            let known: Vec<usize> = (0..n_theta).filter(|&i| grid[i][j].is_finite()).collect();
+            known.clear();
+            known.extend((0..n_theta).filter(|&i| grid[i * n_r + j].is_finite()));
             if known.is_empty() || known.len() == n_theta {
                 continue;
             }
             for (a, &i0) in known.iter().enumerate() {
                 let i1 = known[(a + 1) % known.len()];
                 let gap = (i1 + n_theta - i0 - 1) % n_theta + 1;
-                let (z0, z1) = (grid[i0][j], grid[i1][j]);
+                let (z0, z1) = (grid[i0 * n_r + j], grid[i1 * n_r + j]);
                 for g in 1..gap {
-                    grid[(i0 + g) % n_theta][j] = z0 + (z1 - z0) * g as f64 / gap as f64;
+                    grid[((i0 + g) % n_theta) * n_r + j] = z0 + (z1 - z0) * g as f64 / gap as f64;
                 }
             }
         }
-        for row in &mut grid {
+        for row in grid.chunks_exact_mut(n_r) {
             if !fill_line(row) {
                 return None;
             }
         }
-        Some(Self { n_theta, radial_spacing, elevation: grid, has_rim_data })
+        Some(Self {
+            n_theta,
+            n_r,
+            radial_spacing,
+            elevation: grid,
+            has_rim_data,
+        })
     }
 
-    /// A copy low-passed along bearing (to [`RIM_SMOOTH_K`]) and averaged along radius (over [`RIM_SMOOTH_R`]).
-    fn smoothed(&self) -> Vec<Vec<f64>> {
-        let n_r = self.n_r();
+    /// A flattened `(n_theta, n_r)` copy low-passed along bearing (to [`RIM_SMOOTH_K`]) and averaged along radius (over [`RIM_SMOOTH_R`]).
+    fn smoothed(&self) -> Vec<f64> {
+        let n_r = self.n_r;
         let mut s = self.elevation.clone();
         let mut ring = vec![0.0; self.n_theta];
         for j in 0..n_r {
             for i in 0..self.n_theta {
-                ring[i] = s[i][j];
+                ring[i] = s[i * n_r + j];
             }
             crate::fft::lowpass_periodic(&mut ring, RIM_SMOOTH_K);
             for i in 0..self.n_theta {
-                s[i][j] = ring[i];
+                s[i * n_r + j] = ring[i];
             }
         }
         let w = (RIM_SMOOTH_R / self.radial_spacing).round() as usize;
         if w > 0 {
-            for row in &mut s {
-                let prefix: Vec<f64> = std::iter::once(0.0).chain(row.iter().scan(0.0, |acc, &v| {
-                    *acc += v;
-                    Some(*acc)
-                })).collect();
+            let mut prefix = vec![0.0; n_r + 1];
+            for row in s.chunks_exact_mut(n_r) {
+                prefix[0] = 0.0;
+                for (j, &v) in row.iter().enumerate() {
+                    prefix[j + 1] = prefix[j] + v;
+                }
                 for (j, v) in row.iter_mut().enumerate() {
                     let (lo, hi) = (j.saturating_sub(w), (j + w).min(n_r - 1));
                     *v = (prefix[hi + 1] - prefix[lo]) / (hi + 1 - lo) as f64;
@@ -192,12 +217,6 @@ fn fill_line(v: &mut [f64]) -> bool {
     true
 }
 
-fn median(values: &mut [f64]) -> f64 {
-    values.sort_unstable_by(f64::total_cmp);
-    let n = values.len();
-    if n % 2 == 1 { values[n / 2] } else { 0.5 * (values[n / 2 - 1] + values[n / 2]) }
-}
-
 /// A line sampled at `x` (in units of its spacing `dx`), linearly interpolated and held at its ends.
 fn interpolate(line: &[f64], x: f64) -> f64 {
     let t = x.clamp(0.0, (line.len() - 1) as f64);
@@ -209,12 +228,30 @@ fn interpolate(line: &[f64], x: f64) -> f64 {
 /// The Fourier series of wavenumbers up to `kmax` fitted to `y` at the bearings `theta` (radians), robustly: points beyond
 /// [`OUTLINE_CLIP`] robust standard deviations (1.4826 times the median absolute residual) of the fit are dropped and the fit
 /// repeated. Returns the coefficients (the mean, then the cosine and sine of each wavenumber).
-fn robust_fourier_fit(theta: &[f64], y: &[f64], kmax: usize) -> Option<DVector<f64>> {
+fn max_azimuthal_gap(theta: &[f64], rows: &[usize]) -> f64 {
+    if rows.len() <= 1 {
+        return std::f64::consts::TAU;
+    }
+    let mut gap = std::f64::consts::TAU - (theta[*rows.last().unwrap()] - theta[rows[0]]);
+    for pair in rows.windows(2) {
+        gap = gap.max(theta[pair[1]] - theta[pair[0]]);
+    }
+    gap
+}
+
+fn robust_fourier_fit(theta: &[f64], y: &[f64], kmax: usize, min_sigma: f64) -> Option<DVector<f64>> {
+    if theta.len() < 3 {
+        return None;
+    }
+    let all_rows: Vec<usize> = (0..theta.len()).collect();
+    if max_azimuthal_gap(theta, &all_rows) >= std::f64::consts::PI {
+        return None;
+    }
     let n_coef = 2 * kmax + 1;
     let design = DMatrix::from_fn(theta.len(), n_coef, |i, c| match c {
         0 => 1.0,
         _ => {
-            let k = (c + 1) / 2;
+            let k = c.div_ceil(2);
             if c % 2 == 1 { (k as f64 * theta[i]).cos() } else { (k as f64 * theta[i]).sin() }
         }
     });
@@ -222,18 +259,38 @@ fn robust_fourier_fit(theta: &[f64], y: &[f64], kmax: usize) -> Option<DVector<f
     let mut coef = None;
     for _ in 0..OUTLINE_ITERATIONS {
         let rows: Vec<usize> = (0..theta.len()).filter(|&i| keep[i]).collect();
-        if rows.len() < n_coef {
+        if rows.len() < 3 {
             break;
         }
-        let a = design.select_rows(&rows);
+        let max_gap = max_azimuthal_gap(theta, &rows);
+        if max_gap >= std::f64::consts::PI {
+            break;
+        }
+        let k_gap = if max_gap > 0.0 {
+            (0.75 * std::f64::consts::PI / max_gap).floor() as usize
+        } else {
+            kmax
+        };
+        let k_active = kmax.min(rows.len().saturating_sub(1) / 4).min(k_gap);
+        let active_cols = 2 * k_active + 1;
+        if rows.len() < active_cols {
+            break;
+        }
+        let a = design.columns(0, active_cols).select_rows(&rows);
         let b = DVector::from_iterator(rows.len(), rows.iter().map(|&i| y[i]));
-        let c = a.svd(true, true).solve(&b, 1e-12).ok()?;
+        let c_active = a.svd(true, true).solve(&b, 1e-12).ok()?;
+        let mut c = DVector::zeros(n_coef);
+        c.rows_mut(0, active_cols).copy_from(&c_active);
         let residual = &design * &c - DVector::from_column_slice(y);
         let mut kept_abs: Vec<f64> = rows.iter().map(|&i| residual[i].abs()).collect();
-        let sigma = 1.4826 * median(&mut kept_abs);
-        let new_keep: Vec<bool> = residual.iter().map(|r| r.abs() <= OUTLINE_CLIP * sigma.max(1e-9)).collect();
+        let sigma = (1.4826 * median(&mut kept_abs)).max(min_sigma);
+        let new_keep: Vec<bool> = residual.iter().map(|r| r.abs() <= OUTLINE_CLIP * sigma).collect();
         coef = Some(c);
         if new_keep == keep {
+            break;
+        }
+        let next_rows: Vec<usize> = (0..theta.len()).filter(|&i| new_keep[i]).collect();
+        if max_azimuthal_gap(theta, &next_rows) >= std::f64::consts::PI {
             break;
         }
         keep = new_keep;
@@ -254,34 +311,56 @@ pub fn measure_rim(
     pix: f64,
     reference_radius: f64,
     multiring: bool,
-) -> Result<RimMeasurement, &'static str> {
+) -> Result<RimMeasurement> {
     if !(reference_radius > 0.0 && reference_radius.is_finite() && pix > 0.0 && pix.is_finite()) {
-        return Err("the reference radius and face size must be positive and finite");
+        return Err(CratermakerError::InvalidInput(
+            "the reference radius and face size must be positive and finite".into(),
+        ));
     }
     if distance.len() != elevation.len() || bearing.len() != elevation.len() {
-        return Err("elevation, distance and bearing must have the same length");
+        return Err(CratermakerError::DimensionMismatch(
+            "elevation, distance and bearing must have the same length".into(),
+        ));
     }
-    let grid = PolarGrid::new(elevation, distance, bearing, pix, reference_radius).ok_or("no faces with data around the crater")?;
+    let grid = PolarGrid::new(elevation, distance, bearing, pix, reference_radius)
+        .ok_or_else(|| CratermakerError::InvalidInput("no faces with data around the crater".into()))?;
     let valid: Vec<usize> = (0..grid.n_theta).filter(|&i| grid.has_rim_data[i]).collect();
     if valid.is_empty() {
-        return Err("no faces around the rim");
+        return Err(CratermakerError::InvalidInput("no faces around the rim".into()));
     }
     let smooth = grid.smoothed();
     let n_r = grid.n_r();
+    let smooth_row = |i: usize| &smooth[i * n_r..(i + 1) * n_r];
     let j_search = (grid.bin(RIM_SEARCH.0), (grid.bin(RIM_SEARCH.1)).min(n_r - 1));
     if j_search.0 > j_search.1 {
-        return Err("the grid does not reach the rim");
+        return Err(CratermakerError::InvalidInput("the grid does not reach the rim".into()));
     }
 
     // The typical crest radius and height, and the floor
     let j_max: Vec<usize> = valid
         .iter()
-        .map(|&i| (j_search.0..=j_search.1).max_by(|&a, &b| smooth[i][a].total_cmp(&smooth[i][b])).unwrap())
+        .map(|&i| {
+            let row = smooth_row(i);
+            (j_search.0..=j_search.1)
+                .max_by(|&a, &b| row[a].total_cmp(&row[b]))
+                .unwrap()
+        })
         .collect();
     let r_typ = median(&mut j_max.iter().map(|&j| grid.radius(j)).collect::<Vec<_>>());
-    let z_crest = median(&mut valid.iter().zip(&j_max).map(|(&i, &j)| smooth[i][j]).collect::<Vec<_>>());
+    let z_crest = median(
+        &mut valid
+            .iter()
+            .zip(&j_max)
+            .map(|(&i, &j)| smooth_row(i)[j])
+            .collect::<Vec<_>>(),
+    );
     let j_floor = ((0.5 * r_typ / grid.radial_spacing).floor() as usize).min(n_r - 1);
-    let z_floor = median(&mut valid.iter().flat_map(|&i| smooth[i][..=j_floor].iter().copied()).collect::<Vec<_>>());
+    let z_floor = median(
+        &mut valid
+            .iter()
+            .flat_map(|&i| smooth_row(i)[..=j_floor].iter().copied())
+            .collect::<Vec<_>>(),
+    );
     let level = z_floor + RIM_LEVEL * (z_crest - z_floor);
 
     // The crest at each bearing: the first point above the level that is the highest over the next RIM_AHEAD, at the vertex of
@@ -294,9 +373,12 @@ pub fn measure_rim(
         .iter()
         .zip(&j_max)
         .map(|(&i, &jm)| {
-            let z = &smooth[i];
+            let z = smooth_row(i);
             let crest = (j0..=j_search.1).find(|&j| {
-                let top = z[j..=(j + ahead).min(n_r - 1)].iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                let top = z[j..=(j + ahead).min(n_r - 1)]
+                    .iter()
+                    .copied()
+                    .fold(f64::NEG_INFINITY, f64::max);
                 z[j] >= level && z[j] >= top
             });
             let j = crest.unwrap_or(jm);
@@ -313,7 +395,8 @@ pub fn measure_rim(
 
     // The outline of the crest: at least four bearings per coefficient
     let kmax = KMAX_RIM.min(valid.len().saturating_sub(1) / 8);
-    let coef = robust_fourier_fit(&theta, &log_crest, kmax).ok_or("the outline of the rim could not be fitted")?;
+    let coef = robust_fourier_fit(&theta, &log_crest, kmax, (0.5 * grid.radial_spacing).max(1e-9))
+        .ok_or_else(|| CratermakerError::ConvergenceFailure("the outline of the rim could not be fitted".into()))?;
     let outline = |t: f64| -> f64 {
         let mut v = coef[0];
         for k in 1..=kmax {
@@ -329,7 +412,7 @@ pub fn measure_rim(
     let mut rim_height = 0.0;
     for (&i, &t) in valid.iter().zip(&theta) {
         let crest = outline(t);
-        let row = &grid.elevation[i];
+        let row = grid.row(i);
         rim_height += interpolate(row, crest / grid.radial_spacing);
         for (m, v) in floor_profile.iter_mut().enumerate() {
             *v += interpolate(row, m as f64 * d_rho * crest / grid.radial_spacing);
@@ -337,7 +420,18 @@ pub fn measure_rim(
     }
     let n = valid.len() as f64;
     let floor_elevation = floor_profile.iter().map(|v| v / n).fold(f64::INFINITY, f64::min);
-    Ok(RimMeasurement { radius: reference_radius * coef[0].exp(), rim_height: rim_height / n, floor_elevation })
+    let radius = reference_radius * coef[0].exp();
+    let rim_height = rim_height / n;
+    if !(radius > 0.0 && radius.is_finite() && rim_height.is_finite() && floor_elevation.is_finite()) {
+        return Err(CratermakerError::ConvergenceFailure(
+            "non-finite or non-positive rim measurement".into(),
+        ));
+    }
+    Ok(RimMeasurement {
+        radius,
+        rim_height,
+        floor_elevation,
+    })
 }
 
 #[cfg(test)]
@@ -356,6 +450,7 @@ mod tests {
             conserve_volume: true,
             peak_in_profile: true,
             ejecta_truncation: 20.0,
+            transition_diameter: crate::scaling::LUNAR_TRANSITION_DIAMETER,
         };
         sample_basicmoon_morphometry(diameter, morphology_type, &settings, &MorphometryOverrides::default(), 0)
             .crater(diameter, morphology_type)
@@ -439,5 +534,39 @@ mod tests {
     #[test]
     fn missing_faces_are_an_error() {
         assert!(measure_rim(&[], &[], &[], 10.0, 1000.0, false).is_err());
+    }
+
+    #[test]
+    fn partial_arc_faces_remain_well_conditioned() {
+        let crater = nominal(40e3, "complex");
+        let (crest, height, floor) = profile_crest(&crater);
+        let relief = height - floor;
+        let pix = 500.0;
+        let [z_all, d_all, b_all] = faces(&crater, crater.radius, pix, |_, _| 0.0);
+
+        // 1. A single-sided sliver (< 180 deg, e.g. uncounted offside crater) is rejected rather than extrapolated
+        let (mut z_one, mut d_one, mut b_one) = (Vec::new(), Vec::new(), Vec::new());
+        for ((&zi, &di), &bi) in z_all.iter().zip(&d_all).zip(&b_all) {
+            if bi <= std::f64::consts::FRAC_PI_3 {
+                z_one.push(zi);
+                d_one.push(di);
+                b_one.push(bi);
+            }
+        }
+        assert!(measure_rim(&z_one, &d_one, &b_one, pix, crater.radius, false).is_err());
+
+        // 2. A crater with a large missing sector (120 deg gap, 240 deg present) remains well-conditioned and accurate
+        let (mut z, mut d, mut b) = (Vec::new(), Vec::new(), Vec::new());
+        for ((zi, di), bi) in z_all.into_iter().zip(d_all).zip(b_all) {
+            if bi <= 4.0 * std::f64::consts::FRAC_PI_3 {
+                z.push(zi);
+                d.push(di);
+                b.push(bi);
+            }
+        }
+        let m = measure_rim(&z, &d, &b, pix, crater.radius, false).unwrap();
+        assert!((m.radius - crest).abs() < 0.02 * crest, "radius {} vs {crest}", m.radius);
+        assert!((m.rim_height - height).abs() < 0.05 * relief, "{}: rim {} vs {height}", m.radius, m.rim_height);
+        assert!((m.floor_elevation - floor).abs() < 0.05 * relief, "floor {} vs {floor}", m.floor_elevation);
     }
 }

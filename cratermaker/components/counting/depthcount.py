@@ -5,7 +5,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from cratermaker.bindings import counting_bindings
+from cratermaker.bindings import counting_bindings, scaling_bindings
 from cratermaker.components.counting import Counting
 from cratermaker.components.crater import Crater
 from cratermaker.constants import FloatLike
@@ -15,7 +15,7 @@ from cratermaker.utils.general_utils import parameter
 def _morphology_code(crater: Crater) -> int:
     """The morphology of a crater as the Rust depth-to-diameter model takes it: 0 simple, 1 other types, 2 not known."""
     mtype = crater.morphology_type
-    if mtype is None or mtype == "UNKNOWN":
+    if mtype is None or mtype.upper() == "UNKNOWN":
         return 2
     return 0 if mtype == "simple" else 1
 
@@ -116,6 +116,21 @@ class DepthCount(Counting):
             raise ValueError("gamma must be finite and positive")
         self._gamma = val
 
+    def _transition_diameter(self) -> float:
+        """Simple-to-complex transition diameter (m) for this counting model's target."""
+        morph = getattr(self, "morphology", None)
+        if morph is not None and getattr(morph, "scaling", None) is not None:
+            return float(morph.scaling.transition_nominal)
+        surf = getattr(self, "surface", None)
+        target = getattr(surf, "target", None) if surf is not None else None
+        if target is not None and getattr(target, "gravity", None) is not None and target.gravity > 0.0:
+            if getattr(target, "transition_scale_type", "silicate") == "ice":
+                A, B = -0.7066985617230864, 3.52268633631802
+            else:
+                A, B = -0.5484575694575697, 4.273339
+            return float(10.0 ** (A * math.log10(float(target.gravity)) + B))
+        return float(scaling_bindings.LUNAR_TRANSITION_DIAMETER)
+
     def _model(
         self, Kv1: float | None = None, gamma: float | None = None, d_over_D_cutoff: float | None = None
     ) -> counting_bindings.DepthCountModel:
@@ -124,6 +139,7 @@ class DepthCount(Counting):
             d_over_d_cutoff=float(self.d_over_D_cutoff if d_over_D_cutoff is None else d_over_D_cutoff),
             gamma=float(self.gamma if gamma is None else gamma),
             kv1=self.Kv1 if Kv1 is None else float(Kv1),
+            transition_diameter=self._transition_diameter(),
         )
 
     def _degradation_and_visibility(
@@ -145,7 +161,7 @@ class DepthCount(Counting):
 
     def _one(self, crater: Crater, **kwargs: Any) -> tuple[float, float]:
         """The degradation state and visibility threshold of one crater."""
-        measured = crater.measured_depth_to_diameter
+        measured = getattr(crater, "measured_depth_to_diameter", None)
         diameters, initial, codes = _crater_arrays([crater])
         kd, kv = self._model(**kwargs).degradation_and_visibility(
             diameters, np.array([np.nan if measured is None else measured]), initial, codes

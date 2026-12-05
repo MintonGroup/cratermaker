@@ -27,12 +27,15 @@
 //! continuous, nearly round curve with lobes of its own, whose scarps merge where they collide. For these craters the field holds
 //! only the fine texture, and the rim outline is the outermost level.
 
-use crate::ArrayResult;
+use crate::{ArrayResult, Result};
+use crate::fft::{lowpass_periodic, plan};
 use crate::morphology::basicmoon::{BasicMoonCrater, basicmoon_parts, basicmoon_profile, combine_profile, scarp_function};
-use crate::morphology::smootherstep;
+use crate::morphology::{smootherstep, standard_normal};
+use crate::rng::SimRng;
 use noise::{NoiseFn, SuperSimplex};
 use ndarray::prelude::*;
 use rayon::prelude::*;
+use rustfft::num_complex::Complex;
 use std::sync::OnceLock;
 
 /// The terrace between two levels of the wall (see `WallLevels`): going inward from a level, a scarp drops over the outer
@@ -52,6 +55,187 @@ pub const WALL_TURBULENCE_TAPER: f64 = 0.05;
 /// at short wavelengths), and the amplitude ratio between successive octaves.
 pub const WALL_TURBULENCE_OCTAVES: u32 = 3;
 pub const WALL_TURBULENCE_PERSISTENCE: f64 = 0.5;
+/// Wall-level synthesis parameters (calibrated on fresh lunar complex craters; see `RealMoonMorphology`).
+pub const WALL_SPACING: f64 = 0.08;
+pub const WALL_SPACING_SIGMA: f64 = 0.3;
+pub const WALL_WOBBLE: f64 = 0.035;
+pub const WALL_WOBBLE_SLOPE: f64 = 1.2;
+pub const WALL_WOBBLE_KMAX: usize = 30;
+pub const WALL_STRENGTH_MEAN: f64 = 0.65;
+pub const WALL_STRENGTH_SD: f64 = 0.45;
+pub const WALL_STRENGTH_KMAX: usize = 18;
+pub const WALL_OFFSET_SD: f64 = 0.6;
+pub const WALL_OFFSET_K0: usize = 2;
+pub const WALL_OFFSET_OCTAVES: usize = 4;
+pub const WALL_TURBULENCE_AMP: f64 = 0.05;
+pub const WALL_TURBULENCE_WAVELENGTH: f64 = 0.25;
+pub const WALL_FIELD_KMIN: usize = 30;
+pub const FLOOR_FIELD_FADE: f64 = 0.1;
+pub const KMAX_RIM: usize = 8;
+pub const BASIN_SCALE_MAX_DIAMETER: f64 = 500e3;
+pub const RIM_LOBE_SIGMA_LN: f64 = 0.32;
+
+/// Owned stacked wall levels synthesized for a complex crater or multiring basin.
+#[derive(Clone, Debug)]
+pub struct DrawnWallLevels {
+    /// Nominal radii of the levels (rim radii), from the crest (`1.0`) inward.
+    pub nominal: Array1<f64>,
+    /// Radius, scarp strength, and elevation offset `(3, n_levels, n_theta)`.
+    pub levels: Array3<f64>,
+    /// Wall turbulence `[amplitude_m, wavelength_rho, seed_f64]`.
+    pub params: Array1<f64>,
+}
+
+/// Random periodic function at `n` bearings with power $\propto k^{-\text{slope}}$ for $1 \le k \le \text{kmax}$ and given `rms`.
+pub fn periodic_noise(rng: &mut SimRng, n: usize, rms: f64, kmax: usize, slope: f64) -> Vec<f64> {
+    if n < 2 {
+        return vec![0.0; n];
+    }
+    let n_half = n / 2 + 1;
+    let k_hi = kmax.min(n / 2 - 1);
+    let zr: Vec<f64> = (0..n_half).map(|_| standard_normal(rng)).collect();
+    let zi: Vec<f64> = (0..n_half).map(|_| standard_normal(rng)).collect();
+    let mut buf = vec![Complex::new(0.0_f64, 0.0_f64); n];
+    for k in 1..=k_hi {
+        let amp = (k as f64).powf(-0.5 * slope);
+        let c = Complex::new(amp * zr[k], amp * zi[k]);
+        buf[k] = c;
+        buf[n - k] = c.conj();
+    }
+    plan(n, true).process(&mut buf);
+    let mut values: Vec<f64> = buf.into_iter().map(|c| c.re).collect();
+    let mean = values.iter().sum::<f64>() / n as f64;
+    let var = values.iter().map(|&v| (v - mean).powi(2)).sum::<f64>() / n as f64;
+    let sd = var.sqrt();
+    if sd > 0.0 {
+        let scale = rms / sd;
+        for v in &mut values {
+            *v = (*v - mean) * scale;
+        }
+    }
+    values
+}
+
+/// Periodic 1-D turbulence at `n` bearings with zero mean and given `rms` across `WALL_OFFSET_OCTAVES` octaves.
+pub fn periodic_turbulence(rng: &mut SimRng, n: usize, rms: f64, k0: usize) -> Vec<f64> {
+    if n < 2 {
+        return vec![0.0; n];
+    }
+    let n_half = n / 2 + 1;
+    let k_limit = n / 2 - 1;
+    let ifft = plan(n, true);
+    // Draw all octave normal variates up front (`(octave, re/im, k)`) matching the Python draw order
+    let mut draws = vec![0.0_f64; WALL_OFFSET_OCTAVES * 2 * n_half];
+    for d in &mut draws {
+        *d = standard_normal(rng);
+    }
+    let mut values = vec![0.0_f64; n];
+    let mut buf = vec![Complex::new(0.0_f64, 0.0_f64); n];
+    for oct in 0..WALL_OFFSET_OCTAVES {
+        let lo = (k0 << oct).max(1);
+        let hi_excl = k0 << (oct + 1);
+        if lo > k_limit || lo >= hi_excl {
+            continue;
+        }
+        let hi = (hi_excl - 1).min(k_limit);
+        let re_off = oct * 2 * n_half;
+        let im_off = re_off + n_half;
+        buf.fill(Complex::new(0.0, 0.0));
+        for k in lo..=hi {
+            let c = Complex::new(draws[re_off + k], draws[im_off + k]);
+            buf[k] = c;
+            buf[n - k] = c.conj();
+        }
+        ifft.process(&mut buf);
+        let oct_mean = buf.iter().map(|c| c.re).sum::<f64>() / n as f64;
+        let oct_sd = (buf.iter().map(|c| (c.re - oct_mean).powi(2)).sum::<f64>() / n as f64).sqrt();
+        if oct_sd > 0.0 {
+            let w = WALL_TURBULENCE_PERSISTENCE.powi(oct as i32) / oct_sd;
+            for (v, c) in values.iter_mut().zip(buf.iter()) {
+                *v += w * c.re.abs();
+            }
+        }
+    }
+    let mean = values.iter().sum::<f64>() / n as f64;
+    for v in &mut values {
+        *v -= mean;
+    }
+    let sd = (values.iter().map(|&v| v * v).sum::<f64>() / n as f64).sqrt();
+    if sd > 0.0 {
+        let scale = rms / sd;
+        for v in &mut values {
+            *v *= scale;
+        }
+    }
+    values
+}
+
+/// Draw the stacked wall levels of a complex crater or multiring basin, returning `Ok(None)` when fewer than two levels fit.
+pub fn draw_wall_levels(
+    rng: &mut SimRng,
+    crater: &BasicMoonCrater,
+    lunar_diameter_eq: f64,
+    n_theta: usize,
+) -> Result<Option<DrawnWallLevels>> {
+    let r = crater.radius;
+    let scale_cap = (BASIN_SCALE_MAX_DIAMETER / lunar_diameter_eq.max(1.0)).min(1.0);
+    let spacing = WALL_SPACING * scale_cap;
+    let mut base = crater.floor_radius / r;
+    if crater.has_scarp() {
+        base = base.max((crater.scarp_radius + crater.scarp_width) / r);
+    }
+    let mut levels = vec![1.0_f64];
+    loop {
+        let nxt = levels[levels.len() - 1] - spacing * (WALL_SPACING_SIGMA * standard_normal(rng)).exp();
+        if nxt < base {
+            break;
+        }
+        levels.push(nxt);
+    }
+    if levels.len() < 2 {
+        return Ok(None);
+    }
+    let n_levels = levels.len();
+    let nominal = Array1::from_vec(levels.clone());
+    let knots_r = Array1::from_iter(levels.iter().map(|&rho| rho * r));
+    let zeros = Array1::<f64>::zeros(n_levels);
+    let knots = basicmoon_profile(knots_r.view(), zeros.view(), crater, true, false)?;
+    let drop = ((knots[0] - knots[n_levels - 1]) / (n_levels - 1) as f64).max(0.0);
+    let lobes = WALL_WOBBLE
+        * scale_cap
+        * (RIM_LOBE_SIGMA_LN * standard_normal(rng) - RIM_LOBE_SIGMA_LN * RIM_LOBE_SIGMA_LN).exp();
+
+    let mut data = Array3::<f64>::zeros((3, n_levels, n_theta));
+    for (j, &rho) in levels.iter().enumerate() {
+        let mut r_row: Vec<f64> = periodic_noise(rng, n_theta, lobes, WALL_WOBBLE_KMAX, WALL_WOBBLE_SLOPE)
+            .into_iter()
+            .map(|v| rho * v.exp())
+            .collect();
+        let s_row: Vec<f64> = periodic_noise(rng, n_theta, WALL_STRENGTH_SD, WALL_STRENGTH_KMAX, 0.0)
+            .into_iter()
+            .map(|v| (WALL_STRENGTH_MEAN + v).clamp(0.0, 1.0))
+            .collect();
+        let mut off_row = periodic_turbulence(rng, n_theta, WALL_OFFSET_SD * drop, WALL_OFFSET_K0);
+        lowpass_periodic(&mut r_row, WALL_FIELD_KMIN);
+        lowpass_periodic(&mut off_row, WALL_FIELD_KMIN);
+        for t in 0..n_theta {
+            data[[0, j, t]] = r_row[t];
+            data[[1, j, t]] = s_row[t];
+            data[[2, j, t]] = off_row[t];
+        }
+    }
+    let wall_seed = crate::rng::integer(rng, 0, 1i128 << 31)? as f64;
+    let params = Array1::from_vec(vec![
+        WALL_TURBULENCE_AMP * drop,
+        WALL_TURBULENCE_WAVELENGTH * scale_cap,
+        wall_seed,
+    ]);
+    Ok(Some(DrawnWallLevels {
+        nominal,
+        levels: data,
+        params,
+    }))
+}
 
 /// The stacked levels of the wall of a complex crater: the rim crest and the terrace scarps below it, each a continuous,
 /// nearly round closed curve with lobes of its own, with a scarp whose strength and an elevation offset vary along it. The
@@ -132,6 +316,17 @@ pub struct RealMoonField<'a> {
     pub min_wavelength_rho: f64,
 }
 
+/// Compute the shortest H-field / wall-turbulence wavelength (in rim radii) resolved by `face_area`.
+#[inline]
+pub fn compute_min_wavelength_rho(face_area: ArrayView1<'_, f64>, crater_radius: f64) -> f64 {
+    let min_area = face_area.iter().copied().fold(f64::INFINITY, f64::min);
+    if min_area.is_finite() && min_area > 0.0 && crater_radius > 0.0 {
+        2.5 * min_area.sqrt() / crater_radius
+    } else {
+        0.0
+    }
+}
+
 /// The periodic Catmull-Rom stencil at a bearing (radians) for a function given at `n` bearings (i + 1/2) 360 / n degrees: the
 /// indices of the four bearings around it and their weights.
 #[inline]
@@ -201,7 +396,7 @@ impl RealMoonField<'_> {
     /// with the edge values held in radius), so that it is smooth between the points of the field; zero beyond `rho_max`.
     #[inline]
     pub fn field_at(&self, bearing: f64, rho: f64) -> f64 {
-        if !(rho >= 0.0) || rho > self.rho_max {
+        if rho.is_nan() || rho < 0.0 || rho > self.rho_max {
             return 0.0;
         }
         let n_rho = self.field.ncols() as i64;
@@ -416,6 +611,7 @@ pub fn realmoon_profile(
 /// The change of the crater part of the profile made by the wall levels (see `WallLevels`): at each point, the terraced wall
 /// (or, inside the lowest level, the basic profile following that level's outline, and outside the crest, the crest's fading
 /// elevation offset) less the basic profile at the warped radius, plus the wall turbulence.
+#[allow(clippy::too_many_arguments)]
 fn wall_delta(
     radial_distances: ArrayView1<'_, f64>,
     bearings: ArrayView1<'_, f64>,

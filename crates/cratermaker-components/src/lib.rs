@@ -3,6 +3,7 @@
 
 pub mod counting;
 pub mod crater;
+pub mod error;
 pub mod fft;
 pub mod impact;
 pub mod montecarlo;
@@ -11,13 +12,16 @@ pub mod production;
 pub mod rng;
 pub mod rootfind;
 pub mod scaling;
+pub(crate) mod storage_common;
 pub mod subsurface;
 pub mod surface;
 
+pub use error::{CratermakerError, Result};
+
 /// Result type for 1D float64 array computations.
-pub type ArrayResult = Result<ndarray::Array1<f64>, String>;
+pub type ArrayResult = Result<ndarray::Array1<f64>>;
 
 /// Result type for 2D float64 array computations.
-pub type ArrayResult2D = Result<ndarray::Array2<f64>, String>;
+pub type ArrayResult2D = Result<ndarray::Array2<f64>>;
 
 const VSMALL: f64 = 10.0 * f64::EPSILON;

@@ -4,7 +4,6 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-
 from uxarray import INT_FILL_VALUE
 
 from cratermaker import Rng, Simulation, Surface, Target
@@ -34,15 +33,29 @@ surface_args = {
     "datasurface": {
         "local_location": local_location,
         "local_radius": local_radius,
+        "resolution": pix,
         "superdomain_scale_factor": superdomain_scale_factor,
-        "dem_file_list": [
-            "https://pds-geosciences.wustl.edu/lro/lro-l-lola-3-rdr-v1/lrolol_1xxx/data/lola_gdr/cylindrical/float_img/ldem_4_float.xml"
-        ],
     },
 }
 
+PDS_LOLA_TEST_DEM_URL = (
+    "https://pds-geosciences.wustl.edu/lro/lro-l-lola-3-rdr-v1/"
+    "lrolol_1xxx/data/lola_gdr/cylindrical/float_img/ldem_4_float.xml"
+)
+
 for surface_type in surface_args:
     surface_args[surface_type]["ask_overwrite"] = False
+
+
+def _offline_surface_args(name: str, simdir: str | Path) -> dict:
+    args = dict(surface_args[name])
+    if name == "datasurface":
+        root = Path(simdir)
+        root.mkdir(parents=True, exist_ok=True)
+        dem_path = TestOfflineDataSurfaceAndComposer._write_synthetic_dem(root / "synthetic_moon.tif")
+        args["dem_file_list"] = [dem_path]
+        args["superdomain_dem_file"] = dem_path
+    return args
 
 
 class TestSurface(unittest.TestCase):
@@ -319,8 +332,9 @@ class TestSurface(unittest.TestCase):
 
     def test_generate_grid(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
-            for name, args in surface_args.items():
-                surface = Surface(name, sim_dir=simdir, **args)
+            for name in surface_args:
+                sub_simdir = Path(simdir) / name
+                surface = Surface(name, sim_dir=sub_simdir, **_offline_surface_args(name, sub_simdir))
                 self.assertTrue(Path(surface.grid_file).exists())
 
         return
@@ -514,7 +528,6 @@ class TestSurface(unittest.TestCase):
                         check_region(s, sub, reference(s, sub_seed))
 
     def test_export(self):
-        import os
 
         # Test a non-continguous set of save intervals
         save_intervals = [0, 1, 2, 4]
@@ -582,7 +595,7 @@ class TestSurface(unittest.TestCase):
                         for f in surface_dir.iterdir():
                             f.unlink()
 
-                    surface = Surface(surface=surface_name, sim_dir=simdir, **surface_args[surface_name])
+                    surface = Surface(surface=surface_name, sim_dir=simdir, **_offline_surface_args(surface_name, simdir))
                     for interval in save_intervals:
                         surface.save(interval=interval)
 
@@ -983,6 +996,7 @@ class TestRaggedFaceData(unittest.TestCase):
     def test_legacy_dense_crater_id_auto_upgrade(self):
         """Opening a legacy NetCDF surface with dense (n_face, 8) uint64 crater_id auto-upgrades it to RaggedFaceData."""
         import shutil
+
         import uxarray as uxr
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
@@ -1175,7 +1189,6 @@ class TestOfflineDataSurfaceAndComposer(unittest.TestCase):
         return path
 
     def test_datasurface_and_datacomposer_from_synthetic_geotiff(self):
-        from cratermaker.components.surface import DataComposer
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             dem_path = self._write_synthetic_dem(Path(simdir) / "synthetic_moon.tif")
@@ -1214,3 +1227,17 @@ class TestOfflineDataSurfaceAndComposer(unittest.TestCase):
             # Check eastern hemisphere faces (lon in [5, 175]) away from the 0/360 wrap seam
             mask = (ico.face_lon > 5.0) & (ico.face_lon < 175.0) & (np.abs(ico.face_lat) < 80.0)
             np.testing.assert_allclose(got[mask], ico_expected[mask], atol=40.0)
+
+    @pytest.mark.network
+    def test_datasurface_remote_pds_dem(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surf = Surface(
+                "datasurface",
+                local_location=local_location,
+                local_radius=local_radius,
+                superdomain_scale_factor=superdomain_scale_factor,
+                dem_file_list=[PDS_LOLA_TEST_DEM_URL],
+                ask_overwrite=False,
+                sim_dir=simdir,
+            )
+            self.assertTrue(Path(surf.grid_file).exists())

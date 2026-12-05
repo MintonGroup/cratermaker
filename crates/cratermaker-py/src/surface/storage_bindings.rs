@@ -161,7 +161,7 @@ fn payloads_to_py_dict<'py>(
 }
 
 /// Pure-Rust Zarr v3 keyframe-sharded surface store with adaptive bidirectional XOR deltas.
-#[pyclass(name = "SurfaceStore")]
+#[pyclass(name = "SurfaceStore", module = "cratermaker.bindings.surface_bindings")]
 pub struct PySurfaceStore {
     inner: SurfaceStore,
 }
@@ -171,25 +171,28 @@ impl PySurfaceStore {
     #[new]
     #[pyo3(signature = (store_dir, shard_size=Some(50), storage_precision=None))]
     pub fn new(
+        py: Python<'_>,
         store_dir: String,
         shard_size: Option<usize>,
         storage_precision: Option<f64>,
     ) -> PyResult<Self> {
-        let inner = SurfaceStore::open_or_create(&store_dir, shard_size, storage_precision)
-            .map_err(|e| PyErr::new::<PyRuntimeError, _>(e))?;
+        let inner = py
+            .detach(|| SurfaceStore::open_or_create(&store_dir, shard_size, storage_precision))
+            .map_err(PyRuntimeError::new_err)?;
         Ok(Self { inner })
     }
 
-    pub fn save_static(&mut self, vars: &Bound<'_, PyDict>) -> PyResult<()> {
+    pub fn save_static(&mut self, py: Python<'_>, vars: &Bound<'_, PyDict>) -> PyResult<()> {
         let payloads = py_dict_to_payloads(vars)?;
-        self.inner
-            .save_static(&payloads)
-            .map_err(|e| PyErr::new::<PyRuntimeError, _>(e))
+        let inner = &mut self.inner;
+        py.detach(|| inner.save_static(&payloads))
+            .map_err(PyRuntimeError::new_err)
     }
 
     #[pyo3(signature = (interval, vars, time_variables=None))]
     pub fn save_interval(
         &mut self,
+        py: Python<'_>,
         interval: i64,
         vars: &Bound<'_, PyDict>,
         time_variables: Option<&Bound<'_, PyDict>>,
@@ -204,9 +207,9 @@ impl PySurfaceStore {
                 }
             }
         }
-        self.inner
-            .save_interval(interval, &payloads, &tv_map)
-            .map_err(|e| PyErr::new::<PyRuntimeError, _>(e))
+        let inner = &mut self.inner;
+        py.detach(|| inner.save_interval(interval, &payloads, &tv_map))
+            .map_err(PyRuntimeError::new_err)
     }
 
     #[pyo3(signature = (interval, var_names=None, include_static=true))]
@@ -217,10 +220,10 @@ impl PySurfaceStore {
         var_names: Option<Vec<String>>,
         include_static: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let payloads = self
-            .inner
-            .load_interval(interval, var_names.as_deref(), include_static)
-            .map_err(|e| PyErr::new::<PyRuntimeError, _>(e))?;
+        let inner = &self.inner;
+        let payloads = py
+            .detach(|| inner.load_interval(interval, var_names.as_deref(), include_static))
+            .map_err(PyRuntimeError::new_err)?;
         payloads_to_py_dict(py, payloads)
     }
 
@@ -234,10 +237,10 @@ impl PySurfaceStore {
         var_names: Option<Vec<String>>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let cur = py_dict_to_payloads(current_state)?;
-        let next = self
-            .inner
-            .step_interval(from_interval, to_interval, &cur, var_names.as_deref())
-            .map_err(|e| PyErr::new::<PyRuntimeError, _>(e))?;
+        let inner = &self.inner;
+        let next = py
+            .detach(|| inner.step_interval(from_interval, to_interval, &cur, var_names.as_deref()))
+            .map_err(PyRuntimeError::new_err)?;
         payloads_to_py_dict(py, next)
     }
 
@@ -263,14 +266,15 @@ impl PySurfaceStore {
         Ok(outer)
     }
 
-    pub fn truncate_from(&mut self, interval: i64) -> PyResult<()> {
-        self.inner
-            .truncate_from(interval)
-            .map_err(|e| PyErr::new::<PyRuntimeError, _>(e))
+    pub fn truncate_from(&mut self, py: Python<'_>, interval: i64) -> PyResult<()> {
+        let inner = &mut self.inner;
+        py.detach(|| inner.truncate_from(interval))
+            .map_err(PyRuntimeError::new_err)
     }
 
     pub fn save_ragged_interval(
         &mut self,
+        py: Python<'_>,
         interval: i64,
         ragged_dict: &Bound<'_, PyDict>,
     ) -> PyResult<()> {
@@ -280,9 +284,9 @@ impl PySurfaceStore {
             let py_r: PyRef<'_, PyRaggedFaceData> = v.extract()?;
             map.insert(name, py_r.inner.clone());
         }
-        self.inner
-            .save_ragged_interval(interval, &map)
-            .map_err(|e| PyErr::new::<PyRuntimeError, _>(e))
+        let inner = &mut self.inner;
+        py.detach(|| inner.save_ragged_interval(interval, &map))
+            .map_err(PyRuntimeError::new_err)
     }
 
     pub fn list_ragged_names(&self, interval: i64) -> Vec<String> {
@@ -296,10 +300,10 @@ impl PySurfaceStore {
         interval: i64,
         names: Option<Vec<String>>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let loaded = self
-            .inner
-            .load_ragged_interval(interval, names.as_deref())
-            .map_err(|e| PyErr::new::<PyRuntimeError, _>(e))?;
+        let inner = &self.inner;
+        let loaded = py
+            .detach(|| inner.load_ragged_interval(interval, names.as_deref()))
+            .map_err(PyRuntimeError::new_err)?;
         let dict = PyDict::new(py);
         for (k, v) in loaded {
             dict.set_item(k, Py::new(py, PyRaggedFaceData { inner: v })?)?;

@@ -176,7 +176,7 @@ class TestProduction(unittest.TestCase):
                 return self.N1_coef * diameter**self.slope * (time_start - time_end)
 
         built_in, python = Production(production="powerlaw", seed=21), PythonPowerLaw(seed=21)
-        args = dict(time_start=10.0, diameter_range=(100.0, 1e4), area=1e8)
+        args = {"time_start": 10.0, "diameter_range": (100.0, 1e4), "area": 1e8}
         (d0, t0), (d1, t1) = built_in.sample(**args), python.sample(**args)
         self.assertEqual(d0.size, d1.size)
         np.testing.assert_allclose(d0, d1, rtol=1e-9)
@@ -202,7 +202,9 @@ class TestProduction(unittest.TestCase):
             self.assertIsInstance(production, Production)
 
     def test_default_production_uses_target(self):
-        """Production(None, target=...) selects the target-appropriate production model and version."""
+        """Production(None, target=...) selects the target-appropriate production model, version, and flux multiplier."""
+        from cratermaker.components.target import Target
+
         mars_prod = Production(target="Mars")
         self.assertEqual(mars_prod.component_name, "neukum")
         self.assertEqual(mars_prod.version, "Mars")
@@ -210,13 +212,55 @@ class TestProduction(unittest.TestCase):
         mercury_prod = Production(target="Mercury")
         self.assertEqual(mercury_prod.component_name, "neukum")
         self.assertEqual(mercury_prod.version, "Projectile")
+        self.assertAlmostEqual(mercury_prod.flux_multiplier, 1.82)
 
         europa_prod = Production(target="Europa")
         self.assertEqual(europa_prod.component_name, "zahnle")
 
+        # Triton remains on Zahnle Case A, whereas KBOs (Pluto, Charon, Arrokoth) default to kuiperbelt
+        triton_prod = Production(target="Triton")
+        self.assertEqual(triton_prod.component_name, "zahnle")
+        self.assertEqual(triton_prod.version, "Triton")
+        self.assertEqual(triton_prod.case, "A")
+
+        for kbo in ("Pluto", "Charon", "Arrokoth"):
+            kbo_prod = Production(target=kbo)
+            self.assertEqual(kbo_prod.component_name, "kuiperbelt")
+            self.assertEqual(kbo_prod.version, kbo)
+
+        # Planetary & main-belt asteroid projectile flux multipliers relative to the Moon
+        moon_proj = Production("neukum", version="Projectile", target="Moon")
+        base_n = float(moon_proj.function(diameter=1000.0, age=1000.0))
+        expected_multipliers = {
+            "Moon": 1.0,
+            "Mercury": 1.82,
+            "Venus": 1.75,
+            "Earth": 1.58,
+            "Mars": 2.76,
+            "Phobos": 2.50,
+            "Deimos": 2.41,
+            "Vesta": 42.0,
+            "Ceres": 34.0,
+        }
+        for body, mult in expected_multipliers.items():
+            p_body = Production("neukum", version="Projectile", target=body)
+            self.assertAlmostEqual(p_body.flux_multiplier, mult, msg=body)
+            self.assertAlmostEqual(
+                float(p_body.function(diameter=1000.0, age=1000.0)) / base_n,
+                mult,
+                places=6,
+                msg=body,
+            )
+
+        # Unknown custom targets require an explicit production model
+        custom = Target(name="Arrakis", radius=3000e3, mass=5e23, material="Hard Rock")
+        with self.assertRaises(ValueError):
+            Production(target=custom)
+
     def test_quasimc_sequence_epoch_windows(self):
         """Verify production_sequence acts as a partial-order epoch window without distorting boundary anchors."""
         from pathlib import Path
+
         from cratermaker.components.crater import Crater
 
         prod = Production(production="neukum", version="Moon", seed=42)
@@ -263,6 +307,7 @@ class TestProduction(unittest.TestCase):
     def test_protected_zone_and_quasimc_coexistence(self):
         """Verify add_protected_zone excludes large stochastic impacts (with standoff) while preserving quasimc craters."""
         import tempfile
+
         from cratermaker import Crater, Simulation
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:

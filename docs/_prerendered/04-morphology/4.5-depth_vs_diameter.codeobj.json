@@ -24,6 +24,48 @@
   {
    "is_class": true,
    "is_explicit": false,
+   "module": "cratermaker.core._sim_plotting",
+   "module_short": "cratermaker.core._sim_plotting",
+   "name": "_SimPlottingMixin"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "_SimPlottingMixin"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "_SimPlottingMixin"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.core._sim_viewer3d",
+   "module_short": "cratermaker.core._sim_viewer3d",
+   "name": "_SimViewer3DMixin"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "_SimViewer3DMixin"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "_SimViewer3DMixin"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
    "module": "cratermaker.core.base",
    "module_short": "cratermaker.core.base",
    "name": "CratermakerBase"
@@ -604,22 +646,13 @@
    "name": "ndarray"
   }
  ],
- "cm_dD": [
+ "cm_d_over_d": [
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "list"
-  }
- ],
- "cm_dD.append": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "builtin_function_or_method"
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "ndarray"
   }
  ],
  "cm_diameter": [
@@ -631,46 +664,7 @@
    "name": "ndarray"
   }
  ],
- "crater": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker.components.morphology.realmoon",
-   "module_short": "cratermaker.components.morphology.realmoon",
-   "name": "RealMoonCrater"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker.components.morphology",
-   "module_short": "cratermaker.components.morphology",
-   "name": "RealMoonCrater"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker.components",
-   "module_short": "cratermaker.components",
-   "name": "RealMoonCrater"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "cratermaker",
-   "module_short": "cratermaker",
-   "name": "RealMoonCrater"
-  }
- ],
- "crater.depth_to_diameter": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "float"
-  }
- ],
- "dD_stopar": [
+ "d_over_d_stopar": [
   {
    "is_class": false,
    "is_explicit": false,
@@ -683,22 +677,8 @@
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "polars.dataframe.frame",
-   "module_short": "polars",
-   "name": "DataFrame"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "polars.dataframe",
-   "module_short": "polars",
-   "name": "DataFrame"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "polars",
-   "module_short": "polars",
+   "module": "pandas",
+   "module_short": "pandas",
    "name": "DataFrame"
   }
  ],
@@ -706,22 +686,8 @@
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "polars.dataframe.frame",
-   "module_short": "polars",
-   "name": "DataFrame"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "polars.dataframe",
-   "module_short": "polars",
-   "name": "DataFrame"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "polars",
-   "module_short": "polars",
+   "module": "pandas",
+   "module_short": "pandas",
    "name": "DataFrame"
   }
  ],
@@ -729,22 +695,8 @@
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "polars.dataframe.frame",
-   "module_short": "polars",
-   "name": "DataFrame"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "polars.dataframe",
-   "module_short": "polars",
-   "name": "DataFrame"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "polars",
-   "module_short": "polars",
+   "module": "pandas",
+   "module_short": "pandas",
    "name": "DataFrame"
   }
  ],
@@ -752,22 +704,8 @@
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "polars.dataframe.frame",
-   "module_short": "polars",
-   "name": "DataFrame"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "polars.dataframe",
-   "module_short": "polars",
-   "name": "DataFrame"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "polars",
-   "module_short": "polars",
+   "module": "pandas",
+   "module_short": "pandas",
    "name": "DataFrame"
   }
  ],
@@ -778,15 +716,6 @@
    "module": "numpy",
    "module_short": "numpy",
    "name": "ndarray"
-  }
- ],
- "diameter": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "float64"
   }
  ],
  "fig": [
@@ -803,6 +732,22 @@
    "module": "matplotlib",
    "module_short": "matplotlib",
    "name": "Figure"
+  }
+ ],
+ "np.array": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "builtin_function_or_method"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "array"
   }
  ],
  "np.exp": [
@@ -837,7 +782,7 @@
    "name": "log"
   }
  ],
- "pl.read_csv": [
+ "pd.read_csv": [
   {
    "is_class": false,
    "is_explicit": false,
@@ -848,8 +793,8 @@
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "polars",
-   "module_short": "polars",
+   "module": "pandas",
+   "module_short": "pandas",
    "name": "read_csv"
   }
  ],
@@ -933,6 +878,48 @@
   {
    "is_class": false,
    "is_explicit": false,
+   "module": "cratermaker.core._sim_plotting",
+   "module_short": "cratermaker.core._sim_plotting",
+   "name": "_SimPlottingMixin.crater"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "_SimPlottingMixin.crater"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "_SimPlottingMixin.crater"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core._sim_viewer3d",
+   "module_short": "cratermaker.core._sim_viewer3d",
+   "name": "_SimViewer3DMixin.crater"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "_SimViewer3DMixin.crater"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "_SimViewer3DMixin.crater"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
    "module": "cratermaker.core.base",
    "module_short": "cratermaker.core.base",
    "name": "CratermakerBase.crater"
@@ -973,6 +960,48 @@
    "module": "cratermaker",
    "module_short": "cratermaker",
    "name": "Simulation.rng"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core._sim_plotting",
+   "module_short": "cratermaker.core._sim_plotting",
+   "name": "_SimPlottingMixin.rng"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "_SimPlottingMixin.rng"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "_SimPlottingMixin.rng"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core._sim_viewer3d",
+   "module_short": "cratermaker.core._sim_viewer3d",
+   "name": "_SimViewer3DMixin.rng"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.core",
+   "module_short": "cratermaker.core",
+   "name": "_SimViewer3DMixin.rng"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker",
+   "module_short": "cratermaker",
+   "name": "_SimViewer3DMixin.rng"
   },
   {
    "is_class": false,
