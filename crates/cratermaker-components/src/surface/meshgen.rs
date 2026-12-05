@@ -1,10 +1,20 @@
 //! Spherical mesh generation: analytical icosphere Voronoi dual, convex-hull spherical Voronoi dual,
 //! Deserno (2004) equidistributed sphere sampling, and parallel coincident-node merging.
 
+use crate::morphology::basicmoon::{
+    BasicMoonCrater, DegradationParams, MorphometryOverrides, MorphometrySettings,
+    degradation_function_with_params, rmax as basicmoon_rmax, sample_basicmoon_morphometry,
+};
+use crate::rng::new_rng;
+use crate::scaling::FinalScaling;
 use crate::surface::kdtree::lonlat_deg_to_unit_xyz;
+use crate::{CratermakerError, Result};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
+
+/// Minimum allowed `pix / target_radius` ratio for `HiResLocalSurface`.
+pub const HIRESLOCAL_PIX_THRESHOLD_FACTOR: f64 = 1.6e-7;
 
 /// Convert a unit-sphere Cartesian vector `[x, y, z]` to `(lon_deg, lat_deg)`.
 #[inline]
@@ -681,6 +691,333 @@ pub fn merge_coincident_nodes(
     }
 
     Some((kept_lon, kept_lat, compact, max_corners))
+}
+
+/// Effective superdomain cell size (m) at great-circle distance `r` (m) from the local center.
+#[inline]
+pub fn superdomain_pix(r: f64, pix: f64, local_radius: f64, slope: f64, exponent: f64) -> f64 {
+    let beyond = (r - local_radius).max(0.0);
+    pix + slope * beyond.powf(exponent)
+}
+
+/// Fit a 2-parameter power law `y = a * x^b` via damped Gauss-Newton / Levenberg-Marquardt
+/// starting from `(a, b) = (1.0, 1.0)`.
+fn fit_power_law_lm(xs: &[f64], ys: &[f64]) -> Option<(f64, f64)> {
+    if xs.len() < 2 || xs.len() != ys.len() {
+        return None;
+    }
+    let mut a = 1.0_f64;
+    let mut b = 1.0_f64;
+    let mut lambda = 1e-3_f64;
+
+    let cost_at = |a_v: f64, b_v: f64| -> Option<f64> {
+        if !a_v.is_finite() || !b_v.is_finite() {
+            return None;
+        }
+        let mut s = 0.0_f64;
+        for (&x, &y) in xs.iter().zip(ys) {
+            let r = a_v * x.powf(b_v) - y;
+            if !r.is_finite() {
+                return None;
+            }
+            s += r * r;
+        }
+        Some(s)
+    };
+
+    let mut cur_cost = cost_at(a, b)?;
+    for _ in 0..200 {
+        let (mut j00, mut j01, mut j11) = (0.0_f64, 0.0_f64, 0.0_f64);
+        let (mut g0, mut g1) = (0.0_f64, 0.0_f64);
+        for (&x, &y) in xs.iter().zip(ys) {
+            let xb = x.powf(b);
+            let pred = a * xb;
+            let r = pred - y;
+            let d_a = xb;
+            let d_b = pred * x.ln();
+            j00 += d_a * d_a;
+            j01 += d_a * d_b;
+            j11 += d_b * d_b;
+            g0 += d_a * r;
+            g1 += d_b * r;
+        }
+        let m00 = j00 + lambda * (j00 + 1.0);
+        let m11 = j11 + lambda * (j11 + 1.0);
+        let det = m00 * m11 - j01 * j01;
+        if !(det.abs() > 1e-30 && det.is_finite()) {
+            lambda *= 10.0;
+            if lambda > 1e12 {
+                break;
+            }
+            continue;
+        }
+        let da = -(m11 * g0 - j01 * g1) / det;
+        let db = -(-j01 * g0 + m00 * g1) / det;
+        let na = a + da;
+        let nb = b + db;
+        if let Some(nc) = cost_at(na, nb)
+            && nc <= cur_cost
+        {
+            let converged =
+                da.abs() <= 1e-11 * (1.0 + a.abs()) && db.abs() <= 1e-11 * (1.0 + b.abs());
+            a = na;
+            b = nb;
+            cur_cost = nc;
+            lambda = (lambda * 0.1).max(1e-12);
+            if converged {
+                return Some((a, b));
+            }
+        } else {
+            lambda *= 10.0;
+            if lambda > 1e12 {
+                break;
+            }
+        }
+    }
+    if a.is_finite() && b.is_finite() {
+        Some((a, b))
+    } else {
+        None
+    }
+}
+
+/// Compute `HiResLocalSurface` superdomain power-law parameters `(slope, exponent)` in pure Rust
+/// from the nominal `BasicMoonCrater` ejecta/degradation reach across antipodal distances.
+pub fn fit_superdomain_parameters(
+    target_radius: f64,
+    pix: f64,
+    transition_nominal: f64,
+    scaling: Option<&FinalScaling>,
+    fe: f64,
+    deg_params: &DegradationParams,
+) -> (f64, f64) {
+    let antipode_distance = PI * target_radius;
+    let min_face_area = pix * pix;
+    let settings = MorphometrySettings {
+        valid_d_min: 0.0,
+        valid_d_max: f64::INFINITY,
+        compute_nominal: true,
+        conserve_volume: false,
+        peak_in_profile: true,
+        ejecta_truncation: 20.0,
+        transition_diameter: transition_nominal,
+    };
+    let overrides = MorphometryOverrides::default();
+
+    let mut distance = 1.0_f64;
+    let mut superdomain_size = distance * 0.1;
+    let mut dvals = Vec::new();
+    let mut sdvals = Vec::new();
+
+    let log_hi = (2.0 * target_radius).log10();
+    let mut dummy_rng = new_rng(Some(0), 0);
+    let nom_factors = scaling.map(FinalScaling::nominal);
+
+    while distance < antipode_distance {
+        let log_lo = superdomain_size.max(1e-9).log10();
+        for k in 0..1000 {
+            let diameter = 10.0_f64.powf(log_lo + (log_hi - log_lo) * (k as f64 / 999.0));
+            let radius = 0.5 * diameter;
+            let (transient_radius, mtype_str) = if let (Some(sc), Some(nom)) = (scaling, nom_factors.as_ref()) {
+                let mt = sc.morphology_type(diameter, &mut dummy_rng, false);
+                let dt = nom.final_to_transient(diameter, mt);
+                (Some(0.5 * dt), mt.as_str())
+            } else if diameter < transition_nominal {
+                (Some(radius / 1.19), "simple")
+            } else {
+                (Some(radius / 1.3), "complex")
+            };
+            let m = sample_basicmoon_morphometry(diameter, mtype_str, &settings, &overrides, 0);
+            let crater = BasicMoonCrater {
+                diameter,
+                radius,
+                transient_radius,
+                floor_elevation: m.floor_elevation,
+                floor_radius: m.floor_radius,
+                wall_curvature: m.wall_curvature,
+                floor_blend: m.floor_blend,
+                rim_width: m.rim_width,
+                rim_height: m.rim_height,
+                frac_ejrim: m.frac_ejrim,
+                ejprofile: m.ejprofile,
+                peak_height: m.peak_height,
+                peak_width: m.peak_width,
+                peak_ring_radius: m.peak_ring_radius,
+                peak_center_distance: 0.0,
+                peak_center_bearing: 0.0,
+                peak_elongation: 1.0,
+                peak_elongation_bearing: 0.0,
+                peak_seed: 0,
+                floor_tilt: m.floor_tilt,
+                floor_tilt_bearing: m.floor_tilt_bearing,
+                level_floor: false,
+                scarp_radius: m.scarp_radius,
+                scarp_height: m.scarp_height,
+                scarp_width: m.scarp_width,
+            };
+            let lower_limit = radius * 1.0001;
+            let upper_limit = antipode_distance;
+            let mut r_ext = basicmoon_rmax(&crater, 1e-3, true, lower_limit, upper_limit)
+                .unwrap_or(radius);
+            let kd = degradation_function_with_params(diameter, deg_params);
+            if kd >= 5e-6 * min_face_area {
+                let r_deg = (fe * radius).min(upper_limit);
+                if r_deg > r_ext {
+                    r_ext = r_deg;
+                }
+            }
+            if r_ext >= distance {
+                superdomain_size = diameter;
+                break;
+            }
+        }
+        dvals.push(distance);
+        sdvals.push(superdomain_size);
+        distance += superdomain_size;
+    }
+
+    fit_power_law_lm(&dvals, &sdvals).unwrap_or((1.0, 1.0))
+}
+
+/// Rotate unit-sphere points so `[0, 0, 1]` moves to `(lon_deg, lat_deg)` via Rodrigues' rotation formula.
+pub fn rotate_point_cloud_from_north_pole(
+    points: &[[f64; 3]],
+    lon_deg: f64,
+    lat_deg: f64,
+) -> Vec<[f64; 3]> {
+    let lon_rad = lon_deg.to_radians();
+    let lat_rad = lat_deg.to_radians();
+    let (sin_lat, cos_lat) = lat_rad.sin_cos();
+    let (sin_lon, cos_lon) = lon_rad.sin_cos();
+    let target = [cos_lat * cos_lon, cos_lat * sin_lon, sin_lat];
+    // original = [0, 0, 1] => original x target = [-target[1], target[0], 0]
+    let ax = -target[1];
+    let ay = target[0];
+    let axis_norm = ax.hypot(ay);
+
+    if axis_norm < 1e-10 {
+        if target[2] < 0.0 {
+            return points.iter().map(|&p| [p[0], -p[1], -p[2]]).collect();
+        }
+        return points.to_vec();
+    }
+
+    let kx = ax / axis_norm;
+    let ky = ay / axis_norm;
+    let cos_ang = target[2].clamp(-1.0, 1.0);
+    let sin_ang = (1.0 - cos_ang * cos_ang).max(0.0).sqrt();
+    let one_minus_cos = 1.0 - cos_ang;
+
+    points
+        .par_iter()
+        .map(|&p| {
+            // k = [kx, ky, 0]
+            let k_dot_p = kx * p[0] + ky * p[1];
+            let k_cross_p = [ky * p[2], -kx * p[2], kx * p[1] - ky * p[0]];
+            [
+                p[0] * cos_ang + k_cross_p[0] * sin_ang + kx * k_dot_p * one_minus_cos,
+                p[1] * cos_ang + k_cross_p[1] * sin_ang + ky * k_dot_p * one_minus_cos,
+                p[2] * cos_ang + k_cross_p[2] * sin_ang,
+            ]
+        })
+        .collect()
+}
+
+/// Generate staggered concentric superdomain rings on the unit sphere from `theta_start` to `PI`.
+pub fn build_superdomain_rings(
+    theta_start: f64,
+    pix: f64,
+    local_radius: f64,
+    target_radius: f64,
+    slope: f64,
+    exponent: f64,
+) -> Vec<[f64; 3]> {
+    let mut exterior = Vec::new();
+    let mut theta = theta_start;
+    let mut ring_idx = 0usize;
+    while theta < PI {
+        let arc_distance = target_radius * theta;
+        let pix_local = superdomain_pix(arc_distance, pix, local_radius, slope, exponent);
+        if (PI * target_radius - arc_distance) < pix_local {
+            break;
+        }
+        let theta_next = theta + pix_local / target_radius;
+        let (sin_theta, cos_theta) = theta.sin_cos();
+        let n_phi = ((TAU * target_radius * sin_theta / pix_local).round() as usize).max(1);
+        let phi_offset = if ring_idx % 2 == 1 {
+            PI / (n_phi as f64)
+        } else {
+            0.0
+        };
+        for k in 0..n_phi {
+            let phi = (TAU * (k as f64) / (n_phi as f64) + phi_offset).rem_euclid(TAU);
+            let (sin_phi, cos_phi) = phi.sin_cos();
+            exterior.push([sin_theta * cos_phi, sin_theta * sin_phi, cos_theta]);
+        }
+        theta = theta_next;
+        ring_idx += 1;
+    }
+    exterior
+}
+
+/// Build the interior local grid + staggered concentric superdomain rings for `HiResLocalSurface`,
+/// deduplicate, and rotate from `[0, 0, 1]` to `(local_lon_deg, local_lat_deg)`.
+///
+/// Returns `(n_interior, n_exterior, rotated_points)`.
+pub fn build_hireslocal_face_distribution(
+    pix: f64,
+    local_radius: f64,
+    target_radius: f64,
+    local_lon_deg: f64,
+    local_lat_deg: f64,
+    slope: f64,
+    exponent: f64,
+) -> Result<(usize, usize, Vec<[f64; 3]>)> {
+    if pix / target_radius < HIRESLOCAL_PIX_THRESHOLD_FACTOR {
+        return Err(CratermakerError::InvalidInput(format!(
+            "the value of pix is too small. Must be > {}",
+            HIRESLOCAL_PIX_THRESHOLD_FACTOR * target_radius
+        )));
+    }
+    let delta = pix / target_radius;
+    let n = (local_radius / pix).floor() as i64;
+    let n2 = n * n;
+    let mut pts = Vec::new();
+    for i in -n..=n {
+        let i2 = i * i;
+        let lat = (i as f64) * delta;
+        let (sin_lat, cos_lat) = lat.sin_cos();
+        for j in -n..=n {
+            if i2 + j * j <= n2 {
+                let lon = (j as f64) * delta;
+                let (sin_lon, cos_lon) = lon.sin_cos();
+                pts.push([cos_lat * sin_lon, sin_lat, cos_lat * cos_lon]);
+            }
+        }
+    }
+    let n_interior = pts.len();
+    let theta_start = (n as f64 + 0.5) * delta;
+    let exterior = build_superdomain_rings(
+        theta_start,
+        pix,
+        local_radius,
+        target_radius,
+        slope,
+        exponent,
+    );
+    let n_exterior = exterior.len();
+    pts.extend_from_slice(&exterior);
+
+    // Match `np.unique(points, axis=0)`: lexicographic sort and exact deduplication
+    pts.par_sort_unstable_by(|a, b| {
+        a[0].total_cmp(&b[0])
+            .then_with(|| a[1].total_cmp(&b[1]))
+            .then_with(|| a[2].total_cmp(&b[2]))
+    });
+    pts.dedup();
+
+    let rotated = rotate_point_cloud_from_north_pole(&pts, local_lon_deg, local_lat_deg);
+    Ok((n_interior, n_exterior, rotated))
 }
 
 #[cfg(test)]

@@ -1,5 +1,19 @@
 use crate::convert::{PyCrater, getattr_optional, to_py_err};
 use cratermaker_components::counting::rim::RimMeasurement;
+use cratermaker_components::counting::sfd::{
+    KdeBandwidth, Presentation, SashConfig, SfdData,
+    completeness_diameter as completeness_diameter_rs,
+    compute_count_errors as compute_count_errors_rs,
+    compute_cumulative as compute_cumulative_rs,
+    compute_differential as compute_differential_rs,
+    compute_hartmann as compute_hartmann_rs,
+    compute_relative as compute_relative_rs,
+    cumulative_stencil_to_presentation as cumulative_stencil_to_presentation_rs,
+    equilibrium_models as equilibrium_models_rs,
+    geometric_saturation_sfd as geometric_saturation_sfd_rs,
+    make_diameter_bins as make_diameter_bins_rs,
+    r_to_csfd_quadrature_nodes as r_to_csfd_quadrature_nodes_rs,
+};
 use cratermaker_components::counting::{
     CountingRegionView, TallyCraterInput, measure_crater_region, tally_craters as tally_craters_rs,
 };
@@ -220,4 +234,310 @@ impl PyDepthCountModel {
         });
         Ok((PyArray1::from_vec(py, kd), PyArray1::from_vec(py, kv)))
     }
+}
+
+fn sfd_data_to_dict<'py>(py: Python<'py>, data: SfdData) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("presentation", data.presentation)?;
+    d.set_item("method", data.method)?;
+    d.set_item("x", PyArray1::from_vec(py, data.x))?;
+    d.set_item("y", PyArray1::from_vec(py, data.y))?;
+    match data.y_lo {
+        Some(v) => d.set_item("y_lo", PyArray1::from_vec(py, v))?,
+        None => d.set_item("y_lo", py.None())?,
+    }
+    match data.y_hi {
+        Some(v) => d.set_item("y_hi", PyArray1::from_vec(py, v))?,
+        None => d.set_item("y_hi", py.None())?,
+    }
+    match data.edges {
+        Some(v) => d.set_item("edges", PyArray1::from_vec(py, v))?,
+        None => d.set_item("edges", py.None())?,
+    }
+    match data.counts {
+        Some(v) => d.set_item("counts", PyArray1::from_vec(py, v))?,
+        None => d.set_item("counts", py.None())?,
+    }
+    d.set_item("n_craters", data.n_craters)?;
+    Ok(d)
+}
+
+fn parse_kde_bandwidth(obj: Option<&Bound<'_, PyAny>>) -> PyResult<KdeBandwidth> {
+    let Some(val) = obj else {
+        return Ok(KdeBandwidth::Silverman);
+    };
+    if let Ok(s) = val.extract::<&str>() {
+        return KdeBandwidth::from_str_rule(s).map_err(to_py_err);
+    }
+    if let Ok(f) = val.extract::<f64>() {
+        return Ok(KdeBandwidth::Scalar(f));
+    }
+    Err(PyValueError::new_err(
+        "kde_bandwidth must be 'silverman', 'scott', or a positive float",
+    ))
+}
+
+/// Mesh-tagging completeness diameter (m) from the minimum face area (m²).
+#[pyfunction]
+pub fn completeness_diameter(min_face_area: f64) -> f64 {
+    completeness_diameter_rs(min_face_area)
+}
+
+/// Built-in crater equilibrium models `(name, f_geometric, label)`.
+#[pyfunction]
+pub fn equilibrium_models() -> Vec<(&'static str, f64, &'static str)> {
+    equilibrium_models_rs().to_vec()
+}
+
+/// Normalize an SFD presentation name or alias to its canonical string.
+#[pyfunction]
+pub fn normalize_presentation(presentation: &str) -> PyResult<&'static str> {
+    Presentation::parse(presentation)
+        .map(Presentation::as_str)
+        .map_err(to_py_err)
+}
+
+/// Validate or resolve `"auto"` for `(presentation, method)`.
+#[pyfunction]
+pub fn validate_sfd_method(presentation: &str, method: &str) -> PyResult<&'static str> {
+    let pres = Presentation::parse(presentation).map_err(to_py_err)?;
+    pres.validate_method(method).map_err(to_py_err)
+}
+
+/// Compute 1-sigma Poisson/Gamma count bounds `(lo, hi)`.
+#[pyfunction]
+#[pyo3(signature = (counts, method="gamma_log"))]
+pub fn compute_count_errors<'py>(
+    py: Python<'py>,
+    counts: PyReadonlyArray1<'py, f64>,
+    method: &str,
+) -> PyResult<ArrayPair<'py>> {
+    let slice = counts.as_slice()?;
+    let (lo, hi) = py
+        .detach(|| compute_count_errors_rs(slice, method))
+        .map_err(to_py_err)?;
+    Ok((PyArray1::from_vec(py, lo), PyArray1::from_vec(py, hi)))
+}
+
+/// Generate standard logarithmic crater diameter bin edges covering `[d_min, d_max]`.
+#[pyfunction]
+#[pyo3(signature = (d_min, d_max, binning="root-2"))]
+pub fn make_diameter_bins<'py>(
+    py: Python<'py>,
+    d_min: f64,
+    d_max: f64,
+    binning: &str,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let bins = py
+        .detach(|| make_diameter_bins_rs(d_min, d_max, binning))
+        .map_err(to_py_err)?;
+    Ok(PyArray1::from_vec(py, bins))
+}
+
+/// Compute a cumulative crater size-frequency distribution `N(>D)`.
+#[pyfunction]
+#[pyo3(signature = (diameters, area, method="step", binning="pseudo-log", error_method=Some("gamma_log"), d_min=None, d_max=None, step_midpoints=false))]
+#[allow(clippy::too_many_arguments)]
+pub fn compute_cumulative<'py>(
+    py: Python<'py>,
+    diameters: PyReadonlyArray1<'py, f64>,
+    area: f64,
+    method: &str,
+    binning: &str,
+    error_method: Option<&str>,
+    d_min: Option<f64>,
+    d_max: Option<f64>,
+    step_midpoints: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let slice = diameters.as_slice()?;
+    let data = py
+        .detach(|| {
+            compute_cumulative_rs(
+                slice,
+                area,
+                method,
+                binning,
+                error_method,
+                d_min,
+                d_max,
+                step_midpoints,
+            )
+        })
+        .map_err(to_py_err)?;
+    sfd_data_to_dict(py, data)
+}
+
+/// Compute a differential crater size-frequency distribution `-dN/dD`.
+#[pyfunction]
+#[pyo3(signature = (diameters, area, method="sash", binning="root-2", error_method=Some("gamma_log"), d_min=None, d_max=None, bin_bias_correction=true, kde_bandwidth=None, n_points=500, bins_per_decade=12.0, growth_rate=1.25, min_count=2, n_shifts=60, n_iterations=5, smallest_bin_min_fraction=0.3))]
+#[allow(clippy::too_many_arguments)]
+pub fn compute_differential<'py>(
+    py: Python<'py>,
+    diameters: PyReadonlyArray1<'py, f64>,
+    area: f64,
+    method: &str,
+    binning: &str,
+    error_method: Option<&str>,
+    d_min: Option<f64>,
+    d_max: Option<f64>,
+    bin_bias_correction: bool,
+    kde_bandwidth: Option<&Bound<'py, PyAny>>,
+    n_points: usize,
+    bins_per_decade: f64,
+    growth_rate: f64,
+    min_count: usize,
+    n_shifts: usize,
+    n_iterations: usize,
+    smallest_bin_min_fraction: f64,
+) -> PyResult<Bound<'py, PyDict>> {
+    let bw = parse_kde_bandwidth(kde_bandwidth)?;
+    let cfg = SashConfig {
+        bins_per_decade,
+        growth_rate,
+        min_count,
+        n_shifts,
+        n_iterations,
+        n_points,
+        smallest_bin_min_fraction,
+    };
+    let slice = diameters.as_slice()?;
+    let data = py
+        .detach(|| {
+            compute_differential_rs(
+                slice,
+                area,
+                method,
+                binning,
+                error_method,
+                d_min,
+                d_max,
+                bin_bias_correction,
+                bw,
+                &cfg,
+            )
+        })
+        .map_err(to_py_err)?;
+    sfd_data_to_dict(py, data)
+}
+
+/// Compute a relative crater size-frequency distribution (`R-plot`).
+#[pyfunction]
+#[pyo3(signature = (diameters, area, method="sash", binning="root-2", error_method=Some("gamma_log"), d_min=None, d_max=None, kde_bandwidth=None, n_points=500, bins_per_decade=12.0, growth_rate=1.25, min_count=2, n_shifts=60, n_iterations=5, smallest_bin_min_fraction=0.3))]
+#[allow(clippy::too_many_arguments)]
+pub fn compute_relative<'py>(
+    py: Python<'py>,
+    diameters: PyReadonlyArray1<'py, f64>,
+    area: f64,
+    method: &str,
+    binning: &str,
+    error_method: Option<&str>,
+    d_min: Option<f64>,
+    d_max: Option<f64>,
+    kde_bandwidth: Option<&Bound<'py, PyAny>>,
+    n_points: usize,
+    bins_per_decade: f64,
+    growth_rate: f64,
+    min_count: usize,
+    n_shifts: usize,
+    n_iterations: usize,
+    smallest_bin_min_fraction: f64,
+) -> PyResult<Bound<'py, PyDict>> {
+    let bw = parse_kde_bandwidth(kde_bandwidth)?;
+    let cfg = SashConfig {
+        bins_per_decade,
+        growth_rate,
+        min_count,
+        n_shifts,
+        n_iterations,
+        n_points,
+        smallest_bin_min_fraction,
+    };
+    let slice = diameters.as_slice()?;
+    let data = py
+        .detach(|| {
+            compute_relative_rs(
+                slice,
+                area,
+                method,
+                binning,
+                error_method,
+                d_min,
+                d_max,
+                bw,
+                &cfg,
+            )
+        })
+        .map_err(to_py_err)?;
+    sfd_data_to_dict(py, data)
+}
+
+/// Compute a Hartmann incremental crater size-frequency distribution.
+#[pyfunction]
+#[pyo3(signature = (diameters, area, binning="root-2", error_method=Some("gamma_log"), d_min=None, d_max=None))]
+pub fn compute_hartmann<'py>(
+    py: Python<'py>,
+    diameters: PyReadonlyArray1<'py, f64>,
+    area: f64,
+    binning: &str,
+    error_method: Option<&str>,
+    d_min: Option<f64>,
+    d_max: Option<f64>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let slice = diameters.as_slice()?;
+    let data = py
+        .detach(|| compute_hartmann_rs(slice, area, binning, error_method, d_min, d_max))
+        .map_err(to_py_err)?;
+    sfd_data_to_dict(py, data)
+}
+
+/// Evaluate Melosh (1989) geometric crater saturation in `presentation`.
+#[pyfunction]
+#[pyo3(signature = (diameters, presentation="cumulative"))]
+pub fn geometric_saturation_sfd<'py>(
+    py: Python<'py>,
+    diameters: PyReadonlyArray1<'py, f64>,
+    presentation: &str,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let pres = Presentation::parse(presentation).map_err(to_py_err)?;
+    let slice = diameters.as_slice()?;
+    let out = py.detach(|| geometric_saturation_sfd_rs(slice, pres));
+    Ok(PyArray1::from_vec(py, out))
+}
+
+/// Transform cumulative stencil evaluations `(n_cum, n_lo, n_hi)` into `presentation`.
+#[pyfunction]
+pub fn cumulative_stencil_to_presentation<'py>(
+    py: Python<'py>,
+    diameters: PyReadonlyArray1<'py, f64>,
+    n_cum: PyReadonlyArray1<'py, f64>,
+    n_lo: PyReadonlyArray1<'py, f64>,
+    n_hi: PyReadonlyArray1<'py, f64>,
+    eps: f64,
+    presentation: &str,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let pres = Presentation::parse(presentation).map_err(to_py_err)?;
+    let (d, nc, nl, nh) = (
+        diameters.as_slice()?,
+        n_cum.as_slice()?,
+        n_lo.as_slice()?,
+        n_hi.as_slice()?,
+    );
+    if [nc.len(), nl.len(), nh.len()].iter().any(|&l| l != d.len()) {
+        return Err(PyValueError::new_err(
+            "diameters, n_cum, n_lo, and n_hi must have the same length",
+        ));
+    }
+    let out = py.detach(|| cumulative_stencil_to_presentation_rs(d, nc, nl, nh, eps, pres));
+    Ok(PyArray1::from_vec(py, out))
+}
+
+/// Return `(midpoints, bin_widths)` for `sqrt(2)`-spaced R-to-CSFD integration from `d_start` to `d_lim`.
+#[pyfunction]
+pub fn r_to_csfd_quadrature_nodes<'py>(
+    py: Python<'py>,
+    d_start: f64,
+    d_lim: f64,
+) -> ArrayPair<'py> {
+    let (mids, widths) = py.detach(|| r_to_csfd_quadrature_nodes_rs(d_start, d_lim));
+    (PyArray1::from_vec(py, mids), PyArray1::from_vec(py, widths))
 }

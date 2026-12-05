@@ -32,11 +32,8 @@ if TYPE_CHECKING:
     from cratermaker.components.surface import LocalSurface, Surface
 
 
-# The number of layers used for tagging faces with crater ids. This allows a single face to contain multiple crater ids
-_N_LAYER = 8
-
-# The minimum number of faces required in a region to perform crater counting, which corresponds to a roughly 6-8 pix diameter crater
-_MIN_FACE_FOR_COUNTING = 100
+_N_LAYER = counting_bindings.COUNTING_N_LAYER
+_MIN_FACE_FOR_COUNTING = counting_bindings.MIN_FACE_FOR_COUNTING
 
 
 
@@ -549,7 +546,7 @@ class Counting(_CountingStorageMixin, _CountingExportMixin, _CountingPlotMixin, 
             else self.surface
         )
         min_face_area = float(np.min(surf.face_area))
-        return float(2.0 * np.sqrt(_MIN_FACE_FOR_COUNTING * min_face_area / np.pi))
+        return float(counting_bindings.completeness_diameter(min_face_area))
 
     def _filter_to_counting_region(
         self,
@@ -695,24 +692,20 @@ def R_to_CSFD(
         The cumulative number of craters greater than D in diameter.
     """
 
-    def _R_to_CSFD_scalar(R, D, Dlim, *args):
-        # Helper function to integrate the R function
-        def integrand(D):
-            return R(D, *args) / D**3  # This is dN/dD
+    def _R_to_CSFD_scalar(d_val: float) -> float:
+        mids, widths = counting_bindings.r_to_csfd_quadrature_nodes(float(d_val), float(Dlim))
+        if mids.size == 0:
+            return 0.0
+        r_vals = np.asarray(R(mids, *args), dtype=np.float64)
+        if r_vals.shape != mids.shape:
+            r_vals = np.fromiter((float(R(float(m), *args)) for m in mids), dtype=np.float64, count=mids.size)
+        return float(np.sum((r_vals / (mids**3)) * widths))
 
-        N = 0.0
-        D_i = D
-        while D_i < Dlim:
-            D_next = D_i * np.sqrt(2.0)
-            D_mid = (D_i + D_next) / 2  # Mid-point of the bin
-            bin_width = D_next - D_i
-            R_value = integrand(D_mid)
-            N += R_value * bin_width
-            D_i = D_next  # Move to the next bin
-
-        return N
-
-    return _R_to_CSFD_scalar(R, D, Dlim, *args) if np.isscalar(D) else np.vectorize(_R_to_CSFD_scalar)(R, D, Dlim, *args)
+    if np.isscalar(D):
+        return _R_to_CSFD_scalar(float(D))
+    d_arr = np.asarray(D, dtype=np.float64)
+    out = np.fromiter((_R_to_CSFD_scalar(float(v)) for v in d_arr.ravel()), dtype=np.float64, count=d_arr.size)
+    return out.reshape(d_arr.shape)
 
 
 def csfd_geometric_saturation(diameter: FloatLike | ArrayLike) -> FloatLike | ArrayLike:

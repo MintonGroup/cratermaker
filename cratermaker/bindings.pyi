@@ -12,6 +12,8 @@ from numpy.typing import NDArray
 class counting_bindings:
     D_OVER_D_CUTOFF: float
     TAG_EXTENT: float
+    COUNTING_N_LAYER: int
+    MIN_FACE_FOR_COUNTING: int
 
     class DepthCountModel:
         def __init__(
@@ -56,6 +58,52 @@ class counting_bindings:
     def measure_crater(region: Any, crater: Any) -> tuple[float, float, float]: ...
     @staticmethod
     def tally_craters(*args: Any, **kwargs: Any) -> dict[str, Any]: ...
+    @staticmethod
+    def completeness_diameter(min_face_area: float) -> float: ...
+    @staticmethod
+    def equilibrium_models() -> list[tuple[str, float, str]]: ...
+    @staticmethod
+    def normalize_presentation(presentation: str) -> str: ...
+    @staticmethod
+    def validate_sfd_method(presentation: str, method: str) -> str: ...
+    @staticmethod
+    def compute_count_errors(
+        counts: NDArray[np.float64],
+        method: str = "gamma_log",
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+    @staticmethod
+    def make_diameter_bins(
+        d_min: float,
+        d_max: float,
+        binning: str = "root-2",
+    ) -> NDArray[np.float64]: ...
+    @staticmethod
+    def compute_cumulative(*args: Any, **kwargs: Any) -> dict[str, Any]: ...
+    @staticmethod
+    def compute_differential(*args: Any, **kwargs: Any) -> dict[str, Any]: ...
+    @staticmethod
+    def compute_relative(*args: Any, **kwargs: Any) -> dict[str, Any]: ...
+    @staticmethod
+    def compute_hartmann(*args: Any, **kwargs: Any) -> dict[str, Any]: ...
+    @staticmethod
+    def geometric_saturation_sfd(
+        diameters: NDArray[np.float64],
+        presentation: str = "cumulative",
+    ) -> NDArray[np.float64]: ...
+    @staticmethod
+    def cumulative_stencil_to_presentation(
+        diameters: NDArray[np.float64],
+        n_cum: NDArray[np.float64],
+        n_lo: NDArray[np.float64],
+        n_hi: NDArray[np.float64],
+        eps: float,
+        presentation: str,
+    ) -> NDArray[np.float64]: ...
+    @staticmethod
+    def r_to_csfd_quadrature_nodes(
+        d_start: float,
+        d_lim: float,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
 
 class basicmoon_bindings:
     DEFAULT_DEGRADATION_FE: float
@@ -140,12 +188,57 @@ class basicmoon_bindings:
     ) -> NDArray[np.float64]: ...
     @staticmethod
     def form_craters(*args: Any, **kwargs: Any) -> list[tuple[float, float | None]]: ...
+    class OverlapReservationTracker:
+        def __init__(self) -> None: ...
+        def begin_batch(self) -> None: ...
+        def try_reserve(
+            self,
+            nodes: NDArray[np.int64],
+            faces: NDArray[np.int64],
+        ) -> bool: ...
+
     @staticmethod
     def solve_ejecta_volume_balance(*args: Any, **kwargs: Any) -> tuple[float, float]: ...
 
 class realmoon_bindings:
+    class PreparedHfieldJob: ...
+
     class HfieldModel:
         def __init__(self, *args: Any, **kwargs: Any) -> None: ...
+        @staticmethod
+        def from_dataset(
+            morphology_types: Sequence[str],
+            diameters_m: NDArray[np.float64],
+            k_nodes: NDArray[np.int64],
+            eigenvalue: NDArray[np.float64],
+            eigenvector: NDArray[np.float32],
+            variance: NDArray[np.float64],
+        ) -> realmoon_bindings.HfieldModel: ...
+        def prepare_crater_job(
+            self,
+            crater: Any,
+            morphology_type: str,
+            diameter: float,
+            lunar_diameter_scale: float,
+            pix: float,
+            hfield_seed: int | None,
+            fallback_rng: Any,
+        ) -> tuple[
+            tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]] | None,
+            realmoon_bindings.PreparedHfieldJob,
+        ]: ...
+        def execute_prepared_batch(
+            self,
+            jobs: Sequence[realmoon_bindings.PreparedHfieldJob],
+        ) -> list[tuple[NDArray[np.float64], NDArray[np.float64], float]]: ...
+        def draw_scarp_outline(
+            self,
+            crater: Any,
+            has_scarp: bool,
+            lunar_diameter_scale: float,
+            hfield_seed: int | None,
+            fallback_rng: Any,
+        ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
         def draw_hfield(
             self,
             morphology_type: str,
@@ -279,6 +372,27 @@ class production_bindings:
     def kuiper_belt_elbow_fluxes() -> dict[str, float]: ...
     @staticmethod
     def robbins_fits() -> dict[str, dict[str, Any]]: ...
+    @staticmethod
+    def protected_zone_mask(
+        diameters: NDArray[np.float64],
+        lons_deg: NDArray[np.float64],
+        lats_deg: NDArray[np.float64],
+        times: NDArray[np.float64] | None,
+        protected_zones: Sequence[dict[str, Any]],
+        body_radius: float,
+    ) -> NDArray[np.bool_]: ...
+    @staticmethod
+    def quasimc_merge_order(
+        rng_diameters: NDArray[np.float64],
+        rng_times: NDArray[np.float64],
+        qmc_diameters: NDArray[np.float64],
+        qmc_times: NDArray[np.float64],
+        qmc_in_zone: NDArray[np.bool_],
+    ) -> list[tuple[bool, int]]: ...
+    @staticmethod
+    def solve_quasimc_times_model(*args: Any, **kwargs: Any) -> NDArray[np.float64]: ...
+    @staticmethod
+    def solve_quasimc_times_custom(*args: Any, **kwargs: Any) -> NDArray[np.float64]: ...
 
 class rng_bindings:
     class Rng:
@@ -314,6 +428,29 @@ class scaling_bindings:
 
     class FinalScaling:
         def __init__(self, *args: Any, **kwargs: Any) -> None: ...
+        @staticmethod
+        def montecarlo(
+            gravity: float,
+            transition_scale_type: str,
+            multiring_transition: float | None = None,
+        ) -> scaling_bindings.FinalScaling: ...
+        @staticmethod
+        def ctem(
+            gravity: float,
+            transition_scale_type: str,
+            multiring_transition: float | None = None,
+        ) -> scaling_bindings.FinalScaling: ...
+        def nominal_final_to_projectile(
+            self,
+            final_diameters: NDArray[np.float64],
+            k1: float,
+            mu: float,
+            ybar: float,
+            target_density: float,
+            projectile_density: float,
+            gravity: float,
+            vertical_velocity: float,
+        ) -> NDArray[np.float64]: ...
         def nominal(self) -> tuple[float, float, float, float]: ...
         def draw(self, rng: Any) -> tuple[float, float, float, float]: ...
         def morphology_type(self, rng: Any, diameter: float, monte_carlo: bool) -> str: ...
@@ -477,6 +614,8 @@ class subsurface_bindings:
         def from_ragged(ragged: surface_bindings.RaggedFaceData) -> subsurface_bindings.CompositionStack: ...
 
 class surface_bindings:
+    HIRESLOCAL_PIX_THRESHOLD_FACTOR: float
+
     class SphericalKDTree:
         def __init__(self, lon_deg: NDArray[np.float64], lat_deg: NDArray[np.float64]) -> None: ...
         def query_nearest(self, lon_deg: float, lat_deg: float) -> int: ...
@@ -534,12 +673,70 @@ class surface_bindings:
         fill_value: int,
     ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.int64]]: ...
     @staticmethod
+    def build_spherical_voronoi(
+        points: NDArray[np.float64],
+        merge_tolerance: float,
+        fill_value: int,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.int64]]: ...
+    @staticmethod
     def build_spherical_voronoi_from_hull(
         points: NDArray[np.float64],
         simplices: NDArray[np.int32],
         tolerance: float,
         fill_value: int,
     ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.int64]]: ...
+    @staticmethod
+    def superdomain_pix(
+        r: float,
+        pix: float,
+        local_radius: float,
+        slope: float,
+        exponent: float,
+    ) -> float: ...
+    @staticmethod
+    def fit_superdomain_parameters(
+        target_radius: float,
+        pix: float,
+        transition_nominal: float,
+        scaling: scaling_bindings.FinalScaling | None = None,
+        fe: float | None = None,
+        degradation_params: dict[str, float] | None = None,
+    ) -> tuple[float, float]: ...
+    @staticmethod
+    def rotate_point_cloud(
+        points: NDArray[np.float64],
+        lon_deg: float,
+        lat_deg: float,
+    ) -> NDArray[np.float64]: ...
+    @staticmethod
+    def build_hireslocal_face_distribution(
+        pix: float,
+        local_radius: float,
+        target_radius: float,
+        local_lon_deg: float,
+        local_lat_deg: float,
+        slope: float,
+        exponent: float,
+    ) -> tuple[int, int, NDArray[np.float64]]: ...
+    @staticmethod
+    def build_superdomain_rings(
+        theta_start: float,
+        pix: float,
+        local_radius: float,
+        target_radius: float,
+        slope: float,
+        exponent: float,
+    ) -> NDArray[np.float64]: ...
+    @staticmethod
+    def geodesic_ellipse_lonlat(
+        lon_deg: float,
+        lat_deg: float,
+        semimajor_m: float,
+        semiminor_m: float,
+        orientation_deg: float,
+        radius_m: float,
+        n: int,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
     @staticmethod
     def distribute_points_deserno(
         distance: float,
@@ -595,3 +792,42 @@ class surface_bindings:
     def slope_collapse_field(*args: Any, **kwargs: Any) -> NDArray[np.float64]: ...
     @staticmethod
     def turbulence_noise(*args: Any, **kwargs: Any) -> NDArray[np.float64]: ...
+
+class target_bindings:
+    GRAVITATIONAL_CONSTANT: float
+
+    @staticmethod
+    def target_catalogue() -> dict[str, dict[str, Any]]: ...
+    @staticmethod
+    def infer_transition_scale_type(material: str) -> str | None: ...
+    @staticmethod
+    def surface_gravity(mass: float, radius: float) -> float: ...
+    @staticmethod
+    def escape_velocity(mass: float, radius: float) -> float: ...
+    @staticmethod
+    def surface_area(radius: float) -> float: ...
+    @staticmethod
+    def sphere_volume(radius: float) -> float: ...
+    @staticmethod
+    def circumference(radius: float) -> float: ...
+    @staticmethod
+    def default_projectile_model(target_name: str) -> str | None: ...
+    @staticmethod
+    def default_production_model(
+        target_name: str,
+        explicit_neukum: bool = False,
+        requested_version: str | None = None,
+    ) -> tuple[str, str] | None: ...
+
+class projectile_bindings:
+    DEFAULT_ASTEROID_DENSITY: float
+    DEFAULT_COMET_DENSITY: float
+    DEFAULT_GENERIC_DENSITY: float
+    DEFAULT_GENERIC_VELOCITY: float
+    DEFAULT_NOMINAL_ANGLE: float
+    DEFAULT_NOMINAL_DIRECTION: float
+
+    @staticmethod
+    def asteroid_velocities() -> dict[str, float]: ...
+    @staticmethod
+    def comet_velocities() -> dict[str, float]: ...

@@ -2,9 +2,17 @@
 
 use crate::convert::to_py_err;
 use crate::rng::PyRng;
+use cratermaker_components::CratermakerError;
 use cratermaker_components::production::{self as prod, ProductionModel, ZahnleCase};
+use cratermaker_components::quasimc::{
+    ProtectedZone, QuasiMcRecord, RawQuasiMcAnchor,
+    protected_zone_mask as protected_zone_mask_rs,
+    quasimc_merge_order as quasimc_merge_order_rs,
+    solve_quasimc_times_model as solve_quasimc_times_model_rs,
+    solve_quasimc_times_with,
+};
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -292,4 +300,208 @@ pub fn neukum_projectile_flux_ratios<'py>(py: Python<'py>) -> PyResult<Bound<'py
         d.set_item(k, v)?;
     }
     Ok(d)
+}
+
+#[derive(FromPyObject)]
+#[pyo3(from_item_all)]
+pub struct PyProtectedZone {
+    location: (f64, f64),
+    radius: f64,
+    #[pyo3(default)]
+    max_diameter: f64,
+    #[pyo3(default)]
+    standoff_radii: f64,
+    #[pyo3(default)]
+    time_start: Option<f64>,
+    #[pyo3(default)]
+    time_end: Option<f64>,
+}
+
+impl From<PyProtectedZone> for ProtectedZone {
+    fn from(z: PyProtectedZone) -> Self {
+        Self {
+            lon_deg: z.location.0,
+            lat_deg: z.location.1,
+            radius: z.radius,
+            max_diameter: z.max_diameter,
+            standoff_radii: z.standoff_radii,
+            time_start: z.time_start,
+            time_end: z.time_end,
+        }
+    }
+}
+
+/// Evaluate the spherical Haversine exclusion mask across all `protected_zones` in Rust.
+#[pyfunction]
+#[pyo3(signature = (diameters, lons_deg, lats_deg, times, protected_zones, body_radius))]
+pub fn protected_zone_mask<'py>(
+    py: Python<'py>,
+    diameters: PyReadonlyArray1<'py, f64>,
+    lons_deg: PyReadonlyArray1<'py, f64>,
+    lats_deg: PyReadonlyArray1<'py, f64>,
+    times: Option<PyReadonlyArray1<'py, f64>>,
+    protected_zones: Vec<PyProtectedZone>,
+    body_radius: f64,
+) -> PyResult<Bound<'py, PyArray1<bool>>> {
+    let zones: Vec<ProtectedZone> = protected_zones.into_iter().map(Into::into).collect();
+    let (d, lons, lats) = (diameters.as_slice()?, lons_deg.as_slice()?, lats_deg.as_slice()?);
+    let t_slice = times.as_ref().map(|a| a.as_slice()).transpose()?;
+    let mask = py
+        .detach(|| protected_zone_mask_rs(d, lons, lats, t_slice, &zones, body_radius))
+        .map_err(to_py_err)?;
+    Ok(PyArray1::from_vec(py, mask))
+}
+
+/// Compute 1-for-1 diameter merge and age-descending sort indices `(is_qmc, index)` in Rust.
+#[pyfunction]
+pub fn quasimc_merge_order<'py>(
+    py: Python<'py>,
+    rng_diameters: PyReadonlyArray1<'py, f64>,
+    rng_times: PyReadonlyArray1<'py, f64>,
+    qmc_diameters: PyReadonlyArray1<'py, f64>,
+    qmc_times: PyReadonlyArray1<'py, f64>,
+    qmc_in_zone: PyReadonlyArray1<'py, bool>,
+) -> PyResult<Vec<(bool, usize)>> {
+    let (rd, rt, qd, qt, qz) = (
+        rng_diameters.as_slice()?,
+        rng_times.as_slice()?,
+        qmc_diameters.as_slice()?,
+        qmc_times.as_slice()?,
+        qmc_in_zone.as_slice()?,
+    );
+    py.detach(|| quasimc_merge_order_rs(rd, rt, qd, qt, qz))
+        .map_err(to_py_err)
+}
+
+fn parse_qmc_records(
+    sequences: &[Option<i64>],
+    anchor_kinds: &[u8],
+    a0: &[f64],
+    a1: &[f64],
+    a2: &[f64],
+) -> PyResult<Vec<QuasiMcRecord>> {
+    let n = sequences.len();
+    if [anchor_kinds.len(), a0.len(), a1.len(), a2.len()]
+        .iter()
+        .any(|&l| l != n)
+    {
+        return Err(PyValueError::new_err(
+            "QuasiMC record arrays must all have the same length",
+        ));
+    }
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let anchor = match anchor_kinds[i] {
+            0 => RawQuasiMcAnchor::Unanchored,
+            1 => RawQuasiMcAnchor::Nd {
+                prod_diam_m: a0[i],
+                nmean_si: a1[i],
+                nsig_si: a2[i],
+            },
+            2 => RawQuasiMcAnchor::N1 {
+                n1_mean: a0[i],
+                n1_sig: a1[i],
+            },
+            3 => RawQuasiMcAnchor::Time {
+                tmean: a0[i],
+                tsig: a1[i],
+            },
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "Invalid QuasiMC anchor kind {other}"
+                )));
+            }
+        };
+        out.push(QuasiMcRecord {
+            sequence: sequences[i],
+            anchor,
+        });
+    }
+    Ok(out)
+}
+
+fn qmc_err_to_py(err: CratermakerError) -> PyErr {
+    match err {
+        CratermakerError::ConvergenceFailure(msg) => PyRuntimeError::new_err(msg),
+        other => to_py_err(other),
+    }
+}
+
+/// Solve Quasi-Monte Carlo crater emplacement ages (My) directly against a Rust `ProductionModel`.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn solve_quasimc_times_model<'py>(
+    py: Python<'py>,
+    mut rng: PyRefMut<'py, PyRng>,
+    model: &PyProductionModel,
+    sequences: Vec<Option<i64>>,
+    anchor_kinds: PyReadonlyArray1<'py, u8>,
+    a0: PyReadonlyArray1<'py, f64>,
+    a1: PyReadonlyArray1<'py, f64>,
+    a2: PyReadonlyArray1<'py, f64>,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let records = parse_qmc_records(
+        &sequences,
+        anchor_kinds.as_slice()?,
+        a0.as_slice()?,
+        a1.as_slice()?,
+        a2.as_slice()?,
+    )?;
+    let rng_inner = &mut rng.inner;
+    let model_inner = &model.inner;
+    let times = py
+        .detach(|| solve_quasimc_times_model_rs(rng_inner, model_inner, &records))
+        .map_err(qmc_err_to_py)?;
+    Ok(PyArray1::from_vec(py, times))
+}
+
+/// Solve Quasi-Monte Carlo crater emplacement ages (My) using custom Python `n1_from_age` and `age_from_n1` callbacks.
+#[pyfunction]
+#[pyo3(signature = (rng, sequences, anchor_kinds, a0, a1, a2, valid_time_max, n1_from_age, age_from_n1))]
+#[allow(clippy::too_many_arguments)]
+pub fn solve_quasimc_times_custom<'py>(
+    py: Python<'py>,
+    mut rng: PyRefMut<'py, PyRng>,
+    sequences: Vec<Option<i64>>,
+    anchor_kinds: PyReadonlyArray1<'py, u8>,
+    a0: PyReadonlyArray1<'py, f64>,
+    a1: PyReadonlyArray1<'py, f64>,
+    a2: PyReadonlyArray1<'py, f64>,
+    valid_time_max: Option<f64>,
+    n1_from_age: &Bound<'py, PyAny>,
+    age_from_n1: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let records = parse_qmc_records(
+        &sequences,
+        anchor_kinds.as_slice()?,
+        a0.as_slice()?,
+        a1.as_slice()?,
+        a2.as_slice()?,
+    )?;
+    let mut py_err_n1: Option<PyErr> = None;
+    let mut py_err_age: Option<PyErr> = None;
+    let mut n1_cb = |t: f64| -> cratermaker_components::Result<f64> {
+        match n1_from_age.call1((t,)).and_then(|v| v.extract::<f64>()) {
+            Ok(val) => Ok(val),
+            Err(e) => {
+                py_err_n1 = Some(e);
+                Err(CratermakerError::InvalidInput("Python n1_from_age callback failed".into()))
+            }
+        }
+    };
+    let mut age_cb = |n: f64| -> cratermaker_components::Result<f64> {
+        match age_from_n1.call1((n,)).and_then(|v| v.extract::<f64>()) {
+            Ok(val) => Ok(val),
+            Err(e) => {
+                py_err_age = Some(e);
+                Err(CratermakerError::InvalidInput("Python age_from_n1 callback failed".into()))
+            }
+        }
+    };
+    let res = solve_quasimc_times_with(&mut rng.inner, &records, valid_time_max, &mut n1_cb, &mut age_cb);
+    if let Some(e) = py_err_n1.or(py_err_age) {
+        return Err(e);
+    }
+    let times = res.map_err(qmc_err_to_py)?;
+    Ok(PyArray1::from_vec(py, times))
 }

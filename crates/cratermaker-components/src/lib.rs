@@ -9,6 +9,7 @@ pub mod impact;
 pub mod montecarlo;
 pub mod morphology;
 pub mod production;
+pub mod quasimc;
 pub mod rng;
 pub mod rootfind;
 pub mod scaling;

@@ -34,7 +34,11 @@ mod cratermaker {
     mod counting_bindings {
         #[pymodule_export]
         use crate::counting::counting_bindings::{
-            PyDepthCountModel, measure_crater, tally_craters,
+            PyDepthCountModel, completeness_diameter, compute_count_errors, compute_cumulative,
+            compute_differential, compute_hartmann, compute_relative,
+            cumulative_stencil_to_presentation, equilibrium_models, geometric_saturation_sfd,
+            make_diameter_bins, measure_crater, normalize_presentation, r_to_csfd_quadrature_nodes,
+            tally_craters, validate_sfd_method,
         };
         #[pymodule_export]
         use crate::counting::storage_bindings::PyCountingStore;
@@ -42,15 +46,21 @@ mod cratermaker {
         const D_OVER_D_CUTOFF: f64 = cratermaker_components::counting::depthcount::D_OVER_D_CUTOFF;
         #[pymodule_export]
         const TAG_EXTENT: f64 = cratermaker_components::counting::TAG_EXTENT;
+        #[pymodule_export]
+        const COUNTING_N_LAYER: usize = cratermaker_components::counting::sfd::COUNTING_N_LAYER;
+        #[pymodule_export]
+        const MIN_FACE_FOR_COUNTING: usize =
+            cratermaker_components::counting::sfd::MIN_FACE_FOR_COUNTING;
     }
 
     #[pymodule]
     mod basicmoon_bindings {
         #[pymodule_export]
         use crate::morphology::basicmoon_bindings::{
-            basicmoon_profile, crater_profile_function, degradation_function,
-            degradation_function_array, ejecta_profile_function, estimate_volume, expand_bin_kdiff, form_craters,
-            morphometry_parameter_names, nominal_relief, ray_intensity, resolve_ray_rotation_rad, rmax,
+            PyOverlapReservationTracker, basicmoon_profile, crater_profile_function,
+            degradation_function, degradation_function_array, ejecta_profile_function,
+            estimate_volume, expand_bin_kdiff, form_craters, morphometry_parameter_names,
+            nominal_relief, ray_intensity, resolve_ray_rotation_rad, rmax,
             sample_basicmoon_morphometry, sample_new_craters, solve_ejecta_volume_balance,
             subpixel_degradation_quadrature, volume_integrand, volume_integrand_fracs,
         };
@@ -103,8 +113,8 @@ mod cratermaker {
     mod realmoon_bindings {
         #[pymodule_export]
         use crate::morphology::realmoon_bindings::{
-            PyHfieldModel, central_peak, finish_texture, finish_textures_batch, form_craters,
-            realmoon_profile, sample_realmoon_peak,
+            PyHfieldModel, PyPreparedHfieldJob, central_peak, finish_texture,
+            finish_textures_batch, form_craters, realmoon_profile, sample_realmoon_peak,
         };
     }
 
@@ -123,7 +133,8 @@ mod cratermaker {
         #[pymodule_export]
         use crate::production::{
             PyProductionModel, kuiper_belt_elbow_fluxes, neukum_projectile_flux_ratios,
-            neukum_sfd_tables, robbins_fits, zahnle_pec,
+            neukum_sfd_tables, protected_zone_mask, quasimc_merge_order, robbins_fits,
+            solve_quasimc_times_custom, solve_quasimc_times_model, zahnle_pec,
         };
     }
 
@@ -174,8 +185,10 @@ mod cratermaker {
         };
         #[pymodule_export]
         use crate::surface::meshgen_bindings::{
-            PySphericalKDTree, build_icosphere_voronoi, build_spherical_voronoi_from_hull,
-            distribute_points_deserno, merge_coincident_nodes,
+            PySphericalKDTree, build_hireslocal_face_distribution, build_icosphere_voronoi,
+            build_spherical_voronoi, build_spherical_voronoi_from_hull, build_superdomain_rings,
+            distribute_points_deserno, fit_superdomain_parameters, merge_coincident_nodes,
+            rotate_point_cloud, superdomain_pix,
         };
         #[pymodule_export]
         use crate::surface::ragged_bindings::PyRaggedFaceData;
@@ -187,10 +200,13 @@ mod cratermaker {
             build_region_indices_batch, compute_azimuthal_gradient, compute_bearings,
             compute_distances, compute_distances_and_bearings, compute_edge_distances,
             compute_location_from_distance_bearing, compute_radial_gradient, compute_slope,
-            interpolate_node_elevation_from_faces, prepare_regions_batch, reference_surface,
-            remap_connectivity_to_local, reset_radial_distances, slope_collapse,
+            geodesic_ellipse_lonlat, interpolate_node_elevation_from_faces, prepare_regions_batch,
+            reference_surface, remap_connectivity_to_local, reset_radial_distances, slope_collapse,
             slope_collapse_field, turbulence_noise,
         };
+        #[pymodule_export]
+        const HIRESLOCAL_PIX_THRESHOLD_FACTOR: f64 =
+            cratermaker_components::surface::meshgen::HIRESLOCAL_PIX_THRESHOLD_FACTOR;
     }
 
     #[pymodule]

@@ -44,7 +44,7 @@ pub const ASTEROID_VELOCITIES: [(&str, f64); 10] = [
 
 /// Mean cometary and Kuiper Belt impact speeds (m/s) across the solar system
 /// (Zahnle et al. 2003; Greenstreet et al. 2019; Jeffers et al. 2001; Anslow et al. 2023).
-pub const COMET_VELOCITIES: [(&str, f64); 59] = [
+pub const COMET_VELOCITIES: [(&str, f64); 60] = [
     ("Mercury", 42_500.0),
     ("Venus", 28_700.0),
     ("Earth", 24_000.0),

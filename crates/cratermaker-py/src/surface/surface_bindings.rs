@@ -851,3 +851,30 @@ pub fn prepare_regions_batch<'py>(
         })
         .collect())
 }
+
+/// Shoot `n` vertices `(poly_lon_deg, poly_lat_deg)` of a geodesic crater-rim ellipse in Rust.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn geodesic_ellipse_lonlat<'py>(
+    py: Python<'py>,
+    lon_deg: f64,
+    lat_deg: f64,
+    semimajor_m: f64,
+    semiminor_m: f64,
+    orientation_deg: f64,
+    radius_m: f64,
+    n: usize,
+) -> (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>) {
+    let (lons, lats) = py.detach(|| {
+        cratermaker_components::surface::geodesic_ellipse_lonlat(
+            lon_deg,
+            lat_deg,
+            semimajor_m,
+            semiminor_m,
+            orientation_deg,
+            radius_m,
+            n,
+        )
+    });
+    (PyArray1::from_vec(py, lons), PyArray1::from_vec(py, lats))
+}

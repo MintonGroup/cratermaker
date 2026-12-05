@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from cratermaker.bindings import counting_bindings
+from cratermaker.bindings import basicmoon_bindings, counting_bindings
 from cratermaker.components.crater import Crater, CraterFixed, CraterVariable
 from cratermaker.constants import PairOfFloats
 from cratermaker.utils.general_utils import format_large_units
@@ -1191,29 +1191,15 @@ class Morphology(ComponentBase):
         def __init__(self, overlap_fn: Callable[[Crater], tuple[ArrayLike, ArrayLike]]):
             self._queue: deque[Crater] = deque()
             self._overlap_fn = overlap_fn
-            # Reusable reservation masks over the global node and face indices. They are grown as needed and are always left
-            # all-False between calls to peek_next_batch.
-            self._reserved_nodes = np.zeros(0, dtype=bool)
-            self._reserved_faces = np.zeros(0, dtype=bool)
+            self._tracker = basicmoon_bindings.OverlapReservationTracker()
             self._pending_pop_count = 0
 
         @staticmethod
-        def _as_index_array(indices: ArrayLike) -> NDArray[np.intp]:
-            """Convert the output of an overlap function (array or set of ints) to an integer index array."""
+        def _as_index_array(indices: ArrayLike) -> NDArray[np.int64]:
+            """Convert the output of an overlap function (array or set of ints) to a contiguous int64 array."""
             if isinstance(indices, (set, frozenset)):
-                return np.fromiter(indices, dtype=np.intp, count=len(indices))
-            return np.asarray(indices, dtype=np.intp)
-
-        @staticmethod
-        def _fit_mask(mask: NDArray[np.bool_], indices: NDArray[np.intp]) -> NDArray[np.bool_]:
-            """Return `mask`, grown with False entries if needed so that every index in `indices` is valid."""
-            if indices.size:
-                needed = int(indices.max()) + 1
-                if needed > mask.size:
-                    grown = np.zeros(max(needed, 2 * mask.size), dtype=bool)
-                    grown[: mask.size] = mask
-                    return grown
-            return mask
+                return np.fromiter(indices, dtype=np.int64, count=len(indices))
+            return np.ascontiguousarray(indices, dtype=np.int64)
 
         def push(self, crater: Crater) -> None:
             """
@@ -1284,34 +1270,20 @@ class Morphology(ComponentBase):
                 dropped.remove_complex_data()
 
             batch: list[Crater] = []
-            touched_nodes = []
-            touched_faces = []
             consumed = 0
-            try:
-                for crater in self._queue:
-                    if not crater.emplaceable:
-                        crater.remove_complex_data()
-                        consumed += 1
-                        continue
-                    node_indices, face_indices = self._overlap_fn(crater)
-                    node_indices = self._as_index_array(node_indices)
-                    face_indices = self._as_index_array(face_indices)
-                    self._reserved_nodes = self._fit_mask(self._reserved_nodes, node_indices)
-                    self._reserved_faces = self._fit_mask(self._reserved_faces, face_indices)
-                    if self._reserved_nodes[node_indices].any() or self._reserved_faces[face_indices].any():
-                        break
-                    batch.append(crater)
+            self._tracker.begin_batch()
+            for crater in self._queue:
+                if not crater.emplaceable:
+                    crater.remove_complex_data()
                     consumed += 1
-                    self._reserved_nodes[node_indices] = True
-                    self._reserved_faces[face_indices] = True
-                    touched_nodes.append(node_indices)
-                    touched_faces.append(face_indices)
-            finally:
-                # Clear only the entries that were set, so the masks are all-False for the next call
-                for idx in touched_nodes:
-                    self._reserved_nodes[idx] = False
-                for idx in touched_faces:
-                    self._reserved_faces[idx] = False
+                    continue
+                node_indices, face_indices = self._overlap_fn(crater)
+                node_arr = self._as_index_array(node_indices)
+                face_arr = self._as_index_array(face_indices)
+                if not self._tracker.try_reserve(node_arr, face_arr):
+                    break
+                batch.append(crater)
+                consumed += 1
             self._pending_pop_count = consumed
             return batch
 

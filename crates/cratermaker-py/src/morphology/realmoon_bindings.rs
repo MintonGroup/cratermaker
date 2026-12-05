@@ -11,9 +11,10 @@ use cratermaker_components::morphology::realmoon::{
     RealMoonField, WallLevels, compute_min_wavelength_rho,
 };
 use cratermaker_components::morphology::realmoon_texture::{
-    HfieldDrawJob, HfieldModel, TextureFinishJob, TextureParams, TextureSpec,
+    HfieldDrawJob, HfieldModel, PreparedHfieldJob, TextureFinishJob, TextureParams, TextureSpec,
     finish_texture as finish_texture_impl, finish_textures_batch as finish_textures_batch_impl,
 };
+use cratermaker_components::rng::new_rng;
 use numpy::{PyArray1, PyArray2, PyArray3, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3, PyReadonlyArray4};
 use numpy::ndarray::ArrayView1;
 use pyo3::exceptions::PyValueError;
@@ -524,6 +525,19 @@ type WallHfieldResult<'py> = (
     f64,
 );
 
+type ScarpOutlinePair<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
+type HfieldFinishedTuple<'py> = (
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray2<f64>>,
+    f64,
+);
+
+/// Opaque prepared H-field + texture job held in Rust memory until Rayon batch execution.
+#[pyclass(name = "PreparedHfieldJob", module = "cratermaker.bindings.realmoon_bindings")]
+pub struct PyPreparedHfieldJob {
+    inner: PreparedHfieldJob,
+}
+
 /// Preloaded H-field EOF model stored in Rust for parallel batch drawing + texture finishing.
 #[pyclass(name = "HfieldModel", module = "cratermaker.bindings.realmoon_bindings")]
 pub struct PyHfieldModel {
@@ -568,6 +582,134 @@ impl PyHfieldModel {
         };
         inner.validate().map_err(crate::convert::to_py_err)?;
         Ok(Self { inner })
+    }
+
+    /// Construct an `HfieldModel` directly from raw arrays loaded from `hfield_model.nc`.
+    #[staticmethod]
+    pub fn from_dataset(
+        py: Python<'_>,
+        morphology_types: Vec<String>,
+        diameters_m: PyReadonlyArray1<'_, f64>,
+        k_nodes: PyReadonlyArray1<'_, i64>,
+        eigenvalue: PyReadonlyArray3<'_, f64>,
+        eigenvector: PyReadonlyArray4<'_, f32>,
+        variance: PyReadonlyArray2<'_, f64>,
+    ) -> PyResult<Self> {
+        let dm = diameters_m.as_array();
+        let kn = k_nodes.as_array();
+        let ev = eigenvalue.as_array();
+        let evec = eigenvector.as_array().to_owned();
+        let var = variance.as_array();
+        let inner = py
+            .detach(|| HfieldModel::from_dataset(&morphology_types, dm, kn, ev, evec, var))
+            .map_err(crate::convert::to_py_err)?;
+        Ok(Self { inner })
+    }
+
+    /// Prepare a single crater's H-field/wall/texture job in Rust, returning `(wall_or_none, prepared_job)`.
+    #[pyo3(signature = (crater, morphology_type, diameter, lunar_diameter_scale, pix, hfield_seed, fallback_rng))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_crater_job<'py>(
+        &self,
+        py: Python<'py>,
+        crater: PyBasicMoonCrater,
+        morphology_type: &str,
+        diameter: f64,
+        lunar_diameter_scale: f64,
+        pix: f64,
+        hfield_seed: Option<u64>,
+        mut fallback_rng: PyRefMut<'py, PyRng>,
+    ) -> PyResult<(Option<PyDrawnWall<'py>>, PyPreparedHfieldJob)> {
+        let crater: BasicMoonCrater = crater.into();
+        let fallback_inner = &mut fallback_rng.inner;
+        let mut prepared = py
+            .detach(|| match hfield_seed {
+                Some(seed) => {
+                    let mut local_rng = new_rng(Some(seed), 0);
+                    self.inner.prepare_crater_job(
+                        &mut local_rng,
+                        &crater,
+                        morphology_type,
+                        diameter,
+                        lunar_diameter_scale,
+                        pix,
+                    )
+                }
+                None => self.inner.prepare_crater_job(
+                    fallback_inner,
+                    &crater,
+                    morphology_type,
+                    diameter,
+                    lunar_diameter_scale,
+                    pix,
+                ),
+            })
+            .map_err(crate::convert::to_py_err)?;
+
+        let py_wall = match &mut prepared {
+            PreparedHfieldJob::Finish { wall, .. } => wall.take().map(|w| {
+                (
+                    PyArray1::from_owned_array(py, w.nominal),
+                    PyArray3::from_owned_array(py, w.levels),
+                    PyArray1::from_owned_array(py, w.params),
+                )
+            }),
+            PreparedHfieldJob::Draw { .. } => None,
+        };
+        Ok((py_wall, PyPreparedHfieldJob { inner: prepared }))
+    }
+
+    /// Execute a batch of prepared crater jobs in parallel across CPU cores via Rayon.
+    pub fn execute_prepared_batch<'py>(
+        &self,
+        py: Python<'py>,
+        jobs: Vec<PyRef<'py, PyPreparedHfieldJob>>,
+    ) -> PyResult<Vec<HfieldFinishedTuple<'py>>> {
+        let refs: Vec<&PreparedHfieldJob> = jobs.iter().map(|j| &j.inner).collect();
+        let results = py
+            .detach(|| self.inner.execute_prepared_batch(&refs))
+            .map_err(crate::convert::to_py_err)?;
+        Ok(results
+            .into_iter()
+            .map(|(rim, field, rho_max)| {
+                (
+                    PyArray1::from_owned_array(py, rim),
+                    PyArray2::from_owned_array(py, field),
+                    rho_max,
+                )
+            })
+            .collect())
+    }
+
+    /// Draw a multiring basin's `(radius_factor, height_factor)` ring-scarp outline in Rust.
+    #[pyo3(signature = (crater, has_scarp, lunar_diameter_scale, hfield_seed, fallback_rng))]
+    pub fn draw_scarp_outline<'py>(
+        &self,
+        py: Python<'py>,
+        crater: PyBasicMoonCrater,
+        has_scarp: bool,
+        lunar_diameter_scale: f64,
+        hfield_seed: Option<u64>,
+        mut fallback_rng: PyRefMut<'py, PyRng>,
+    ) -> PyResult<ScarpOutlinePair<'py>> {
+        let crater: BasicMoonCrater = crater.into();
+        let fallback_inner = &mut fallback_rng.inner;
+        let (rim, height) = py
+            .detach(|| match hfield_seed {
+                Some(seed) => {
+                    let mut local_rng = new_rng(Some(seed), 1);
+                    self.inner
+                        .draw_scarp_outline(&mut local_rng, &crater, has_scarp, lunar_diameter_scale)
+                }
+                None => self
+                    .inner
+                    .draw_scarp_outline(fallback_inner, &crater, has_scarp, lunar_diameter_scale),
+            })
+            .map_err(crate::convert::to_py_err)?;
+        Ok((
+            PyArray1::from_owned_array(py, rim),
+            PyArray1::from_owned_array(py, height),
+        ))
     }
 
     /// Draw a single crater's `(rim, X_field)` in Rust with the GIL released.

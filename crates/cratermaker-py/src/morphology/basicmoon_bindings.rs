@@ -719,3 +719,34 @@ pub fn solve_ejecta_volume_balance(
         rebound,
     )
 }
+
+/// Generation-stamped O(1)-reset node/face overlap tracker for `CraterQueueManager`.
+#[pyclass(name = "OverlapReservationTracker", module = "cratermaker.bindings.basicmoon_bindings")]
+#[derive(Default)]
+pub struct PyOverlapReservationTracker {
+    inner: cratermaker_components::morphology::OverlapReservationTracker,
+}
+
+#[pymethods]
+impl PyOverlapReservationTracker {
+    #[new]
+    pub fn new() -> Self {
+        Self {
+            inner: cratermaker_components::morphology::OverlapReservationTracker::new(),
+        }
+    }
+
+    /// Begin a new non-overlapping batch pass in O(1) time.
+    pub fn begin_batch(&mut self) {
+        self.inner.begin_batch();
+    }
+
+    /// Return `True` and reserve `(nodes, faces)` if none overlap the current batch, else `False`.
+    pub fn try_reserve(
+        &mut self,
+        nodes: PyReadonlyArray1<'_, i64>,
+        faces: PyReadonlyArray1<'_, i64>,
+    ) -> PyResult<bool> {
+        Ok(self.inner.try_reserve(nodes.as_slice()?, faces.as_slice()?))
+    }
+}

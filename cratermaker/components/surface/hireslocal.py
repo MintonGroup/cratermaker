@@ -6,7 +6,6 @@ from typing import Any, Literal
 import numpy as np
 from matplotlib.axes import Axes
 from numpy.typing import ArrayLike, NDArray
-from scipy.spatial.transform import Rotation
 from uxarray import UxDataArray
 
 from cratermaker.bindings import surface_bindings
@@ -19,7 +18,7 @@ from cratermaker.utils.general_utils import format_large_units, parameter, valid
 # Name of the region in the grid store that holds the face, node, and edge indices of the local region
 _LOCAL_REGION_NAME = "local"
 
-_PIX_THRESHOLD_FACTOR = 1.6e-7
+_PIX_THRESHOLD_FACTOR = surface_bindings.HIRESLOCAL_PIX_THRESHOLD_FACTOR
 
 
 @Surface.register("hireslocal")
@@ -155,9 +154,15 @@ class HiResLocalSurface(Surface):
         FloatLike
             The effective pixel size at the given distance from the local center.
         """
-        # The distance beyond the boundary is clipped at 0, so that a fractional power of it is real inside the local region
-        beyond = np.maximum(np.asarray(r, dtype=np.float64) - self.local_radius, 0.0)
-        return float(self.pix + self.superdomain_function_slope * beyond**self.superdomain_function_exponent)
+        return float(
+            surface_bindings.superdomain_pix(
+                float(r),
+                float(self.pix),
+                float(self.local_radius),
+                float(self.superdomain_function_slope),
+                float(self.superdomain_function_exponent),
+            )
+        )
 
     def extract_region(
         self,
@@ -486,84 +491,27 @@ class HiResLocalSurface(Surface):
         **kwargs : Any
             |kwargs|
         """
-        from scipy.optimize import curve_fit
-
-
         morphology = Morphology.maker(morphology, surface=self, target=self.target, **kwargs)
-        # The ejecta reach is that of the nominal basicmoon crater, with the simulation's scaling (and so its projectiles), and
-        # a generator of its own, so that the grid does not depend on the simulation's random draws
-        deg_forward = {
-            k: getattr(morphology, k)
-            for k in (
-                "fe",
-                "deg_rb",
-                "deg_psi_1",
-                "deg_psi_2",
-                "deg_delta",
-                "deg_kv1",
-                "deg_neq1",
-                "deg_eta",
-                "deg_gamma",
-                "deg_beta",
-            )
-            if hasattr(morphology, k)
-        }
-        if getattr(morphology, "_deg_kd1", None) is not None:
-            deg_forward["deg_kd1"] = morphology.deg_kd1
-        sizing = Morphology.maker(
-            "basicmoon",
-            surface=self,
-            target=self.target,
-            scaling=morphology.scaling,
-            simdir=self.simdir,
-            rng_seed=0,
-            do_subpixel_degradation=False,
-            **deg_forward,
+        fe_val = float(getattr(morphology, "fe", 100.0))
+        deg_params = (
+            morphology._degradation_params_dict()
+            if hasattr(morphology, "_degradation_params_dict")
+            else None
         )
-
-        # Disable MC scaling so that the superdomain scaling is always the same for a given set of surface parameters.
-        monte_carlo_orig = morphology.scaling.monte_carlo
-        morphology.scaling.monte_carlo = False
-
-        antipode_distance = np.pi * self.target.radius
-        projectile_velocity = morphology.scaling.projectile.mean_velocity * 10
-
-        distance = 1.0
-        dvals = []
-        sdvals = []
-        superdomain_size = distance * 0.1
-
-        while distance < antipode_distance:
-            for diameter in np.logspace(
-                np.log10(superdomain_size),
-                np.log10(self.target.radius * 2),
-                1000,
-            ):
-                crater = sizing.Crater.maker(
-                    diameter=diameter, angle=90.0, projectile_velocity=projectile_velocity, conserve_volume=False
-                )
-                rmax = sizing.rmax(crater=crater, minimum_thickness=1e-3)
-                if rmax >= distance:
-                    superdomain_size = crater.diameter
-                    break
-            dvals.append(distance)
-            sdvals.append(superdomain_size)
-            distance = distance + superdomain_size
-
-        def plaw(x, a, b):
-            return a * x**b
-
-        try:
-            popt = curve_fit(plaw, dvals, sdvals, p0=[1.0, 1.0])[0]
-            self.superdomain_function_slope = popt[0]
-            self.superdomain_function_exponent = popt[1]
-        except Exception:
-            print("Could not fit superdomain function, using default values.")
-            self.superdomain_function_slope = 1.0
-            self.superdomain_function_exponent = 1.0
+        rust_final_scaling = getattr(morphology.scaling, "_final_scaling", None)
+        transition_nominal = float(getattr(morphology.scaling, "transition_nominal", 19.0e3))
+        slope, exponent = surface_bindings.fit_superdomain_parameters(
+            float(self.target.radius),
+            float(self.pix),
+            transition_nominal,
+            scaling=rust_final_scaling,
+            fe=fe_val,
+            degradation_params=deg_params,
+        )
+        self.superdomain_function_slope = slope
+        self.superdomain_function_exponent = exponent
+        antipode_distance = float(np.pi * self.target.radius)
         self.superdomain_scale_factor = self.superdomain_function(antipode_distance)
-
-        morphology.scaling.monte_carlo = monte_carlo_orig
 
         self._load_from_files(reset=reset, regrid=regrid, **kwargs)
         return
@@ -585,123 +533,51 @@ class HiResLocalSurface(Surface):
         return
 
     def _rotate_point_cloud(self, points):
-        """
-        Rotate a point cloud so that the point at [0,0,1] moves to (lon,lat).
-
-        The following convention is used:
-            - Longitude [-180, 180] degrees, increasing eastward.
-            - Latitude [-90, 90] degrees, increasing northward.
-            - (0,0) lon/lat corresponds to [0,0,1] in Cartesian space.
-
-        Parameters
-        ----------
-            points (np.ndarray): Nx3 array of (x,y,z) points.
-
-        Returns
-        -------
-            np.ndarray: Rotated Nx3 point cloud.
-        """
-        # Convert target lon, lat to radians
-        lon_rad, lat_rad = (
-            np.radians(self.local_location[0]),
-            np.radians(self.local_location[1]),
+        """Rotate an `(N, 3)` point cloud from `[0, 0, 1]` to `self.local_location` in Rust."""
+        pts = np.ascontiguousarray(np.asarray(points, dtype=np.float64).reshape(-1, 3))
+        return surface_bindings.rotate_point_cloud(
+            pts,
+            float(self.local_location[0]),
+            float(self.local_location[1]),
         )
 
-        # Compute target unit vector
-        target = np.array(
-            [
-                np.cos(lat_rad) * np.cos(lon_rad),
-                np.cos(lat_rad) * np.sin(lon_rad),
-                np.sin(lat_rad),
-            ]
+    def _build_superdomain_rings(self, theta_start: float) -> NDArray[np.float64]:
+        """Generate staggered concentric superdomain rings `(N, 3)` on the unit sphere in Rust."""
+        return surface_bindings.build_superdomain_rings(
+            float(theta_start),
+            float(self.pix),
+            float(self.local_radius),
+            float(self.radius),
+            float(self.superdomain_function_slope),
+            float(self.superdomain_function_exponent),
         )
-
-        # Original vector is the north pole
-        original = np.array([0, 0, 1])
-
-        axis = np.cross(original, target)
-        axis_norm = np.linalg.norm(axis)
-
-        if axis_norm < 1e-10:
-            if target[2] < 0.0:
-                pts = np.array(points, copy=True)
-                pts[:, 1] = -pts[:, 1]
-                pts[:, 2] = -pts[:, 2]
-                return pts
-            return points
-
-        axis /= axis_norm
-        angle = np.arccos(np.clip(np.dot(original, target), -1.0, 1.0))
-
-        rotvec = axis * angle
-        rotation = Rotation.from_rotvec(rotvec)
-        return rotation.apply(points)
-
-    def _build_superdomain_rings(self, theta_start: float) -> list[list[float]]:
-        """Generate staggered concentric superdomain rings on the unit sphere from ``theta_start`` to ``pi``."""
-        r = self.radius
-        theta = float(theta_start)
-        exterior_points: list[list[float]] = []
-        ring_idx = 0
-        while theta < np.pi:
-            arc_distance = r * theta
-            pix_local = self.superdomain_function(arc_distance)
-            if (np.pi * r - arc_distance) < pix_local:
-                break
-            theta_next = theta + pix_local / r
-            sin_theta = np.sin(theta)
-            cos_theta = np.cos(theta)
-            n_phi = max(1, int(round(2 * np.pi * r * sin_theta / pix_local)))
-            # Stagger alternating rings by half an azimuthal step so adjacent rings do not
-            # form cocircular rectangles that alternate between quads and triangles in the dual mesh.
-            phi_offset = (np.pi / n_phi) if (ring_idx % 2 == 1) else 0.0
-            phi = (np.linspace(0, 2 * np.pi, n_phi, endpoint=False) + phi_offset) % (2 * np.pi)
-            ring_pts = np.column_stack((sin_theta * np.cos(phi), sin_theta * np.sin(phi), np.full_like(phi, cos_theta)))
-            exterior_points.extend(ring_pts.tolist())
-            theta = theta_next
-            ring_idx += 1
-        return exterior_points
 
     def _generate_face_distribution(self, **kwargs: Any) -> NDArray:
         """
-        Creates the points that define the mesh centers.
+        Creates the points that define the mesh centers in Rust.
 
         Returns
         -------
         (3,n) ndarray of np.float64
             Array of points on a unit sphere.
         """
-
-        def _interior_points():
-            delta = self.pix / self.radius
-            n = int(np.floor(self.local_radius / self.pix))
-            i, j = np.mgrid[-n : n + 1, -n : n + 1]
-            mask = i * i + j * j <= n * n
-            lat = i[mask] * delta
-            lon = j[mask] * delta
-            cos_lat = np.cos(lat)
-            theta = (n + 0.5) * delta
-            return np.column_stack([cos_lat * np.sin(lon), np.sin(lat), cos_lat * np.cos(lon)]), theta
-
         if self.pix / self.target.radius < _PIX_THRESHOLD_FACTOR:
             raise ValueError(f"the value of pix is too small. Must be > {_PIX_THRESHOLD_FACTOR * self.target.radius}")
         print(f"Center of local region: {self.local_location}")
         print(f"Radius of local region: {format_large_units(self.local_radius, quantity='length')}")
         print(f"Local region pixel size: {format_large_units(self.pix, quantity='length')}")
 
-        interior_points, theta = _interior_points()
-        print(f"Generated {len(interior_points)} points in the local region.")
-
-        exterior_points = self._build_superdomain_rings(theta)
-        print(f"Generated {len(exterior_points)} points in the superdomain region.")
-        points = np.concatenate((interior_points, np.array(exterior_points)))
-        # decimals = max(12, -int(np.floor(np.log10(self.pix / self.radius))))
-
-        points = np.array(points)
-        # points = np.round(points, decimals=decimals)
-        points = np.unique(points, axis=0)
-        points = self._rotate_point_cloud(points).T  # rotates from the north pole to local_location
-
+        n_int, n_ext, points = surface_bindings.build_hireslocal_face_distribution(
+            float(self.pix),
+            float(self.local_radius),
+            float(self.target.radius),
+            float(self.local_location[0]),
+            float(self.local_location[1]),
+            float(self.superdomain_function_slope),
+            float(self.superdomain_function_exponent),
+        )
+        print(f"Generated {n_int} points in the local region.")
+        print(f"Generated {n_ext} points in the superdomain region.")
         return points
 
     def _load_from_files(self, reset: bool = False, **kwargs: Any):

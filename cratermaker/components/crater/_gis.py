@@ -51,17 +51,15 @@ class _CraterGISMixin:
         geopandas.GeoSeries
             A GeoSeries containing a Shapely Polygon in lon/lat degrees.
         """
-        from pyproj import Geod
         from shapely.geometry import GeometryCollection, LineString, Polygon
         from shapely.ops import split
 
+        from cratermaker.bindings import surface_bindings
         from cratermaker.components.surface import Surface
 
         if surface is None and getattr(self, "morphology", None) is not None:
             surface = self.morphology.surface
         surface = Surface.maker(surface)
-        geod = Geod(a=surface.target.radius, b=surface.target.radius)
-        theta = np.linspace(0.0, 360.0, num=n, endpoint=True)
         if use_measured_properties:
             a = self.measured_semimajor_axis
             b = self.measured_semiminor_axis
@@ -73,16 +71,15 @@ class _CraterGISMixin:
             lon, lat = self.location
             phi = self.orientation
 
-        # Polar radius of an axis-aligned ellipse in a Euclidean tangent plane
-        ct = np.cos(np.deg2rad(theta))
-        st = np.sin(np.deg2rad(theta))
-        r = (a * b) / np.sqrt((b * ct) ** 2 + (a * st) ** 2)
-
-        # Bearings (from east, CCW) rotated by azimuth
-        bearings = theta + phi % 360.0
-
-        # Forward geodesic for each bearing/distance
-        poly_lon, poly_lat, _ = geod.fwd(lon * np.ones_like(bearings), lat * np.ones_like(bearings), bearings, r)
+        poly_lon, poly_lat = surface_bindings.geodesic_ellipse_lonlat(
+            float(lon),
+            float(lat),
+            float(a),
+            float(b),
+            float(phi),
+            float(surface.target.radius),
+            int(n),
+        )
 
         # The elevation of each vertex is that of the surface beneath it (its nearest node), so the outline follows the topography
         if follow_topography:

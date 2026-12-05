@@ -3,6 +3,7 @@
 pub mod diffusion;
 pub mod geodesy;
 pub mod grid;
+pub mod hull;
 pub mod kdtree;
 pub mod meshgen;
 pub mod noise;

@@ -158,6 +158,52 @@ pub fn compute_location_from_distance_bearing(
     Ok(result)
 }
 
+/// Shoot `n` vertices of a geodesic crater-rim ellipse centered at `(lon_deg, lat_deg)` on a sphere of `radius_m`.
+///
+/// Matches `pyproj.Geod(a=radius_m, b=radius_m).fwd` with polar tangent-plane radius
+/// `r(theta) = (a * b) / hypot(b * cos(theta), a * sin(theta))` and bearings `theta + orientation_deg % 360`.
+pub fn geodesic_ellipse_lonlat(
+    lon_deg: f64,
+    lat_deg: f64,
+    semimajor_m: f64,
+    semiminor_m: f64,
+    orientation_deg: f64,
+    radius_m: f64,
+    n: usize,
+) -> (Vec<f64>, Vec<f64>) {
+    if n == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let lon1 = deg_to_rad(lon_deg);
+    let lat1 = deg_to_rad(lat_deg);
+    let phi_mod = orientation_deg.rem_euclid(360.0);
+    let mut poly_lon = Vec::with_capacity(n);
+    let mut poly_lat = Vec::with_capacity(n);
+    let denom_n = if n > 1 { (n - 1) as f64 } else { 1.0 };
+
+    for i in 0..n {
+        let theta_deg = if n > 1 {
+            360.0 * (i as f64) / denom_n
+        } else {
+            0.0
+        };
+        let (st, ct) = deg_to_rad(theta_deg).sin_cos();
+        let h = (semiminor_m * ct).hypot(semimajor_m * st);
+        let r = if h > 0.0 {
+            (semimajor_m * semiminor_m) / h
+        } else {
+            0.0
+        };
+        let bearing_rad = deg_to_rad(theta_deg + phi_mod);
+        let (lon2, lat2) =
+            compute_one_location_from_distance_bearing(lon1, lat1, r, bearing_rad, radius_m);
+        let lon2_wrapped = positive_mod(lon2 + PI, TAU) - PI;
+        poly_lon.push(rad_to_deg(lon2_wrapped));
+        poly_lat.push(rad_to_deg(lat2));
+    }
+    (poly_lon, poly_lat)
+}
+
 /// Computes the Haversine distance between two points on a sphere given their longitude and latitude in radians.
 ///
 /// # Arguments

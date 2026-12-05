@@ -1,5 +1,6 @@
 pub mod depthcount;
 pub mod rim;
+pub mod sfd;
 pub mod storage;
 
 use crate::crater::Crater;

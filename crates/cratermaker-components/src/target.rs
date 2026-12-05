@@ -2,9 +2,7 @@
 //! and default impactor/production routing.
 
 use crate::impact::{ASTEROID_VELOCITIES, COMET_VELOCITIES};
-use crate::production::{
-    KUIPER_BELT_ELBOW_FLUX_PER_M2_PER_MY, NEUKUM_PROJECTILE_FLUX_RATIOS, ZAHNLE_PEC,
-};
+use crate::production::{NEUKUM_PROJECTILE_FLUX_RATIO, ZAHNLE_PEC, kuiper_belt_elbow_fluxes};
 use crate::scaling::lookup_material_params;
 use crate::{CratermakerError, Result};
 use std::f64::consts::PI;
@@ -202,7 +200,7 @@ pub fn default_production_model(
     explicit_neukum: bool,
     requested_version: Option<&str>,
 ) -> Option<(&'static str, &'static str)> {
-    let in_neukum = NEUKUM_PROJECTILE_FLUX_RATIOS
+    let in_neukum = NEUKUM_PROJECTILE_FLUX_RATIO
         .iter()
         .any(|(name, _)| *name == target_name);
     if explicit_neukum || in_neukum {
@@ -214,13 +212,13 @@ pub fn default_production_model(
         };
         return Some(("neukum", version));
     }
-    if let Some((name, _)) = KUIPER_BELT_ELBOW_FLUX_PER_M2_PER_MY
-        .iter()
+    if let Some((name, _)) = kuiper_belt_elbow_fluxes()
+        .into_iter()
         .find(|(name, _)| *name == target_name)
     {
-        return Some(("kuiperbelt", *name));
+        return Some(("kuiperbelt", name));
     }
-    if let Some((name, _, _)) = ZAHNLE_PEC.iter().find(|(name, _, _)| *name == target_name) {
+    if let Some((name, _)) = ZAHNLE_PEC.iter().find(|(name, _)| *name == target_name) {
         return Some(("zahnle", *name));
     }
     None

@@ -881,14 +881,21 @@ class _CountingPlotMixin:
         # When the superdomain of a hireslocal surface is shown, the outline of the local region (where the superdomain begins)
         local_radius = getattr(surface, "local_radius", None)
         if enable_interactive and kwargs.get("superdomain", False) and local_radius is not None:
-            from pyproj import Geod
+            import pyvista
+
+            from cratermaker.bindings import surface_bindings
 
             n = _ring_vertex_count(local_radius, surface)
             lon0, lat0 = surface.local_location
-            bearings = np.linspace(0.0, 360.0, n)
-            geod = Geod(a=surface.radius, b=surface.radius)
-            ring_lon, ring_lat, _ = geod.fwd(np.full(n, lon0), np.full(n, lat0), bearings, np.full(n, local_radius))
-            import pyvista
+            ring_lon, ring_lat = surface_bindings.geodesic_ellipse_lonlat(
+                float(lon0),
+                float(lat0),
+                float(local_radius),
+                float(local_radius),
+                0.0,
+                float(surface.radius),
+                int(n),
+            )
 
             outline = pyvista.PolyData(_ring_polydata([np.column_stack([ring_lon, ring_lat])], surface))
             actor = plotter.add_mesh(outline, name="local_region", color=local_region_color, line_width=2)

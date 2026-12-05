@@ -25,7 +25,7 @@ def small_sim(tmp_path_factory):
         morphology="basicmoon",
         overwrite=True,
         save_actions=None,
-        seed=7,
+        seed=3,
     )
     sim.run(age=3000.0, n_intervals=2)
     return sim

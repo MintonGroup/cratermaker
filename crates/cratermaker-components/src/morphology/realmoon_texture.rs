@@ -22,20 +22,71 @@
 
 use crate::{CratermakerError, Result};
 use crate::fft::{lowpass_periodic, plan};
-use crate::morphology::basicmoon::BasicMoonCrater;
+use crate::morphology::basicmoon::{BasicMoonCrater, basicmoon_profile};
 use crate::morphology::realmoon::{
     DrawnWallLevels, FLOOR_FIELD_FADE, WALL_FIELD_KMIN, WALL_TURBULENCE_OCTAVES,
     draw_wall_levels, raw_turbulence, turbulence_moments,
 };
 use crate::morphology::{cosine_step, standard_normal};
-use crate::rng::SimRng;
+use crate::rng::{SimRng, integer as rng_integer, standard_normal as rng_standard_normal};
 use noise::SuperSimplex;
 use ndarray::prelude::*;
 use rand::prelude::*;
 use rand_chacha::ChaCha8Rng;
 use rustfft::num_complex::Complex;
 use std::collections::HashMap;
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
+
+/// Polar azimuthal resolution of the fresh lunar crater H-field model.
+pub const HFIELD_N_THETA: usize = 720;
+/// Maximum warped radius (`r / R_rim`) covered directly by the H-field EOF model.
+pub const HFIELD_RHO_MAX: f64 = 2.0;
+/// Warped radial grid spacing (`r / R_rim`) of the H-field EOF model.
+pub const HFIELD_DRHO: f64 = 0.005;
+/// Maximum azimuthal wavenumber drawn from the H-field EOF model.
+pub const HFIELD_KMAX: usize = HFIELD_N_THETA / 2 - 1;
+/// Maximum azimuthal wavenumber retained in the smooth crater rim outline.
+pub const HFIELD_KMAX_RIM: usize = 8;
+/// Number of azimuthal bearings used for multiring basin ring-scarp outlines.
+pub const HFIELD_N_SCARP: usize = 72;
+/// Lunar-equivalent diameter (m) above which physical texture and lobe scales are capped.
+pub const BASIN_SCALE_MAX_DIAMETER: f64 = 500e3;
+/// Log-normal scatter of per-crater rim lobe amplitude.
+pub const RIM_LOBE_SIGMA_LN: f64 = 0.32;
+/// 1-D spectral slope of isotropic floor texture on complex/basin floors.
+pub const FLOOR_SPECTRAL_SLOPE: f64 = 2.0;
+/// Reference diameter (m) for complex-crater floor roughness scaling.
+pub const FLOOR_NOISE_REFERENCE_DIAMETER: f64 = 50e3;
+/// Diameter cap (m) for complex-crater floor roughness scaling.
+pub const FLOOR_NOISE_MAX_DIAMETER: f64 = 140e3;
+/// Per-crater log-normal scatter of floor island roughness amplitude.
+pub const FLOOR_NOISE_SCATTER: f64 = 0.3;
+/// Largest wavelength (rim radii) of fine floor-island roughness.
+pub const FLOOR_NOISE_WAVELENGTH: f64 = 0.3;
+/// 1-D spectral slope of fine floor-island roughness.
+pub const FLOOR_NOISE_SLOPE: f64 = 3.0;
+/// Outer fraction of floor radius over which floor flattening and islands fade out.
+pub const FLOOR_NOISE_FADE: f64 = 0.3;
+/// 1-D spectral slope of wall and rim isotropic texture.
+pub const TEXTURE_SPECTRAL_SLOPE: f64 = 3.0;
+/// Minimum azimuthal wavenumber treated as isotropic texture on non-wall craters.
+pub const TEXTURE_KMIN: usize = 8;
+/// Cosine blend interval in warped radius `(rho_start, rho_end)` into proximal ejecta texture.
+pub const EJECTA_BLEND: (f64, f64) = (1.0, 1.3);
+/// 1-D spectral slope of proximal ejecta texture.
+pub const EJECTA_SPECTRAL_SLOPE: f64 = 2.5;
+/// Largest wavelength (rim radii) of proximal ejecta texture.
+pub const EJECTA_TEXTURE_MAX_WAVELENGTH: f64 = 2.0;
+/// Fractional ejecta thickness threshold (relative to `rho = 1.8`) where ejecta texture reaches zero.
+pub const EJECTA_TEXTURE_FADE: f64 = 0.02;
+/// Hard outer cap (rim radii) on extended ejecta texture grids.
+pub const EJECTA_TEXTURE_MAX_RHO: f64 = 10.0;
+/// Warped radial nodes for turbulence-envelope strength `sigma(rho)`.
+pub const TEXTURE_ENVELOPE_NODES: [f64; 7] = [0.0, 0.5, 0.55, 0.9, 1.1, 1.5, 2.0];
+/// Turbulence-envelope log-standard-deviation `sigma(rho)` at [`TEXTURE_ENVELOPE_NODES`].
+pub const TEXTURE_ENVELOPE_SIGMA: [f64; 7] = [0.36, 0.36, 0.30, 0.30, 0.27, 0.50, 0.50];
+/// Largest wavelength (rim radii) of the planar turbulence envelope.
+pub const TEXTURE_ENVELOPE_WAVELENGTH: f64 = 2.1;
 
 /// The radius (rim radii) out to which the ejecta texture is drawn at the field's azimuthal spacing at the rim, and the range
 /// over which it blends into the coarser texture beyond (see `ejecta_plane`).
@@ -553,6 +604,476 @@ pub fn finish_textures_batch(jobs: &[TextureFinishJob]) -> Result<Vec<Array2<f64
             out
         })
         .collect())
+}
+
+/// Whether `morphology_type` builds stacked wall levels (`"complex"` and `"multiring"`).
+#[inline]
+pub fn is_wall_morphology_type(morphology_type: &str) -> bool {
+    matches!(morphology_type, "complex" | "multiring")
+}
+
+/// Floor roughness calibration `(floor_noise, size_slope, island_wavelength, island_threshold, island_edge)`
+/// for `morphology_type` (basins and unknown types use `"complex"`).
+#[inline]
+pub fn floor_texture_calibration(morphology_type: &str) -> (f64, f64, f64, f64, f64) {
+    match morphology_type {
+        "simple" => (0.0029, 0.0, 0.25, -1.0, 2.0),
+        "transitional" => (0.0015, 0.0, 0.25, 0.0, 1.0),
+        _ => (0.0086, 1.25, 0.5, 0.5, 0.3),
+    }
+}
+
+/// Proximal ejecta texture calibration `(rho_nodes, rms_values)` in units of crater relief.
+#[inline]
+pub fn ejecta_texture_calibration(morphology_type: &str) -> ([f64; 3], [f64; 3]) {
+    let nodes = [1.175, 1.45, 1.8];
+    let rms = match morphology_type {
+        "simple" => [0.0100, 0.0101, 0.0100],
+        "transitional" => [0.0210, 0.0180, 0.0177],
+        _ => [0.0378, 0.0323, 0.0287],
+    };
+    (nodes, rms)
+}
+
+/// Piecewise-linear interpolation clamped at the endpoints (matching `numpy.interp`).
+fn interp_clamped(x: &[f64], xp: &[f64], fp: &[f64]) -> Array1<f64> {
+    let last = xp.len() - 1;
+    Array1::from_iter(x.iter().map(|&xi| {
+        if xi <= xp[0] {
+            fp[0]
+        } else if xi >= xp[last] {
+            fp[last]
+        } else {
+            let j = xp.partition_point(|&v| v <= xi).saturating_sub(1).min(last - 1);
+            let t = (xi - xp[j]) / (xp[j + 1] - xp[j]);
+            fp[j] + t * (fp[j + 1] - fp[j])
+        }
+    }))
+}
+
+/// Fading factor `[0, 1]` of proximal ejecta texture with ejecta thickness beyond the outermost calibration node.
+pub fn ejecta_thickness_fade(
+    crater: &BasicMoonCrater,
+    morphology_type: &str,
+    rho: &[f64],
+) -> Result<Array1<f64>> {
+    let (nodes, _) = ejecta_texture_calibration(morphology_type);
+    let rho_last = nodes[nodes.len() - 1];
+    let mut fade = Array1::ones(rho.len());
+    let outer: Vec<usize> = rho
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &r)| (r > rho_last).then_some(i))
+        .collect();
+    if outer.is_empty() {
+        return Ok(fade);
+    }
+    if crater.rim_height > 0.0
+        && crater.frac_ejrim > 0.0
+        && crater.ejprofile < 0.0
+        && rho_last * crater.radius >= crater.radius + crater.rim_width
+    {
+        for &idx in &outer {
+            let ratio = (rho[idx] / rho_last).powf(crater.ejprofile);
+            fade[idx] = ((ratio - EJECTA_TEXTURE_FADE) / (1.0 - EJECTA_TEXTURE_FADE)).clamp(0.0, 1.0);
+        }
+        return Ok(fade);
+    }
+
+    let mut r_eval = Vec::with_capacity(1 + outer.len());
+    r_eval.push(rho_last * crater.radius);
+    for &idx in &outer {
+        r_eval.push(rho[idx] * crater.radius);
+    }
+    let r_arr = Array1::from_vec(r_eval);
+    let zeros = Array1::zeros(r_arr.len());
+    let t = basicmoon_profile(
+        r_arr.view(),
+        zeros.view(),
+        crater,
+        false,
+        true,
+    )?;
+    let t_last = t[0];
+    if t_last <= 0.0 || t_last.is_nan() {
+        for &idx in &outer {
+            fade[idx] = 0.0;
+        }
+        return Ok(fade);
+    }
+    let t_end = EJECTA_TEXTURE_FADE * t_last;
+    for (k, &idx) in outer.iter().enumerate() {
+        fade[idx] = ((t[1 + k] - t_end) / (t_last - t_end)).clamp(0.0, 1.0);
+    }
+    Ok(fade)
+}
+
+/// Outer warped radius (in rim radii) at which the proximal ejecta texture fades to zero.
+pub fn ejecta_texture_extent(crater: &BasicMoonCrater, morphology_type: &str) -> Result<f64> {
+    let (nodes, _) = ejecta_texture_calibration(morphology_type);
+    let rho_last = nodes[nodes.len() - 1];
+    if crater.rim_height > 0.0
+        && crater.frac_ejrim > 0.0
+        && crater.ejprofile < 0.0
+        && rho_last * crater.radius >= crater.radius + crater.rim_width
+    {
+        let rho_zero = rho_last * EJECTA_TEXTURE_FADE.powf(1.0 / crater.ejprofile);
+        if rho_zero <= HFIELD_RHO_MAX {
+            return Ok(HFIELD_RHO_MAX);
+        }
+        if rho_zero >= EJECTA_TEXTURE_MAX_RHO {
+            return Ok(EJECTA_TEXTURE_MAX_RHO);
+        }
+        return Ok((HFIELD_RHO_MAX + 0.05 * ((rho_zero - HFIELD_RHO_MAX) / 0.05).ceil())
+            .min(EJECTA_TEXTURE_MAX_RHO));
+    }
+    let n_steps = ((EJECTA_TEXTURE_MAX_RHO - HFIELD_RHO_MAX) / 0.05).round() as usize + 1;
+    let rho_grid: Vec<f64> = (0..=n_steps).map(|i| HFIELD_RHO_MAX + 0.05 * i as f64).collect();
+    let fade = ejecta_thickness_fade(crater, morphology_type, &rho_grid)?;
+    for (r, &f) in rho_grid.iter().zip(fade.iter()) {
+        if f <= 0.0 {
+            return Ok(*r);
+        }
+    }
+    Ok(EJECTA_TEXTURE_MAX_RHO)
+}
+
+/// Prepared crater H-field work item ready for parallel batch execution.
+pub enum PreparedHfieldJob {
+    /// Non-wall crater: defer both H-field EOF draw and texture finishing to Rayon.
+    Draw {
+        rho_max: f64,
+        job: Box<HfieldDrawJob>,
+    },
+    /// Complex/basin crater: wall levels and base H-field already drawn sequentially on the RNG stream;
+    /// texture finishing deferred to Rayon.
+    Finish {
+        rim: Array1<f64>,
+        rho_max: f64,
+        wall: Option<Box<DrawnWallLevels>>,
+        job: Box<TextureFinishJob>,
+    },
+}
+
+/// `(rim, field, rho_max)` triple produced by [`HfieldModel::execute_prepared_batch`].
+pub type FinishedCraterHfield = (Array1<f64>, Array2<f64>, f64);
+
+impl HfieldModel {
+    /// Build an [`HfieldModel`] directly from the raw arrays stored in `hfield_model.nc`,
+    /// precomputing sorted log-diameter node tables, nearest-wavenumber indices, and mode variance scales.
+    pub fn from_dataset(
+        morphology_types: &[String],
+        diameters_m: ArrayView1<'_, f64>,
+        k_nodes: ArrayView1<'_, i64>,
+        eigenvalue: ArrayView3<'_, f64>,
+        eigenvector: Array4<f32>,
+        variance: ArrayView2<'_, f64>,
+    ) -> Result<Self> {
+        let n_nodes = morphology_types.len();
+        if diameters_m.len() != n_nodes
+            || eigenvalue.dim().0 != n_nodes
+            || eigenvector.dim().0 != n_nodes
+            || variance.dim().0 != n_nodes
+        {
+            return Err(CratermakerError::DimensionMismatch(format!(
+                "hfield_model node count mismatch across arrays (types={n_nodes})"
+            )));
+        }
+        if k_nodes.is_empty() || eigenvalue.dim().1 != k_nodes.len() || eigenvector.dim().1 != k_nodes.len() {
+            return Err(CratermakerError::DimensionMismatch(
+                "hfield_model k_node dimension mismatch".to_string(),
+            ));
+        }
+        if variance.dim().1 <= HFIELD_KMAX {
+            return Err(CratermakerError::DimensionMismatch(format!(
+                "hfield_model variance wavenumbers ({}) must exceed HFIELD_KMAX ({HFIELD_KMAX})",
+                variance.dim().1
+            )));
+        }
+        let mut grouped: HashMap<String, Vec<usize>> = HashMap::new();
+        for (idx, mtype) in morphology_types.iter().enumerate() {
+            grouped.entry(mtype.clone()).or_default().push(idx);
+        }
+        let mut nodes_by_type = HashMap::with_capacity(grouped.len());
+        for (mtype, mut idxs) in grouped {
+            idxs.sort_by(|&a, &b| diameters_m[a].total_cmp(&diameters_m[b]));
+            let log_d: Vec<f64> = idxs.iter().map(|&i| diameters_m[i].max(1e-12).ln()).collect();
+            nodes_by_type.insert(mtype, (idxs, log_d));
+        }
+
+        let log_k_nodes: Vec<f64> = k_nodes
+            .iter()
+            .map(|&kn| (kn.max(1) as f64).ln())
+            .collect();
+        let mut nearest = Vec::with_capacity(HFIELD_KMAX);
+        for k in 1..=HFIELD_KMAX {
+            let lk = (k as f64).ln();
+            let mut best_idx = 0usize;
+            let mut best_diff = f64::INFINITY;
+            for (j, &lkn) in log_k_nodes.iter().enumerate() {
+                let d = (lkn - lk).abs();
+                if d < best_diff {
+                    best_diff = d;
+                    best_idx = j;
+                }
+            }
+            nearest.push(best_idx);
+        }
+
+        let n_modes = eigenvalue.dim().2;
+        let mut scale = Array3::<f64>::zeros((n_nodes, HFIELD_KMAX + 1, n_modes));
+        for node in 0..n_nodes {
+            for k in 1..=HFIELD_KMAX {
+                let kn = nearest[k - 1];
+                let mut total = 0.0_f64;
+                for m in 0..n_modes {
+                    total += eigenvalue[[node, kn, m]].max(0.0);
+                }
+                if total > 0.0 {
+                    let var_sqrt = variance[[node, k]].max(0.0).sqrt();
+                    for m in 0..n_modes {
+                        let lam = eigenvalue[[node, kn, m]].max(0.0);
+                        scale[[node, k, m]] = (lam / total).sqrt() * var_sqrt;
+                    }
+                }
+            }
+        }
+
+        let model = Self {
+            eigenvector,
+            scale,
+            nearest,
+            nodes_by_type,
+            kmax_rim: HFIELD_KMAX_RIM,
+            basin_scale_max_diameter: BASIN_SCALE_MAX_DIAMETER,
+            rim_lobe_sigma_ln: RIM_LOBE_SIGMA_LN,
+        };
+        model.validate()?;
+        Ok(model)
+    }
+
+    /// Prepare a crater's H-field/wall/texture job on `rng`, matching the exact stream draw order.
+    pub fn prepare_crater_job(
+        &self,
+        rng: &mut SimRng,
+        crater: &BasicMoonCrater,
+        morphology_type: &str,
+        diameter: f64,
+        lunar_diameter_scale: f64,
+        pix: f64,
+    ) -> Result<PreparedHfieldJob> {
+        let r_rim = crater.radius;
+        let mut kmax = if pix <= 0.0 {
+            HFIELD_KMAX
+        } else {
+            let k_est = (PI * HFIELD_RHO_MAX * r_rim / pix).ceil() as usize;
+            k_est.max(self.kmax_rim).min(HFIELD_KMAX)
+        };
+        let n_theta = (2 * (kmax + 1)).clamp(16, HFIELD_N_THETA);
+        kmax = kmax.min(n_theta / 2 - 1);
+
+        let n_intervals = (HFIELD_RHO_MAX / HFIELD_DRHO).round() as usize;
+        let wanted = if pix <= 0.0 {
+            1usize
+        } else {
+            ((pix / (2.0 * r_rim) / HFIELD_DRHO).floor() as isize).max(1) as usize
+        };
+        let mut step = 1usize;
+        for d in 1..=n_intervals {
+            if n_intervals.is_multiple_of(d) {
+                if d <= wanted {
+                    step = d;
+                } else {
+                    break;
+                }
+            }
+        }
+
+        let n_model_rows = n_intervals / step + 1;
+        let mut elements = Vec::with_capacity(n_model_rows + 1);
+        elements.push(0usize);
+        for i in 0..n_model_rows {
+            elements.push(1 + i * step);
+        }
+
+        let extent = ejecta_texture_extent(crater, morphology_type)?;
+        let n_extended = n_intervals.max(((extent / HFIELD_DRHO / step as f64).ceil() as usize) * step);
+        let n_rho = n_extended / step + 1;
+        let rho_vec: Vec<f64> = (0..n_rho).map(|i| (i * step) as f64 * HFIELD_DRHO).collect();
+        let rho_max = *rho_vec.last().unwrap_or(&HFIELD_RHO_MAX);
+
+        let draw_seed = rng_integer(rng, 0, 1i128 << 63)? as u64;
+        let relief = (crater.rim_height - crater.floor_elevation).max(0.0);
+        let (ej_nodes, ej_rms) = ejecta_texture_calibration(morphology_type);
+        let base_rms = interp_clamped(&rho_vec, &ej_nodes, &ej_rms);
+        let fade = ejecta_thickness_fade(crater, morphology_type, &rho_vec)?;
+        let ejecta_rms = &base_rms * &fade;
+        let ejecta_blend = Array1::from_iter(
+            rho_vec
+                .iter()
+                .map(|&r| cosine_step(r, EJECTA_BLEND.0, EJECTA_BLEND.1)),
+        );
+        let (floor_noise, floor_size_slope, island_wavelength, island_threshold, island_edge) =
+            floor_texture_calibration(morphology_type);
+        let d_eq = diameter * lunar_diameter_scale;
+        let size = d_eq.min(FLOOR_NOISE_MAX_DIAMETER) / FLOOR_NOISE_REFERENCE_DIAMETER;
+        let scale_cap = (self.basin_scale_max_diameter / d_eq.max(1.0)).min(1.0);
+        let envelope_sigma = interp_clamped(&rho_vec, &TEXTURE_ENVELOPE_NODES, &TEXTURE_ENVELOPE_SIGMA);
+        let rho = Array1::from_vec(rho_vec);
+
+        let make_params = |kmin_val: usize, floor_rho_val: f64, floor_amp: f64| TextureParams {
+            kmin: kmin_val,
+            texture_kmin: TEXTURE_KMIN,
+            texture_slope: TEXTURE_SPECTRAL_SLOPE,
+            floor_slope: FLOOR_SPECTRAL_SLOPE,
+            ejecta_kappa_min: 1.0 / (EJECTA_TEXTURE_MAX_WAVELENGTH * scale_cap),
+            ejecta_slope: EJECTA_SPECTRAL_SLOPE,
+            envelope_wavelength: TEXTURE_ENVELOPE_WAVELENGTH * scale_cap,
+            floor_rho: floor_rho_val,
+            floor_amplitude: floor_amp,
+            island_kappa_min: 1.0 / (island_wavelength * scale_cap),
+            island_slope: TEXTURE_SPECTRAL_SLOPE,
+            island_threshold,
+            island_edge,
+            noise_kappa_min: 1.0 / (FLOOR_NOISE_WAVELENGTH * scale_cap),
+            noise_slope: FLOOR_NOISE_SLOPE,
+            noise_fade: FLOOR_NOISE_FADE,
+        };
+
+        if !is_wall_morphology_type(morphology_type) {
+            let mut amplitude = floor_noise * size.powf(floor_size_slope);
+            amplitude *= (FLOOR_NOISE_SCATTER * rng_standard_normal(rng)).exp();
+            let tex_seed = rng_integer(rng, 0, 1i128 << 63)? as u64;
+            return Ok(PreparedHfieldJob::Draw {
+                rho_max,
+                job: Box::new(HfieldDrawJob {
+                    morphology_type: morphology_type.to_string(),
+                    diameter: d_eq,
+                    kmax,
+                    n_theta,
+                    elements,
+                    draw_seed,
+                    rho,
+                    tex_seed,
+                    params: make_params(TEXTURE_KMIN, crater.floor_radius / r_rim, amplitude),
+                    ejecta_blend,
+                    ejecta_rms,
+                    envelope_sigma,
+                    relief,
+                }),
+            });
+        }
+
+        let (rim, x_field, wall, floor_blend, lowest) = self.draw_wall_hfield(
+            rng,
+            morphology_type,
+            d_eq,
+            crater,
+            kmax,
+            n_theta,
+            &elements,
+            draw_seed,
+            rho.view(),
+        )?;
+        let mut amplitude = floor_noise * size.powf(floor_size_slope);
+        amplitude *= (FLOOR_NOISE_SCATTER * rng_standard_normal(rng)).exp();
+        let tex_seed = rng_integer(rng, 0, 1i128 << 63)? as u64;
+
+        Ok(PreparedHfieldJob::Finish {
+            rim,
+            rho_max,
+            wall: wall.map(Box::new),
+            job: Box::new(TextureFinishJob {
+                x: x_field,
+                rho,
+                seed: tex_seed,
+                params: make_params(WALL_FIELD_KMIN + 1, lowest, amplitude),
+                floor_blend,
+                ejecta_blend,
+                ejecta_rms,
+                envelope_sigma,
+                relief,
+            }),
+        })
+    }
+
+    /// Execute a mixed batch of prepared crater H-field jobs in parallel via Rayon.
+    pub fn execute_prepared_batch(
+        &self,
+        jobs: &[&PreparedHfieldJob],
+    ) -> Result<Vec<FinishedCraterHfield>> {
+        use rayon::prelude::*;
+        jobs.par_iter()
+            .map(|item| match item {
+                PreparedHfieldJob::Draw { rho_max, job } => {
+                    let spec = TextureSpec {
+                        params: job.params,
+                        floor_blend: None,
+                        ejecta_blend: job.ejecta_blend.view(),
+                        ejecta_rms: job.ejecta_rms.view(),
+                        envelope_sigma: job.envelope_sigma.view(),
+                    };
+                    let (rim, field) = self.draw_and_finish_one(
+                        &job.morphology_type,
+                        job.diameter,
+                        job.kmax,
+                        job.n_theta,
+                        &job.elements,
+                        job.draw_seed,
+                        job.rho.view(),
+                        &spec,
+                        job.tex_seed,
+                        job.relief,
+                    )?;
+                    Ok((rim, field, *rho_max))
+                }
+                PreparedHfieldJob::Finish { rim, rho_max, job, .. } => {
+                    let spec = TextureSpec {
+                        params: job.params,
+                        floor_blend: job.floor_blend.as_ref().map(|a| a.view()),
+                        ejecta_blend: job.ejecta_blend.view(),
+                        ejecta_rms: job.ejecta_rms.view(),
+                        envelope_sigma: job.envelope_sigma.view(),
+                    };
+                    let mut field = finish_texture(job.x.view(), job.rho.view(), &spec, job.seed);
+                    if job.relief != 1.0 {
+                        field.mapv_inplace(|v| v * job.relief);
+                    }
+                    Ok((rim.clone(), field, *rho_max))
+                }
+            })
+            .collect()
+    }
+
+    /// Draw the azimuthal `(radius_factor, height_factor)` variation of a multiring basin's ring scarp.
+    pub fn draw_scarp_outline(
+        &self,
+        rng: &mut SimRng,
+        crater: &BasicMoonCrater,
+        has_scarp: bool,
+        lunar_diameter_scale: f64,
+    ) -> Result<(Array1<f64>, Array1<f64>)> {
+        if !has_scarp {
+            return Ok((Array1::zeros(0), Array1::zeros(0)));
+        }
+        let i_crest = (1.0 / HFIELD_DRHO).round() as usize;
+        let draw_seed = rng_integer(rng, 0, 1i128 << 63)? as u64;
+        let (rim, x_field) = self.draw_hfield(
+            "complex",
+            2.0 * crater.scarp_radius * lunar_diameter_scale,
+            self.kmax_rim,
+            HFIELD_N_SCARP,
+            &[0, 1 + i_crest],
+            draw_seed,
+        )?;
+        let relief = crater.rim_height - crater.floor_elevation;
+        let rim_fraction = if relief > 0.0 { crater.rim_height / relief } else { 1.0 };
+        let denom = rim_fraction.max(0.30);
+        let height = Array1::from_iter(
+            (0..HFIELD_N_SCARP).map(|i| (1.0 + x_field[[i, 0]] / denom).clamp(0.0, 1.6)),
+        );
+        Ok((rim, height))
+    }
 }
 
 impl HfieldModel {

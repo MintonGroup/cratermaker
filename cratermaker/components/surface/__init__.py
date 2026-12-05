@@ -1586,30 +1586,21 @@ class Surface(ComponentBase):
 
     def _generate_grid(self, **kwargs: Any) -> None:
         """
-        Generate a tessellated mesh of a sphere of based on the particular Surface component that is being used.
+        Generate a tessellated mesh of a sphere based on the particular Surface component that is being used.
         """
-        # Ignore divide by zero warnings that occur due to matmul on some systems (e.g. MacOS with M4 chips). These warnings do not affect the functionality of the code, so we can safely ignore them.
-        orig_settings = np.seterr(divide="ignore", over="ignore", invalid="ignore")
-        from scipy.spatial import ConvexHull
         from uxarray.constants import INT_FILL_VALUE
 
         points = self._generate_face_distribution(**kwargs)
         pts_arr = np.asarray(points, dtype=np.float64)
         if pts_arr.ndim == 2 and pts_arr.shape[0] == 3 and pts_arr.shape[1] != 3:
             pts_arr = pts_arr.T
-        norms = np.linalg.norm(pts_arr, axis=1, keepdims=True)
-        pts = np.ascontiguousarray(pts_arr / norms, dtype=np.float64)
-        hull = ConvexHull(pts)
-        simplices = np.ascontiguousarray(hull.simplices, dtype=np.int32)
-        node_lon, node_lat, face_node_conn = surface_bindings.build_spherical_voronoi_from_hull(
+        pts = np.ascontiguousarray(pts_arr, dtype=np.float64)
+        node_lon, node_lat, face_node_conn = surface_bindings.build_spherical_voronoi(
             pts,
-            simplices,
             float(_COINCIDENT_NODE_TOLERANCE * self.pix / self.radius),
             int(INT_FILL_VALUE),
         )
         self._save_grid(node_lon, node_lat, face_node_conn)
-        np.seterr(**orig_settings)
-
         return
 
     def _expected_grid_counts(self) -> tuple[int, int] | None:

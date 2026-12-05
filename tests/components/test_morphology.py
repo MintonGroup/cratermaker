@@ -794,15 +794,15 @@ class TestRealMoon(unittest.TestCase):
                 save_emplaced=False,
             )
         else:
-            sim = cls._peak_sim_instance
-            sim.reset()
-            rng = Rng(rng_seed)
-            sim.rng = rng
-            sim.morphology.rng = rng
-            sim.scaling.rng = rng
-            sim.projectile.rng = rng
-            sim.production.rng = rng
-        return cls._peak_sim_instance
+            cls._peak_sim_instance.reset()
+        sim = cls._peak_sim_instance
+        rng = Rng(rng_seed)
+        sim.rng = rng
+        sim.morphology.rng = rng
+        sim.scaling.rng = rng
+        sim.projectile.rng = rng
+        sim.production.rng = rng
+        return sim
     """The realistic lunar morphology: the basic crater warped by a rim outline, plus a field of variation (the H-field)."""
 
     def test_ejecta_balances_crater_without_profile_peak(self):
