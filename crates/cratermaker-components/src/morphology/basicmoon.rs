@@ -1471,7 +1471,9 @@ pub fn expand_bin_kdiff(
 }
 
 pub use crate::morphology::morphometry::{
-    SampledBasicMoonMorphometry, sample_basicmoon_morphometry, solve_ejecta_volume_balance,
+    MorphometryOverrides, MorphometrySettings, NewCrater, RealMoonPeak, RealMoonPeakGiven, SampledBasicMoonMorphometry,
+    estimate_volume, nominal_nonsimple_relief, nominal_simple_relief, peak_ring_fraction, realmoon_peak_height,
+    sample_basicmoon_morphometry, sample_new_craters, sample_realmoon_peak, solve_ejecta_volume_balance,
 };
 
 #[cfg(test)]

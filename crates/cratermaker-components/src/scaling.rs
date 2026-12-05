@@ -1,6 +1,8 @@
 //! Crater scaling relationships between projectiles and transient craters.
 
+use crate::rng::{normal, random, truncated_normal};
 use crate::rootfind::{BRENTQ_MAXITER, BRENTQ_RTOL, BRENTQ_XTOL, BrentqResult, brentq};
+use rand::Rng;
 use std::f64::consts::PI;
 
 /// The target, projectile, and material properties that set the size of a transient crater (Holsapple 1993).
@@ -85,6 +87,206 @@ pub fn transient_to_projectile(
     }
 }
 
+/// The morphology type of a crater.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MorphologyType {
+    Simple,
+    Transitional,
+    Complex,
+    Multiring,
+}
+
+impl MorphologyType {
+    /// The name of the type.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MorphologyType::Simple => "simple",
+            MorphologyType::Transitional => "transitional",
+            MorphologyType::Complex => "complex",
+            MorphologyType::Multiring => "multiring",
+        }
+    }
+
+    /// The type of the given name.
+    pub fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "simple" => Ok(MorphologyType::Simple),
+            "transitional" => Ok(MorphologyType::Transitional),
+            "complex" => Ok(MorphologyType::Complex),
+            "multiring" => Ok(MorphologyType::Multiring),
+            _ => Err(format!("unknown morphology type {name:?}")),
+        }
+    }
+}
+
+/// The width in ln D of the logistic step from simple to transitional (immature complex) craters, which sets in at the
+/// transition diameter (see [`FinalScaling::morphology_type`]).
+pub const SIMPLE_TRANSITION_WIDTH: f64 = 0.12;
+/// Complex (central peak) craters set in at this multiple of the transition diameter.
+pub const COMPLEX_TRANSITION_RATIO: f64 = 1.8;
+/// The width in ln D of the logistic step from transitional to complex craters.
+pub const COMPLEX_TRANSITION_WIDTH: f64 = 0.13;
+
+/// The relationship between transient and final craters, and its scatter from crater to crater.
+///
+/// A simple crater is `1 / simple_enlargement` times as wide as its transient crater, and a complex crater is wider than
+/// the simple crater of the same transient crater by `complex_enlargement (D / D_transition)^final_exp` (the form of
+/// Holsapple 1993, eq. 28). Each crater draws its own factors ([`FinalScaling::draw`]): the enlargement of simple craters
+/// and the exponent from normal distributions truncated at one standard deviation, and the transition diameter from a
+/// lognormal distribution about the nominal one.
+#[derive(Clone, Copy, Debug)]
+pub struct FinalScaling {
+    /// The nominal diameter of the transition from simple to complex craters (m).
+    pub transition_nominal: f64,
+    /// The standard deviation of log10 of the transition diameter.
+    pub transition_log10_sigma: f64,
+    /// The ratio of the transient to the final diameter of simple craters.
+    pub simple_enlargement: f64,
+    /// The standard deviation of `simple_enlargement`.
+    pub simple_enlargement_sigma: f64,
+    /// The enlargement of complex craters at the transition diameter.
+    pub complex_enlargement: f64,
+    /// The exponent of the enlargement of complex craters.
+    pub final_exp: f64,
+    /// The standard deviation of `final_exp`.
+    pub final_exp_sigma: f64,
+    /// Craters at least this wide are multiring basins, if set (m).
+    pub multiring_transition: Option<f64>,
+}
+
+/// The scaling factors of one crater, drawn by [`FinalScaling::draw`] or nominal ([`FinalScaling::nominal`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScalingFactors {
+    /// The diameter of the transition from simple to complex craters (m).
+    pub transition_diameter: f64,
+    /// The ratio of the final to the transient diameter of simple craters.
+    pub simple_enlargement_factor: f64,
+    /// The enlargement of complex craters at the transition diameter.
+    pub complex_enlargement_factor: f64,
+    /// The exponent of the enlargement of complex craters.
+    pub final_exp: f64,
+}
+
+impl FinalScaling {
+    /// The nominal factors.
+    pub fn nominal(&self) -> ScalingFactors {
+        ScalingFactors {
+            transition_diameter: self.transition_nominal,
+            simple_enlargement_factor: 1.0 / self.simple_enlargement,
+            complex_enlargement_factor: self.complex_enlargement,
+            final_exp: self.final_exp,
+        }
+    }
+
+    /// The factors of a crater, drawn from their distributions (a factor whose standard deviation is 0 is nominal).
+    pub fn draw<R: Rng + ?Sized>(&self, rng: &mut R) -> Result<ScalingFactors, String> {
+        let bounded = |rng: &mut R, mean: f64, sigma: f64| {
+            if sigma > 0.0 { truncated_normal(rng, mean, sigma, mean - sigma, mean + sigma) } else { Ok(mean) }
+        };
+        let simple_enlargement = bounded(rng, self.simple_enlargement, self.simple_enlargement_sigma)?;
+        let final_exp = bounded(rng, self.final_exp, self.final_exp_sigma)?;
+        let transition_diameter = if self.transition_log10_sigma > 0.0 {
+            self.transition_nominal * 10f64.powf(normal(rng, 0.0, self.transition_log10_sigma))
+        } else {
+            self.transition_nominal
+        };
+        Ok(ScalingFactors {
+            transition_diameter,
+            simple_enlargement_factor: 1.0 / simple_enlargement,
+            complex_enlargement_factor: self.complex_enlargement,
+            final_exp,
+        })
+    }
+
+    /// The morphology type of a crater of final diameter `diameter` (m).
+    ///
+    /// The types follow the staggered transitions of Pike (1980) and Schenk et al. (2021): simple craters give way to
+    /// transitional (immature complex) craters at the nominal transition diameter, and those to (mature, central peak) complex
+    /// craters at [`COMPLEX_TRANSITION_RATIO`] times it. With `monte_carlo`, each transition is a logistic step in ln D, with the
+    /// widths fitted to the morphology types of the curated fresh lunar craters (50% not simple at 14.4 km, 50% complex at
+    /// 25.8 km), and one uniform deviate picks the type; otherwise the steps are sharp. Craters at least as wide as the
+    /// multiring transition are multiring basins.
+    pub fn morphology_type<R: Rng + ?Sized>(&self, diameter: f64, rng: &mut R, monte_carlo: bool) -> MorphologyType {
+        if self.multiring_transition.is_some_and(|d| diameter >= d) {
+            return MorphologyType::Multiring;
+        }
+        let x = (diameter / self.transition_nominal).ln();
+        let ln_ratio = COMPLEX_TRANSITION_RATIO.ln();
+        if monte_carlo {
+            let p_not_simple = 1.0 / (1.0 + (-x / SIMPLE_TRANSITION_WIDTH).exp());
+            let p_complex = (1.0 / (1.0 + (-(x - ln_ratio) / COMPLEX_TRANSITION_WIDTH).exp())).min(p_not_simple);
+            let u = random(rng);
+            if u < p_complex {
+                MorphologyType::Complex
+            } else if u < p_not_simple {
+                MorphologyType::Transitional
+            } else {
+                MorphologyType::Simple
+            }
+        } else if x < 0.0 {
+            MorphologyType::Simple
+        } else if x < ln_ratio {
+            MorphologyType::Transitional
+        } else {
+            MorphologyType::Complex
+        }
+    }
+
+    /// The final diameter and morphology type of a crater with the given transient diameter (m).
+    ///
+    /// A transient crater near the transition could become a simple crater (`simple_enlargement_factor` times as wide) or a
+    /// complex one (wider still); each candidate gets its own morphology type. If they agree, that type and its diameter are
+    /// the crater's. If one is simple, the simple candidate is chosen with a probability that grows as the complex candidate
+    /// nears the transition diameter (1/2 of the way without `monte_carlo`). Otherwise the crater takes the complex diameter and
+    /// either candidate's type at random (the type of the complex candidate without `monte_carlo`).
+    pub fn transient_to_final<R: Rng + ?Sized>(
+        &self,
+        factors: &ScalingFactors,
+        transient_diameter: f64,
+        rng: &mut R,
+        monte_carlo: bool,
+    ) -> (f64, MorphologyType) {
+        let simple = transient_diameter * factors.simple_enlargement_factor;
+        let complex = factors.complex_transient_to_final(transient_diameter);
+        let simple_type = self.morphology_type(simple, rng, monte_carlo);
+        let complex_type = self.morphology_type(complex, rng, monte_carlo);
+        if simple_type == complex_type {
+            let d = if simple_type == MorphologyType::Simple { simple } else { complex };
+            return (d, simple_type);
+        }
+        if simple_type == MorphologyType::Simple || complex_type == MorphologyType::Simple {
+            let p = if monte_carlo { random(rng) } else { 0.5 };
+            let is_simple = p < (complex - factors.transition_diameter).abs() / (simple - complex).abs();
+            return if is_simple { (simple, simple_type) } else { (complex, complex_type) };
+        }
+        let t = if monte_carlo && random(rng) < 0.5 { simple_type } else { complex_type };
+        (complex, t)
+    }
+}
+
+impl ScalingFactors {
+    /// The transient diameter of a crater of the given final diameter (m) and type.
+    pub fn final_to_transient(&self, diameter: f64, morphology_type: MorphologyType) -> f64 {
+        match morphology_type {
+            MorphologyType::Simple => diameter / self.simple_enlargement_factor,
+            _ => {
+                diameter / (self.simple_enlargement_factor * self.complex_enlargement_factor)
+                    * (diameter / self.transition_diameter).powf(-self.final_exp)
+            }
+        }
+    }
+
+    /// The final diameter of the complex crater of the given transient diameter (m): the inverse of
+    /// [`ScalingFactors::final_to_transient`] for complex craters.
+    pub fn complex_transient_to_final(&self, transient_diameter: f64) -> f64 {
+        (transient_diameter
+            * self.simple_enlargement_factor
+            * self.complex_enlargement_factor
+            * self.transition_diameter.powf(-self.final_exp))
+        .powf(1.0 / (1.0 - self.final_exp))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,6 +301,52 @@ mod tests {
             gravity: 1.62,
             vertical_velocity: 15e3,
         }
+    }
+
+    fn lunar_final_scaling() -> FinalScaling {
+        FinalScaling {
+            transition_nominal: 14.4e3,
+            transition_log10_sigma: 0.07,
+            simple_enlargement: 0.84,
+            simple_enlargement_sigma: 0.04,
+            complex_enlargement: 1.10,
+            final_exp: 0.19,
+            final_exp_sigma: 1e-4,
+            multiring_transition: Some(500e3),
+        }
+    }
+
+    #[test]
+    fn complex_final_diameter_inverts_the_transient_diameter() {
+        let f = lunar_final_scaling().nominal();
+        for &d in &[20e3, 80e3, 300e3] {
+            let td = f.final_to_transient(d, MorphologyType::Complex);
+            let back = f.complex_transient_to_final(td);
+            assert!((back - d).abs() <= 1e-12 * d, "d={d} back={back}");
+        }
+    }
+
+    #[test]
+    fn drawn_factors_stay_within_their_bounds() {
+        let fs = lunar_final_scaling();
+        let mut rng = crate::rng::new_rng(Some(5), 0);
+        for _ in 0..1000 {
+            let f = fs.draw(&mut rng).unwrap();
+            let s = 1.0 / f.simple_enlargement_factor;
+            assert!((0.80..=0.88).contains(&s), "simple enlargement {s}");
+            assert!((f.final_exp - 0.19).abs() <= 1e-4 * (1.0 + 1e-9));
+        }
+    }
+
+    #[test]
+    fn nominal_morphology_types_step_at_the_transitions() {
+        let fs = lunar_final_scaling();
+        let mut rng = crate::rng::new_rng(Some(1), 0);
+        let t = |d: f64, rng: &mut crate::rng::SimRng| fs.morphology_type(d, rng, false);
+        assert_eq!(t(10e3, &mut rng), MorphologyType::Simple);
+        assert_eq!(t(20e3, &mut rng), MorphologyType::Transitional);
+        assert_eq!(t(30e3, &mut rng), MorphologyType::Complex);
+        assert_eq!(t(600e3, &mut rng), MorphologyType::Multiring);
     }
 
     #[test]

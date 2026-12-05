@@ -1164,24 +1164,15 @@ class Simulation(CratermakerBase):
                 impact_diameters = impact_diameters[keep]
                 impact_times = impact_times[keep]
                 impact_locations = impact_locations[keep]
-            for diameter, location, time in tqdm(
-                zip(impact_diameters, impact_locations, impact_times, strict=False),
-                total=len(impact_diameters),
-                desc="Generating crater population",
-                unit="crater",
-                position=0,
-                leave=False,
-            ):
-                diam_arg = {diam_key: diameter}
-                craterlist.append(
-                    self.Crater.maker(
-                        location=location,
-                        time=time,
-                        **diam_arg,
-                        **vars(self.common_args),
-                        **kwargs,
-                    )
+            if self.morphology is not None:
+                craterlist = self.morphology.make_craters(
+                    impact_diameters, impact_locations, impact_times, kind=diam_key, **kwargs
                 )
+            else:
+                craterlist = [
+                    self.Crater.maker(location=location, time=time, **{diam_key: diameter}, **vars(self.common_args), **kwargs)
+                    for diameter, location, time in zip(impact_diameters, impact_locations, impact_times, strict=True)
+                ]
             if self._protected_zones and from_projectile and len(craterlist) > 0:
                 blocked = _protected_zone_mask(
                     diameters=[c.diameter for c in craterlist],

@@ -1,7 +1,6 @@
-from typing import Any, Literal
+from typing import Any
 
 import numpy as np
-import scipy.special as sc
 from numpy.typing import NDArray
 from uxarray import Grid
 
@@ -42,28 +41,10 @@ def get_random_location(
     A structured numpy array with the location data in the format [('lon', 'f8'), ('lat', 'f8')].
     """
     rng, _ = _rng_init(rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
-
-    u = rng.uniform(size=size)
-    v = rng.uniform(size=size)
-
-    # Compute the angles theta and phi
-    theta = 2 * np.pi * u
-    phi = np.arccos(2 * v - 1)
-
-    # Convert to lon/lat
-    lon = np.rad2deg(theta - np.pi)  # Use the convention that longitude is in the range [-180, 180]
-    lat = np.rad2deg(phi - np.pi / 2.0)
-
+    lon, lat = montecarlo_bindings.random_locations(rng, int(np.prod(size)))
     lonlat_arr = np.empty(size, dtype=[("lon", "f8"), ("lat", "f8")])
-
-    # Reshape lat and lon to the original size if necessary
-    lon = lon.reshape(size)
-    lat = lat.reshape(size)
-
-    # Combine lat and lon into a structured array
-    lonlat_arr["lon"] = lon
-    lonlat_arr["lat"] = lat
-
+    lonlat_arr["lon"] = lon.reshape(size)
+    lonlat_arr["lat"] = lat.reshape(size)
     return lonlat_arr
 
 
@@ -148,10 +129,7 @@ def get_random_impact_angle(
     .. [#] Shoemaker, E.M., 1962. Interpretation of lunar craters, in: Kopal, Z. (Ed.), Physics and Astronomy of the Moon. Academic Press, New York, pp. 283-359.
     """
     rng, _ = _rng_init(rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
-
-    u = np.sqrt(rng.uniform(size=size))
-    impact_angle = np.arcsin(u)
-    return np.rad2deg(impact_angle)
+    return montecarlo_bindings.impact_angles(rng, int(np.prod(size))).reshape(size)
 
 
 def get_random_impact_direction(
@@ -183,9 +161,7 @@ def get_random_impact_direction(
         An array of impact angles (in degrees).
     """
     rng, _ = _rng_init(rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
-
-    pdir = rng.uniform(0.0, 360.0, size=size)
-    return pdir
+    return montecarlo_bindings.impact_directions(rng, int(np.prod(size))).reshape(size)
 
 
 def get_random_size(
@@ -302,28 +278,8 @@ def get_random_velocity(
         An array of impact velocities (in m/s).
     """
     rng, _ = _rng_init(rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
-
-    if vescape is not None:
-        if vmean > vescape:
-            vencounter = np.sqrt(vmean**2 - vescape**2)
-            velocities = get_random_velocity(vencounter, rng=rng, size=size)
-            return np.sqrt(velocities**2 + vescape**2)
-        else:
-            velocities = np.full(size, 2 * vescape)
-            while True:
-                nbad = np.sum(velocities > vescape)
-                velocities[velocities > vescape] = get_random_velocity(vmean, rng=rng, size=nbad)
-                if np.all(velocities < vescape):
-                    return velocities
-
-    sigma = vmean / np.sqrt(8 / np.pi)
-
-    vx = rng.normal(0, sigma, size=size)
-    vy = rng.normal(0, sigma, size=size)
-    vz = rng.normal(0, sigma, size=size)
-    velocities = np.sqrt(vx**2 + vy**2 + vz**2)
-
-    return velocities
+    escape = None if vescape is None else float(vescape)
+    return montecarlo_bindings.impact_velocities(rng, float(vmean), int(np.prod(size)), escape).reshape(size)
 
 
 def bounded_norm(
@@ -366,201 +322,9 @@ def bounded_norm(
        Truncated norm bounded by loc-scale, loc+scale
     """
     rng, _ = _rng_init(rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
-
-    if lower_bound is None:
-        lower_bound = loc - scale
-    if upper_bound is None:
-        upper_bound = loc + scale
-    a = (lower_bound - loc) / scale
-    b = (upper_bound - loc) / scale
-    if not (scale > 0 and np.all(a < b)):
-        raise ValueError("Domain error in arguments: scale must be positive and lower_bound must be less than upper_bound.")
-
-    # Inverse-transform sampling of the truncated standard normal: x = Phi^-1(Phi(a) + q * (Phi(b) - Phi(a))). Bounds that lie
-    # entirely above the mean are mirrored below it (along with q), where the normal CDF does not lose precision to rounding
-    # near 1.
-    q = rng.uniform(size=size)
-    flip = a > 0
-    lo = np.where(flip, -b, a)
-    hi = np.where(flip, -a, b)
-    p = np.where(flip, 1.0 - q, q)
-    cdf_lo = sc.ndtr(lo)
-    x = sc.ndtri(cdf_lo + p * (sc.ndtr(hi) - cdf_lo))
-    return np.where(flip, -x, x) * scale + loc
-
-
-def sample_pikefit(
-    x: float,
-    a: float,
-    b: float,
-    errhi: float,
-    errlo: float,
-    n: int,
-    compute_nominal: bool = False,
-    rng: Rng | None = None,
-    rng_seed: int | None = None,
-    rng_state: dict | None = None,
-    **kwargs: Any,
-) -> np.float64:
-    """
-    Sample y values with residual uncertainty in log-space.
-
-    This is used for reproducing the models in Pike (1977) [#]_.
-
-    Parameters
-    ----------
-    x : float
-        The x value to compute the y value for.
-    a : float
-        The slope of the log-log fit.
-    b : float
-        The intercept of the log-log fit.
-    errhi : float
-        The standard error of the fit in log-space in the positive direction.
-    errlo : float
-        The standard error of the fit in log-space in the negative direction.
-    n : int
-        The number of data points used to compute the fit.
-    compute_nominal : bool, optional
-        Set to True to return the nominal value without the random variation. Default is False.
-    rng : cratermaker.Rng | None
-        |rng|
-    rng_seed : int, optional
-        |rng_seed|
-    rng_state : dict, optional
-        |rng_state|
-    **kwargs : Any
-        |kwargs|
-
-    References
-    ----------
-    .. [#] Pike, R.J., 1977. Size-dependence in the shape of fresh impact craters on the moon, in: Roddy, D.J., Pepin, R.O., Merrill, R.B. (Eds.), Impact and Explosion Cratering: Planetary and Terrestrial Implications. Pergamon Press, New York, pp. 489-509. `ADS <https://ui.adsabs.harvard.edu/abs/1977iecp.symp..489P/abstract>`_
-    """
-    log_y = np.log(b) + a * np.log(x)
-
-    if compute_nominal:
-        var = np.zeros(np.size(x))
-    else:
-        rng, _ = _rng_init(rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
-        sighi = np.sqrt(n) * errhi
-        siglo = -np.sqrt(n) * errlo
-        # Average the logspace upper/lower error values
-        var = rng.normal(0, 0.5, size=np.size(x))
-        if var > 0.0:
-            var *= sighi
-        else:
-            var *= siglo
-
-    y = np.exp(log_y + var)
-
-    return y
-
-
-def sample_logfit_heteroskedastic(
-    x: float,
-    coefficients: list[float],
-    c: float,
-    alpha: float,
-    fit_scale: Literal["linear", "logx", "logy", "loglog"] = "loglog",
-    compute_nominal: bool = False,
-    rng: Rng | None = None,
-    rng_seed: int | None = None,
-    rng_state: dict | None = None,
-    scatter_model: Literal["normal", "lognormal"] = "normal",
-    x_ref: float = 0.0,
-    x_min: float | None = None,
-    x_max: float | None = None,
-    upper_slope: float | None = None,
-    deviate: float | None = None,
-    **kwargs: Any,
-) -> np.float64:
-    """
-    Sample y values with variance that depends on x.
-
-    This is primarily used on morphometric fits.
-
-    Fitting y = c + alpha * x, where y is either res**2 or log(res**2) and x is either f or log(f), depending on the value of fit_scale.
-
-    Parameters
-    ----------
-    x : float
-        The x value to compute the y value for.
-    coefficients : list[float]
-        The coefficients of the log-log fit.
-    c : float
-        The intercept of the sigma vs x fit.
-    alpha : float
-        The slope of the sigma vs x fit.
-    fit_scale : {"linear", "logx", "logy", "loglog"}, optional
-        The axes the relation was fitted on: "logx" and "loglog" use ln x, and "logy" and "loglog" fit ln y. Default is "loglog".
-    compute_nominal : bool, optional
-        Set to True to return the nominal value without the random variation. Default is False.
-    scatter_model : {"normal", "lognormal"}, optional
-        The distribution of the scatter about the relation. "normal" (default): y is drawn from a normal distribution about the
-        relation with standard deviation exp(c / 2) y^(alpha / 2) ("loglog"/"logy") or sqrt(c + alpha y) (otherwise).
-        "lognormal" (for positive quantities fitted on log axes): ln y is drawn from a normal distribution about ln of the
-        relation (its median) with variance exp(c + alpha (ln x - x_ref)).
-    x_ref : float, optional
-        The reference value of ln x of the "lognormal" scatter model. Default is 0.
-    x_min, x_max : float, optional
-        The range of x of the data the relation was fitted to. Outside it the polynomial is not extrapolated: the relation is
-        evaluated at the nearest end of the range and, for the "loglog" scale (lengths), scaled in proportion to x (geometric
-        similarity), or as ``(x / x_max)**upper_slope`` above ``x_max`` when ``upper_slope`` is given; for the other scales the
-        value at the end of the range is kept. The scatter is that at the end of the range, in proportion. Default is no limit.
-    upper_slope : float, optional
-        Power-law exponent used to extrapolate ``"loglog"`` quantities above ``x_max`` (e.g. gravity- and relaxation-limited
-        vertical basin relief, which grows much more gently than geometric similarity). If None, ``1.0`` (geometric similarity)
-        is used.
-    deviate : float, optional
-        The standard normal deviate of the scatter (e.g. one correlated with that of another quantity). Default: drawn from
-        `rng`.
-    rng : cratermaker.Rng | None
-        |rng|
-    rng_seed : int, optional
-        |rng_seed|
-    rng_state : dict, optional
-        |rng_state|
-    **kwargs : Any
-        |kwargs|
-    """
-
-    def polyfunc(x, *cn):
-        ans = 0.0
-        for i, c in enumerate(cn):
-            ans += c * x**i
-        return ans
-
-    x = np.asarray(x, dtype=np.float64)
-    xc = np.clip(x, x_min if x_min is not None else -np.inf, x_max if x_max is not None else np.inf)
-    if fit_scale in ["loglog", "logx"]:
-        xval = np.log(xc)
-    else:
-        xval = xc
-    if fit_scale in ["loglog", "logy"]:
-        log_y = polyfunc(xval, *coefficients)
-        y = np.exp(log_y)
-    else:
-        y = polyfunc(xval, *coefficients)
-    # Beyond the range of the data, lengths scale by geometric similarity below x_min and by upper_slope (default 1) above x_max
-    if fit_scale == "loglog":
-        if upper_slope is not None and x_max is not None:
-            scale = np.where(x > x_max, (x / xc) ** upper_slope, x / xc)
-        else:
-            scale = x / xc
-    else:
-        scale = 1.0
-
-    if compute_nominal:
-        return np.atleast_1d(y * scale)
-    if deviate is None:
-        if rng is None:
-            rng, _ = _rng_init(rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
-        deviate = rng.standard_normal(size=np.size(x))
-    if scatter_model == "lognormal":
-        sigma_ln = np.sqrt(np.exp(c + alpha * (np.log(xc) - x_ref)))
-        return np.atleast_1d(y * np.exp(sigma_ln * deviate) * scale)
-    if fit_scale in ["loglog", "logy"]:
-        sigma = np.exp(c / 2) * y ** (alpha / 2)
-    else:
-        sigma = np.sqrt(np.maximum(c + alpha * y, 0.0))
-    return np.atleast_1d((y + sigma * deviate) * scale)
+    lower_bound = loc - scale if lower_bound is None else lower_bound
+    upper_bound = loc + scale if upper_bound is None else upper_bound
+    draws = montecarlo_bindings.truncated_normal(
+        rng, float(loc), float(scale), float(lower_bound), float(upper_bound), int(np.prod(size))
+    )
+    return draws.reshape(size)

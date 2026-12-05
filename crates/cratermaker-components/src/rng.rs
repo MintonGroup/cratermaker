@@ -10,6 +10,7 @@
 use rand::{Rng, RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use rand_distr::{Distribution, Poisson, StandardNormal};
+use statrs::distribution::ContinuousCDF;
 
 /// The generator type of a simulation.
 pub type SimRng = ChaCha8Rng;
@@ -70,6 +71,26 @@ pub fn standard_normal<R: Rng + ?Sized>(rng: &mut R) -> f64 {
 #[inline]
 pub fn normal<R: Rng + ?Sized>(rng: &mut R, loc: f64, scale: f64) -> f64 {
     loc + scale * standard_normal(rng)
+}
+
+/// A deviate of the normal distribution of mean `loc` and standard deviation `scale` truncated to [lower, upper], drawn by
+/// inverting the cumulative distribution. Bounds that lie entirely above the mean are mirrored below it, where the normal
+/// cumulative distribution does not lose precision to rounding near 1.
+pub fn truncated_normal<R: Rng + ?Sized>(rng: &mut R, loc: f64, scale: f64, lower: f64, upper: f64) -> Result<f64, String> {
+    let a = (lower - loc) / scale;
+    let b = (upper - loc) / scale;
+    if !(scale > 0.0 && a < b) {
+        return Err(format!(
+            "truncated normal needs a positive scale and lower < upper: scale={scale}, lower={lower}, upper={upper}"
+        ));
+    }
+    let q = random(rng);
+    let flip = a > 0.0;
+    let (lo, hi, p) = if flip { (-b, -a, 1.0 - q) } else { (a, b, q) };
+    let n = statrs::distribution::Normal::standard();
+    let cdf_lo = n.cdf(lo);
+    let x = n.inverse_cdf(cdf_lo + p * (n.cdf(hi) - cdf_lo));
+    Ok((if flip { -x } else { x }) * scale + loc)
 }
 
 /// A uniform integer in [low, high); the range must lie within int64 (so `high` may be 2^63).

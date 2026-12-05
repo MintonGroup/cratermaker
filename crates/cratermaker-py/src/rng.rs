@@ -183,6 +183,25 @@ pub fn crater_id(values: Vec<Option<f64>>) -> u64 {
     crater_id_rs(&values)
 }
 
+/// The ids of many craters from a (n, len(CRATER_ID_FIELDS)) array of their identifying fields (NaN for a field that is not set).
+#[pyfunction]
+pub fn crater_ids<'py>(py: Python<'py>, values: numpy::PyReadonlyArray2<'py, f64>) -> PyResult<Bound<'py, numpy::PyArray1<u64>>> {
+    let values = values.as_array();
+    let n_fields = cratermaker_components::crater::CRATER_ID_FIELDS.len();
+    if values.ncols() != n_fields {
+        return Err(PyValueError::new_err(format!("crater_ids needs {n_fields} columns, not {}", values.ncols())));
+    }
+    let ids: Vec<u64> = values
+        .rows()
+        .into_iter()
+        .map(|row| {
+            let fields: Vec<Option<f64>> = row.iter().map(|&v| if v.is_nan() { None } else { Some(v) }).collect();
+            crater_id_rs(&fields)
+        })
+        .collect();
+    Ok(ids.into_pyarray(py))
+}
+
 /// The names of the fields that `crater_id` takes, in order.
 #[pyfunction]
 pub fn crater_id_fields() -> Vec<&'static str> {

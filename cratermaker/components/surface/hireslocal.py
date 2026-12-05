@@ -155,12 +155,9 @@ class HiResLocalSurface(Surface):
         FloatLike
             The effective pixel size at the given distance from the local center.
         """
-        retval = np.where(
-            r < self.local_radius,
-            self.pix,
-            self.pix + self.superdomain_function_slope * (r - self.local_radius) ** self.superdomain_function_exponent,
-        )
-        return float(retval.item())
+        # The distance beyond the boundary is clipped at 0, so that a fractional power of it is real inside the local region
+        beyond = np.maximum(np.asarray(r, dtype=np.float64) - self.local_radius, 0.0)
+        return float(self.pix + self.superdomain_function_slope * beyond**self.superdomain_function_exponent)
 
     def extract_region(
         self,

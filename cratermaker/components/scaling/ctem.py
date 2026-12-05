@@ -1,5 +1,6 @@
 from typing import Any
 
+from cratermaker.bindings import scaling_bindings
 from cratermaker.components.projectile import Projectile
 from cratermaker.components.scaling import Scaling
 from cratermaker.components.scaling.montecarlo import MonteCarloScaling
@@ -76,45 +77,26 @@ class CTEMScaling(MonteCarloScaling):
         object.__setattr__(self, "_monte_carlo", False)
         self.recompute()  # Recreate this with MC turned off
 
-    def recompute(self):
+    def _final_scaling_model(self) -> scaling_bindings.FinalScaling:
         """
-        Computes and sets the internal attributes for transition factors between simple and complex craters.
+        The relationship between transient and final craters of CTEM, without scatter.
+
+        The transition values come from CTEM and are a synthesis of Pike (1980), Croft (1985), Schenk et al. (2004). For silicate
+        rock the transition on the Moon is 14.4 km, where the curated fresh lunar craters stop being mostly simple (consistent
+        with the 15 km depth/diameter transition of Pike (1980) and Croft (1985)). The ratio of the transient to the simple
+        crater diameter is 0.84 (Melosh (1989) pg. 129 just following eq. 8.2.1), and the enlargement of complex craters has the
+        form of Holsapple (1993) eq. 28.
         """
-        # Constants from CTEM
-        CXEXPS = 1 / 0.885 - 1.0  # Complex crater scaling exponent for silicate rock (Croft 1985)
-        # Simple-to-complex transition scaling coefficient for silicate rock: the transition on the Moon is 14.4 km, where the
-        # curated fresh lunar craters stop being mostly simple (consistent with the 15 km depth/diameter transition of Pike (1980)
-        # and Croft (1985))
-        SIMCOMKS = 23671.5
-        SIMCOMPS = -1.0303  # Simple-to-complex transition scaling exponent for silicate rock
-        CXEXPI = 0.155  # Complex crater scaling exponent for ice
-        SIMCOMKI = 3081.39  # Simple-to-complex transition scaling coefficient for ice
-        SIMCOMPI = -1.22486  # Simple-to-complex transition scaling exponent for ice
-
-        # These terms are used to compute the ratio of the transient crater to simple crater size
-        simple_enlargement = 0.84  # See Melosh (1989) pg. 129 just following eq. 8.2.1
-
-        # These terms are used in the exponent in the final rim radius/ simple crater radius vs  final radius / transition radius relationship
-        # See Holsapple (1993) eq. 28
-        complex_enlargement_factor = 1.02
-
-        # These terms are used to compute the transition diameter as a function of gravity
-        # The transition values come from CTEM and are a synthesis of Pike (1980), Croft (1985), Schenk et al. (2004).
-        if self.target.transition_scale_type == "silicate":
-            simple_complex_exp = SIMCOMPS
-            simple_complex_fac = SIMCOMKS
-            final_exp = CXEXPS
-        elif self.target.transition_scale_type == "ice":
-            simple_complex_exp = SIMCOMPI
-            simple_complex_fac = SIMCOMKI
-            final_exp = CXEXPI
-
-        # The nominal value will be used for determining the range of the "transitional" morphology type
-        self._transition_nominal = float(simple_complex_fac * self.target.gravity**simple_complex_exp)
-
-        simple_enlargement_factor = 1.0 / simple_enlargement
-        self._simple_enlargement_factor = float(simple_enlargement_factor)
-        self._complex_enlargement_factor = float(complex_enlargement_factor)
-        self._final_exp = float(final_exp)
-        self._transition_diameter = float(self._transition_nominal)
-        return
+        if self.target.transition_scale_type == "ice":
+            # Complex crater scaling exponent, and simple-to-complex transition scaling coefficient and exponent, for ice
+            final_exp, simple_complex_fac, simple_complex_exp = 0.155, 3081.39, -1.22486
+        else:
+            # The same for silicate rock (the complex crater exponent is that of Croft 1985)
+            final_exp, simple_complex_fac, simple_complex_exp = 1 / 0.885 - 1.0, 23671.5, -1.0303
+        return scaling_bindings.FinalScaling(
+            transition_nominal=float(simple_complex_fac * self.target.gravity**simple_complex_exp),
+            simple_enlargement=0.84,
+            complex_enlargement=1.02,
+            final_exp=final_exp,
+            multiring_transition=self._multiring_transition,
+        )

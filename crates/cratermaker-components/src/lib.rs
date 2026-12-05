@@ -3,6 +3,8 @@
 
 pub mod counting;
 pub mod crater;
+pub mod fft;
+pub mod impact;
 pub mod montecarlo;
 pub mod morphology;
 pub mod production;

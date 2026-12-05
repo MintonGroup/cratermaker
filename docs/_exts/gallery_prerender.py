@@ -89,10 +89,10 @@ def _calls_full_simulation(tree: ast.AST) -> bool:
 
 
 def compute_text_md5(source: str | bytes) -> str:
-    """
+    r"""
     Compute the text-mode MD5 checksum matching ``sphinx_gallery.gen_rst.get_md5sum(..., mode="t")``.
 
-    Universal newline translation converts ``\\r\\n`` and ``\\r`` to ``\\n`` so hashes match across platforms
+    Universal newline translation converts ``\r\n`` and ``\r`` to ``\n`` so hashes match across platforms
     without requiring ``sphinx_gallery`` to be imported in standalone/hook mode.
     """
     if isinstance(source, bytes):

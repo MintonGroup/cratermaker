@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -38,8 +38,6 @@ _N_LAYER = 8
 # The minimum number of faces required in a region to perform crater counting, which corresponds to a roughly 6-8 pix diameter crater
 _MIN_FACE_FOR_COUNTING = 100
 
-# The factor by which the crater tagging region is extended beyond the final rim.
-_RIM_BUFFER_FACTOR = 1.5
 
 
 def _ring_vertex_count(radius: FloatLike, surface: Surface | LocalSurface) -> int:
@@ -456,7 +454,7 @@ class Counting(ComponentBase):
             if isinstance(base_region.face_indices, slice)
             else np.asarray(base_region.face_indices, dtype=np.int64)
         )
-        tag_radius = _RIM_BUFFER_FACTOR * crater.radius
+        tag_radius = counting_bindings.TAG_EXTENT * crater.radius
         if tag_radius < base_region.region_radius:
             seed_faces = base_faces[base_region.face_distance <= tag_radius]
             if seed_faces.size == 0:
@@ -663,32 +661,20 @@ class Counting(ComponentBase):
 
         obs_craters = list(self.observed.values())
         n_obs = len(obs_craters)
-        if n_obs > 0:
-            ids = np.fromiter((c.id for c in obs_craters), dtype=np.uint64, count=n_obs)
-            lons = np.empty(n_obs, dtype=np.float64)
-            lats = np.empty(n_obs, dtype=np.float64)
-            radii = np.empty(n_obs, dtype=np.float64)
-            is_simple = np.empty(n_obs, dtype=bool)
-            for k, c in enumerate(obs_craters):
-                mloc = c._var._measured_location if c._var._measured_location is not None else c._fixed.location
-                lons[k] = mloc[0]
-                lats[k] = mloc[1]
-                radii[k] = c._var._measured_radius if c._var._measured_radius is not None else c._fixed.radius
-                is_simple[k] = c._fixed.morphology_type == "simple"
-        else:
-            ids = np.empty(0, dtype=np.uint64)
-            lons = np.empty(0, dtype=np.float64)
-            lats = np.empty(0, dtype=np.float64)
-            radii = np.empty(0, dtype=np.float64)
-            is_simple = np.empty(0, dtype=bool)
+        ids = np.fromiter((c.id for c in obs_craters), dtype=np.uint64, count=n_obs)
+        locations = np.array(
+            [c._var._measured_location or c._fixed.location for c in obs_craters], dtype=np.float64
+        ).reshape(n_obs, 2)
+        radii = np.fromiter((c.radius for c in obs_craters), dtype=np.float64, count=n_obs)
+        multiring = np.fromiter((c.morphology_type == "multiring" for c in obs_craters), dtype=bool, count=n_obs)
 
         cid_offsets, cid_cols, *_ = surface.ragged["crater_id"].to_csr()
-        rim_heights, floor_elevations, evaluated, has_tags, orphan_ids = counting_bindings.tally_craters_ragged(
+        tally = counting_bindings.tally_craters(
             ids=ids,
-            lons=lons,
-            lats=lats,
-            measured_radii=radii,
-            is_simple=is_simple,
+            lons=np.ascontiguousarray(locations[:, 0]),
+            lats=np.ascontiguousarray(locations[:, 1]),
+            radii=radii,
+            multiring=multiring,
             face_elevation=np.ascontiguousarray(surface.uxds.variables["face_elevation"].data, dtype=np.float64),
             face_area=np.ascontiguousarray(surface.face_area, dtype=np.float64),
             face_lon=np.ascontiguousarray(surface.face_lon, dtype=np.float64),
@@ -701,33 +687,27 @@ class Counting(ComponentBase):
             tags_complete_in_active=tags_complete,
         )
 
-        remove_ids: list[int] = [int(oid) for oid in orphan_ids]
+        remove_ids: list[int] = [int(oid) for oid in tally["orphan_ids"]]
+        evaluated, has_tags = tally["evaluated"], tally["has_tags"]
+        if is_full_tally:
+            remove_ids.extend(ids[evaluated & ~has_tags].tolist())
 
-        for k, crater in enumerate(obs_craters):
-            if not evaluated[k]:
-                continue
-            if not has_tags[k]:
-                if is_full_tally:
-                    remove_ids.append(crater.id)
-                continue
-
-            rim_h = float(rim_heights[k])
-            floor_h = float(floor_elevations[k])
-            crater._var._measured_rim_height = rim_h
-            crater._var._measured_floor_elevation = floor_h
-            if not (np.isfinite(rim_h) and np.isfinite(floor_h)) or rim_h < -1e200 or floor_h > 1e200:
-                remove_ids.append(crater.id)
-                continue
-
-            crater._var._tally_cached = True
-            try:
-                Kd = self.measure_degradation_state(crater, **kwargs)
-                Kv = self.visibility_function(crater, **kwargs)
-            finally:
-                crater._var._tally_cached = False
-
-            if Kd >= Kv:
-                remove_ids.append(crater.id)
+        # Record the measured rim crest and floor of each measured crater, drop those that could not be measured, and drop those
+        # degraded beyond recognition
+        measured = np.flatnonzero(evaluated & has_tags)
+        radius, rim, floor = (tally[k][measured] for k in ("radius", "rim_height", "floor_elevation"))
+        valid = np.isfinite(radius) & np.isfinite(rim) & np.isfinite(floor)
+        for k, r, h, z in zip(measured[valid].tolist(), radius[valid].tolist(), rim[valid].tolist(), floor[valid].tolist(), strict=True):
+            crater = obs_craters[k]
+            crater._var.measured_radius = r
+            crater._var._measured_rim_height = h
+            crater._var._measured_floor_elevation = z
+        remove_ids.extend(ids[measured[~valid]].tolist())
+        counted = measured[valid]
+        if counted.size > 0:
+            relief = rim[valid] - floor[valid]
+            Kd, Kv = self._degradation_and_visibility([obs_craters[k] for k in counted], relief, **kwargs)
+            remove_ids.extend(ids[counted[Kd >= Kv]].tolist())
 
         if remove_ids:
             self.remove_many(remove_ids)
@@ -735,6 +715,27 @@ class Counting(ComponentBase):
         self.remove_complex_data()
 
         return
+
+    def _degradation_and_visibility(
+        self, craters: Sequence[Crater], relief: NDArray[np.float64], **kwargs: Any
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """
+        The degradation states and visibility thresholds of craters whose rim and floor were just measured by `tally`.
+
+        `relief` is the measured rim height minus floor elevation of each crater. Counting models may compute them for all
+        the craters at once; by default, each crater is measured in turn with
+        :py:meth:`measure_degradation_state` and :py:meth:`visibility_function`, using the measurements of the tally.
+        """
+        n = len(craters)
+        Kd, Kv = np.empty(n), np.empty(n)
+        for k, crater in enumerate(craters):
+            crater._var._tally_cached = True
+            try:
+                Kd[k] = self.measure_degradation_state(crater, **kwargs)
+                Kv[k] = self.visibility_function(crater, **kwargs)
+            finally:
+                crater._var._tally_cached = False
+        return Kd, Kv
 
     @abstractmethod
     def measure_degradation_state(self, crater: Crater, **kwargs: Any) -> float: ...

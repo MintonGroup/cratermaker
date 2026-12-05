@@ -177,6 +177,37 @@ div.bd-header-announcement {
   margin-top: 10px;
 }
 
+/* Landing page cards: small image beside the text instead of a full-width image on top */
+.sd-card.landing-card {
+  flex-direction: row;
+  align-items: center;
+}
+
+.sd-card.landing-card .sd-card-img-top {
+  width: 25% !important;
+  min-width: 80px;
+  flex: none;
+  margin: 0 0 0 1rem;
+}
+
+.sd-card.landing-card .sd-card-body {
+  flex: 1;
+}
+
+/* Funding acknowledgement at the bottom of the landing page */
+.funding {
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+  margin-top: 3rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--pst-color-border);
+}
+
+.funding p {
+  margin: 0;
+}
+
 
 /* Hide ToC on mobile */
 @media (max-width: 1200px) {

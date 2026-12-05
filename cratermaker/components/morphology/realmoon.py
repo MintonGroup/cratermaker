@@ -15,7 +15,6 @@ from cratermaker.components.morphology.basicmoon import (
     BasicMoonCrater,
     BasicMoonCraterFixed,
     BasicMoonMorphology,
-    peak_ring_layout,
 )
 from cratermaker.core.rng import Rng
 
@@ -186,67 +185,17 @@ _EJECTA_TEXTURE = {
 _TEXTURE_ENVELOPE = ((0.0, 0.5, 0.55, 0.9, 1.1, 1.5, 2.0), (0.36, 0.36, 0.30, 0.30, 0.27, 0.50, 0.50))
 _TEXTURE_ENVELOPE_WAVELENGTH = 2.1
 
-# Central peaks and peak rings (built on the surface by the central peak model of the Rust crate, see central_peak.rs). The
-# height of an isolated central peak above the floor, as a fraction of the crater's relief (rim height + floor depth), follows the
-# peaks of the fresh craters of 36-139 km measured at the native SLDEM2015 spacing: 0.259 (D / 60 km)^0.89 with lognormal scatter
-# 0.44, held at its 139 km value above and extrapolated below. As central peaks open into peak rings across 200-300 km (see
-# basicmoon.peak_ring_layout), summit heights transition smoothly to _PEAK_RING_HEIGHT_RELIEF = 0.40 of the post-relaxation relief
-# with tighter scatter _PEAK_RING_HEIGHT_SIGMA_LN = 0.18 (a 360-degree ring of dozens of massifs averages out single-peak variance,
-# and the 3-D massif summits stand ~1.75x above the azimuthal-mean Gaussian ring height, giving ~2.3 km massifs in Schrodinger and
-# ~3.1 km Inner Rook massifs in Orientale; peak_model_calibrate.py), with extreme Monte Carlo draws capped below the rim.
-_PEAKED = ("transitional", "complex", "multiring")
-_PEAK_HEIGHT_RELIEF = 0.259
-_PEAK_HEIGHT_D_REF = 60e3
-_PEAK_HEIGHT_EXPONENT = 0.89
-_PEAK_HEIGHT_SIGMA_LN = 0.44
-_PEAK_HEIGHT_D_MAX = 139e3
-_PEAK_RING_HEIGHT_RELIEF = 0.40
-_PEAK_RING_HEIGHT_SIGMA_LN = 0.18
-_PEAK_MAX_RELIEF = 0.85
-_PEAK_RING_MAX_RELIEF = 0.65
-_PEAK_WIDTH = 0.108
-# The offset of a peak's center from the crater center: a two-dimensional Gaussian of standard deviation _PEAK_OFFSET_SIGMA
-# envelope widths in each direction (that of the peak model's calibration, central_peak.rs, PeakModel::offset_sigma), unrelated
-# to the impact direction. It is drawn when the crater is made, unless given (peak_center_distance and peak_center_bearing).
-_PEAK_OFFSET_SIGMA = 0.65
-# The elongation of a central peak (the ratio of its long to its short axis): its logarithm is _PEAK_ELONGATION_SIGMA times a
-# half-normal deviate truncated at _PEAK_MAX_ELONGATION (those of the peak model, central_peak.rs, PeakModel::elongation_sigma
-# and max_elongation, fitted to the axis ratios of the isolated central peaks of fresh lunar craters; beyond the truncation the
-# model's peaks become long ridges, more elongated than any observed), along a uniformly random bearing; peak rings stay
-# circular. Both are drawn when the crater is made, unless given.
-_PEAK_ELONGATION_SIGMA = 0.55
-_PEAK_MAX_ELONGATION = 3.0
-_PEAK_RING_WIDTH = 0.134
-
-
-def _peak_height(diameter: float, relief: float, rng: Rng | None) -> float:
-    """
-    Draw the summit height of a central peak or peak ring above the floor.
-
-    Parameters
-    ----------
-    diameter : float
-        The diameter of the crater (m).
-    relief : float
-        The relief of the crater (rim height + floor depth, m).
-    rng : cratermaker.Rng or None
-        The random number generator. If None, the nominal height is returned.
-
-    Returns
-    -------
-    float
-        The height of the peak or peak-ring summit above the floor (m).
-    """
-    d = min(diameter, _PEAK_HEIGHT_D_MAX)
-    central_ratio = _PEAK_HEIGHT_RELIEF * (d / _PEAK_HEIGHT_D_REF) ** _PEAK_HEIGHT_EXPONENT
-    ring_fraction, _ = peak_ring_layout(diameter)
-    ratio = (1.0 - ring_fraction) * central_ratio + ring_fraction * _PEAK_RING_HEIGHT_RELIEF
-    sigma_ln = (1.0 - ring_fraction) * _PEAK_HEIGHT_SIGMA_LN + ring_fraction * _PEAK_RING_HEIGHT_SIGMA_LN
-    height = ratio * relief
-    if rng is not None:
-        height *= float(np.exp(sigma_ln * rng.standard_normal()))
-    max_ratio = (1.0 - ring_fraction) * _PEAK_MAX_RELIEF + ring_fraction * _PEAK_RING_MAX_RELIEF
-    return min(max(height, 0.0), max_ratio * max(relief, 0.0))
+# Central peaks and peak rings are built on the surface by the central peak model of the Rust crate (central_peak.rs); their
+# height, width, offset, elongation and seeds are drawn when a crater is made (morphometry.rs, sample_realmoon_peak).
+_PEAK_GIVEN = (
+    "peak_height",
+    "peak_center_distance",
+    "peak_center_bearing",
+    "peak_elongation",
+    "peak_elongation_bearing",
+    "peak_seed",
+    "hfield_seed",
+)
 
 
 def _crater_rng(crater: Crater, stream: int, fallback: Rng) -> Rng:
@@ -321,58 +270,23 @@ class RealMoonCrater(BasicMoonCrater):
         morph_obj = morphology if morphology is not None else new.morphology
         mc_arg = kwargs.get("monte_carlo")
         monte_carlo = mc_arg if mc_arg is not None else morph_obj.scaling.monte_carlo
-        compute_nominal = not monte_carlo
-        rng = None if compute_nominal else getattr(morph_obj, "rng", None)
-        extra: dict[str, Any] = {}
-        peak_height, peak_width = new.peak_height, new.peak_width
-        if kwargs.get("peak_height") is None:
-            peaked = new.morphology_type in _PEAKED
-            if peaked:
-                relief = new.rim_height - new.floor_elevation
-                ring_fraction, _ = peak_ring_layout(new.diameter)
-                peak_height = _peak_height(new.diameter, relief, rng)
-                peak_width = ((1.0 - ring_fraction) * _PEAK_WIDTH + ring_fraction * _PEAK_RING_WIDTH) * new.radius
-                extra["peak_height"] = peak_height
-                extra["peak_width"] = peak_width
-                extra["peak_ring_radius"] = new.peak_ring_radius
-            else:
-                peak_height = 0.0
-                if new.peak_height != 0.0:
-                    extra["peak_height"] = 0.0
-                if new.peak_width != 0.0:
-                    extra["peak_width"] = 0.0
-                if new.peak_ring_radius != 0.0:
-                    extra["peak_ring_radius"] = 0.0
         # Nominal craters (monte_carlo=False) get fixed seeds and centered, round peaks without touching the morphology RNG;
-        # Monte Carlo craters draw their seeds, peak offsets and elongations from `rng`.
-        if compute_nominal:
-            if kwargs.get("hfield_seed") is None:
-                extra["hfield_seed"] = 0
-            if peak_height > 0.0 and kwargs.get("peak_seed") is None:
-                extra["peak_seed"] = 0
-        elif rng is not None:
-            if kwargs.get("hfield_seed") is None:
-                extra["hfield_seed"] = int(rng.integers(2**63))
-            if peak_height > 0.0:
-                if kwargs.get("peak_center_distance") is None or kwargs.get("peak_center_bearing") is None:
-                    dx, dy = _PEAK_OFFSET_SIGMA * peak_width * rng.standard_normal(2)
-                    if kwargs.get("peak_center_distance") is None:
-                        extra["peak_center_distance"] = float(math.hypot(dx, dy))
-                    if kwargs.get("peak_center_bearing") is None:
-                        extra["peak_center_bearing"] = float(math.degrees(math.atan2(dx, dy)) % 360.0)
-                if kwargs.get("peak_elongation") is None:
-                    max_log = math.log(_PEAK_MAX_ELONGATION)
-                    log_ratio = _PEAK_ELONGATION_SIGMA * abs(float(rng.standard_normal()))
-                    while log_ratio > max_log:
-                        log_ratio = _PEAK_ELONGATION_SIGMA * abs(float(rng.standard_normal()))
-                    extra["peak_elongation"] = float(math.exp(log_ratio))
-                if kwargs.get("peak_elongation_bearing") is None:
-                    extra["peak_elongation_bearing"] = float(rng.uniform(0.0, 180.0))
-                if kwargs.get("peak_seed") is None:
-                    extra["peak_seed"] = int(rng.integers(2**63))
+        # Monte Carlo craters draw their seeds, peak offsets and elongations from it.
+        given = {k: kwargs[k] for k in _PEAK_GIVEN if kwargs.get(k) is not None}
+        extra = realmoon_bindings.sample_realmoon_peak(
+            morph_obj.rng,
+            float(new.diameter),
+            str(new.morphology_type),
+            float(new.rim_height),
+            float(new.floor_elevation),
+            float(new.peak_width),
+            float(new.peak_ring_radius),
+            bool(monte_carlo),
+            **given,
+        )
         if conserve_volume and not first_conserve:
             new = super().maker(crater=new, morphology=morph_obj, conserve_volume=True, **extra)
-        elif extra:
+        else:
             fixed = new._fixed
             for k, v in extra.items():
                 object.__setattr__(fixed, k, v)
@@ -446,6 +360,8 @@ class RealMoonMorphology(BasicMoonMorphology):
     # The peak is built by the central peak model, which takes its volume from the crater floor (see `central_peak`), not by
     # the basic profile's Gaussian peak
     peak_in_profile = False
+    _crater_maker = RealMoonCrater.maker.__func__
+    _draws_realmoon_peaks = True
 
     def __init__(
         self,

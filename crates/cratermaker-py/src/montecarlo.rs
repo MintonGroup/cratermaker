@@ -1,6 +1,7 @@
 //! Python bindings for the Monte Carlo sampling of crater populations (`cratermaker_components::montecarlo`).
 
 use crate::rng::PyRng;
+use cratermaker_components::impact;
 use cratermaker_components::montecarlo as mc;
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
@@ -111,4 +112,65 @@ pub fn random_locations_on_faces<'py>(
     )
     .map_err(PyValueError::new_err)?;
     Ok((lon.into_pyarray(py), lat.into_pyarray(py)))
+}
+
+fn draw_n<'py>(py: Python<'py>, n: usize, mut f: impl FnMut() -> f64) -> Bound<'py, PyArray1<f64>> {
+    (0..n).map(|_| f()).collect::<Vec<f64>>().into_pyarray(py)
+}
+
+/// `n` impact velocities (m/s) for projectiles of mean velocity `mean` on a body of escape velocity `escape` (see
+/// `cratermaker_components::impact::impact_velocity`). Without `escape`, the speeds are Maxwellian.
+#[pyfunction]
+#[pyo3(signature = (rng, mean, n, escape=None))]
+pub fn impact_velocities<'py>(
+    py: Python<'py>,
+    mut rng: PyRefMut<'py, PyRng>,
+    mean: f64,
+    n: usize,
+    escape: Option<f64>,
+) -> Bound<'py, PyArray1<f64>> {
+    let r = &mut rng.inner;
+    match escape {
+        Some(e) => draw_n(py, n, || impact::impact_velocity(r, mean, e)),
+        None => draw_n(py, n, || impact::maxwellian_speed(r, mean)),
+    }
+}
+
+/// `n` impact angles from the horizontal (degrees), from the distribution of Shoemaker (1962).
+#[pyfunction]
+pub fn impact_angles<'py>(py: Python<'py>, mut rng: PyRefMut<'py, PyRng>, n: usize) -> Bound<'py, PyArray1<f64>> {
+    let r = &mut rng.inner;
+    draw_n(py, n, || impact::impact_angle(r))
+}
+
+/// `n` impact directions (degrees clockwise from north), uniform in [0, 360).
+#[pyfunction]
+pub fn impact_directions<'py>(py: Python<'py>, mut rng: PyRefMut<'py, PyRng>, n: usize) -> Bound<'py, PyArray1<f64>> {
+    let r = &mut rng.inner;
+    draw_n(py, n, || impact::impact_direction(r))
+}
+
+/// `n` locations uniform on the sphere. Returns (lon, lat) arrays in degrees, with longitude in [-180, 180).
+#[pyfunction]
+pub fn random_locations<'py>(py: Python<'py>, mut rng: PyRefMut<'py, PyRng>, n: usize) -> LonLat<'py> {
+    let (lon, lat): (Vec<f64>, Vec<f64>) = (0..n).map(|_| impact::random_location(&mut rng.inner)).unzip();
+    (lon.into_pyarray(py), lat.into_pyarray(py))
+}
+
+/// `n` deviates of the normal distribution of mean `loc` and standard deviation `scale` truncated to [lower, upper].
+#[pyfunction]
+pub fn truncated_normal<'py>(
+    py: Python<'py>,
+    mut rng: PyRefMut<'py, PyRng>,
+    loc: f64,
+    scale: f64,
+    lower: f64,
+    upper: f64,
+    n: usize,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let out = (0..n)
+        .map(|_| cratermaker_components::rng::truncated_normal(&mut rng.inner, loc, scale, lower, upper))
+        .collect::<Result<Vec<f64>, String>>()
+        .map_err(PyValueError::new_err)?;
+    Ok(out.into_pyarray(py))
 }

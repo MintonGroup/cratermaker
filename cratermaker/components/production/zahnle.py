@@ -80,7 +80,7 @@ class ZahnleProduction(ModelProduction):
         rng_state: dict | None = None,
         **kwargs: Any,
     ):
-        """
+        r"""
         **Warning:** This object should not be instantiated directly. Instead, use the ``.maker()`` method.
 
         Parameters
@@ -97,10 +97,10 @@ class ZahnleProduction(ModelProduction):
             decline from 4.56 Ga (Holman & Wisdom, 1993; Zahnle et al., 2003 Section 5);
             ``"constant"`` uses a constant present-day impact rate.
         nj_15 : float, optional
-            Present-day annual impact rate on Jupiter of comets with :math:`d > 1.5\\text{ km}`
-            (in :math:`\\text{yr}^{-1}`). Default is ``0.005`` (Zahnle et al., 2003).
+            Present-day annual impact rate on Jupiter of comets with :math:`d > 1.5\text{ km}`
+            (in :math:`\text{yr}^{-1}`). Default is ``0.005`` (Zahnle et al., 2003).
         target : Target | str | None, optional
-            Target body used to resolve the default ``version`` and surface area :math:`4\\pi R_s^2`.
+            Target body used to resolve the default ``version`` and surface area :math:`4\pi R_s^2`.
         rng : cratermaker.Rng | None
             |rng|
         rng_seed : int, optional
@@ -149,7 +149,7 @@ class ZahnleProduction(ModelProduction):
 
     @property
     def p_ec(self) -> float:
-        """Relative ecliptic-comet impact probability :math:`P_{\\mathrm{EC}}` with respect to Jupiter."""
+        r"""Relative ecliptic-comet impact probability :math:`P_{\mathrm{EC}}` with respect to Jupiter."""
         return self._PEC_CATALOGUE[self.version]
 
     @parameter
@@ -197,7 +197,7 @@ class ZahnleProduction(ModelProduction):
 
     @parameter
     def nj_15(self) -> float:
-        """Present-day Jupiter impact rate for :math:`d > 1.5\\text{ km}` comets (:math:`\\text{yr}^{-1}`)."""
+        r"""Present-day Jupiter impact rate for :math:`d > 1.5\text{ km}` comets (:math:`\text{yr}^{-1}`)."""
         return self._nj_15
 
     @nj_15.setter

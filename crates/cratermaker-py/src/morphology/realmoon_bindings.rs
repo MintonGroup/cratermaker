@@ -1,7 +1,10 @@
 use crate::convert::{PyBasicMoonCrater, build_crater_event_infos};
 use crate::morphology::form_crater_bindings::{PyCraterRegion, run_form_craters};
 use crate::subsurface::PyCompositionStack;
-use cratermaker_components::morphology::basicmoon::BasicMoonCrater;
+use crate::rng::PyRng;
+use cratermaker_components::morphology::basicmoon::{
+    self, BasicMoonCrater, RealMoonPeak, RealMoonPeakGiven, SampledBasicMoonMorphometry,
+};
 use cratermaker_components::morphology::central_peak::{CentralPeak, PeakModel};
 use cratermaker_components::morphology::form_crater::RealMoonModel;
 use cratermaker_components::morphology::realmoon::{RealMoonField, WallLevels};
@@ -589,4 +592,96 @@ impl PyHfieldModel {
             .map(|(rim, field)| (PyArray1::from_owned_array(py, rim), PyArray2::from_owned_array(py, field)))
             .collect())
     }
+}
+
+fn peak_dict<'py>(py: Python<'py>, p: &RealMoonPeak) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+    let d = pyo3::types::PyDict::new(py);
+    d.set_item("peak_height", p.peak_height)?;
+    d.set_item("peak_width", p.peak_width)?;
+    d.set_item("peak_ring_radius", p.peak_ring_radius)?;
+    d.set_item("peak_center_distance", p.peak_center_distance)?;
+    d.set_item("peak_center_bearing", p.peak_center_bearing)?;
+    d.set_item("peak_elongation", p.peak_elongation)?;
+    d.set_item("peak_elongation_bearing", p.peak_elongation_bearing)?;
+    d.set_item("peak_seed", p.peak_seed)?;
+    d.set_item("hfield_seed", p.hfield_seed)?;
+    Ok(d)
+}
+
+fn basic_morphometry(rim_height: f64, floor_elevation: f64, peak_width: f64, peak_ring_radius: f64) -> SampledBasicMoonMorphometry {
+    SampledBasicMoonMorphometry {
+        rim_height,
+        rim_width: 0.0,
+        floor_elevation,
+        floor_radius: 0.0,
+        wall_curvature: 0.0,
+        floor_blend: 0.0,
+        frac_ejrim: 0.0,
+        ejprofile: 0.0,
+        peak_height: 0.0,
+        peak_width,
+        peak_ring_radius,
+        floor_tilt: 0.0,
+        floor_tilt_bearing: 0.0,
+        scarp_radius: 0.0,
+        scarp_height: 0.0,
+        scarp_width: 0.0,
+    }
+}
+
+/// The central peak or peak ring and the seeds of a new realmoon crater from its basic morphometry, with any of them given
+/// (see `cratermaker_components::morphology::morphometry::sample_realmoon_peak`). Returns a dict of the values.
+#[pyfunction]
+#[pyo3(signature = (
+    rng, diameter, morphology_type, rim_height, floor_elevation, peak_width, peak_ring_radius, monte_carlo, *,
+    peak_height=None, peak_center_distance=None, peak_center_bearing=None, peak_elongation=None, peak_elongation_bearing=None,
+    peak_seed=None, hfield_seed=None
+))]
+#[allow(clippy::too_many_arguments)]
+pub fn sample_realmoon_peak<'py>(
+    py: Python<'py>,
+    mut rng: PyRefMut<'py, PyRng>,
+    diameter: f64,
+    morphology_type: &str,
+    rim_height: f64,
+    floor_elevation: f64,
+    peak_width: f64,
+    peak_ring_radius: f64,
+    monte_carlo: bool,
+    peak_height: Option<f64>,
+    peak_center_distance: Option<f64>,
+    peak_center_bearing: Option<f64>,
+    peak_elongation: Option<f64>,
+    peak_elongation_bearing: Option<f64>,
+    peak_seed: Option<u64>,
+    hfield_seed: Option<u64>,
+) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+    let given = RealMoonPeakGiven {
+        peak_height,
+        peak_center_distance,
+        peak_center_bearing,
+        peak_elongation,
+        peak_elongation_bearing,
+        peak_seed,
+        hfield_seed,
+    };
+    let m = basic_morphometry(rim_height, floor_elevation, peak_width, peak_ring_radius);
+    let p = basicmoon::sample_realmoon_peak(&mut rng.inner, diameter, morphology_type, &m, monte_carlo, &given)
+        .map_err(PyValueError::new_err)?;
+    peak_dict(py, &p)
+}
+
+/// Set the columns of the peaks of many new craters in `d` (with the keys of `sample_realmoon_peak`).
+pub fn set_peak_columns<'py>(py: Python<'py>, d: &Bound<'py, pyo3::types::PyDict>, peaks: &[RealMoonPeak]) -> PyResult<()> {
+    let column = |f: fn(&RealMoonPeak) -> f64| PyArray1::from_vec(py, peaks.iter().map(f).collect());
+    d.set_item("peak_height", column(|p| p.peak_height))?;
+    d.set_item("peak_width", column(|p| p.peak_width))?;
+    d.set_item("peak_ring_radius", column(|p| p.peak_ring_radius))?;
+    d.set_item("peak_center_distance", column(|p| p.peak_center_distance))?;
+    d.set_item("peak_center_bearing", column(|p| p.peak_center_bearing))?;
+    d.set_item("peak_elongation", column(|p| p.peak_elongation))?;
+    d.set_item("peak_elongation_bearing", column(|p| p.peak_elongation_bearing))?;
+    d.set_item("peak_seed", PyArray1::from_vec(py, peaks.iter().map(|p| p.peak_seed).collect()))?;
+    d.set_item("hfield_seed", PyArray1::from_vec(py, peaks.iter().map(|p| p.hfield_seed).collect()))?;
+    Ok(())
 }

@@ -32,11 +32,14 @@ mod cratermaker {
     mod counting_bindings {
         #[pymodule_export]
         use crate::counting::counting_bindings::{
-            clear_crater_ids, measure_floor_elevation, measure_rim_and_floor, measure_rim_height,
-            tally_craters, tally_craters_ragged,
+            PyDepthCountModel, clear_crater_ids, measure_crater, tally_craters,
         };
         #[pymodule_export]
         use crate::counting::storage_bindings::PyCountingStore;
+        #[pymodule_export]
+        const D_OVER_D_CUTOFF: f64 = cratermaker_components::counting::depthcount::D_OVER_D_CUTOFF;
+        #[pymodule_export]
+        const TAG_EXTENT: f64 = cratermaker_components::counting::TAG_EXTENT;
     }
 
     #[pymodule]
@@ -44,8 +47,9 @@ mod cratermaker {
         #[pymodule_export]
         use crate::morphology::basicmoon_bindings::{
             basicmoon_profile, crater_profile_function, degradation_function,
-            degradation_function_array, ejecta_profile_function, expand_bin_kdiff, form_craters,
-            ray_intensity, rmax, sample_basicmoon_morphometry, solve_ejecta_volume_balance,
+            degradation_function_array, ejecta_profile_function, estimate_volume, expand_bin_kdiff, form_craters,
+            morphometry_parameter_names, nominal_relief, ray_intensity, rmax, sample_basicmoon_morphometry,
+            sample_new_craters, solve_ejecta_volume_balance,
             subpixel_degradation_quadrature, volume_integrand, volume_integrand_fracs,
         };
         #[pymodule_export]
@@ -98,7 +102,7 @@ mod cratermaker {
         #[pymodule_export]
         use crate::morphology::realmoon_bindings::{
             PyHfieldModel, central_peak, finish_texture, finish_textures_batch, form_craters,
-            realmoon_profile,
+            realmoon_profile, sample_realmoon_peak,
         };
     }
 
@@ -106,8 +110,9 @@ mod cratermaker {
     mod montecarlo_bindings {
         #[pymodule_export]
         use crate::montecarlo::{
-            population_grids, random_locations_on_faces, sample_diameters, sample_population, sample_population_times,
-            spanning_diameter_range,
+            impact_angles, impact_directions, impact_velocities, population_grids, random_locations,
+            random_locations_on_faces, sample_diameters, sample_population, sample_population_times,
+            spanning_diameter_range, truncated_normal,
         };
     }
 
@@ -122,13 +127,15 @@ mod cratermaker {
     #[pymodule]
     mod rng_bindings {
         #[pymodule_export]
-        use crate::rng::{PyRng, crater_id, crater_id_fields};
+        use crate::rng::{PyRng, crater_id, crater_id_fields, crater_ids};
     }
 
     #[pymodule]
     mod scaling_bindings {
         #[pymodule_export]
-        use crate::scaling::scaling_bindings::{projectile_to_transient, transient_to_projectile};
+        use crate::scaling::scaling_bindings::{
+            PyFinalScaling, PyImpactModel, projectile_to_transient, transient_to_projectile,
+        };
     }
 
     #[pymodule]

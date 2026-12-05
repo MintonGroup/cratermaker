@@ -1,0 +1,279 @@
+//! The impacts of a crater population: the projectile's velocity, angle and direction, the crater's scaling factors, the
+//! sizes of the projectile and of the transient and final craters, and the crater's morphology type.
+
+use crate::rng::{random, standard_normal, uniform};
+use crate::scaling::{
+    FinalScaling, MorphologyType, ScalingFactors, TransientScaling, projectile_to_transient, transient_to_projectile,
+};
+use rand::Rng;
+use std::f64::consts::PI;
+
+/// A speed drawn from the Maxwell distribution of mean `mean` (the magnitude of a vector of three normal components).
+pub fn maxwellian_speed<R: Rng + ?Sized>(rng: &mut R, mean: f64) -> f64 {
+    let sigma = mean / (8.0 / PI).sqrt();
+    let (x, y, z) = (standard_normal(rng), standard_normal(rng), standard_normal(rng));
+    sigma * (x * x + y * y + z * z).sqrt()
+}
+
+/// An impact velocity (m/s) for projectiles of mean velocity `mean` on a body of escape velocity `escape`.
+///
+/// If the mean exceeds the escape velocity, the encounter velocity (Maxwellian, with the mean that gives `mean` on impact)
+/// and the escape velocity add in quadrature, so no impact is slower than escape. Otherwise the speed is Maxwellian,
+/// truncated at the escape velocity.
+pub fn impact_velocity<R: Rng + ?Sized>(rng: &mut R, mean: f64, escape: f64) -> f64 {
+    if mean > escape {
+        let encounter = (mean * mean - escape * escape).sqrt();
+        maxwellian_speed(rng, encounter).hypot(escape)
+    } else {
+        loop {
+            let v = maxwellian_speed(rng, mean);
+            if v < escape {
+                return v;
+            }
+        }
+    }
+}
+
+/// An impact angle from the horizontal (degrees), drawn from the distribution of Shoemaker (1962), whose density is
+/// proportional to sin(2 angle).
+pub fn impact_angle<R: Rng + ?Sized>(rng: &mut R) -> f64 {
+    random(rng).sqrt().asin().to_degrees()
+}
+
+/// An impact direction (degrees clockwise from north), uniform in [0, 360).
+pub fn impact_direction<R: Rng + ?Sized>(rng: &mut R) -> f64 {
+    uniform(rng, 0.0, 360.0)
+}
+
+/// A location uniform on the sphere, as (longitude, latitude) in degrees with longitude in [-180, 180).
+pub fn random_location<R: Rng + ?Sized>(rng: &mut R) -> (f64, f64) {
+    let theta = 2.0 * PI * random(rng);
+    let phi = (2.0 * random(rng) - 1.0).acos();
+    ((theta - PI).to_degrees(), (phi - PI / 2.0).to_degrees())
+}
+
+/// The quantity that sets the size of an impact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SizeKind {
+    /// The final crater diameter.
+    Final,
+    /// The transient crater diameter.
+    Transient,
+    /// The projectile diameter.
+    Projectile,
+}
+
+impl SizeKind {
+    /// The kind of the given name: "diameter" (or "final_diameter"), "transient_diameter" or "projectile_diameter".
+    pub fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "diameter" | "final_diameter" => Ok(SizeKind::Final),
+            "transient_diameter" => Ok(SizeKind::Transient),
+            "projectile_diameter" => Ok(SizeKind::Projectile),
+            _ => Err(format!("unknown size kind {name:?}")),
+        }
+    }
+}
+
+/// The projectiles, target and scaling relationships of a crater population.
+#[derive(Clone, Copy, Debug)]
+pub struct ImpactModel {
+    /// Material scaling coefficient K1.
+    pub k1: f64,
+    /// Material scaling exponent mu.
+    pub mu: f64,
+    /// Target strength (Pa).
+    pub ybar: f64,
+    /// Target density (kg/m³).
+    pub target_density: f64,
+    /// Target surface gravity (m/s²).
+    pub gravity: f64,
+    /// Target escape velocity (m/s).
+    pub escape_velocity: f64,
+    /// Projectile density (kg/m³).
+    pub projectile_density: f64,
+    /// Mean projectile velocity (m/s).
+    pub mean_velocity: f64,
+    /// The relationship between transient and final craters.
+    pub final_scaling: FinalScaling,
+    /// Draw the projectile's velocity, angle and direction, the scaling factors and the morphology types. Otherwise they are
+    /// nominal: the mean velocity, `nominal_angle`, `nominal_direction` and the nominal factors.
+    pub monte_carlo: bool,
+    /// The impact angle without `monte_carlo` (degrees).
+    pub nominal_angle: f64,
+    /// The impact direction without `monte_carlo` (degrees).
+    pub nominal_direction: f64,
+}
+
+/// One impact.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Impact {
+    /// The final crater diameter (m).
+    pub diameter: f64,
+    /// The transient crater diameter (m).
+    pub transient_diameter: f64,
+    /// The projectile diameter (m).
+    pub projectile_diameter: f64,
+    /// The projectile mass (kg).
+    pub projectile_mass: f64,
+    /// The impact velocity (m/s).
+    pub velocity: f64,
+    /// The impact angle from the horizontal (degrees).
+    pub angle: f64,
+    /// The impact direction (degrees clockwise from north).
+    pub direction: f64,
+    /// The morphology type of the crater.
+    pub morphology_type: MorphologyType,
+    /// The scaling factors of the crater.
+    pub factors: ScalingFactors,
+}
+
+/// Values of an impact that are given rather than drawn.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Given {
+    pub velocity: Option<f64>,
+    pub angle: Option<f64>,
+    pub direction: Option<f64>,
+    pub morphology_type: Option<MorphologyType>,
+}
+
+impl ImpactModel {
+    fn transient_scaling(&self, vertical_velocity: f64) -> TransientScaling {
+        TransientScaling {
+            k1: self.k1,
+            mu: self.mu,
+            ybar: self.ybar,
+            target_density: self.target_density,
+            projectile_density: self.projectile_density,
+            gravity: self.gravity,
+            vertical_velocity,
+        }
+    }
+
+    /// An impact of the given size (m): the projectile's velocity, angle and direction (unless given), then the crater's
+    /// scaling factors, then the sizes and the morphology type (unless given) that follow.
+    pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R, kind: SizeKind, size: f64, given: &Given) -> Result<Impact, String> {
+        if !(size > 0.0 && size.is_finite()) {
+            return Err(format!("impact size must be positive and finite, not {size}"));
+        }
+        let mc = self.monte_carlo;
+        let velocity = given.velocity.unwrap_or_else(|| {
+            if mc { impact_velocity(rng, self.mean_velocity, self.escape_velocity) } else { self.mean_velocity }
+        });
+        let angle = given.angle.unwrap_or_else(|| if mc { impact_angle(rng) } else { self.nominal_angle });
+        let direction = given.direction.unwrap_or_else(|| if mc { impact_direction(rng) } else { self.nominal_direction });
+        let factors = if mc { self.final_scaling.draw(rng)? } else { self.final_scaling.nominal() };
+        let ts = self.transient_scaling(velocity * angle.to_radians().sin());
+
+        let (diameter, transient_diameter, projectile_diameter, morphology_type) = match kind {
+            SizeKind::Final => {
+                let t = given.morphology_type.unwrap_or_else(|| self.final_scaling.morphology_type(size, rng, mc));
+                let td = factors.final_to_transient(size, t);
+                (size, td, transient_to_projectile(td, &ts)?, t)
+            }
+            SizeKind::Transient => {
+                let (d, t) = self.final_scaling.transient_to_final(&factors, size, rng, mc);
+                (d, size, transient_to_projectile(size, &ts)?, given.morphology_type.unwrap_or(t))
+            }
+            SizeKind::Projectile => {
+                let td = projectile_to_transient(size, &ts);
+                let (d, t) = self.final_scaling.transient_to_final(&factors, td, rng, mc);
+                (d, td, size, given.morphology_type.unwrap_or(t))
+            }
+        };
+        // Evaluated as Crater.maker does, so that the crater ids (hashes of the bit patterns) agree
+        let projectile_mass = (4.0 / 3.0) * PI * (projectile_diameter / 2.0).powf(3.0) * self.projectile_density;
+        Ok(Impact {
+            diameter,
+            transient_diameter,
+            projectile_diameter,
+            projectile_mass,
+            velocity,
+            angle,
+            direction,
+            morphology_type,
+            factors,
+        })
+    }
+
+    /// Impacts of the given sizes (m), one after the other from the same generator.
+    pub fn sample_many<R: Rng + ?Sized>(&self, rng: &mut R, kind: SizeKind, sizes: &[f64]) -> Result<Vec<Impact>, String> {
+        let given = Given::default();
+        sizes.iter().map(|&s| self.sample(rng, kind, s, &given)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rng::new_rng;
+
+    fn moon(monte_carlo: bool) -> ImpactModel {
+        ImpactModel {
+            k1: 0.20,
+            mu: 0.55,
+            ybar: 7.6e6,
+            target_density: 2250.0,
+            gravity: 1.62,
+            escape_velocity: 2380.0,
+            projectile_density: 2250.0,
+            mean_velocity: 22.1e3,
+            final_scaling: FinalScaling {
+                transition_nominal: 14.4e3,
+                transition_log10_sigma: 0.07,
+                simple_enlargement: 0.84,
+                simple_enlargement_sigma: 0.04,
+                complex_enlargement: 1.10,
+                final_exp: 0.19,
+                final_exp_sigma: 1e-4,
+                multiring_transition: Some(500e3),
+            },
+            monte_carlo,
+            nominal_angle: 90.0,
+            nominal_direction: 0.0,
+        }
+    }
+
+    #[test]
+    fn velocities_have_the_requested_mean_and_respect_escape() {
+        let mut rng = new_rng(Some(3), 0);
+        let n = 200_000;
+        let fast: f64 = (0..n).map(|_| impact_velocity(&mut rng, 20e3, 2.4e3)).sum::<f64>() / n as f64;
+        assert!((fast / 20e3 - 1.0).abs() < 0.01, "mean {fast}");
+        let slow: Vec<f64> = (0..10_000).map(|_| impact_velocity(&mut rng, 2e3, 2.4e3)).collect();
+        assert!(slow.iter().all(|&v| v < 2.4e3));
+    }
+
+    #[test]
+    fn impact_angles_follow_shoemaker() {
+        // The fraction steeper than 45 degrees is 1/2 for a density proportional to sin(2 angle)
+        let mut rng = new_rng(Some(4), 0);
+        let n = 100_000;
+        let steep = (0..n).filter(|_| impact_angle(&mut rng) > 45.0).count() as f64 / n as f64;
+        assert!((steep - 0.5).abs() < 0.01, "{steep}");
+    }
+
+    #[test]
+    fn sizes_round_trip_between_kinds() {
+        let model = moon(false);
+        let mut rng = new_rng(Some(1), 0);
+        let g = Given::default();
+        for &d in &[100.0, 5e3, 40e3, 200e3] {
+            let a = model.sample(&mut rng, SizeKind::Final, d, &g).unwrap();
+            let b = model.sample(&mut rng, SizeKind::Projectile, a.projectile_diameter, &g).unwrap();
+            assert!((b.transient_diameter / a.transient_diameter - 1.0).abs() < 1e-9);
+            if a.morphology_type == b.morphology_type {
+                assert!((b.diameter / d - 1.0).abs() < 1e-9, "d={d} back={}", b.diameter);
+            }
+        }
+    }
+
+    #[test]
+    fn monte_carlo_impacts_are_reproducible() {
+        let model = moon(true);
+        let sizes = [1e3, 10e3, 30e3, 100e3];
+        let a = model.sample_many(&mut new_rng(Some(9), 0), SizeKind::Final, &sizes).unwrap();
+        let b = model.sample_many(&mut new_rng(Some(9), 0), SizeKind::Final, &sizes).unwrap();
+        assert_eq!(a, b);
+    }
+}

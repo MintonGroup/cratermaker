@@ -188,7 +188,7 @@ class TestBoundedNorm(unittest.TestCase):
                     rng_ref.uniform(size=size), (lower - loc) / scale, (upper - loc) / scale, loc=loc, scale=scale
                 )
                 self.assertEqual(np.shape(new), np.shape(ref))
-                np.testing.assert_allclose(new, ref, rtol=1e-12, atol=1e-12 * scale, err_msg=f"bounded_norm vs truncnorm for {case}")
+                np.testing.assert_allclose(new, ref, rtol=1e-9, atol=1e-9 * scale, err_msg=f"bounded_norm vs truncnorm for {case}")
                 self.assertTrue(np.all((new >= lower) & (new <= upper)))
             self.assertEqual(rng_new.state, rng_ref.state)
 

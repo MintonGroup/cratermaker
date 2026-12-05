@@ -21,8 +21,6 @@ Monte Carlo
     montecarlo_utils.bounded_norm
     montecarlo_utils.get_random_location_on_face
     montecarlo_utils.get_random_impact_direction
-    montecarlo_utils.sample_pikefit
-    montecarlo_utils.sample_logfit_heteroskedastic
 
 .. _api-utils-general:
 

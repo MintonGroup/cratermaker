@@ -1845,11 +1845,11 @@ class Production(ComponentBase):
         return_plot: bool = False,
         **style_kwargs: Any,
     ):
-        """
+        r"""
         Plot expected-value isochrons for this production function.
 
         Defaults to cumulative SFD axes (``y_axis="cumulative"``); pass ``y_axis="hartmann"``
-        for Hartmann-style :math:`\\sqrt{2}`-binned axes. See
+        for Hartmann-style :math:`\sqrt{2}`-binned axes. See
         :py:func:`~cratermaker.utils.plotting_utils.plot_isochrons` for full parameter details.
         """
         from cratermaker.utils.plotting_utils import plot_isochrons as _plot_isochrons

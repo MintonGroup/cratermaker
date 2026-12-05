@@ -369,7 +369,7 @@ class MorphologyCrater(Crater):
         """
         The LocalSurface view extracted around the crater center that encompasses a buffered region around the cratered rim.
 
-        This is extracted from the morphology's associated Surface object based on the location of the crater and a radius that extends by a `_RIM_BUFFER_FACTOR` constant times the crater radius. If the crater region cannot be extracted (e.g. if it is smaller than a single face of the mesh) this property will be set to None and the crater will be marked as not emplaceable.
+        This is extracted from the morphology's associated Surface object around the location of the crater, out to the radius at which its profile or its ejecta becomes thinner than the smallest face of the surface. If the crater region cannot be extracted (e.g. if it is smaller than a single face of the mesh) this property will be set to None and the crater will be marked as not emplaceable.
         """
         if self._var._crater_region is None and self._has_initialized_surface_data:
             # The region holds the crater's profile and its ejecta (which normally reach the threshold at the same radius; the ejecta
@@ -429,7 +429,13 @@ class MorphologyCrater(Crater):
         return self._var._emplaceable
 
     def _measure_rim_and_floor(self) -> tuple[float, float] | None:
-        """Measure `(rim_height, floor_elevation)` relative to a 2R reference plane without extracting `ejecta_rmax`."""
+        """
+        Measure the rim crest and floor of the crater from the surface (see `counting_bindings.tally_craters`).
+
+        Sets the measured radius (that of the rim crest, which moves outward as the crater degrades), rim height and floor
+        elevation, relative to the crater's reference plane, and returns `(rim_height, floor_elevation)` (NaN if the crater
+        could not be measured), or None if the crater is not on a surface.
+        """
         if getattr(self._var, "_tally_cached", False):
             return self._var._measured_rim_height, self._var._measured_floor_elevation
         if not self._has_initialized_surface_data:
@@ -453,12 +459,12 @@ class MorphologyCrater(Crater):
 
             mlon, mlat = self.measured_location
             cid_offsets, cid_cols, *_ = surface.ragged["crater_id"].to_csr()
-            rim_arr, floor_arr, _, _, _ = counting_bindings.tally_craters_ragged(
+            tally = counting_bindings.tally_craters(
                 ids=np.array([self.id], dtype=np.uint64),
                 lons=np.array([mlon], dtype=np.float64),
                 lats=np.array([mlat], dtype=np.float64),
-                measured_radii=np.array([self.measured_radius], dtype=np.float64),
-                is_simple=np.array([self.morphology_type == "simple"], dtype=bool),
+                radii=np.array([self.radius], dtype=np.float64),
+                multiring=np.array([self.morphology_type == "multiring"], dtype=bool),
                 face_elevation=np.ascontiguousarray(surface.uxds.variables["face_elevation"].data, dtype=np.float64),
                 face_area=np.ascontiguousarray(surface.face_area, dtype=np.float64),
                 face_lon=np.ascontiguousarray(surface.face_lon, dtype=np.float64),
@@ -470,30 +476,28 @@ class MorphologyCrater(Crater):
                 active_faces=active_faces,
                 tags_complete_in_active=tags_complete,
             )
-            rim_h = float(rim_arr[0])
-            floor_h = float(floor_arr[0])
-            self._var._measured_rim_height = rim_h
-            self._var._measured_floor_elevation = floor_h
-            return rim_h, floor_h
-
-        region = surface.extract_region(location=self.measured_location, region_radius=2.0 * self.measured_radius)
-        if region is None:
-            return None
-        region.compute_desloped_face_elevation(reference_radius=2.0 * self.measured_radius)
-        rim_h, floor_h = counting_bindings.measure_rim_and_floor(region, self)
+            radius, rim_h, floor_h = (float(tally[k][0]) for k in ("radius", "rim_height", "floor_elevation"))
+        else:
+            region = surface.extract_region(location=self.measured_location, region_radius=2.0 * self.radius)
+            if region is None:
+                return None
+            region.compute_desloped_face_elevation(reference_radius=2.0 * self.radius)
+            radius, rim_h, floor_h = counting_bindings.measure_crater(region, self)
+        if np.isfinite(radius):
+            self._var.measured_radius = radius
         self._var._measured_rim_height = rim_h
         self._var._measured_floor_elevation = floor_h
         return rim_h, floor_h
 
     @property
     def measured_rim_height(self) -> float | None:
-        """The measured rim height of the crater, which is determined based on the morphology model's crater shape and the surface elevation data in the crater region."""
+        """The measured height of the rim crest above the crater's reference plane, from the surface around the crater (see `_measure_rim_and_floor`)."""
         res = self._measure_rim_and_floor()
         return None if res is None else res[0]
 
     @property
     def measured_floor_elevation(self) -> float | None:
-        """The measured floor depth of the crater, which is determined based on the morphology model's crater shape and the surface elevation data in the crater region."""
+        """The measured elevation of the floor relative to the crater's reference plane, from the surface around the crater (see `_measure_rim_and_floor`)."""
         res = self._measure_rim_and_floor()
         return None if res is None else res[1]
 
@@ -502,7 +506,7 @@ class MorphologyCrater(Crater):
         """
         The measured depth to diameter ratio of the crater.
 
-        This is computed from `measured_rim_height`-`measured_floor_elevation`
+        This is `measured_rim_height` - `measured_floor_elevation` over `measured_diameter` (the diameter of the rim crest).
         """
         res = self._measure_rim_and_floor()
         if res is None:
@@ -1133,6 +1137,45 @@ class Morphology(ComponentBase):
             self._Crater = _WrappedMorphologyCrater
 
         return self._Crater
+
+    def make_craters(
+        self, sizes: ArrayLike, locations: ArrayLike, times: ArrayLike, kind: str = "diameter", **kwargs: Any
+    ) -> list[MorphologyCrater]:
+        """
+        Make new craters of this morphology, one for each size, location and time, as `Crater.maker` makes them one at a time.
+
+        Parameters
+        ----------
+        sizes : array_like
+            The sizes of the craters in meters, of the given kind.
+        locations : array_like
+            The (longitude, latitude) locations of the craters in degrees, as an (n, 2) array.
+        times : array_like
+            The times of the craters in My before present.
+        kind : str, optional
+            What the sizes are: "diameter" (the final diameter, the default), "transient_diameter" or "projectile_diameter".
+        **kwargs : Any
+            Passed to `Crater.maker` for every crater.
+
+        Returns
+        -------
+        list[MorphologyCrater]
+            The new craters, in the order of the sizes.
+        """
+        sizes = np.asarray(sizes, dtype=np.float64).reshape(-1)
+        locations = np.asarray(locations, dtype=np.float64).reshape(sizes.size, 2)
+        times = np.asarray(times, dtype=np.float64).reshape(sizes.size)
+        return [
+            self.Crater.maker(location=location, time=time, **{kind: size}, **kwargs)
+            for size, location, time in tqdm(
+                zip(sizes.tolist(), locations.tolist(), times.tolist(), strict=True),
+                total=sizes.size,
+                desc="Generating crater population",
+                unit="crater",
+                position=0,
+                leave=False,
+            )
+        ]
 
     class CraterQueueManager:
         """

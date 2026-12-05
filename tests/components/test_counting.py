@@ -236,6 +236,8 @@ class TestCounting(unittest.TestCase):
             kv = counting.visibility_function(c_simple)
             self.assertGreater(kv / r2, 0.15)
             self.assertLess(kv / r2, 0.35)
+            # The rim of a fresh crater is measured within half a face of its radius
+            self.assertAlmostEqual(c_simple.measured_radius, c_simple.radius, delta=0.5 * 12.5)
             # Explicit Kv1 override remains supported
             self.assertAlmostEqual(counting.visibility_function(c_simple, Kv1=0.17), 0.17 * r2)
 

@@ -1,8 +1,6 @@
-import math
 from typing import Any
 
 import numpy as np
-from scipy.optimize import root_scalar
 
 from cratermaker.bindings import scaling_bindings
 from cratermaker.components.projectile import Projectile
@@ -10,20 +8,12 @@ from cratermaker.components.scaling import Scaling
 from cratermaker.components.target import Target
 from cratermaker.constants import FloatLike
 from cratermaker.core.rng import Rng
-from cratermaker.utils import montecarlo_utils as mc
 from cratermaker.utils.general_utils import (
     _create_catalogue,
     _set_properties,
     format_large_units,
     parameter,
 )
-
-# The morphology type transitions (see MonteCarloScaling._get_morphology_type): transitional (immature complex) craters set in at
-# the transition diameter and complex (central peak) craters at _COMPLEX_TRANSITION_RATIO times it, each over a logistic step of
-# the given width in ln D
-_SIMPLE_TRANSITION_WIDTH = 0.12
-_COMPLEX_TRANSITION_RATIO = 1.8
-_COMPLEX_TRANSITION_WIDTH = 0.13
 
 
 @Scaling.register("montecarlo")
@@ -115,6 +105,7 @@ class MonteCarloScaling(Scaling):
         object.__setattr__(self, "_material_catalogue", None)
         object.__setattr__(self, "_monte_carlo", monte_carlo)
         object.__setattr__(self, "_multiring_transition", None)
+        object.__setattr__(self, "_final_scaling", None)
 
         if material is None:
             self.material = self.target.material
@@ -164,6 +155,13 @@ class MonteCarloScaling(Scaling):
         """
         Computes and the morphology type of a crater and returns a string corresponding to its type.
 
+        The types follow the staggered transitions of Pike (1980) and Schenk et al. (2021): simple craters give way to
+        transitional (immature complex) craters at the nominal transition diameter, and those to (mature, central peak) complex
+        craters at 1.8 times it. With Monte Carlo scaling each transition is a logistic step in ln D, with the widths fitted to
+        the morphology types of the curated fresh lunar craters (Lunar_Morphometry_Revisited, scripts/transition_statistics.py:
+        50% not simple at 14.4 km, 50% complex at 25.8 km), and the type is drawn; otherwise the steps are sharp. Craters wider
+        than the multiring transition (500 km on the Moon) are multiring basins.
+
         Parameters
         ----------
         diameter : float
@@ -172,40 +170,11 @@ class MonteCarloScaling(Scaling):
         Returns
         -------
         str
-            The type of crater "simple", "complex", or "transitional"
+            The type of crater "simple", "transitional", "complex" or "multiring"
         """
         if not isinstance(diameter, FloatLike) or diameter <= 0 or not np.isfinite(diameter):
             raise ValueError("diameter must be a positive finite number")
-
-        # The morphology types follow the staggered transitions of Pike (1980) and Schenk et al. (2021): simple craters give way
-        # to transitional (immature complex) craters at the transition diameter, and those to (mature, central peak) complex
-        # craters at _COMPLEX_TRANSITION_RATIO times it. Each transition is a logistic step in ln D, with the widths fitted to
-        # the morphology types of the curated fresh lunar craters (Lunar_Morphometry_Revisited, scripts/transition_statistics.py:
-        # 50% not simple at 14.4 km, 50% complex at 25.8 km).
-        if self._multiring_transition is not None and diameter >= self._multiring_transition:
-            morphology_type = "multiring"
-        else:
-            x = np.log(diameter / self.transition_nominal)
-            if self.monte_carlo:
-                p_not_simple = 1.0 / (1.0 + np.exp(-x / _SIMPLE_TRANSITION_WIDTH))
-                p_complex = min(
-                    1.0 / (1.0 + np.exp(-(x - np.log(_COMPLEX_TRANSITION_RATIO)) / _COMPLEX_TRANSITION_WIDTH)), p_not_simple
-                )
-                u = self.rng.uniform()
-                if u < p_complex:
-                    morphology_type = "complex"
-                elif u < p_not_simple:
-                    morphology_type = "transitional"
-                else:
-                    morphology_type = "simple"
-            elif x < 0.0:
-                morphology_type = "simple"
-            elif x < np.log(_COMPLEX_TRANSITION_RATIO):
-                morphology_type = "transitional"
-            else:
-                morphology_type = "complex"
-
-        return morphology_type
+        return self._final_scaling.morphology_type(self.rng, float(diameter), self.monte_carlo)
 
     def final_to_transient(
         self,
@@ -238,13 +207,7 @@ class MonteCarloScaling(Scaling):
             raise ValueError("final_diameter must be a positive finite number")
         if not morphology_type:
             morphology_type = self._get_morphology_type(final_diameter)
-
-        if morphology_type == "simple":
-            transient_diameter = self._f2t_simple(final_diameter)
-        else:
-            transient_diameter = self._f2t_complex(final_diameter)
-
-        transient_diameter = float(transient_diameter)
+        transient_diameter = scaling_bindings.FinalScaling.final_to_transient(self._factors, float(final_diameter), morphology_type)
         return transient_diameter, morphology_type
 
     def transient_to_final(self, transient_diameter: FloatLike, **kwargs: Any) -> tuple[float, str]:
@@ -256,7 +219,11 @@ class MonteCarloScaling(Scaling):
         crater morphologies. This is a bit more complicated than the final->transient calculation  because In
         the transition region, a particular transient crater diameter could be associate with simple, complex,
         or transitional crater morphologies. Therefore we need to monte carlo our way into a solution to avoid
-        biasing in favor of one or another in the transient->final computation
+        biasing in favor of one or another in the transient->final computation. The simple and complex candidates each get a
+        morphology type; if they agree, that type and its diameter are the crater's. If one is simple, the simple candidate is
+        chosen with a probability that grows as the complex candidate nears the transition diameter (1/2 of the way without
+        Monte Carlo scaling). Otherwise the crater takes the complex diameter and either candidate's type at random (the type of
+        the complex candidate without Monte Carlo scaling).
 
         Parameters
         ----------
@@ -274,65 +241,7 @@ class MonteCarloScaling(Scaling):
         if not isinstance(transient_diameter, FloatLike) or transient_diameter <= 0 or not np.isfinite(transient_diameter):
             raise ValueError("transient_diameter must be a positive finite number")
 
-        # Invert the final -> transient functions for  each crater type
-        final_diameter_simple = transient_diameter * self.simple_enlargement_factor
-
-        def root_func(final_diameter, Dt, scaling):
-            return scaling._f2t_complex(final_diameter) - Dt
-
-        sol = root_scalar(
-            lambda x, *args: root_func(x, *args),
-            bracket=(0.1 * final_diameter_simple, 10 * final_diameter_simple),
-            args=(transient_diameter, self),
-        )
-        final_diameter_complex = sol.root
-
-        # Evaluate the potential morphology that this transient crater could be consistent with. If both potential diameter values are unambigusously simple or complex, go with that.
-        # If there is disagreement, then we'll draw the answer from a hat and just check to make sure that final_diameter > transient_diameter
-        morphology_options = [
-            self._get_morphology_type(final_diameter_simple),
-            self._get_morphology_type(final_diameter_complex),
-        ]
-
-        if len(set(morphology_options)) == 1:  # We have agreement!
-            morphology_type = morphology_options[0]
-            if morphology_type == "simple":
-                final_diameter = final_diameter_simple
-            else:
-                final_diameter = final_diameter_complex  # this includes transitional types as well
-        else:
-            if "simple" in morphology_options:  # The disagreement is between simple/complex or simple/transitional
-                if morphology_options[0] == "simple":
-                    sind = 0
-                    cind = 1
-                else:
-                    sind = 1
-                    cind = 0
-
-                if self.monte_carlo:
-                    # Randomly draw a morphology based on weighting by whichever option is closest to the transition
-                    p = self.rng.random()
-                else:
-                    p = 0.5
-                is_simple = p < abs(final_diameter_complex - self.transition_diameter) / abs(
-                    final_diameter_simple - final_diameter_complex
-                )
-                if is_simple:
-                    final_diameter = final_diameter_simple
-                    morphology_type = morphology_options[sind]
-                else:
-                    final_diameter = final_diameter_complex
-                    morphology_type = morphology_options[cind]
-            else:
-                final_diameter = final_diameter_complex
-                if self.monte_carlo:
-                    morphology_type = self.rng.choice(morphology_options)
-                else:
-                    morphology_type = "transitional"
-
-        final_diameter = float(final_diameter)
-        morphology_type = morphology_type
-        return final_diameter, morphology_type
+        return self._final_scaling.transient_to_final(self.rng, self._factors, float(transient_diameter), self.monte_carlo)
 
     def projectile_to_transient(self, projectile_diameter: FloatLike, **kwargs: Any) -> float:
         """
@@ -422,71 +331,91 @@ class MonteCarloScaling(Scaling):
 
     def recompute(self):
         """
-        Computes and sets the internal attributes for transition factors between simple and complex craters.
+        Draws the scaling factors of a new crater (or sets them to their nominal values without Monte Carlo scaling).
         """
-        # These terms are used to compute the ratio of the transient crater to simple crater size
-        simple_enlargement_mean = 0.84  # See Melosh (1989) pg. 129 just following eq. 8.2.1
-        simple_enlargement_std = 0.04  # Just using Pike (1980) fig. 9 the crater depth varies by about the same amount on either side of the transition so this is a reasonable assumption
-
-        # These terms are used in the exponent in the final rim radius/ simple crater radius vs  final radius / transition radius relationship
-        # The enlargement of complex craters relative to the equivalent simple crater, D / D_simple =
-        # complex_enlargement_factor * (D / D_transition)^final_exp, has the form of Holsapple (1993) eq. 28. The values are
-        # measured on the curated fresh lunar craters by the constant-volume argument of Holsapple (1993): the diameter of the
-        # simple crater with the same cavity volume (Lunar_Morphometry_Revisited, volume budget) gives D / D_simple =
-        # 1.10 (D / D_transition)^0.19, within the 0.15 +/- 0.04 of Croft (1985) (Holsapple's 0.079 underpredicts the
-        # enlargement of large craters, 1.6 at 8 transition diameters, by about 25%).
-        final_exp_mean = 0.19
-        final_exp_std = 0.0001  # We add noise because this is nature and nature messy
-        complex_enlargement_factor = 1.10
-
-        # These terms are used to compute the transition diameter as a function of gravity. They are based on fits to the plot given in Fig. 7 of Schenk et al. (2021)
-        if self.target.transition_scale_type == "silicate":
-            # The slope is a fit to the silicate bodies of Fig. 7 of Schenk et al. (2021); the intercept puts the transition on
-            # the Moon at 14.4 km, where the curated fresh lunar craters stop being mostly simple (consistent with the 15 km
-            # depth/diameter transition of Pike (1980) and Croft (1985))
-            simple_complex_A = -0.5484575694575697
-            simple_complex_B = 4.273339
-            simple_complex_sigma = 0.0699898822890725
-        elif self.target.transition_scale_type == "ice":
-            simple_complex_A = -0.7066985617230864
-            simple_complex_B = 3.52268633631802
-            simple_complex_sigma = 0.10337890091526512
-
-        def _sample_transition_diameter(g, A, B, sigma):
-            mu = A * np.log10(g) + B
-            return 10 ** self.rng.normal(mu, sigma)
-
-        # The nominal value will be used for determining the range of the "transitional" morphology type
-        self._transition_nominal = 10 ** (simple_complex_A * np.log10(self.target.gravity) + simple_complex_B)
-
-        # Draw from a truncated normal distribution for each component of the model
-        if self.monte_carlo:
-            simple_enlargement_factor = 1.0 / mc.bounded_norm(simple_enlargement_mean, simple_enlargement_std, rng=self.rng)[0]
-            final_exp = mc.bounded_norm(final_exp_mean, final_exp_std, rng=self.rng)[0]
-            transition_diameter = _sample_transition_diameter(
-                self.target.gravity,
-                simple_complex_A,
-                simple_complex_B,
-                simple_complex_sigma,
-            )
-        else:
-            simple_enlargement_factor = 1.0 / simple_enlargement_mean
-            final_exp = final_exp_mean
-            transition_diameter = float(self.transition_nominal)
-        self._transition_diameter = float(transition_diameter)
-        self._simple_enlargement_factor = float(simple_enlargement_factor)
-        self._complex_enlargement_factor = float(complex_enlargement_factor)
-        self._final_exp = float(final_exp)
+        object.__setattr__(self, "_final_scaling", self._final_scaling_model())
+        self._transition_nominal = self._final_scaling.nominal()[0]
+        factors = self._final_scaling.draw(self.rng) if self.monte_carlo else self._final_scaling.nominal()
+        (
+            self._transition_diameter,
+            self._simple_enlargement_factor,
+            self._complex_enlargement_factor,
+            self._final_exp,
+        ) = factors
         return
 
-    def _f2t_simple(self, Df):
-        return Df / self.simple_enlargement_factor
+    def _final_scaling_model(self) -> scaling_bindings.FinalScaling:
+        """
+        The relationship between transient and final craters and its scatter.
 
-    def _f2t_complex(self, Df):
-        return (
-            Df
-            / (self.simple_enlargement_factor * self.complex_enlargement_factor)
-            * (Df / self.transition_diameter) ** -self.final_exp
+        The ratio of the transient to the simple crater diameter is 0.84 +/- 0.04 (Melosh 1989, pg. 129 just following eq.
+        8.2.1; the depth of craters in Pike (1980) fig. 9 varies by about as much on either side of the transition). The
+        enlargement of complex craters relative to the equivalent simple crater, D / D_simple = 1.10 (D / D_transition)^0.19,
+        has the form of Holsapple (1993) eq. 28; the values are measured on the curated fresh lunar craters by the
+        constant-volume argument of Holsapple (1993): the diameter of the simple crater with the same cavity volume
+        (Lunar_Morphometry_Revisited, volume budget). The exponent is within the 0.15 +/- 0.04 of Croft (1985) (Holsapple's
+        0.079 underpredicts the enlargement of large craters, 1.6 at 8 transition diameters, by about 25%); a little noise is
+        added to it because nature is messy.
+
+        The transition diameter follows fits to Fig. 7 of Schenk et al. (2021) as a function of gravity: for silicate bodies the
+        slope fits the silicate bodies of the figure and the intercept puts the transition on the Moon at 14.4 km, where the
+        curated fresh lunar craters stop being mostly simple (consistent with the 15 km depth/diameter transition of Pike (1980)
+        and Croft (1985)). Each crater draws its own transition diameter from a lognormal distribution about it.
+        """
+        if self.target.transition_scale_type == "ice":
+            A, B, sigma = -0.7066985617230864, 3.52268633631802, 0.10337890091526512
+        else:
+            A, B, sigma = -0.5484575694575697, 4.273339, 0.0699898822890725
+        return scaling_bindings.FinalScaling(
+            transition_nominal=10 ** (A * np.log10(self.target.gravity) + B),
+            simple_enlargement=0.84,
+            complex_enlargement=1.10,
+            final_exp=0.19,
+            transition_log10_sigma=sigma,
+            simple_enlargement_sigma=0.04,
+            final_exp_sigma=0.0001,
+            multiring_transition=self._multiring_transition,
+        )
+
+    @property
+    def _factors(self) -> tuple[float, float, float, float]:
+        """The scaling factors of the current crater, as the Rust functions take them."""
+        return (self._transition_diameter, self._simple_enlargement_factor, self._complex_enlargement_factor, self._final_exp)
+
+    def _impact_model(self) -> scaling_bindings.ImpactModel | None:
+        """
+        The Rust model that draws the impacts of a crater population from this scaling model and its projectile model.
+
+        Returns None if either has Python behavior the Rust model does not have: a subclass that overrides how impacts are drawn
+        or converted.
+        """
+        cls = type(self)
+        for name in (
+            "recompute",
+            "_get_morphology_type",
+            "final_to_transient",
+            "transient_to_final",
+            "projectile_to_transient",
+            "transient_to_projectile",
+        ):
+            if getattr(cls, name) is not getattr(MonteCarloScaling, name):
+                return None
+        projectile = self.projectile
+        if type(projectile).new_projectile is not Projectile.new_projectile:
+            return None
+        return scaling_bindings.ImpactModel(
+            self._final_scaling_model(),
+            k1=float(self.K1),
+            mu=float(self.mu),
+            ybar=float(self.Ybar),
+            target_density=float(self.target.density),
+            gravity=float(self.target.gravity),
+            escape_velocity=float(self.target.escape_velocity),
+            projectile_density=float(projectile.density),
+            mean_velocity=float(projectile.projectile_mean_velocity),
+            monte_carlo=bool(self.monte_carlo),
+            nominal_angle=90.0 if projectile.projectile_angle is None else float(projectile.projectile_angle),
+            nominal_direction=0.0 if projectile.projectile_direction is None else float(projectile.projectile_direction),
         )
 
     @property

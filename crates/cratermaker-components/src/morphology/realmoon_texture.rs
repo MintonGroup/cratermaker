@@ -27,11 +27,9 @@ use ndarray::prelude::*;
 use rand::prelude::*;
 use rand_chacha::ChaCha8Rng;
 use rustfft::num_complex::Complex;
-use rustfft::{Fft, FftPlanner};
-use std::cell::RefCell;
+use crate::fft::plan;
 use std::collections::HashMap;
 use std::f64::consts::TAU;
-use std::sync::Arc;
 
 /// The radius (rim radii) out to which the ejecta texture is drawn at the field's azimuthal spacing at the rim, and the range
 /// over which it blends into the coarser texture beyond (see `ejecta_plane`).
@@ -39,18 +37,6 @@ const EJECTA_NEAR_RHO: f64 = 2.2;
 const EJECTA_FAR_BLEND: (f64, f64) = (1.9, 2.2);
 /// The points per wavelength of the grid the envelope's turbulence is evaluated on (see `texture_envelope`).
 const ENVELOPE_POINTS_PER_WAVELENGTH: f64 = 20.0;
-
-thread_local! {
-    // The FFT plans are cached per thread: the same few sizes recur from crater to crater
-    static PLANNER: RefCell<FftPlanner<f64>> = RefCell::new(FftPlanner::new());
-}
-
-fn plan(n: usize, inverse: bool) -> Arc<dyn Fft<f64>> {
-    PLANNER.with(|p| {
-        let mut p = p.borrow_mut();
-        if inverse { p.plan_fft_inverse(n) } else { p.plan_fft_forward(n) }
-    })
-}
 
 /// The parameters of the texture (see the module documentation).
 pub struct TextureSpec<'a> {

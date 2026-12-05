@@ -14,7 +14,9 @@ rand_distr = "0.6"
 noise = "0.9.0"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 libm = "0.2"
+statrs = { version = "0.19", default-features = false, features = ["std"] }
 rustfft = "6.4"
+nalgebra = { version = "0.35", default-features = false, features = ["std"] }
 zarrs = { version = "0.23", default-features = false, features = ["filesystem", "sharding", "zstd", "gzip", "transpose", "crc32c", "ndarray"] }
 arrow-array = "54"
 arrow-schema = "54"
