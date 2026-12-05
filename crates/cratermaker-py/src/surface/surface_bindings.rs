@@ -276,8 +276,10 @@ pub fn interpolate_node_elevation_from_faces<'py>(
     Ok(PyArray1::from_owned_array(py, result))
 }
 
-/// Computes 3D turbulence noise using multi-octave rotated simplex noise.
+/// Computes 3D turbulence noise using multi-octave rotated simplex noise, optionally conserving
+/// zero area-weighted net volume when `face_area` is provided.
 #[pyfunction]
+#[pyo3(signature = (x, y, z, noise_height, noise_width, freq, pers, anchor, seed, face_area=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn turbulence_noise<'py>(
     py: Python<'py>,
@@ -290,14 +292,16 @@ pub fn turbulence_noise<'py>(
     pers: f64,
     anchor: PyReadonlyArray2<'py, f64>,
     seed: u32,
+    face_area: Option<PyReadonlyArray1<'py, f64>>,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
     let x_v = x.as_array();
     let y_v = y.as_array();
     let z_v = z.as_array();
     let anchor_v = anchor.as_array();
+    let area_v = face_area.as_ref().map(|a| a.as_array());
     let result = py
         .detach(|| {
-            cratermaker_components::surface::turbulence_noise(
+            cratermaker_components::surface::turbulence_noise_conserved(
                 x_v,
                 y_v,
                 z_v,
@@ -307,6 +311,7 @@ pub fn turbulence_noise<'py>(
                 pers,
                 anchor_v,
                 seed,
+                area_v,
             )
         })
         .map_err(to_py_err)?;
@@ -877,4 +882,48 @@ pub fn geodesic_ellipse_lonlat<'py>(
         )
     });
     (PyArray1::from_vec(py, lons), PyArray1::from_vec(py, lats))
+}
+
+/// Normalize `(lon_deg, lat_deg)` so longitude lies in `[-180, 180)` and latitude lies in `[-90, 90]`.
+#[pyfunction]
+pub fn normalize_coords(lon_deg: f64, lat_deg: f64) -> (f64, f64) {
+    cratermaker_components::surface::normalize_coords_deg_one(lon_deg, lat_deg)
+}
+
+/// Compute `(lon_min, lon_max, lat_min, lat_max)` in degrees bounding a circular region of `region_radius_m` on `body_radius_m`.
+#[pyfunction]
+pub fn location_extents_deg(
+    lon_deg: f64,
+    lat_deg: f64,
+    region_radius_m: f64,
+    body_radius_m: f64,
+) -> (f64, f64, f64, f64) {
+    cratermaker_components::surface::location_extents_deg(
+        lon_deg,
+        lat_deg,
+        region_radius_m,
+        body_radius_m,
+    )
+}
+
+/// Partition mesh faces into dyadic area bins in a single O(N) pass, returning `(bin_indices, bin_area, bin_argmin, bin_argmax)`.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+pub fn compute_face_bins<'py>(
+    py: Python<'py>,
+    face_area: PyReadonlyArray1<'py, f64>,
+) -> PyResult<(
+    Vec<Bound<'py, PyArray1<i64>>>,
+    Vec<f64>,
+    Vec<usize>,
+    Vec<usize>,
+)> {
+    let slice = face_area.as_slice()?;
+    let (indices, areas, argmin, argmax) =
+        py.detach(|| cratermaker_components::surface::compute_face_bins(slice));
+    let py_indices = indices
+        .into_iter()
+        .map(|v| PyArray1::from_vec(py, v))
+        .collect();
+    Ok((py_indices, areas, argmin, argmax))
 }

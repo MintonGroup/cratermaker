@@ -162,14 +162,14 @@ mod tests {
 
         // Before mixing: top layer (depth=0) on face 0 is 100% anorthosite veneer; regolith is 0.1 m on face 0, 0 m on face 1
         assert!((stack.surface_fraction("anorthosite", 0.0, None).unwrap()[0] - 1.0).abs() < 1e-12);
-        assert!((stack.regolith_thickness(0.5, None)[0] - 0.1).abs() < 1e-12);
-        assert!((stack.regolith_thickness(0.5, None)[1] - 0.0).abs() < 1e-12);
+        assert!((stack.regolith_thickness(0.5, None).unwrap()[0] - 0.1).abs() < 1e-12);
+        assert!((stack.regolith_thickness(0.5, None).unwrap()[1] - 0.0).abs() < 1e-12);
 
         // Mix top 1.0 m -> 0.1 m anorthosite + 0.9 m basalt => 10% anorthosite / 90% basalt, and 1.0 m regolith on both faces
         stack.apply_vertical_mixing(&[1.0, 1.0]).unwrap();
         let af = stack.surface_fraction("anorthosite", 0.0, None).unwrap();
         let bf = stack.surface_fraction("basalt", 0.0, None).unwrap();
-        let reg = stack.regolith_thickness(0.5, None);
+        let reg = stack.regolith_thickness(0.5, None).unwrap();
         assert!((af[0] - 0.1).abs() < 1e-12);
         assert!((bf[0] - 0.9).abs() < 1e-12);
         assert!((af[1] - 1.0).abs() < 1e-12);
@@ -464,7 +464,7 @@ mod tests {
         stack
             .apply_poisson_mixing(&[0, 1], &[0.5, 1.0], &[1.0, 1.0], 42)
             .unwrap();
-        let reg = stack.regolith_thickness(0.5, None);
+        let reg = stack.regolith_thickness(0.5, None).unwrap();
         assert!((reg[0] - 1.0).abs() < 1e-12);
         assert!((reg[1] - 1.0).abs() < 1e-12);
     }

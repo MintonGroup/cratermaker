@@ -26,7 +26,6 @@ build:
     - pandoc
     - pkg-config
     - libssl-dev
-    - libopenblas-dev
   jobs:
     pre_install:
       - git fetch --prune --unshallow || true

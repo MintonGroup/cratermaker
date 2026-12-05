@@ -74,8 +74,8 @@ class Target(ComponentBase):
         - The `radius` and `diameter` parameters are mutually exclusive. Only one of them should be provided.
         - Parameters set explicitly using keyword arguments will override those drawn from the catalogue.
         """
-        object.__setattr__(self, "_updating", False)  # guard against recursive updates
         super().__init__(**kwargs)
+        pre_user_defined = set(self._user_defined)
         object.__setattr__(self, "_name", None)
         object.__setattr__(self, "_radius", None)
         object.__setattr__(self, "_mass", None)
@@ -101,8 +101,20 @@ class Target(ComponentBase):
             name = "Moon"
         catalogue = kwargs.pop("catalogue", self.__class__._catalogue)
 
+        user_overrides: set[str] = set()
+        if radius is not None or diameter is not None:
+            user_overrides.add("target_radius")
+        if mass is not None:
+            user_overrides.add("target_mass")
+        if material is not None:
+            user_overrides.add("target_material")
+        if density is not None:
+            user_overrides.add("target_density")
+        if transition_scale_type is not None:
+            user_overrides.add("target_transition_scale_type")
+
         # Set properties for the Target object based on the arguments passed to the function
-        _set_properties(
+        matched, _ = _set_properties(
             self,
             name=name,
             radius=radius,
@@ -113,6 +125,8 @@ class Target(ComponentBase):
             transition_scale_type=transition_scale_type,
             **kwargs,
         )
+        file_target_keys = {k for k in matched if k.startswith("target_")}
+        self._user_defined = pre_user_defined | user_overrides | file_target_keys
         if (
             self._transition_scale_type is None
             and self.diameter is not None
@@ -164,9 +178,9 @@ class Target(ComponentBase):
         target : str, Target, or None
             Name of the target body or a Target object.
         target_radius : FloatLike or None
-            Radius of the target body in km.
+            Radius of the target body in meters.
         target_diameter : FloatLike or None
-            Diameter of the target body in km.
+            Diameter of the target body in meters.
         target_mass : FloatLike or None
             Mass of the target body in kg.
         transition_scale_type : str or None
@@ -241,6 +255,10 @@ class Target(ComponentBase):
         """The radius of the target body in meters."""
         return self._radius
 
+    @target_radius.setter
+    def target_radius(self, value: FloatLike) -> None:
+        self.radius = value
+
     @property
     def radius(self) -> float | None:
         """The radius of the target body in meters."""
@@ -251,6 +269,7 @@ class Target(ComponentBase):
         if value is not None and value <= 0:
             raise ValueError("Radius must be positive")
         self._radius = float(value)
+        self._user_defined.add("target_radius")
 
     @property
     def diameter(self) -> float | None:
@@ -281,6 +300,10 @@ class Target(ComponentBase):
         """The mass of the target body in kilograms."""
         return self._mass
 
+    @target_mass.setter
+    def target_mass(self, value: FloatLike) -> None:
+        self.mass = value
+
     @property
     def mass(self) -> float | None:
         """The mass of the target body in kilograms."""
@@ -291,6 +314,7 @@ class Target(ComponentBase):
         if value is not None and value <= 0:
             raise ValueError("Mass must be positive")
         self._mass = float(value)
+        self._user_defined.add("target_mass")
 
     @property
     def name(self):
@@ -308,6 +332,10 @@ class Target(ComponentBase):
         """The name of the material composition of the target body's surface, which is used for crater scaling."""
         return self._material
 
+    @target_material.setter
+    def target_material(self, value) -> None:
+        self.material = value
+
     @property
     def material(self):
         """The name of the material composition of the target body's surface, which is used for crater scaling."""
@@ -318,11 +346,16 @@ class Target(ComponentBase):
         if not isinstance(value, str) and value is not None:
             raise TypeError("material must be a string or None")
         self._material = value
+        self._user_defined.add("target_material")
 
     @parameter
     def target_density(self):
         """The volumetric density of the surface of the target body in kg/m³."""
         return self._density
+
+    @target_density.setter
+    def target_density(self, value) -> None:
+        self.density = value
 
     @property
     def density(self):
@@ -339,6 +372,7 @@ class Target(ComponentBase):
             self._density = float(value)
         else:
             self._density = None
+        self._user_defined.add("target_density")
         return
 
     @property
@@ -376,6 +410,10 @@ class Target(ComponentBase):
         """The type of simple-to-complex transition scaling used for the surface, either 'silicate' or 'ice'."""
         return self._transition_scale_type
 
+    @target_transition_scale_type.setter
+    def target_transition_scale_type(self, value) -> None:
+        self.transition_scale_type = value
+
     @property
     def transition_scale_type(self):
         """The type of simple-to-complex transition scaling used for the surface, either 'silicate' or 'ice'."""
@@ -387,6 +425,7 @@ class Target(ComponentBase):
         if value not in valid_types and value is not None:
             raise ValueError(f"Invalid transition_scale_type: {value}. Must be one of {valid_types} or None")
         self._transition_scale_type = value
+        self._user_defined.add("target_transition_scale_type")
 
     @property
     def escape_velocity(self) -> float:

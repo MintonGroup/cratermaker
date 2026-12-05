@@ -1,7 +1,7 @@
 //! Overlaid CTEM ray-system intensity and target-alignment solver.
 
 use super::params::RayParams;
-use crate::ArrayResult;
+use crate::{ArrayResult, CratermakerError, Result};
 use crate::morphology::morphometry::{GL8_NODES, GL8_WEIGHTS};
 use crate::morphology::smootherstep;
 use libm::erf;
@@ -10,7 +10,7 @@ use rand::SeedableRng;
 use rand::prelude::*;
 use rand::seq::SliceRandom;
 use rand_chacha::ChaCha8Rng;
-use rayon::iter::{IntoParallelIterator, ParallelIterator};
+use rayon::prelude::*;
 use std::f64::consts::{PI, SQRT_2, TAU};
 
 /// Precomputed parameters for a single overlaid CTEM ray pattern layer.
@@ -157,7 +157,7 @@ pub fn ray_patterns(
     crater_diameter: f64,
     seed: u64,
     fe: f64,
-) -> Result<(Array1<f64>, Array1<f64>), String> {
+) -> Result<(Array1<f64>, Array1<f64>)> {
     ray_patterns_with_params(
         radial_distances,
         bearings,
@@ -175,12 +175,16 @@ pub fn ray_patterns_with_params(
     seed: u64,
     fe: f64,
     ray: &RayParams,
-) -> Result<(Array1<f64>, Array1<f64>), String> {
+) -> Result<(Array1<f64>, Array1<f64>)> {
     if radial_distances.len() != bearings.len() {
-        return Err("radial_distances and bearings must have same length".into());
+        return Err(CratermakerError::DimensionMismatch(
+            "radial_distances and bearings must have same length".into(),
+        ));
     }
     if !(fe.is_finite() && fe > 1.0) {
-        return Err("fe must be finite and greater than 1.0".into());
+        return Err(CratermakerError::InvalidInput(
+            "fe must be finite and greater than 1.0".into(),
+        ));
     }
     ray.validate()?;
     let crater_radius = crater_diameter / 2.0;
@@ -298,10 +302,14 @@ pub fn ray_patterns_with_params(
     }
     let ray_p = ray.p;
     let ray_q = ray.q;
-    let pairs: Vec<(f64, f64)> = (0..radial_distances.len())
-        .into_par_iter()
-        .map(|i| {
-            ray_patterns_point(
+    let n = radial_distances.len();
+    let mut ej = vec![0.0_f64; n];
+    let mut diff = vec![0.0_f64; n];
+    ej.par_iter_mut()
+        .zip(diff.par_iter_mut())
+        .enumerate()
+        .for_each(|(i, (ej_dst, diff_dst))| {
+            let (e, d) = ray_patterns_point(
                 radial_distances[i],
                 bearings[i],
                 crater_radius,
@@ -312,16 +320,10 @@ pub fn ray_patterns_with_params(
                 inv_weight_sum,
                 ray_p,
                 ray_q,
-            )
-        })
-        .collect();
-
-    let mut ej = Vec::with_capacity(pairs.len());
-    let mut diff = Vec::with_capacity(pairs.len());
-    for (e, d) in pairs {
-        ej.push(e);
-        diff.push(d);
-    }
+            );
+            *ej_dst = e;
+            *diff_dst = d;
+        });
 
     Ok((Array1::from_vec(ej), Array1::from_vec(diff)))
 }

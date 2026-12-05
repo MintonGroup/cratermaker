@@ -37,24 +37,6 @@ pub enum CratermakerError {
 /// Convenience result alias using [`CratermakerError`].
 pub type Result<T> = std::result::Result<T, CratermakerError>;
 
-impl From<String> for CratermakerError {
-    fn from(msg: String) -> Self {
-        Self::InvalidInput(msg)
-    }
-}
-
-impl From<&'static str> for CratermakerError {
-    fn from(msg: &'static str) -> Self {
-        Self::InvalidInput(msg.to_string())
-    }
-}
-
-impl From<CratermakerError> for String {
-    fn from(err: CratermakerError) -> Self {
-        err.to_string()
-    }
-}
-
 impl From<std::io::Error> for CratermakerError {
     fn from(err: std::io::Error) -> Self {
         Self::Storage(err.to_string())

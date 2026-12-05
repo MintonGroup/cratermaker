@@ -48,16 +48,16 @@ In this example, we register a custom ``save_action`` that measures and logs the
     Generated 31417 points in the local region.
     Generated 34705 points in the superdomain region.
     [iv  0] elapsed=0.00 Ga | RMS elev=   0.0 m | mean regolith=  0.0 m | observed=0
-    [iv  1] elapsed=0.02 Ga | RMS elev=   5.8 m | mean regolith=  1.5 m | observed=1
-    [iv  2] elapsed=0.05 Ga | RMS elev=  12.3 m | mean regolith=  3.1 m | observed=5
-    [iv  3] elapsed=0.08 Ga | RMS elev=  11.8 m | mean regolith=  3.9 m | observed=5
-    [iv  4] elapsed=0.12 Ga | RMS elev=  11.2 m | mean regolith=  5.2 m | observed=6
-    [iv  5] elapsed=0.17 Ga | RMS elev=   7.9 m | mean regolith=  6.8 m | observed=6
-    [iv  6] elapsed=0.25 Ga | RMS elev=  27.7 m | mean regolith=  9.0 m | observed=7
-    [iv  7] elapsed=0.42 Ga | RMS elev=  26.9 m | mean regolith= 10.0 m | observed=8
-    [iv  8] elapsed=1.19 Ga | RMS elev=  25.7 m | mean regolith= 10.7 m | observed=8
-    [iv  9] elapsed=2.44 Ga | RMS elev=  23.8 m | mean regolith= 12.0 m | observed=8
-    [iv 10] elapsed=3.70 Ga | RMS elev=  24.3 m | mean regolith= 13.8 m | observed=8
+    [iv  1] elapsed=0.02 Ga | RMS elev=   6.4 m | mean regolith=  1.1 m | observed=1
+    [iv  2] elapsed=0.05 Ga | RMS elev=  10.1 m | mean regolith=  5.1 m | observed=2
+    [iv  3] elapsed=0.08 Ga | RMS elev=  13.3 m | mean regolith=  7.1 m | observed=4
+    [iv  4] elapsed=0.12 Ga | RMS elev=  22.6 m | mean regolith=  9.2 m | observed=5
+    [iv  5] elapsed=0.17 Ga | RMS elev=  18.4 m | mean regolith= 12.2 m | observed=4
+    [iv  6] elapsed=0.25 Ga | RMS elev=  18.5 m | mean regolith= 12.8 m | observed=4
+    [iv  7] elapsed=0.42 Ga | RMS elev=  17.3 m | mean regolith= 24.8 m | observed=5
+    [iv  8] elapsed=1.19 Ga | RMS elev=   9.7 m | mean regolith= 30.7 m | observed=2
+    [iv  9] elapsed=2.44 Ga | RMS elev=   7.3 m | mean regolith= 31.8 m | observed=1
+    [iv 10] elapsed=3.70 Ga | RMS elev=   7.1 m | mean regolith= 33.6 m | observed=1
 
     (<Figure size 1792x832 with 3 Axes>, [<Axes: >, <Axes: title={'center': 'Surface Roughness & Regolith Growth'}, xlabel='Elapsed Time (Ga)', ylabel='RMS Elevation Roughness (m)'>])
 
@@ -145,7 +145,7 @@ In this example, we register a custom ``save_action`` that measures and logs the
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 21.950 seconds)
+   **Total running time of the script:** (0 minutes 18.556 seconds)
 
 
 .. _sphx_glr_download_auto_examples_01-simulation_and_visualization_1.10-save_actions.py:

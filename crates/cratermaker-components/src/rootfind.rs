@@ -1,44 +1,38 @@
-//! Root finding.
+//! Scalar bracketed root finding via Brent's (1973) Dekker-Brent algorithm.
 //!
-//! [`brentq`] is a line-by-line port of SciPy's `brentq` (scipy/optimize/Zeros/brentq.c), including its defaults, so it takes the
-//! same steps as `scipy.optimize.root_scalar(f, bracket=[a, b], method="brentq")`. Roots can differ from SciPy's in the last bit,
-//! as SciPy's compiled code may fuse some multiply-adds.
+//! Reference: R. P. Brent (1973), *Algorithms for Minimization without Derivatives*,
+//! Prentice-Hall, Chapter 4 (combining bisection, secant, and inverse quadratic interpolation).
 
 use crate::{CratermakerError, Result};
 
-/// Default absolute tolerance for `brentq`.
+/// Default absolute tolerance for [`brentq`].
 pub const BRENTQ_XTOL: f64 = 2e-12;
 
-/// Default (and minimum allowed) relative tolerance for `brentq`, four times machine epsilon.
+/// Default relative tolerance for [`brentq`] (`4 * f64::EPSILON`).
 pub const BRENTQ_RTOL: f64 = 4.0 * f64::EPSILON;
 
-/// Default maximum number of iterations for `brentq`.
+/// Default maximum number of iterations for [`brentq`].
 pub const BRENTQ_MAXITER: usize = 100;
 
-/// The result of a bracketed root search.
+/// Outcome of a bracketed root search.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BrentqResult {
-    /// The root was found to within the tolerance.
+    /// Root converged within `xtol + rtol * |x|`.
     Converged(f64),
-    /// The iteration limit was reached. Holds the last estimate.
+    /// Iteration limit reached; carries the best iterate so far.
     NotConverged(f64),
-    /// The function has the same sign at both ends of the bracket.
+    /// Endpoints do not bracket a sign change.
     SignError,
 }
 
-/// Finds a root of `f` in the bracket `[xa, xb]` with Brent's method.
+/// Find a root of `f` on `[xa, xb]` using Brent's (1973) bracketed method.
 ///
 /// # Arguments
 ///
-/// * `f` - The function, which may fail with an error.
-/// * `xa`, `xb` - The ends of the bracket.
-/// * `xtol`, `rtol` - Absolute and relative tolerances. The root is accepted when the bracket is narrower than
-///   `xtol + rtol * |x|`.
-/// * `maxiter` - The maximum number of iterations.
-///
-/// # Returns
-///
-/// The outcome of the search, or an error if `f` failed or returned NaN.
+/// * `f` - Scalar objective function, which may return an error.
+/// * `xa`, `xb` - Initial bracket endpoints (`f(xa)` and `f(xb)` must have opposite signs or vanish).
+/// * `xtol`, `rtol` - Absolute and relative stopping tolerances (`xtol + rtol * |b|`).
+/// * `maxiter` - Maximum number of iterations.
 pub fn brentq<F>(
     mut f: F,
     xa: f64,
@@ -60,85 +54,89 @@ where
         Ok(fx)
     };
 
-    let mut xpre = xa;
-    let mut xcur = xb;
-    let mut xblk = 0.0;
-    let mut fblk = 0.0;
-    let mut spre = 0.0;
-    let mut scur = 0.0;
-
-    let mut fpre = eval(xpre)?;
-    let mut fcur = eval(xcur)?;
-    if fpre == 0.0 {
-        return Ok(BrentqResult::Converged(xpre));
+    let mut a = xa;
+    let mut b = xb;
+    let mut fa = eval(a)?;
+    let mut fb = eval(b)?;
+    if fa == 0.0 {
+        return Ok(BrentqResult::Converged(a));
     }
-    if fcur == 0.0 {
-        return Ok(BrentqResult::Converged(xcur));
+    if fb == 0.0 {
+        return Ok(BrentqResult::Converged(b));
     }
-    if fpre.is_sign_negative() == fcur.is_sign_negative() {
+    if fa.is_sign_negative() == fb.is_sign_negative() {
         return Ok(BrentqResult::SignError);
     }
 
+    // `c` is the contrapoint (`fb` and `fc` straddle zero); `a` is the previous iterate `b`.
+    let mut c = a;
+    let mut fc = fa;
+    let mut d = b - a;
+    let mut e = d;
+
     for _ in 0..maxiter {
-        if fpre != 0.0 && fcur != 0.0 && fpre.is_sign_negative() != fcur.is_sign_negative() {
-            xblk = xpre;
-            fblk = fpre;
-            spre = xcur - xpre;
-            scur = spre;
+        if fb != 0.0 && fc != 0.0 && fb.is_sign_negative() == fc.is_sign_negative() {
+            c = a;
+            fc = fa;
+            d = b - a;
+            e = d;
         }
-        if fblk.abs() < fcur.abs() {
-            xpre = xcur;
-            xcur = xblk;
-            xblk = xpre;
-
-            fpre = fcur;
-            fcur = fblk;
-            fblk = fpre;
-        }
-
-        // The tolerance is 2 * delta
-        let delta = (xtol + rtol * xcur.abs()) / 2.0;
-        let sbis = (xblk - xcur) / 2.0;
-        if fcur == 0.0 || sbis.abs() < delta {
-            return Ok(BrentqResult::Converged(xcur));
+        if fc.abs() < fb.abs() {
+            a = b;
+            b = c;
+            c = a;
+            fa = fb;
+            fb = fc;
+            fc = fa;
         }
 
-        if spre.abs() > delta && fcur.abs() < fpre.abs() {
-            let stry = if xpre == xblk {
-                // Interpolate
-                -fcur * (xcur - xpre) / (fcur - fpre)
+        let tol = 0.5 * (xtol + rtol * b.abs());
+        let mid = 0.5 * (c - b);
+        if fb == 0.0 || mid.abs() <= tol {
+            return Ok(BrentqResult::Converged(b));
+        }
+
+        if e.abs() >= tol && fa.abs() > fb.abs() {
+            let s = fb / fa;
+            let (mut p, mut q) = if a == c {
+                // Secant step
+                (2.0 * mid * s, 1.0 - s)
             } else {
-                // Extrapolate
-                let dpre = (fpre - fcur) / (xpre - xcur);
-                let dblk = (fblk - fcur) / (xblk - xcur);
-                -fcur * (fblk * dblk - fpre * dpre) / (dblk * dpre * (fblk - fpre))
+                // Inverse quadratic interpolation through `(a, fa)`, `(b, fb)`, `(c, fc)`
+                let q_ratio = fa / fc;
+                let r_ratio = fb / fc;
+                (
+                    s * (2.0 * mid * q_ratio * (q_ratio - r_ratio) - (b - a) * (r_ratio - 1.0)),
+                    (q_ratio - 1.0) * (r_ratio - 1.0) * (s - 1.0),
+                )
             };
-            if 2.0 * stry.abs() < spre.abs().min(3.0 * sbis.abs() - delta) {
-                // Good short step
-                spre = scur;
-                scur = stry;
+            if p > 0.0 {
+                q = -q;
             } else {
-                // Bisect
-                spre = sbis;
-                scur = sbis;
+                p = -p;
+            }
+            if 2.0 * p < (3.0 * mid * q - (tol * q).abs()).min((e * q).abs()) {
+                e = d;
+                d = p / q;
+            } else {
+                d = mid;
+                e = mid;
             }
         } else {
-            // Bisect
-            spre = sbis;
-            scur = sbis;
+            d = mid;
+            e = mid;
         }
 
-        xpre = xcur;
-        fpre = fcur;
-        if scur.abs() > delta {
-            xcur += scur;
+        a = b;
+        fa = fb;
+        if d.abs() > tol {
+            b += d;
         } else {
-            xcur += if sbis > 0.0 { delta } else { -delta };
+            b += tol.copysign(mid);
         }
-
-        fcur = eval(xcur)?;
+        fb = eval(b)?;
     }
-    Ok(BrentqResult::NotConverged(xcur))
+    Ok(BrentqResult::NotConverged(b))
 }
 
 #[cfg(test)]
@@ -166,36 +164,10 @@ mod tests {
 
     #[test]
     fn endpoint_roots_and_sign_errors() {
-        let r = brentq(
-            Ok,
-            0.0,
-            1.0,
-            BRENTQ_XTOL,
-            BRENTQ_RTOL,
-            BRENTQ_MAXITER,
-        )
-        .unwrap();
+        let r = brentq(Ok, 0.0, 1.0, BRENTQ_XTOL, BRENTQ_RTOL, BRENTQ_MAXITER).unwrap();
         assert_eq!(r, BrentqResult::Converged(0.0));
-        let r = brentq(
-            |x| Ok(x + 5.0),
-            0.0,
-            1.0,
-            BRENTQ_XTOL,
-            BRENTQ_RTOL,
-            BRENTQ_MAXITER,
-        )
-        .unwrap();
+        let r = brentq(|x| Ok(x + 5.0), 0.0, 1.0, BRENTQ_XTOL, BRENTQ_RTOL, BRENTQ_MAXITER).unwrap();
         assert_eq!(r, BrentqResult::SignError);
-        assert!(
-            brentq(
-                |_| Ok(f64::NAN),
-                0.0,
-                1.0,
-                BRENTQ_XTOL,
-                BRENTQ_RTOL,
-                BRENTQ_MAXITER
-            )
-            .is_err()
-        );
+        assert!(brentq(|_| Ok(f64::NAN), 0.0, 1.0, BRENTQ_XTOL, BRENTQ_RTOL, BRENTQ_MAXITER).is_err());
     }
 }

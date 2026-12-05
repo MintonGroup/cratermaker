@@ -98,12 +98,7 @@ impl DiffusionTopology {
         let mut counts = vec![0usize; n_faces + 1];
         let mut valid_edges = 0usize;
         for (e, slot) in edge_faces.iter_mut().enumerate() {
-            let Some((f1, f2)) = extract_edge_faces(
-                region.edge_face_connectivity.row(e),
-                e,
-                n_faces,
-                "DiffusionTopology::new",
-            ) else {
+            let Some((f1, f2)) = extract_edge_faces(region.edge_face_connectivity.row(e), n_faces) else {
                 continue;
             };
             if region.edge_face_distance[e] <= 0.0 {

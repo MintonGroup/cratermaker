@@ -29,7 +29,7 @@ One of the most versatile and efficient formats is GeoPackage (GPKG), which is a
 
 We will also show how to extract a local region of interest and plot it. The default CRS of local regions is an Azimuthal Equidistant projection centered on the local location, which is well-suited for small areas. Because this does not have the antimeridian issue, we can export and visualize the entire local region without any problems.
 
-.. GENERATED FROM PYTHON SOURCE LINES 15-43
+.. GENERATED FROM PYTHON SOURCE LINES 15-40
 
 
 
@@ -74,9 +74,6 @@ We will also show how to extract a local region of interest and plot it. The def
 
 
     import geopandas as gpd
-    import matplotlib.pyplot as plt
-    import numpy as np
-    from matplotlib import colormaps
 
     import cratermaker
 
@@ -104,7 +101,7 @@ We will also show how to extract a local region of interest and plot it. The def
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 24.092 seconds)
+   **Total running time of the script:** (0 minutes 23.396 seconds)
 
 
 .. _sphx_glr_download_auto_examples_01-simulation_and_visualization_1.4-export_to_geopackage.py:

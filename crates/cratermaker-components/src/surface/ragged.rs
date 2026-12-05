@@ -7,11 +7,12 @@
 //!    e.g. Lunarstrat-style stratigraphy (layers -> interned `(population_id, volume_m3)` entries + `MaterialCatalog`/`PopulationRegistry`).
 //!
 //! In memory, each face owns its own compact stack for O(1) localized edits without shifting other faces.
-//! For analysis (`to_csr` / `to_awkward`) and Zarr v3 persistence, stacks pack into flat CSR buffers
-//! directly compatible with `awkward.from_buffers(...)`.
+//! For analysis (`to_csr`) and Zarr v3 persistence, stacks pack into flat CSR buffers.
 
+use crate::{CratermakerError, Result};
+use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 /// Supported primitive element dtypes for ragged columns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,7 +40,7 @@ impl RaggedDtype {
         }
     }
 
-    pub fn parse(s: &str) -> Result<Self, String> {
+    pub fn parse(s: &str) -> Result<Self> {
         match s {
             "float64" | "f64" => Ok(RaggedDtype::F64),
             "float32" | "f32" => Ok(RaggedDtype::F32),
@@ -48,14 +49,16 @@ impl RaggedDtype {
             "uint32" | "u32" => Ok(RaggedDtype::U32),
             "int32" | "i32" => Ok(RaggedDtype::I32),
             "bool" => Ok(RaggedDtype::Bool),
-            other => Err(format!("Unsupported ragged dtype: {other}")),
+            other => Err(CratermakerError::InvalidInput(format!(
+                "Unsupported ragged dtype: {other}"
+            ))),
         }
     }
 }
 
 impl std::str::FromStr for RaggedDtype {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
+    type Err = CratermakerError;
+    fn from_str(s: &str) -> Result<Self> {
         Self::parse(s)
     }
 }
@@ -125,7 +128,7 @@ impl RaggedCol {
         }
     }
 
-    pub fn extend_from(&mut self, other: &RaggedCol) -> Result<(), String> {
+    pub fn extend_from(&mut self, other: &RaggedCol) -> Result<()> {
         match (self, other) {
             (RaggedCol::F64(a), RaggedCol::F64(b)) => a.extend_from_slice(b),
             (RaggedCol::F32(a), RaggedCol::F32(b)) => a.extend_from_slice(b),
@@ -135,11 +138,11 @@ impl RaggedCol {
             (RaggedCol::I32(a), RaggedCol::I32(b)) => a.extend_from_slice(b),
             (RaggedCol::Bool(a), RaggedCol::Bool(b)) => a.extend_from_slice(b),
             (a, b) => {
-                return Err(format!(
+                return Err(CratermakerError::InvalidInput(format!(
                     "RaggedCol dtype mismatch: {:?} vs {:?}",
                     a.dtype(),
                     b.dtype()
-                ));
+                )));
             }
         }
         Ok(())
@@ -180,7 +183,7 @@ pub enum RaggedSchema {
     },
 }
 
-/// Flat CSR snapshot of a `RaggedFaceData` (or subset of faces), ready for Awkward/NumPy/Zarr.
+/// Flat CSR snapshot of a `RaggedFaceData` (or subset of faces), ready for Zarr persistence and FFI export.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RaggedCsr {
     pub schema: RaggedSchema,
@@ -194,99 +197,6 @@ pub struct RaggedCsr {
     pub inner_offsets: Option<Vec<u64>>,
     /// For `NestedRecord` only: inner field columns of length `n_inner`.
     pub inner_cols: BTreeMap<String, RaggedCol>,
-}
-
-impl RaggedCsr {
-    /// Generate an Awkward Array Form JSON matching `ak.from_buffers(form, n_face, buffers)`.
-    pub fn awkward_form_json(&self) -> serde_json::Value {
-        match &self.schema {
-            RaggedSchema::Scalar { dtype } => serde_json::json!({
-                "class": "ListOffsetArray",
-                "offsets": "i64",
-                "form_key": "outer",
-                "content": {
-                    "class": "NumpyArray",
-                    "primitive": dtype.as_str(),
-                    "form_key": "values"
-                }
-            }),
-            RaggedSchema::Record { fields } => {
-                let mut contents = serde_json::Map::new();
-                for (k, dt) in fields {
-                    contents.insert(
-                        k.clone(),
-                        serde_json::json!({
-                            "class": "NumpyArray",
-                            "primitive": dt.as_str(),
-                            "form_key": format!("outer__{k}")
-                        }),
-                    );
-                }
-                serde_json::json!({
-                    "class": "ListOffsetArray",
-                    "offsets": "i64",
-                    "form_key": "outer",
-                    "content": {
-                        "class": "RecordArray",
-                        "fields": fields.keys().cloned().collect::<Vec<_>>(),
-                        "contents": fields.keys().map(|k| contents[k].clone()).collect::<Vec<_>>()
-                    }
-                })
-            }
-            RaggedSchema::NestedRecord {
-                outer_fields,
-                inner_field_name,
-                inner_fields,
-            } => {
-                let mut field_names: Vec<String> = outer_fields.keys().cloned().collect();
-                let mut contents: Vec<serde_json::Value> = outer_fields
-                    .iter()
-                    .map(|(k, dt)| {
-                        serde_json::json!({
-                            "class": "NumpyArray",
-                            "primitive": dt.as_str(),
-                            "form_key": format!("outer__{k}")
-                        })
-                    })
-                    .collect();
-
-                let inner_names: Vec<String> = inner_fields.keys().cloned().collect();
-                let inner_contents: Vec<serde_json::Value> = inner_fields
-                    .iter()
-                    .map(|(k, dt)| {
-                        serde_json::json!({
-                            "class": "NumpyArray",
-                            "primitive": dt.as_str(),
-                            "form_key": format!("inner__{k}")
-                        })
-                    })
-                    .collect();
-
-                field_names.push(inner_field_name.clone());
-                contents.push(serde_json::json!({
-                    "class": "ListOffsetArray",
-                    "offsets": "i64",
-                    "form_key": "inner",
-                    "content": {
-                        "class": "RecordArray",
-                        "fields": inner_names,
-                        "contents": inner_contents
-                    }
-                }));
-
-                serde_json::json!({
-                    "class": "ListOffsetArray",
-                    "offsets": "i64",
-                    "form_key": "outer",
-                    "content": {
-                        "class": "RecordArray",
-                        "fields": field_names,
-                        "contents": contents
-                    }
-                })
-            }
-        }
-    }
 }
 
 /// Per-face storage for 1-level records.
@@ -551,19 +461,26 @@ impl RaggedFaceData {
     // ---- Specialized fast U64 tag operations (crater_id & general integer ID tags) ----
 
     /// Append `tag` to each face in `face_indices` (skipping duplicates if already present on a face).
-    pub fn push_u64(&mut self, face_indices: &[i64], tag: u64) -> Result<(), String> {
+    pub fn push_u64(&mut self, face_indices: &[usize], tag: u64) -> Result<()> {
         let lists = match &mut self.storage {
             RaggedStorage::U64Lists(v) => v,
-            _ => return Err("push_u64 is only valid on Scalar(U64) RaggedFaceData".to_string()),
+            _ => {
+                return Err(CratermakerError::InvalidInput(
+                    "push_u64 is only valid on Scalar(U64) RaggedFaceData".to_string(),
+                ));
+            }
         };
         if tag == 0 {
             return Ok(());
         }
-        for &f_raw in face_indices {
-            if f_raw < 0 || (f_raw as usize) >= self.n_face {
-                return Err(format!("face index {f_raw} out of range [0, {})", self.n_face));
+        for &f in face_indices {
+            if f >= self.n_face {
+                return Err(CratermakerError::IndexOutOfBounds(format!(
+                    "face index {f} out of range [0, {})",
+                    self.n_face
+                )));
             }
-            let stack = &mut lists[f_raw as usize];
+            let stack = &mut lists[f];
             if !stack.contains(&tag) {
                 stack.push(tag);
             }
@@ -575,16 +492,20 @@ impl RaggedFaceData {
     pub fn remove_u64(
         &mut self,
         remove_ids: &[u64],
-        face_indices: Option<&[i64]>,
-    ) -> Result<(), String> {
+        face_indices: Option<&[usize]>,
+    ) -> Result<()> {
         let lists = match &mut self.storage {
             RaggedStorage::U64Lists(v) => v,
-            _ => return Err("remove_u64 is only valid on Scalar(U64) RaggedFaceData".to_string()),
+            _ => {
+                return Err(CratermakerError::InvalidInput(
+                    "remove_u64 is only valid on Scalar(U64) RaggedFaceData".to_string(),
+                ));
+            }
         };
         if remove_ids.is_empty() {
             return Ok(());
         }
-        let rem_set: Option<HashSet<u64>> = if remove_ids.len() > 8 {
+        let rem_set: Option<FxHashSet<u64>> = if remove_ids.len() > 8 {
             Some(remove_ids.iter().copied().collect())
         } else {
             None
@@ -597,11 +518,14 @@ impl RaggedFaceData {
         };
 
         if let Some(faces) = face_indices {
-            for &f_raw in faces {
-                if f_raw < 0 || (f_raw as usize) >= self.n_face {
-                    return Err(format!("face index {f_raw} out of range [0, {})", self.n_face));
+            for &f in faces {
+                if f >= self.n_face {
+                    return Err(CratermakerError::IndexOutOfBounds(format!(
+                        "face index {f} out of range [0, {})",
+                        self.n_face
+                    )));
                 }
-                lists[f_raw as usize].retain(|&id| !should_remove(id));
+                lists[f].retain(|&id| !should_remove(id));
             }
         } else {
             for stack in lists.iter_mut() {
@@ -614,18 +538,25 @@ impl RaggedFaceData {
     }
 
     /// Return sorted unique non-zero `u64` values present across `face_indices` (or all faces if `None`).
-    pub fn unique_u64(&self, face_indices: Option<&[i64]>) -> Result<Vec<u64>, String> {
+    pub fn unique_u64(&self, face_indices: Option<&[usize]>) -> Result<Vec<u64>> {
         let lists = match &self.storage {
             RaggedStorage::U64Lists(v) => v,
-            _ => return Err("unique_u64 is only valid on Scalar(U64) RaggedFaceData".to_string()),
+            _ => {
+                return Err(CratermakerError::InvalidInput(
+                    "unique_u64 is only valid on Scalar(U64) RaggedFaceData".to_string(),
+                ));
+            }
         };
-        let mut seen = HashSet::new();
+        let mut seen: FxHashSet<u64> = FxHashSet::default();
         if let Some(faces) = face_indices {
-            for &f_raw in faces {
-                if f_raw < 0 || (f_raw as usize) >= self.n_face {
-                    return Err(format!("face index {f_raw} out of range [0, {})", self.n_face));
+            for &f in faces {
+                if f >= self.n_face {
+                    return Err(CratermakerError::IndexOutOfBounds(format!(
+                        "face index {f} out of range [0, {})",
+                        self.n_face
+                    )));
                 }
-                for &id in &lists[f_raw as usize] {
+                for &id in &lists[f] {
                     if id != 0 {
                         seen.insert(id);
                     }
@@ -646,17 +577,24 @@ impl RaggedFaceData {
     }
 
     /// Return true if `tag` appears on any face in `face_indices` (or any face if `None`).
-    pub fn contains_u64(&self, tag: u64, face_indices: Option<&[i64]>) -> Result<bool, String> {
+    pub fn contains_u64(&self, tag: u64, face_indices: Option<&[usize]>) -> Result<bool> {
         let lists = match &self.storage {
             RaggedStorage::U64Lists(v) => v,
-            _ => return Err("contains_u64 is only valid on Scalar(U64) RaggedFaceData".to_string()),
+            _ => {
+                return Err(CratermakerError::InvalidInput(
+                    "contains_u64 is only valid on Scalar(U64) RaggedFaceData".to_string(),
+                ));
+            }
         };
         if let Some(faces) = face_indices {
-            for &f_raw in faces {
-                if f_raw < 0 || (f_raw as usize) >= self.n_face {
-                    return Err(format!("face index {f_raw} out of range [0, {})", self.n_face));
+            for &f in faces {
+                if f >= self.n_face {
+                    return Err(CratermakerError::IndexOutOfBounds(format!(
+                        "face index {f} out of range [0, {})",
+                        self.n_face
+                    )));
                 }
-                if lists[f_raw as usize].contains(&tag) {
+                if lists[f].contains(&tag) {
                     return Ok(true);
                 }
             }
@@ -672,14 +610,14 @@ impl RaggedFaceData {
         n_layer: usize,
         dense: &[u64],
         attrs: serde_json::Map<String, serde_json::Value>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self> {
         if dense.len() != n_face * n_layer {
-            return Err(format!(
+            return Err(CratermakerError::DimensionMismatch(format!(
                 "Dense u64 length {} != n_face ({}) * n_layer ({})",
                 dense.len(),
                 n_face,
                 n_layer
-            ));
+            )));
         }
         let mut lists = Vec::with_capacity(n_face);
         for f in 0..n_face {
@@ -705,29 +643,40 @@ impl RaggedFaceData {
         &mut self,
         face_idx: usize,
         cols: BTreeMap<String, RaggedCol>,
-    ) -> Result<(), String> {
+    ) -> Result<()> {
         if face_idx >= self.n_face {
-            return Err(format!("face_idx {face_idx} out of range [0, {})", self.n_face));
+            return Err(CratermakerError::IndexOutOfBounds(format!(
+                "face_idx {face_idx} out of range [0, {})",
+                self.n_face
+            )));
         }
         let (fields, faces) = match &mut self.storage {
             RaggedStorage::Records { fields, faces } => (fields, faces),
-            _ => return Err("set_face_record requires Record schema".to_string()),
+            _ => {
+                return Err(CratermakerError::InvalidInput(
+                    "set_face_record requires Record schema".to_string(),
+                ));
+            }
         };
         let mut expected_len: Option<usize> = None;
         for (k, &dt) in fields.iter() {
             let col = cols
                 .get(k)
-                .ok_or_else(|| format!("Missing required record field '{k}'"))?;
+                .ok_or_else(|| CratermakerError::NotFound(format!("Missing required record field '{k}'")))?;
             if col.dtype() != dt {
-                return Err(format!(
+                return Err(CratermakerError::InvalidInput(format!(
                     "Field '{k}' dtype mismatch: expected {:?}, got {:?}",
                     dt,
                     col.dtype()
-                ));
+                )));
             }
             if let Some(el) = expected_len {
                 if col.len() != el {
-                    return Err(format!("Field '{k}' length {} != expected {}", col.len(), el));
+                    return Err(CratermakerError::DimensionMismatch(format!(
+                        "Field '{k}' length {} != expected {}",
+                        col.len(),
+                        el
+                    )));
                 }
             } else {
                 expected_len = Some(col.len());
@@ -743,9 +692,12 @@ impl RaggedFaceData {
         outer_cols: BTreeMap<String, RaggedCol>,
         inner_offsets: Vec<u64>,
         inner_cols: BTreeMap<String, RaggedCol>,
-    ) -> Result<(), String> {
+    ) -> Result<()> {
         if face_idx >= self.n_face {
-            return Err(format!("face_idx {face_idx} out of range [0, {})", self.n_face));
+            return Err(CratermakerError::IndexOutOfBounds(format!(
+                "face_idx {face_idx} out of range [0, {})",
+                self.n_face
+            )));
         }
         let (outer_fields, inner_fields, faces) = match &mut self.storage {
             RaggedStorage::Nested {
@@ -754,19 +706,27 @@ impl RaggedFaceData {
                 faces,
                 ..
             } => (outer_fields, inner_fields, faces),
-            _ => return Err("set_face_nested requires NestedRecord schema".to_string()),
+            _ => {
+                return Err(CratermakerError::InvalidInput(
+                    "set_face_nested requires NestedRecord schema".to_string(),
+                ));
+            }
         };
         let mut n_outer: Option<usize> = None;
         for (k, &dt) in outer_fields.iter() {
             let col = outer_cols
                 .get(k)
-                .ok_or_else(|| format!("Missing outer field '{k}'"))?;
+                .ok_or_else(|| CratermakerError::NotFound(format!("Missing outer field '{k}'")))?;
             if col.dtype() != dt {
-                return Err(format!("Outer field '{k}' dtype mismatch"));
+                return Err(CratermakerError::InvalidInput(format!(
+                    "Outer field '{k}' dtype mismatch"
+                )));
             }
             if let Some(el) = n_outer {
                 if col.len() != el {
-                    return Err(format!("Outer field '{k}' length mismatch"));
+                    return Err(CratermakerError::DimensionMismatch(format!(
+                        "Outer field '{k}' length mismatch"
+                    )));
                 }
             } else {
                 n_outer = Some(col.len());
@@ -774,18 +734,20 @@ impl RaggedFaceData {
         }
         let n_outer = n_outer.unwrap_or(0);
         if inner_offsets.len() != n_outer + 1 || inner_offsets[0] != 0 {
-            return Err(format!(
+            return Err(CratermakerError::InvalidInput(format!(
                 "inner_offsets must have length {} and start at 0",
                 n_outer + 1
-            ));
+            )));
         }
         let n_inner = *inner_offsets.last().unwrap() as usize;
         for (k, &dt) in inner_fields.iter() {
             let col = inner_cols
                 .get(k)
-                .ok_or_else(|| format!("Missing inner field '{k}'"))?;
+                .ok_or_else(|| CratermakerError::NotFound(format!("Missing inner field '{k}'")))?;
             if col.dtype() != dt || col.len() != n_inner {
-                return Err(format!("Inner field '{k}' dtype or length mismatch"));
+                return Err(CratermakerError::InvalidInput(format!(
+                    "Inner field '{k}' dtype or length mismatch"
+                )));
             }
         }
         faces[face_idx] = FaceNestedStack {
@@ -799,17 +761,18 @@ impl RaggedFaceData {
     // ---- CSR Packing / Unpacking / Diffing ----
 
     /// Pack all faces (or a `face_indices` subset) into a flat `RaggedCsr`.
-    pub fn to_csr(&self, face_indices: Option<&[i64]>) -> Result<RaggedCsr, String> {
+    pub fn to_csr(&self, face_indices: Option<&[usize]>) -> Result<RaggedCsr> {
         let indices: Vec<usize> = match face_indices {
             Some(fi) => {
-                let mut v = Vec::with_capacity(fi.len());
-                for &f_raw in fi {
-                    if f_raw < 0 || (f_raw as usize) >= self.n_face {
-                        return Err(format!("face index {f_raw} out of range [0, {})", self.n_face));
+                for &f in fi {
+                    if f >= self.n_face {
+                        return Err(CratermakerError::IndexOutOfBounds(format!(
+                            "face index {f} out of range [0, {})",
+                            self.n_face
+                        )));
                     }
-                    v.push(f_raw as usize);
                 }
-                v
+                fi.to_vec()
             }
             None => (0..self.n_face).collect(),
         };
@@ -946,21 +909,21 @@ impl RaggedFaceData {
     }
 
     /// Reconstruct a `RaggedFaceData` from a flat `RaggedCsr`.
-    pub fn from_csr(csr: &RaggedCsr) -> Result<Self, String> {
+    pub fn from_csr(csr: &RaggedCsr) -> Result<Self> {
         let n_face = csr.n_face;
         if csr.outer_offsets.len() != n_face + 1 {
-            return Err(format!(
+            return Err(CratermakerError::DimensionMismatch(format!(
                 "outer_offsets length {} != n_face + 1 ({})",
                 csr.outer_offsets.len(),
                 n_face + 1
-            ));
+            )));
         }
         match &csr.schema {
             RaggedSchema::Scalar { dtype } => {
                 let vals = csr
                     .outer_cols
                     .get("values")
-                    .ok_or("Missing 'values' column in Scalar CSR")?;
+                    .ok_or_else(|| CratermakerError::DataCorruption("Missing 'values' column in Scalar CSR".into()))?;
                 let mut data = Self::new_scalar(n_face, *dtype, csr.attrs.clone());
                 match (&mut data.storage, vals) {
                     (RaggedStorage::U64Lists(lists), RaggedCol::U64(v)) => {
@@ -984,7 +947,7 @@ impl RaggedFaceData {
                             *face_col = col.slice(s, e);
                         }
                     }
-                    _ => return Err("Scalar CSR dtype mismatch".to_string()),
+                    _ => return Err(CratermakerError::DataCorruption("Scalar CSR dtype mismatch".into())),
                 }
                 Ok(data)
             }
@@ -998,7 +961,7 @@ impl RaggedFaceData {
                         let c = csr
                             .outer_cols
                             .get(k)
-                            .ok_or_else(|| format!("Missing field '{k}' in Record CSR"))?;
+                            .ok_or_else(|| CratermakerError::DataCorruption(format!("Missing field '{k}' in Record CSR")))?;
                         cols.insert(k.clone(), c.slice(s, e));
                     }
                     faces.push(FaceRecordStack { cols });
@@ -1020,7 +983,7 @@ impl RaggedFaceData {
                 let g_inner_off = csr
                     .inner_offsets
                     .as_ref()
-                    .ok_or("Missing inner_offsets in NestedRecord CSR")?;
+                    .ok_or_else(|| CratermakerError::DataCorruption("Missing inner_offsets in NestedRecord CSR".into()))?;
                 let mut faces = Vec::with_capacity(n_face);
                 for f in 0..n_face {
                     let os = csr.outer_offsets[f] as usize;
@@ -1030,7 +993,7 @@ impl RaggedFaceData {
                         let c = csr
                             .outer_cols
                             .get(k)
-                            .ok_or_else(|| format!("Missing outer field '{k}'"))?;
+                            .ok_or_else(|| CratermakerError::DataCorruption(format!("Missing outer field '{k}'")))?;
                         ocols.insert(k.clone(), c.slice(os, oe));
                     }
                     let is_base = g_inner_off[os];
@@ -1044,7 +1007,7 @@ impl RaggedFaceData {
                         let c = csr
                             .inner_cols
                             .get(k)
-                            .ok_or_else(|| format!("Missing inner field '{k}'"))?;
+                            .ok_or_else(|| CratermakerError::DataCorruption(format!("Missing inner field '{k}'")))?;
                         icols.insert(k.clone(), c.slice(is_base as usize, ie_base as usize));
                     }
                     faces.push(FaceNestedStack {
@@ -1068,9 +1031,11 @@ impl RaggedFaceData {
     }
 
     /// Return sorted list of face indices whose stacks differ bit-for-bit from `other`.
-    pub fn diff_faces(&self, other: &Self) -> Result<Vec<u32>, String> {
+    pub fn diff_faces(&self, other: &Self) -> Result<Vec<u32>> {
         if self.n_face != other.n_face || self.schema() != other.schema() {
-            return Err("Cannot diff RaggedFaceData with different n_face or schema".to_string());
+            return Err(CratermakerError::InvalidInput(
+                "Cannot diff RaggedFaceData with different n_face or schema".to_string(),
+            ));
         }
         let mut changed = Vec::new();
         match (&self.storage, &other.storage) {
@@ -1123,15 +1088,21 @@ impl RaggedFaceData {
                     }
                 }
             }
-            _ => return Err("Storage variant mismatch during diff_faces".to_string()),
+            _ => {
+                return Err(CratermakerError::DataCorruption(
+                    "Storage variant mismatch during diff_faces".to_string(),
+                ));
+            }
         }
         Ok(changed)
     }
 
     /// Apply a sparse per-face update `(face_ids, sub_csr)` in place.
-    pub fn apply_patch(&mut self, face_ids: &[u32], patch_csr: &RaggedCsr) -> Result<(), String> {
+    pub fn apply_patch(&mut self, face_ids: &[u32], patch_csr: &RaggedCsr) -> Result<()> {
         if face_ids.len() != patch_csr.n_face {
-            return Err("Patch face_ids length != patch_csr.n_face".to_string());
+            return Err(CratermakerError::DimensionMismatch(
+                "Patch face_ids length != patch_csr.n_face".to_string(),
+            ));
         }
         let patch_data = Self::from_csr(patch_csr)?;
         match (&mut self.storage, patch_data.storage) {
@@ -1169,7 +1140,11 @@ impl RaggedFaceData {
                     dst[fid as usize] = stack;
                 }
             }
-            _ => return Err("Schema mismatch when applying ragged patch".to_string()),
+            _ => {
+                return Err(CratermakerError::InvalidInput(
+                    "Schema mismatch when applying ragged patch".to_string(),
+                ));
+            }
         }
         Ok(())
     }
@@ -1200,7 +1175,7 @@ mod tests {
         let diff = r.diff_faces(&before).unwrap();
         assert_eq!(diff, vec![3u32]);
 
-        let patch_idx: Vec<i64> = diff.iter().map(|&x| x as i64).collect();
+        let patch_idx: Vec<usize> = diff.iter().map(|&x| x as usize).collect();
         let patch = r.to_csr(Some(&patch_idx)).unwrap();
         let mut patched = before.clone();
         patched.apply_patch(&diff, &patch).unwrap();
@@ -1234,8 +1209,6 @@ mod tests {
         let csr = strat.to_csr(None).unwrap();
         assert_eq!(csr.outer_offsets, vec![0, 0, 2, 2, 2]);
         assert_eq!(csr.inner_offsets.as_ref().unwrap(), &vec![0, 2, 3]);
-        let form = csr.awkward_form_json();
-        assert_eq!(form["class"], "ListOffsetArray");
 
         let restored = RaggedFaceData::from_csr(&csr).unwrap();
         assert!(restored.diff_faces(&strat).unwrap().is_empty());

@@ -73,7 +73,8 @@ class ZahnleProduction(ModelProduction):
         version: str | None = None,
         case: str = "A",
         chronology: str = "decay",
-        nj_15: FloatLike = 0.005,
+        chronology_mode: str | None = None,
+        nj_15: FloatLike | None = None,
         target: Target | str | None = None,
         rng: Rng | None = None,
         rng_seed: int | None = None,
@@ -121,6 +122,11 @@ class ZahnleProduction(ModelProduction):
 
         if version is None:
             version = target_obj.name if target_obj.name in self._PEC_CATALOGUE else "Europa"
+
+        if chronology_mode is not None:
+            chronology = chronology_mode
+        if nj_15 is None:
+            nj_15 = float(production_bindings.ZAHNLE_DEFAULT_NJ15)
 
         object.__setattr__(self, "_generator_type", "projectile")
         self.version = version

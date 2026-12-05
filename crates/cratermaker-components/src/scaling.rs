@@ -75,12 +75,12 @@ pub struct TransientScaling {
 /// The transient crater diameter (m).
 pub fn projectile_to_transient(projectile_diameter: f64, s: &TransientScaling) -> f64 {
     let projectile_radius = projectile_diameter / 2.0;
-    let projectile_mass = (4.0 / 3.0) * PI * projectile_radius.powf(3.0) * s.projectile_density;
+    let projectile_mass = (4.0 / 3.0) * PI * projectile_radius.powi(3) * s.projectile_density;
     let c1 = 1.0 + 0.5 * s.mu;
     let c2 = (-3.0 * s.mu) / (2.0 + s.mu);
 
     // Dimensionless quantities
-    let vv2 = s.vertical_velocity.powf(2.0);
+    let vv2 = s.vertical_velocity.powi(2);
     let pitwo = (s.gravity * projectile_radius) / vv2;
     let pithree = s.ybar / (s.target_density * vv2);
     let pifour = s.target_density / s.projectile_density;
@@ -219,6 +219,24 @@ pub struct ScalingFactors {
     pub final_exp: f64,
 }
 
+/// Nominal simple-to-complex transition diameter (m) as a function of surface gravity (m/s²)
+/// and crustal regime (Schenk et al. 2021).
+pub fn transition_diameter_from_gravity(
+    gravity: f64,
+    transition_scale_type: TransitionScaleType,
+) -> Result<f64> {
+    if !(gravity > 0.0 && gravity.is_finite()) {
+        return Err(CratermakerError::InvalidInput(format!(
+            "gravity must be positive and finite, got {gravity}"
+        )));
+    }
+    let (a, b) = match transition_scale_type {
+        TransitionScaleType::Ice => (-0.706_698_561_723_086_4, 3.522_686_336_318_02),
+        TransitionScaleType::Silicate => (-0.548_457_569_457_569_7, 4.273_339),
+    };
+    Ok(10.0_f64.powf(a * gravity.log10() + b))
+}
+
 impl FinalScaling {
     /// Construct the default Cratermaker Monte Carlo final-crater scaling model from target gravity (m/s²)
     /// and crustal transition regime (Schenk et al. 2021; Melosh 1989; Holsapple 1993; Croft 1985).
@@ -227,16 +245,11 @@ impl FinalScaling {
         transition_scale_type: TransitionScaleType,
         multiring_transition: Option<f64>,
     ) -> Result<Self> {
-        if !(gravity > 0.0 && gravity.is_finite()) {
-            return Err(CratermakerError::InvalidInput(format!(
-                "gravity must be positive and finite, got {gravity}"
-            )));
-        }
-        let (a, b, sigma) = match transition_scale_type {
-            TransitionScaleType::Ice => (-0.706_698_561_723_086_4, 3.522_686_336_318_02, 0.103_378_900_915_265_12),
-            TransitionScaleType::Silicate => (-0.548_457_569_457_569_7, 4.273_339, 0.069_989_882_289_072_5),
+        let transition_nominal = transition_diameter_from_gravity(gravity, transition_scale_type)?;
+        let sigma = match transition_scale_type {
+            TransitionScaleType::Ice => 0.103_378_900_915_265_12,
+            TransitionScaleType::Silicate => 0.069_989_882_289_072_5,
         };
-        let transition_nominal = 10.0_f64.powf(a * gravity.log10() + b);
         let multiring = multiring_transition.unwrap_or(MULTIRING_TRANSITION_RATIO * transition_nominal);
         Ok(Self {
             transition_nominal,

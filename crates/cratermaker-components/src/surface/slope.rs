@@ -11,19 +11,6 @@ use ndarray::prelude::*;
 use rayon::prelude::*;
 use std::f64::consts::{PI, TAU};
 
-/// Computes the gradient vector in a radial direction defined by the face bearing at a face using the Green-Gauss method.
-///
-///
-/// This function is designed to be parallel and returns a 1D array of slopes
-/// corresponding to the provided face indices.
-///
-/// # Arguments
-/// * `variable` - The variable to compute the gradient for at each face (1D array).
-/// * `region` - Reference to the local surface data structure containing mesh information.
-///
-/// # Returns
-/// An arrays of radial gradient values same length as `face_indices`.
-///
 /// Local outward radial azimuth (radians clockwise from north) at face `f` relative to the region center.
 #[inline]
 fn local_radial_azimuth_rad(f: usize, region: &LocalSurfaceView<'_>, fallback_bearing_deg: f64) -> f64 {
@@ -154,12 +141,7 @@ fn compute_one_face_gradient(
             continue;
         }
         let e = edge_id as usize;
-        let Some((f1, f2)) = extract_edge_faces(
-            region.edge_face_connectivity.row(e),
-            e,
-            region.n_face,
-            "compute_one_face_gradient",
-        ) else {
+        let Some((f1, f2)) = extract_edge_faces(region.edge_face_connectivity.row(e), region.n_face) else {
             continue;
         };
         let other = if f == f1 {
@@ -503,5 +485,92 @@ fn slope_collapse_field_inner(
         Vec::new()
     };
     Ok((total_delta, transfers))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::surface::compute_edge_distances;
+    use crate::surface::grid::{INT_FILL_VALUE, SurfaceGrid};
+    use crate::surface::meshgen::build_icosphere_voronoi;
+
+    #[test]
+    fn slope_and_slope_collapse_conserve_volume() {
+        let body_r = 10.0e3;
+        let ico = build_icosphere_voronoi(2, INT_FILL_VALUE);
+        let fnc = ndarray::Array2::from_shape_vec((ico.n_face, 6), ico.face_node_connectivity).unwrap();
+        let grid = SurfaceGrid::from_topology(
+            Array1::from_vec(ico.node_lon),
+            Array1::from_vec(ico.node_lat),
+            fnc,
+        )
+        .unwrap();
+        let face_area = grid.face_area.mapv(|a| a * body_r * body_r);
+        let edge_length = compute_edge_distances(
+            grid.edge_node_connectivity.view(),
+            grid.node_lon.mapv(f64::to_radians).view(),
+            grid.node_lat.mapv(f64::to_radians).view(),
+            body_r,
+        )
+        .unwrap();
+        let edge_face_distance = compute_edge_distances(
+            grid.edge_face_connectivity.view(),
+            grid.face_lon.mapv(f64::to_radians).view(),
+            grid.face_lat.mapv(f64::to_radians).view(),
+            body_r,
+        )
+        .unwrap();
+
+        // Constant elevation has zero slope everywhere
+        let flat = Array1::from_elem(grid.n_face, 50.0);
+        let flat_region = LocalSurfaceView {
+            n_face: grid.n_face,
+            face_area: face_area.view(),
+            face_elevation: flat.view(),
+            face_indices: None,
+            face_lon: grid.face_lon.view(),
+            face_lat: grid.face_lat.view(),
+            n_node: grid.n_node,
+            edge_length: edge_length.view(),
+            face_edge_connectivity: grid.face_edge_connectivity.view(),
+            node_face_connectivity: grid.node_face_connectivity.view(),
+            edge_face_connectivity: grid.edge_face_connectivity.view(),
+            edge_face_distance: edge_face_distance.view(),
+            face_bearing: None,
+            location: None,
+        };
+        let slopes_flat = compute_slope(&flat_region).unwrap();
+        assert!(slopes_flat.iter().all(|&s| s.abs() < 1e-12));
+
+        // Steep meridional hill collapses below critical_slope while conserving total volume
+        let hill = grid.face_lat.mapv(|lat| 20_000.0 * lat.to_radians().sin());
+        let hill_region = LocalSurfaceView {
+            face_elevation: hill.view(),
+            ..flat_region
+        };
+        let pre_max = compute_slope(&hill_region)
+            .unwrap()
+            .iter()
+            .copied()
+            .fold(0.0_f64, f64::max);
+        let crit = 0.7; // ~35 deg
+        assert!(pre_max > 1.5);
+        let (delta, transfers) = slope_collapse_with_transfers(crit, &hill_region).unwrap();
+        assert!(!transfers.is_empty());
+        let net_vol: f64 = (&delta * &face_area).sum();
+        assert!(net_vol.abs() < 1e-6 * face_area.sum());
+
+        let collapsed = &hill + &delta;
+        let post_region = LocalSurfaceView {
+            face_elevation: collapsed.view(),
+            ..flat_region
+        };
+        let post_max = compute_slope(&post_region)
+            .unwrap()
+            .iter()
+            .copied()
+            .fold(0.0_f64, f64::max);
+        assert!(post_max <= crit * 1.001);
+    }
 }
 

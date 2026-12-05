@@ -1,6 +1,7 @@
 //! Shared persistence, atomic JSON manifest I/O, time-variable lookup, and byte-shuffle XOR helpers
 //! used across Cratermaker's Zarr (`SurfaceStore`) and Parquet (`CountingStore`) storage backends.
 
+use crate::{CratermakerError, Result};
 use rayon::prelude::*;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -13,14 +14,15 @@ pub(crate) fn write_json_atomic<T: Serialize>(
     root_dir: &Path,
     filename: &str,
     value: &T,
-) -> Result<(), String> {
+) -> Result<()> {
     let target = root_dir.join(filename);
     let tmp = root_dir.join(format!(".{filename}.tmp"));
     let json = serde_json::to_string_pretty(value)
-        .map_err(|e| format!("Manifest serialize error ({filename}): {e}"))?;
-    fs::write(&tmp, json).map_err(|e| format!("Failed to write temp manifest ({filename}): {e}"))?;
+        .map_err(|e| CratermakerError::Storage(format!("Manifest serialize error ({filename}): {e}")))?;
+    fs::write(&tmp, json)
+        .map_err(|e| CratermakerError::Storage(format!("Failed to write temp manifest ({filename}): {e}")))?;
     fs::rename(&tmp, &target)
-        .map_err(|e| format!("Failed to rename manifest ({filename}): {e}"))?;
+        .map_err(|e| CratermakerError::Storage(format!("Failed to rename manifest ({filename}): {e}")))?;
     Ok(())
 }
 
@@ -28,15 +30,15 @@ pub(crate) fn write_json_atomic<T: Serialize>(
 pub(crate) fn read_json_if_exists<T: DeserializeOwned>(
     root_dir: &Path,
     filename: &str,
-) -> Result<Option<T>, String> {
+) -> Result<Option<T>> {
     let path = root_dir.join(filename);
     if !path.exists() {
         return Ok(None);
     }
     let txt = fs::read_to_string(&path)
-        .map_err(|e| format!("Failed to read manifest ({filename}): {e}"))?;
+        .map_err(|e| CratermakerError::Storage(format!("Failed to read manifest ({filename}): {e}")))?;
     let parsed = serde_json::from_str(&txt)
-        .map_err(|e| format!("Failed to parse manifest ({filename}): {e}"))?;
+        .map_err(|e| CratermakerError::Storage(format!("Failed to parse manifest ({filename}): {e}")))?;
     Ok(Some(parsed))
 }
 

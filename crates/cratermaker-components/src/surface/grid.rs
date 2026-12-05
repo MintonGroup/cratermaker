@@ -15,6 +15,7 @@
 
 use crate::surface::kdtree::lonlat_deg_to_unit_xyz;
 use crate::surface::storage::{VarData, VarPayload, ensure_group, read_typed_array, write_typed_array};
+use crate::{CratermakerError, Result};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rayon::prelude::*;
 use std::f64::consts::PI;
@@ -133,10 +134,14 @@ impl SurfaceGrid {
         node_lon: Array1<f64>,
         node_lat: Array1<f64>,
         face_node_connectivity: Array2<i64>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self> {
         let n_node = node_lon.len();
         if node_lat.len() != n_node {
-            return Err(format!("node_lon has {} entries but node_lat has {}", n_node, node_lat.len()));
+            return Err(CratermakerError::DimensionMismatch(format!(
+                "node_lon has {} entries but node_lat has {}",
+                n_node,
+                node_lat.len()
+            )));
         }
         let face_node_connectivity = face_node_connectivity.as_standard_layout().into_owned();
         let (n_face, n_max_face_nodes) = face_node_connectivity.dim();
@@ -151,17 +156,23 @@ impl SurfaceGrid {
             .map(|(f, row)| {
                 let n = row.iter().take_while(|&&v| v != INT_FILL_VALUE).count();
                 if let Some(&bad) = row[n..].iter().find(|&&v| v != INT_FILL_VALUE) {
-                    return Err(format!("face {f}: node index {bad} follows fill padding"));
+                    return Err(CratermakerError::InvalidInput(format!(
+                        "face {f}: node index {bad} follows fill padding"
+                    )));
                 }
                 if let Some(&bad) = row[..n].iter().find(|&&v| v < 0 || v as usize >= n_node) {
-                    return Err(format!("face {f}: node index {bad} is out of range for {n_node} nodes"));
+                    return Err(CratermakerError::InvalidInput(format!(
+                        "face {f}: node index {bad} is out of range for {n_node} nodes"
+                    )));
                 }
                 if n < 3 {
-                    return Err(format!("face {f} has {n} nodes; at least 3 are required"));
+                    return Err(CratermakerError::InvalidInput(format!(
+                        "face {f} has {n} nodes; at least 3 are required"
+                    )));
                 }
                 Ok(n as i64)
             })
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<_>>()?;
 
         // Node Cartesian coordinates
         let (lon_v, lat_v) = (node_lon.to_vec(), node_lat.to_vec());
@@ -287,7 +298,7 @@ impl SurfaceGrid {
 
         let col = |k: usize| Array1::from_iter(node_xyz.iter().map(|p| p[k]));
         let fcol = |k: usize| Array1::from_iter(face_geom.iter().map(|g| g.0[k]));
-        let shape_err = |e: ndarray::ShapeError| e.to_string();
+        let shape_err = |e: ndarray::ShapeError| CratermakerError::DimensionMismatch(e.to_string());
         Ok(Self {
             n_node,
             n_face,
@@ -321,7 +332,7 @@ impl SurfaceGrid {
     }
 
     /// Build the grid from a persisted topology.
-    pub fn from_store_topology(topology: GridTopology) -> Result<Self, String> {
+    pub fn from_store_topology(topology: GridTopology) -> Result<Self> {
         Self::from_topology(topology.node_lon, topology.node_lat, topology.face_node_connectivity)
     }
 }
@@ -330,8 +341,9 @@ impl SurfaceGrid {
 // grid.zarr store
 // ------------------------------------------------------------------------------------------------
 
-fn open_store(dir: &Path) -> Result<ReadableWritableListableStorage, String> {
-    let fs_store = FilesystemStore::new(dir).map_err(|e| format!("Failed to open grid store {}: {e}", dir.display()))?;
+fn open_store(dir: &Path) -> Result<ReadableWritableListableStorage> {
+    let fs_store = FilesystemStore::new(dir)
+        .map_err(|e| CratermakerError::Storage(format!("Failed to open grid store {}: {e}", dir.display())))?;
     Ok(Arc::new(fs_store))
 }
 
@@ -351,34 +363,35 @@ fn write_group_attrs(
     store: &ReadableWritableListableStorage,
     path: &str,
     attrs: &serde_json::Map<String, serde_json::Value>,
-) -> Result<(), String> {
+) -> Result<()> {
     let mut group = zarrs::group::GroupBuilder::new()
         .build(store.clone(), path)
-        .map_err(|e| format!("Failed to build Zarr group {path}: {e}"))?;
+        .map_err(|e| CratermakerError::Storage(format!("Failed to build Zarr group {path}: {e}")))?;
     *group.attributes_mut() = attrs.clone();
     group
         .store_metadata()
-        .map_err(|e| format!("Failed to write Zarr group metadata {path}: {e}"))
+        .map_err(|e| CratermakerError::Storage(format!("Failed to write Zarr group metadata {path}: {e}")))
 }
 
-fn array_shape(store: &ReadableWritableListableStorage, path: &str) -> Result<Vec<usize>, String> {
-    let array = Array::open(store.clone(), path).map_err(|e| format!("Failed to open Zarr array {path}: {e}"))?;
+fn array_shape(store: &ReadableWritableListableStorage, path: &str) -> Result<Vec<usize>> {
+    let array = Array::open(store.clone(), path)
+        .map_err(|e| CratermakerError::Storage(format!("Failed to open Zarr array {path}: {e}")))?;
     Ok(array.shape().iter().map(|&s| s as usize).collect())
 }
 
-fn read_i64_1d(store: &ReadableWritableListableStorage, path: &str) -> Result<Array1<i64>, String> {
+fn read_i64_1d(store: &ReadableWritableListableStorage, path: &str) -> Result<Array1<i64>> {
     let shape = array_shape(store, path)?;
     match read_typed_array(store, path, "int64", &shape)? {
         VarData::I64(v) => Ok(Array1::from(v)),
-        _ => Err(format!("{path} is not int64")),
+        _ => Err(CratermakerError::Storage(format!("{path} is not int64"))),
     }
 }
 
-fn read_f64_1d(store: &ReadableWritableListableStorage, path: &str) -> Result<Array1<f64>, String> {
+fn read_f64_1d(store: &ReadableWritableListableStorage, path: &str) -> Result<Array1<f64>> {
     let shape = array_shape(store, path)?;
     match read_typed_array(store, path, "float64", &shape)? {
         VarData::F64(v) => Ok(Array1::from(v)),
-        _ => Err(format!("{path} is not float64")),
+        _ => Err(CratermakerError::Storage(format!("{path} is not float64"))),
     }
 }
 
@@ -395,17 +408,23 @@ pub fn write_grid_store(
     node_lat: ArrayView1<'_, f64>,
     face_node_connectivity: ArrayView2<'_, i64>,
     attrs: &serde_json::Map<String, serde_json::Value>,
-) -> Result<(), String> {
+) -> Result<()> {
     let n_node = node_lon.len();
     if node_lat.len() != n_node {
-        return Err(format!("node_lon has {} entries but node_lat has {}", n_node, node_lat.len()));
+        return Err(CratermakerError::DimensionMismatch(format!(
+            "node_lon has {} entries but node_lat has {}",
+            n_node,
+            node_lat.len()
+        )));
     }
     let (n_face, n_max) = face_node_connectivity.dim();
     let tmp = sibling_temp_dir(path, "tmp");
     if tmp.exists() {
-        fs::remove_dir_all(&tmp).map_err(|e| format!("Failed to clear {}: {e}", tmp.display()))?;
+        fs::remove_dir_all(&tmp)
+            .map_err(|e| CratermakerError::Storage(format!("Failed to clear {}: {e}", tmp.display())))?;
     }
-    fs::create_dir_all(&tmp).map_err(|e| format!("Failed to create {}: {e}", tmp.display()))?;
+    fs::create_dir_all(&tmp)
+        .map_err(|e| CratermakerError::Storage(format!("Failed to create {}: {e}", tmp.display())))?;
     let store = open_store(&tmp)?;
 
     let mut root_attrs = attrs.clone();
@@ -430,38 +449,46 @@ pub fn write_grid_store(
     drop(store);
 
     if path.exists() {
-        fs::remove_dir_all(path).map_err(|e| format!("Failed to remove old grid store {}: {e}", path.display()))?;
+        fs::remove_dir_all(path)
+            .map_err(|e| CratermakerError::Storage(format!("Failed to remove old grid store {}: {e}", path.display())))?;
     }
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
+        fs::create_dir_all(parent)
+            .map_err(|e| CratermakerError::Storage(format!("Failed to create {}: {e}", parent.display())))?;
     }
-    fs::rename(&tmp, path).map_err(|e| format!("Failed to move grid store into place at {}: {e}", path.display()))
+    fs::rename(&tmp, path)
+        .map_err(|e| CratermakerError::Storage(format!("Failed to move grid store into place at {}: {e}", path.display())))
 }
 
 /// Read the root attributes of `grid.zarr` without loading any arrays.
-pub fn read_grid_attrs(path: &Path) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+pub fn read_grid_attrs(path: &Path) -> Result<serde_json::Map<String, serde_json::Value>> {
     let store = open_store(path)?;
-    let group = Group::open(store, "/").map_err(|e| format!("Failed to open grid store {}: {e}", path.display()))?;
+    let group = Group::open(store, "/")
+        .map_err(|e| CratermakerError::Storage(format!("Failed to open grid store {}: {e}", path.display())))?;
     let attrs = group.attributes().clone();
     match attrs.get("cratermaker_format").and_then(|v| v.as_str()) {
         Some(GRID_FORMAT) => Ok(attrs),
-        other => Err(format!("{} is not a Cratermaker grid store (format {other:?})", path.display())),
+        other => Err(CratermakerError::Storage(format!(
+            "{} is not a Cratermaker grid store (format {other:?})",
+            path.display()
+        ))),
     }
 }
 
 /// Read the topology and root attributes of `grid.zarr`.
-pub fn read_grid_store(path: &Path) -> Result<GridTopology, String> {
+pub fn read_grid_store(path: &Path) -> Result<GridTopology> {
     let attrs = read_grid_attrs(path)?;
     let store = open_store(path)?;
     let node_lon = read_f64_1d(&store, "/node_lon")?;
     let node_lat = read_f64_1d(&store, "/node_lat")?;
     let shape = array_shape(&store, "/face_node_connectivity")?;
     if shape.len() != 2 {
-        return Err("face_node_connectivity must be 2-D".into());
+        return Err(CratermakerError::Storage("face_node_connectivity must be 2-D".into()));
     }
     let fnc = match read_typed_array(&store, "/face_node_connectivity", "int64", &shape)? {
-        VarData::I64(v) => Array2::from_shape_vec((shape[0], shape[1]), v).map_err(|e| e.to_string())?,
-        _ => return Err("face_node_connectivity is not int64".into()),
+        VarData::I64(v) => Array2::from_shape_vec((shape[0], shape[1]), v)
+            .map_err(|e| CratermakerError::Storage(e.to_string()))?,
+        _ => return Err(CratermakerError::Storage("face_node_connectivity is not int64".into())),
     };
     Ok(GridTopology {
         node_lon,
@@ -472,14 +499,15 @@ pub fn read_grid_store(path: &Path) -> Result<GridTopology, String> {
 }
 
 /// Write (or replace) the region `name` of an existing `grid.zarr`.
-pub fn write_grid_region(path: &Path, name: &str, region: &GridRegion) -> Result<(), String> {
+pub fn write_grid_region(path: &Path, name: &str, region: &GridRegion) -> Result<()> {
     if name.is_empty() || name.contains('/') {
-        return Err(format!("Invalid region name {name:?}"));
+        return Err(CratermakerError::Storage(format!("Invalid region name {name:?}")));
     }
     read_grid_attrs(path)?;
     let region_dir = path.join("regions").join(name);
     if region_dir.exists() {
-        fs::remove_dir_all(&region_dir).map_err(|e| format!("Failed to remove {}: {e}", region_dir.display()))?;
+        fs::remove_dir_all(&region_dir)
+            .map_err(|e| CratermakerError::Storage(format!("Failed to remove {}: {e}", region_dir.display())))?;
     }
     let store = open_store(path)?;
     ensure_group(&store, "/regions")?;
@@ -497,13 +525,14 @@ pub fn write_grid_region(path: &Path, name: &str, region: &GridRegion) -> Result
 }
 
 /// Read the region `name` of `grid.zarr`, or `None` if the store has no such region.
-pub fn read_grid_region(path: &Path, name: &str) -> Result<Option<GridRegion>, String> {
+pub fn read_grid_region(path: &Path, name: &str) -> Result<Option<GridRegion>> {
     if !path.join("regions").join(name).join("zarr.json").exists() {
         return Ok(None);
     }
     let store = open_store(path)?;
     let group_path = format!("/regions/{name}");
-    let group = Group::open(store.clone(), &group_path).map_err(|e| format!("Failed to open region {name}: {e}"))?;
+    let group = Group::open(store.clone(), &group_path)
+        .map_err(|e| CratermakerError::Storage(format!("Failed to open region {name}: {e}")))?;
     Ok(Some(GridRegion {
         face_indices: read_i64_1d(&store, &format!("{group_path}/face_indices"))?,
         node_indices: read_i64_1d(&store, &format!("{group_path}/node_indices"))?,

@@ -10,6 +10,7 @@ import xarray as xr
 from tqdm import tqdm
 
 from cratermaker import __version__ as cratermaker_version
+from cratermaker.bindings import surface_bindings
 from cratermaker.components.counting._plotting import _ring_polydata, _ring_vertex_count
 from cratermaker.components.crater import Crater
 from cratermaker.constants import VECTOR_DRIVER_TO_EXTENSION_MAP, FloatLike
@@ -334,9 +335,34 @@ class _CountingExportMixin:
                     rads = np.where(np.isnan(md), rad0, md)
                 else:
                     rads = rad0
+                semimajor = (
+                    np.asarray(ds["semimajor_axis"].values, dtype=np.float64)
+                    if "semimajor_axis" in ds
+                    else rads.copy()
+                )
+                semiminor = (
+                    np.asarray(ds["semiminor_axis"].values, dtype=np.float64)
+                    if "semiminor_axis" in ds
+                    else rads.copy()
+                )
+                orient = (
+                    np.asarray(ds["orientation"].values, dtype=np.float64)
+                    if "orientation" in ds
+                    else np.zeros_like(rads)
+                )
+                if use_measured_properties:
+                    if "measured_semimajor_axis" in ds:
+                        ma = np.asarray(ds["measured_semimajor_axis"].values, dtype=np.float64)
+                        semimajor = np.where(np.isnan(ma), semimajor, ma)
+                    if "measured_semiminor_axis" in ds:
+                        mb = np.asarray(ds["measured_semiminor_axis"].values, dtype=np.float64)
+                        semiminor = np.where(np.isnan(mb), semiminor, mb)
+                    if "measured_orientation" in ds:
+                        mo = np.asarray(ds["measured_orientation"].values, dtype=np.float64)
+                        orient = np.where(np.isnan(mo), orient, mo)
             else:
                 attrs_df = pd.DataFrame()
-                lons = lats = rads = np.empty(0, dtype=np.float64)
+                lons = lats = semimajor = semiminor = orient = np.empty(0, dtype=np.float64)
         else:
             crater_list = self._validate_export_args(crater_type=crater_type, interval=interval, craters=craters)
             if len(crater_list) > 0:
@@ -345,37 +371,42 @@ class _CountingExportMixin:
                 if use_measured_properties:
                     lons = np.fromiter((c.measured_location[0] for c in crater_list), dtype=np.float64, count=len(crater_list))
                     lats = np.fromiter((c.measured_location[1] for c in crater_list), dtype=np.float64, count=len(crater_list))
-                    rads = np.fromiter((c.measured_radius for c in crater_list), dtype=np.float64, count=len(crater_list))
+                    semimajor = np.fromiter(
+                        (c.measured_semimajor_axis for c in crater_list), dtype=np.float64, count=len(crater_list)
+                    )
+                    semiminor = np.fromiter(
+                        (c.measured_semiminor_axis for c in crater_list), dtype=np.float64, count=len(crater_list)
+                    )
+                    orient = np.fromiter(
+                        (c.measured_orientation for c in crater_list), dtype=np.float64, count=len(crater_list)
+                    )
                 else:
                     lons = np.fromiter((c.location[0] for c in crater_list), dtype=np.float64, count=len(crater_list))
                     lats = np.fromiter((c.location[1] for c in crater_list), dtype=np.float64, count=len(crater_list))
-                    rads = np.fromiter((c.radius for c in crater_list), dtype=np.float64, count=len(crater_list))
+                    semimajor = np.fromiter((c.semimajor_axis for c in crater_list), dtype=np.float64, count=len(crater_list))
+                    semiminor = np.fromiter((c.semiminor_axis for c in crater_list), dtype=np.float64, count=len(crater_list))
+                    orient = np.fromiter((c.orientation for c in crater_list), dtype=np.float64, count=len(crater_list))
             else:
                 attrs_df = pd.DataFrame()
-                lons = lats = rads = np.empty(0, dtype=np.float64)
+                lons = lats = semimajor = semiminor = orient = np.empty(0, dtype=np.float64)
 
-        # Build rim polygons via fast vectorized spherical trigonometry on the target sphere
-        n_craters = len(rads)
+        # Build rim polygons via Rust geodesic ellipse evaluation on the target sphere
+        n_craters = len(lons)
         geoms: list[Polygon] = []
         if n_craters > 0:
-            bearings = np.linspace(0.0, 2.0 * np.pi, n_vertices, endpoint=False)
-            cos_b = np.cos(bearings)[None, :]
-            sin_b = np.sin(bearings)[None, :]
-            lat0 = np.deg2rad(lats)[:, None]
-            lon0 = np.deg2rad(lons)[:, None]
-            ang = (rads / float(surface.radius))[:, None]
-            sin_lat0 = np.sin(lat0)
-            cos_lat0 = np.cos(lat0)
-            sin_ang = np.sin(ang)
-            cos_ang = np.cos(ang)
-
-            lat_ring = np.arcsin(np.clip(sin_lat0 * cos_ang + cos_lat0 * sin_ang * cos_b, -1.0, 1.0))
-            lon_ring = lon0 + np.arctan2(sin_b * sin_ang * cos_lat0, cos_ang - sin_lat0 * np.sin(lat_ring))
-            lon_ring_deg = (np.rad2deg(lon_ring) + 180.0) % 360.0 - 180.0
-            lat_ring_deg = np.rad2deg(lat_ring)
-
-            coords = np.stack((lon_ring_deg, lat_ring_deg), axis=-1)
-            geoms = [Polygon(coords[i]) for i in range(n_craters)]
+            body_radius = float(surface.radius)
+            n_pts = int(n_vertices) + 1
+            for i in range(n_craters):
+                poly_lon, poly_lat = surface_bindings.geodesic_ellipse_lonlat(
+                    float(lons[i]),
+                    float(lats[i]),
+                    float(semimajor[i]),
+                    float(semiminor[i]),
+                    float(orient[i]),
+                    body_radius,
+                    n_pts,
+                )
+                geoms.append(Polygon(np.column_stack((poly_lon, poly_lat))))
 
         # OGR has no unsigned 64-bit integer field type; reinterpret uint64 columns as int64 losslessly
         for col in attrs_df.columns:

@@ -34,7 +34,6 @@ from cratermaker.constants import _SMALLFAC, _VSMALL, FloatLike, PairOfFloats
 from cratermaker.core.base import ComponentBase, CratermakerBase, import_components
 from cratermaker.utils.general_utils import convert_deg2m_res, format_large_units, validate_and_normalize_location
 
-_N_TAG_LAYERS = 8
 LOLA_LUNAR_RADIUS = 1737400.0
 
 _unique_scratch = threading.local()
@@ -685,38 +684,38 @@ class Surface(ComponentBase):
     def add_tag(
         self,
         name: str,
-        tag: str | None = None,
+        tag: int | None = None,
         long_name: str | None = None,
         **kwargs: Any,
-    ) -> None:
+    ) -> bool:
         """
-        Adds a string tag to the surface.
+        Adds an integer tag to the surface, backed by a variable-length :class:`RaggedFaceData`.
 
-        Used primarily for tracking crater ids.
+        Used primarily for tracking crater ids without any fixed per-face layer cap.
 
         Parameters
         ----------
         name : str
             The name of the tag variable to perform the add operation on.
-        tag : str | None
-            The value of the tag. If None is provided, the tag layers will be reset to empty strings
+        tag : int | None
+            The value of the tag. If None is provided, the tag dataset is reset to empty per-face lists.
         long_name : str | None
-            The long name of the tag variable. This is only used if the tag variable doesn't exist in the surface dataset. If None, no long name will be added.
+            The long name of the tag variable. If None, no long name will be added.
         **kwargs : Any
             |kwargs|
         """
         return self._full().add_tag(name=name, tag=tag, long_name=long_name, **kwargs)
 
-    def remove_tag(self, name: str, tag: str, **kwargs: Any) -> None:
+    def remove_tag(self, name: str, tag: int | ArrayLike, **kwargs: Any) -> None:
         """
-        Removes a string tag from the surface.
+        Removes one or more integer tags from the surface.
 
         Parameters
         ----------
         name : str
             The name of the tag variable to perform the remove operation on.
-        tag : str
-            The tag to be removed.
+        tag : int or array-like of int
+            The tag or collection of tags to be removed.
         **kwargs : Any
             |kwargs|
         """
@@ -1954,23 +1953,13 @@ class Surface(ComponentBase):
             Maximum latitude in degrees.
 
         """
-        R = self.target.radius
         lon0, lat0 = location
-        alpha_deg = np.degrees(radius / R)
-
-        lat_min = max(-90.0, lat0 - alpha_deg)
-        lat_max = min(90.0, lat0 + alpha_deg)
-
-        # If we hit a pole, longitudes span everything
-        if abs(lat0) + alpha_deg >= 90.0:
-            lon_min, lon_max = -180.0, 180.0
-        else:
-            half_lon_span = alpha_deg / np.cos(np.radians(lat0))
-            half_lon_span = min(half_lon_span, 180.0)
-
-            lon_min = lon0 - half_lon_span
-            lon_max = lon0 + half_lon_span
-        return float(lon_min), float(lon_max), float(lat_min), float(lat_max)
+        return surface_bindings.location_extents_deg(
+            float(lon0),
+            float(lat0),
+            float(radius),
+            float(self.target.radius),
+        )
 
     @property
     def _hashvars(self):
@@ -2201,20 +2190,13 @@ class Surface(ComponentBase):
         """
         Compute the face bins based on the face areas. This is used to bin faces by their area for crater generation.
         """
-        areas = np.asarray(self.face_area, dtype=np.float64)
-        if areas.size == 0:
-            self._face_bin_indices = []
-            self._face_bin_area = []
-            self._face_bin_argmin = []
-            self._face_bin_argmax = []
-            return
-        min_area = float(areas.min())
-        bin_ids = np.floor(np.log2(np.maximum(areas / min_area, 1.0))).astype(np.int64)
-        unique_bins = np.unique(bin_ids)
-        self._face_bin_indices = [np.flatnonzero(bin_ids == b) for b in unique_bins]
-        self._face_bin_area = [float(np.sum(areas[idx])) for idx in self._face_bin_indices]
-        self._face_bin_argmin = [int(idx[np.argmin(areas[idx])]) for idx in self._face_bin_indices]
-        self._face_bin_argmax = [int(idx[np.argmax(areas[idx])]) for idx in self._face_bin_indices]
+        areas = np.ascontiguousarray(self.face_area, dtype=np.float64)
+        (
+            self._face_bin_indices,
+            self._face_bin_area,
+            self._face_bin_argmin,
+            self._face_bin_argmax,
+        ) = surface_bindings.compute_face_bins(areas)
         return
 
     @property

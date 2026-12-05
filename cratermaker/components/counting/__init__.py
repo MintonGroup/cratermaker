@@ -25,9 +25,6 @@ from cratermaker.constants import VECTOR_DRIVER_TO_EXTENSION_MAP, FloatLike
 from cratermaker.core.base import ComponentBase, import_components
 from cratermaker.utils.general_utils import parameter
 
-DRIVER_TO_EXTENSION_MAP = {"SCC": "scc", "VTK": "vtp", "VTP": "vtp", "CSV": "csv", **VECTOR_DRIVER_TO_EXTENSION_MAP}
-
-
 if TYPE_CHECKING:
     from cratermaker.components.surface import LocalSurface, Surface
 
@@ -352,31 +349,6 @@ class Counting(_CountingStorageMixin, _CountingExportMixin, _CountingPlotMixin, 
             self.observed.pop(cid, None)
             self._tagged_faces.pop(cid, None)
         return
-
-    def fit_crater(self, crater: Crater, fit_vars: list[str, ...], fit_bounds: dict[str, tuple] | None = None, **kwargs) -> Crater:
-        """
-        Find the rim region of a crater on the surface.
-
-        Parameters
-        ----------
-        crater : Crater
-            The crater for which to find the rim region.
-        fit_vars: list[str,...]
-            List of crater parameters that will fit.
-        fit_bounds: dict[str,tuple], optional
-            Mapping of fit lower,upper bounds to fit parameters. If not provided, defaults will be used.
-        **kwargs : Any
-            |kwargs|
-
-        Returns
-        -------
-        Crater
-            A new Crater object with updated measured rim parameters.
-        """
-        if not isinstance(crater, Crater):
-            raise TypeError("crater must be an instance of Crater")
-        # TODO: Replace with new version that doesn't use OpenBLAS
-        return crater
 
     def tally(self, region: LocalSurface | None = None, quiet: bool = False, **kwargs: Any) -> None:
         """

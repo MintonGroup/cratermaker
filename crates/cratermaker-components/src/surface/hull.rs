@@ -1,222 +1,32 @@
 //! Pure-Rust 3D spherical convex hull / spherical Delaunay triangulation on `S^2`
-//! with Shewchuk-style adaptive exact geometric predicates and BRIO Morton spatial ordering.
+//! with Shewchuk adaptive exact geometric predicates (`robust` crate) and BRIO Morton spatial ordering.
 
 use crate::surface::meshgen::{SphericalVoronoiMesh, build_spherical_voronoi_from_hull};
 use crate::{CratermakerError, Result};
 
-/// Fast error-free transformation `a + b = x + y` (`|a| >= |b|` not required).
 #[inline]
-fn two_sum(a: f64, b: f64) -> (f64, f64) {
-    let x = a + b;
-    let b_virt = x - a;
-    let a_virt = x - b_virt;
-    let b_round = b - b_virt;
-    let a_round = a - a_virt;
-    (x, a_round + b_round)
-}
-
-/// Fast error-free transformation `a - b = x + y`.
-#[inline]
-fn two_diff(a: f64, b: f64) -> (f64, f64) {
-    let x = a - b;
-    let b_virt = a - x;
-    let a_virt = x + b_virt;
-    let b_round = b_virt - b;
-    let a_round = a - a_virt;
-    (x, a_round + b_round)
-}
-
-/// Exact IEEE-754 product `a * b = x + y` using hardware FMA (`f64::mul_add`).
-#[inline]
-fn two_prod(a: f64, b: f64) -> (f64, f64) {
-    let x = a * b;
-    let y = a.mul_add(b, -x);
-    (x, y)
-}
-
-/// Shewchuk `grow_expansion_zeroelim`: add scalar `b` to non-overlapping expansion `e`.
-fn grow_expansion(e: &[f64], b: f64, out: &mut Vec<f64>) {
-    out.clear();
-    let mut q = b;
-    for &enow in e {
-        let (q_new, hh) = two_sum(q, enow);
-        q = q_new;
-        if hh != 0.0 {
-            out.push(hh);
-        }
+fn to_coord(p: [f64; 3]) -> robust::Coord3D<f64> {
+    robust::Coord3D {
+        x: p[0],
+        y: p[1],
+        z: p[2],
     }
-    if q != 0.0 || out.is_empty() {
-        out.push(q);
-    }
-}
-
-/// Shewchuk `fast_expansion_sum_zeroelim`: sum two non-overlapping expansions `e` and `f`.
-fn expansion_sum(e: &[f64], f: &[f64]) -> Vec<f64> {
-    if e.is_empty() {
-        return f.to_vec();
-    }
-    if f.is_empty() {
-        return e.to_vec();
-    }
-    let mut cur = e.to_vec();
-    let mut next = Vec::with_capacity(e.len() + f.len());
-    for &fval in f {
-        grow_expansion(&cur, fval, &mut next);
-        std::mem::swap(&mut cur, &mut next);
-    }
-    cur
-}
-
-/// Shewchuk `scale_expansion_zeroelim`: multiply non-overlapping expansion `e` by scalar `b`.
-fn scale_expansion(e: &[f64], b: f64) -> Vec<f64> {
-    if e.is_empty() || b == 0.0 {
-        return vec![0.0];
-    }
-    let mut h = Vec::with_capacity(e.len() * 2);
-    let (mut q, hh0) = two_prod(e[0], b);
-    if hh0 != 0.0 {
-        h.push(hh0);
-    }
-    for &enow in &e[1..] {
-        let (ti, ti_lo) = two_prod(enow, b);
-        let (q_mid, hh1) = two_sum(q, ti_lo);
-        if hh1 != 0.0 {
-            h.push(hh1);
-        }
-        let (q_new, hh2) = two_sum(ti, q_mid);
-        q = q_new;
-        if hh2 != 0.0 {
-            h.push(hh2);
-        }
-    }
-    if q != 0.0 || h.is_empty() {
-        h.push(q);
-    }
-    h
-}
-
-/// Exact expansion of `u0 * v1 - u1 * v0` (length <= 4).
-fn exact_2x2(u0: f64, u1: f64, v0: f64, v1: f64) -> Vec<f64> {
-    let (p_hi, p_lo) = two_prod(u0, v1);
-    let (q_hi, q_lo) = two_prod(-u1, v0);
-    let mut e1 = Vec::with_capacity(2);
-    if p_lo != 0.0 {
-        e1.push(p_lo);
-    }
-    e1.push(p_hi);
-    let mut e2 = Vec::with_capacity(2);
-    if q_lo != 0.0 {
-        e2.push(q_lo);
-    }
-    e2.push(q_hi);
-    expansion_sum(&e1, &e2)
 }
 
 /// Exact sign (`-1`, `0`, `+1`) of `det([a, b, c]) = a . (b x c)`.
 #[inline]
 pub fn orient_sphere_sign(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> i8 {
-    let bc_x = b[1] * c[2] - b[2] * c[1];
-    let bc_y = b[2] * c[0] - b[0] * c[2];
-    let bc_z = b[0] * c[1] - b[1] * c[0];
-    let det = a[0] * bc_x + a[1] * bc_y + a[2] * bc_z;
-
-    let perm = a[0].abs() * ((b[1] * c[2]).abs() + (b[2] * c[1]).abs())
-        + a[1].abs() * ((b[2] * c[0]).abs() + (b[0] * c[2]).abs())
-        + a[2].abs() * ((b[0] * c[1]).abs() + (b[1] * c[0]).abs());
-    let errbound = 7.771561172376096e-16 * perm; // (7 + 56 eps) * eps
-    if det > errbound {
-        return 1;
-    }
-    if det < -errbound {
-        return -1;
-    }
-
-    let m0 = scale_expansion(&exact_2x2(b[1], b[2], c[1], c[2]), a[0]);
-    let m1 = scale_expansion(&exact_2x2(b[2], b[0], c[2], c[0]), a[1]);
-    let m2 = scale_expansion(&exact_2x2(b[0], b[1], c[0], c[1]), a[2]);
-    let s01 = expansion_sum(&m0, &m1);
-    let total = expansion_sum(&s01, &m2);
-    let top = *total.last().unwrap_or(&0.0);
-    if top > 0.0 {
-        1
-    } else if top < 0.0 {
-        -1
-    } else {
-        0
-    }
+    orient3d_sign([0.0, 0.0, 0.0], a, b, c)
 }
 
 /// Exact sign (`-1`, `0`, `+1`) of `(d - a) . ((b - a) x (c - a))`.
 #[inline]
 pub fn orient3d_sign(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> i8 {
-    let bx = b[0] - a[0];
-    let by = b[1] - a[1];
-    let bz = b[2] - a[2];
-    let cx = c[0] - a[0];
-    let cy = c[1] - a[1];
-    let cz = c[2] - a[2];
-    let dx = d[0] - a[0];
-    let dy = d[1] - a[1];
-    let dz = d[2] - a[2];
-
-    let bc_x = by * cz - bz * cy;
-    let bc_y = bz * cx - bx * cz;
-    let bc_z = bx * cy - by * cx;
-    let det = dx * bc_x + dy * bc_y + dz * bc_z;
-
-    let perm = dx.abs() * ((by * cz).abs() + (bz * cy).abs())
-        + dy.abs() * ((bz * cx).abs() + (bx * cz).abs())
-        + dz.abs() * ((bx * cy).abs() + (by * cx).abs());
-    let errbound = 7.771561172376096e-16 * perm;
-    if det > errbound {
-        return 1;
-    }
-    if det < -errbound {
-        return -1;
-    }
-
-    // Exact expansion of det([b - a, c - a, d - a])
-    let exact_diff_2x2 = |u0: f64, u0a: f64, u1: f64, u1a: f64, v0: f64, v0a: f64, v1: f64, v1a: f64| -> Vec<f64> {
-        let (du0_hi, du0_lo) = two_diff(u0, u0a);
-        let (du1_hi, du1_lo) = two_diff(u1, u1a);
-        let (dv0_hi, dv0_lo) = two_diff(v0, v0a);
-        let (dv1_hi, dv1_lo) = two_diff(v1, v1a);
-        let du0 = if du0_lo != 0.0 { vec![du0_lo, du0_hi] } else { vec![du0_hi] };
-        let du1 = if du1_lo != 0.0 { vec![du1_lo, du1_hi] } else { vec![du1_hi] };
-        let mut p1 = scale_expansion(&du0, dv1_hi);
-        if dv1_lo != 0.0 {
-            p1 = expansion_sum(&p1, &scale_expansion(&du0, dv1_lo));
-        }
-        let mut p2 = scale_expansion(&du1, -dv0_hi);
-        if dv0_lo != 0.0 {
-            p2 = expansion_sum(&p2, &scale_expansion(&du1, -dv0_lo));
-        }
-        expansion_sum(&p1, &p2)
-    };
-
-    let c0 = exact_diff_2x2(b[1], a[1], b[2], a[2], c[1], a[1], c[2], a[2]);
-    let c1 = exact_diff_2x2(b[2], a[2], b[0], a[0], c[2], a[2], c[0], a[0]);
-    let c2 = exact_diff_2x2(b[0], a[0], b[1], a[1], c[0], a[0], c[1], a[1]);
-
-    let scale_by_diff = |exp: &[f64], d_val: f64, a_val: f64| -> Vec<f64> {
-        let (hi, lo) = two_diff(d_val, a_val);
-        let s_hi = scale_expansion(exp, hi);
-        if lo != 0.0 {
-            expansion_sum(&s_hi, &scale_expansion(exp, lo))
-        } else {
-            s_hi
-        }
-    };
-
-    let t0 = scale_by_diff(&c0, d[0], a[0]);
-    let t1 = scale_by_diff(&c1, d[1], a[1]);
-    let t2 = scale_by_diff(&c2, d[2], a[2]);
-    let s01 = expansion_sum(&t0, &t1);
-    let total = expansion_sum(&s01, &t2);
-    let top = *total.last().unwrap_or(&0.0);
-    if top > 0.0 {
+    // Shewchuk's `orient3d(a, b, c, d)` returns `det([a - d, b - d, c - d]) = -(d - a) . ((b - a) x (c - a))`.
+    let det = -robust::orient3d(to_coord(a), to_coord(b), to_coord(c), to_coord(d));
+    if det > 0.0 {
         1
-    } else if top < 0.0 {
+    } else if det < 0.0 {
         -1
     } else {
         0
@@ -475,6 +285,72 @@ fn next_he(he: usize) -> usize {
 fn prev_he(he: usize) -> usize {
     let base = (he / 3) * 3;
     base + (he + 2 - base) % 3
+}
+
+/// Drain the Lawson edge-flip stack until all queued edges are locally convex outward.
+fn lawson_flip_stack(
+    pts: &[[f64; 3]],
+    ray_origin: Option<[f64; 3]>,
+    tris: &mut [u32],
+    opp: &mut [usize],
+    stack: &mut Vec<usize>,
+    mut cur_tri: Option<&mut usize>,
+) {
+    while let Some(he_ab) = stack.pop() {
+        let he_ba = opp[he_ab];
+        if he_ba / 3 == he_ab / 3 {
+            continue;
+        }
+        let he_bc = next_he(he_ab);
+        let he_ca = prev_he(he_ab);
+        let he_ad = next_he(he_ba);
+        let he_db = prev_he(he_ba);
+
+        let a = tris[he_ab];
+        let b = tris[he_bc];
+        let c_v = tris[he_ca];
+        let d_v = tris[he_db];
+        if c_v == d_v {
+            continue;
+        }
+
+        if orient3d_outward_positive(
+            pts[a as usize],
+            pts[b as usize],
+            pts[c_v as usize],
+            pts[d_v as usize],
+        ) && orient_ray_sign(ray_origin, pts[a as usize], pts[d_v as usize], pts[c_v as usize]) > 0
+            && orient_ray_sign(ray_origin, pts[d_v as usize], pts[b as usize], pts[c_v as usize]) > 0
+        {
+            let opp_bc = opp[he_bc];
+            let opp_ca = opp[he_ca];
+            let opp_ad = opp[he_ad];
+            let opp_db = opp[he_db];
+
+            let b_l = (he_ab / 3) * 3;
+            let b_r = (he_ba / 3) * 3;
+
+            tris[b_l..b_l + 3].copy_from_slice(&[a, d_v, c_v]);
+            tris[b_r..b_r + 3].copy_from_slice(&[d_v, b, c_v]);
+
+            opp[b_l] = opp_ad;
+            opp[opp_ad] = b_l;
+            opp[b_l + 1] = b_r + 2;
+            opp[b_r + 2] = b_l + 1;
+            opp[b_l + 2] = opp_ca;
+            opp[opp_ca] = b_l + 2;
+
+            opp[b_r] = opp_db;
+            opp[opp_db] = b_r;
+            opp[b_r + 1] = opp_bc;
+            opp[opp_bc] = b_r + 1;
+
+            if let Some(ct) = cur_tri.as_deref_mut() {
+                *ct = b_l / 3;
+            }
+            stack.extend_from_slice(&[b_l, b_l + 2, b_r, b_r + 1]);
+        }
+    }
 }
 
 /// Compute the exact 3D spherical convex hull / spherical Delaunay triangulation of unit-sphere `points`.
@@ -752,63 +628,7 @@ pub fn spherical_convex_hull(points: &[[f64; 3]]) -> Result<Vec<[i32; 3]>> {
         }
 
         // 2. General Lawson edge-flip stack
-        let flip_stack = |tris: &mut [u32], opp: &mut [usize], stack: &mut Vec<usize>, cur_tri: &mut usize| {
-            while let Some(he_ab) = stack.pop() {
-                let he_ba = opp[he_ab];
-                if he_ba / 3 == he_ab / 3 {
-                    continue;
-                }
-                let he_bc = next_he(he_ab);
-                let he_ca = prev_he(he_ab);
-                let he_ad = next_he(he_ba);
-                let he_db = prev_he(he_ba);
-
-                let a = tris[he_ab];
-                let b = tris[he_bc];
-                let c_v = tris[he_ca];
-                let d_v = tris[he_db];
-                if c_v == d_v {
-                    continue;
-                }
-
-                if orient3d_outward_positive(
-                    pts[a as usize],
-                    pts[b as usize],
-                    pts[c_v as usize],
-                    pts[d_v as usize],
-                ) && orient_ray_sign(ray_origin, pts[a as usize], pts[d_v as usize], pts[c_v as usize]) > 0
-                    && orient_ray_sign(ray_origin, pts[d_v as usize], pts[b as usize], pts[c_v as usize]) > 0
-                {
-                    let opp_bc = opp[he_bc];
-                    let opp_ca = opp[he_ca];
-                    let opp_ad = opp[he_ad];
-                    let opp_db = opp[he_db];
-
-                    let b_l = (he_ab / 3) * 3;
-                    let b_r = (he_ba / 3) * 3;
-
-                    tris[b_l..b_l + 3].copy_from_slice(&[a, d_v, c_v]);
-                    tris[b_r..b_r + 3].copy_from_slice(&[d_v, b, c_v]);
-
-                    opp[b_l] = opp_ad;
-                    opp[opp_ad] = b_l;
-                    opp[b_l + 1] = b_r + 2;
-                    opp[b_r + 2] = b_l + 1;
-                    opp[b_l + 2] = opp_ca;
-                    opp[opp_ca] = b_l + 2;
-
-                    opp[b_r] = opp_db;
-                    opp[opp_db] = b_r;
-                    opp[b_r + 1] = opp_bc;
-                    opp[opp_bc] = b_r + 1;
-
-                    *cur_tri = b_l / 3;
-                    stack.extend_from_slice(&[b_l, b_l + 2, b_r, b_r + 1]);
-                }
-            }
-        };
-
-        flip_stack(&mut tris, &mut opp, &mut stack, &mut cur_tri);
+        lawson_flip_stack(&pts, ray_origin, &mut tris, &mut opp, &mut stack, Some(&mut cur_tri));
     }
 
     // Final global verification sweep over all half-edges to guarantee 100% global convexity
@@ -825,44 +645,7 @@ pub fn spherical_convex_hull(points: &[[f64; 3]]) -> Result<Vec<[i32; 3]>> {
         }
     }
     if !stack.is_empty() {
-        while let Some(he_ab) = stack.pop() {
-            let he_ba = opp[he_ab];
-            if he_ba / 3 == he_ab / 3 {
-                continue;
-            }
-            let he_bc = next_he(he_ab);
-            let he_ca = prev_he(he_ab);
-            let he_ad = next_he(he_ba);
-            let he_db = prev_he(he_ba);
-            let (a, b, c_v, d_v) = (tris[he_ab], tris[he_bc], tris[he_ca], tris[he_db]);
-            if c_v == d_v {
-                continue;
-            }
-            if orient3d_outward_positive(
-                pts[a as usize],
-                pts[b as usize],
-                pts[c_v as usize],
-                pts[d_v as usize],
-            ) && orient_ray_sign(ray_origin, pts[a as usize], pts[d_v as usize], pts[c_v as usize]) > 0
-                && orient_ray_sign(ray_origin, pts[d_v as usize], pts[b as usize], pts[c_v as usize]) > 0
-            {
-                let (opp_bc, opp_ca, opp_ad, opp_db) = (opp[he_bc], opp[he_ca], opp[he_ad], opp[he_db]);
-                let (b_l, b_r) = ((he_ab / 3) * 3, (he_ba / 3) * 3);
-                tris[b_l..b_l + 3].copy_from_slice(&[a, d_v, c_v]);
-                tris[b_r..b_r + 3].copy_from_slice(&[d_v, b, c_v]);
-                opp[b_l] = opp_ad;
-                opp[opp_ad] = b_l;
-                opp[b_l + 1] = b_r + 2;
-                opp[b_r + 2] = b_l + 1;
-                opp[b_l + 2] = opp_ca;
-                opp[opp_ca] = b_l + 2;
-                opp[b_r] = opp_db;
-                opp[opp_db] = b_r;
-                opp[b_r + 1] = opp_bc;
-                opp[opp_bc] = b_r + 1;
-                stack.extend_from_slice(&[b_l, b_l + 2, b_r, b_r + 1]);
-            }
-        }
+        lawson_flip_stack(&pts, ray_origin, &mut tris, &mut opp, &mut stack, None);
     }
 
     let out: Vec<[i32; 3]> = tris

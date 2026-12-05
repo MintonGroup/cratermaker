@@ -1,11 +1,13 @@
 //! Axisymmetric lunar crater, rim uplift, ring scarp, and ejecta elevation profiles.
 
 use super::crater::BasicMoonCrater;
-use crate::ArrayResult;
+use super::degradation::degradation_function_with_params;
+use super::params::DegradationParams;
+use crate::{ArrayResult, CratermakerError, Result};
 use crate::morphology::{blend_step, smooth_clamp, smooth_positive_part, smootherstep};
 use crate::rootfind::{BRENTQ_MAXITER, BRENTQ_RTOL, BRENTQ_XTOL, BrentqResult, brentq};
 use ndarray::prelude::*;
-use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator};
+use rayon::prelude::*;
 
 /// Minimum number of points per parallel work item in `basicmoon_profile`.
 const PROFILE_PAR_MIN_LEN: usize = 2048;
@@ -61,17 +63,28 @@ pub fn basicmoon_parts(
     radial_distances: ArrayView1<'_, f64>,
     crater: &BasicMoonCrater,
 ) -> (Array1<f64>, Array1<f64>) {
-    // Each point is independent, so evaluate them in parallel. The minimum chunk length keeps small regions (the vast majority
-    // of craters) from paying more in thread coordination than they gain.
-    let parts: Vec<(f64, f64)> = (0..radial_distances.len())
-        .into_par_iter()
-        .with_min_len(PROFILE_PAR_MIN_LEN)
-        .map(|i| basicmoon_parts_one(radial_distances[i], crater))
-        .collect();
-    (
-        Array1::from_iter(parts.iter().map(|p| p.0)),
-        Array1::from_iter(parts.iter().map(|p| p.1)),
-    )
+    let n = radial_distances.len();
+    let mut crater_part = vec![0.0_f64; n];
+    let mut ejecta_part = vec![0.0_f64; n];
+    if n < PROFILE_PAR_MIN_LEN {
+        for i in 0..n {
+            let (c, e) = basicmoon_parts_one(radial_distances[i], crater);
+            crater_part[i] = c;
+            ejecta_part[i] = e;
+        }
+    } else {
+        crater_part
+            .par_iter_mut()
+            .zip(ejecta_part.par_iter_mut())
+            .enumerate()
+            .with_min_len(PROFILE_PAR_MIN_LEN)
+            .for_each(|(i, (c_dst, e_dst))| {
+                let (c, e) = basicmoon_parts_one(radial_distances[i], crater);
+                *c_dst = c;
+                *e_dst = e;
+            });
+    }
+    (Array1::from_vec(crater_part), Array1::from_vec(ejecta_part))
 }
 
 /// The basic profile from its parts (`basicmoon_parts`): the reference plus the included parts (the reference where that is
@@ -612,7 +625,7 @@ pub fn rmax(
     ejecta: bool,
     lower_limit: f64,
     upper_limit: f64,
-) -> Result<f64, String> {
+) -> Result<f64> {
     let profile = |r: f64| -> f64 {
         if ejecta {
             ejecta_profile_function(
@@ -659,7 +672,38 @@ pub fn rmax(
     )? {
         BrentqResult::Converged(r) => Ok(r),
         BrentqResult::NotConverged(_) => Ok(crater.radius),
-        BrentqResult::SignError => Err("f(a) and f(b) must have different signs".to_string()),
+        BrentqResult::SignError => Err(CratermakerError::InvalidInput(
+            "f(a) and f(b) must have different signs".into(),
+        )),
     }
+}
+
+/// Compute the maximum crater or ejecta radial extent (m), including distal secondary-crater ray
+/// degradation out to `fe * R` (capped at `upper_limit`) when `ejecta` is `true` and the crater's
+/// degradation diffusivity exceeds `5e-6 * min_face_area`.
+pub fn rmax_with_degradation(
+    crater: &BasicMoonCrater,
+    minimum_thickness: f64,
+    ejecta: bool,
+    lower_limit: f64,
+    upper_limit: f64,
+    min_face_area: Option<f64>,
+    deg_params: &DegradationParams,
+) -> Result<f64> {
+    let mut r_ext = rmax(crater, minimum_thickness, ejecta, lower_limit, upper_limit)?;
+    if ejecta
+        && let Some(mfa) = min_face_area
+        && mfa > 0.0
+        && mfa.is_finite()
+    {
+        let kd = degradation_function_with_params(crater.diameter, deg_params);
+        if kd >= 5e-6 * mfa {
+            let r_deg = (deg_params.fe * crater.radius).min(upper_limit);
+            if r_deg > r_ext {
+                r_ext = r_deg;
+            }
+        }
+    }
+    Ok(r_ext)
 }
 

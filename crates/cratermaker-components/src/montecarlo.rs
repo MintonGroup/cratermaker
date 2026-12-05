@@ -5,11 +5,13 @@
 //! Every function draws from the generator it is given, so a simulation's draws come from its one stream
 //! ([`crate::rng`]) whichever language calls them.
 
-use crate::rng::{self, uniform, weighted_index, weights_to_cdf};
+use crate::math::{geomspace, linspace};
+use crate::rng::{self, sample_weighted, uniform, weighted_sampler};
 use crate::surface::grid::unit_xyz_to_lonlat_deg_ugrid;
 use crate::{CratermakerError, Result};
-use ndarray::{Array1, Array2, ArrayView2};
+use ndarray::{Array2, ArrayView2};
 use rand::Rng;
+use rand_distr::weighted::WeightedIndex;
 
 /// Diameters drawn from a cumulative size-frequency distribution.
 ///
@@ -91,10 +93,7 @@ pub fn population_grids(time_start: f64, time_end: f64, dmin: f64, dmax: f64) ->
         )));
     }
     let times = linspace(time_end, time_start, POPULATION_TIME_STEPS + 1);
-    let diameters = linspace(dmin.log10(), dmax.log10(), POPULATION_DIAMETERS)
-        .into_iter()
-        .map(|x| 10f64.powf(x))
-        .collect();
+    let diameters = geomspace(dmin, dmax, POPULATION_DIAMETERS);
     Ok((times, diameters))
 }
 
@@ -109,19 +108,6 @@ pub fn spanning_diameter_range(diameters: &[f64]) -> Result<(f64, f64)> {
         ));
     }
     Ok((lo / 1.02, hi * 1.02))
-}
-
-/// Evenly spaced `num` values from `start` to `stop`, with the last element equal to `stop`.
-pub(crate) fn linspace(start: f64, stop: f64, num: usize) -> Vec<f64> {
-    if num == 0 {
-        return Vec::new();
-    }
-    if num == 1 {
-        return vec![stop];
-    }
-    let mut v = Array1::linspace(start, stop, num).to_vec();
-    v[num - 1] = stop;
-    v
 }
 
 /// A production function tabulated in time and diameter, from which crater populations are drawn.
@@ -194,10 +180,10 @@ impl ProductionTable {
         if n == 0 {
             return Ok((Vec::new(), Vec::new()));
         }
-        let cdf = weights_to_cdf(&weights)?;
+        let sampler = weighted_sampler(&weights)?;
         let mut population: Vec<(f64, f64)> = (0..n)
             .map(|_| {
-                let k = weighted_index(rng, &cdf);
+                let k = sample_weighted(rng, &sampler);
                 let row = self.cumulative.row(k);
                 let target = row[last] + rng::random(rng) * (row[0] - row[last]);
                 let d = self.invert(k, target);
@@ -215,7 +201,7 @@ impl ProductionTable {
     pub fn sample_times<R: Rng + ?Sized>(&self, rng: &mut R, diameters: &[f64]) -> Result<Vec<f64>> {
         let last = self.log_d.len() - 1;
         let (lo, hi) = (self.log_d[0].exp(), self.log_d[last].exp());
-        let mut cdfs: Vec<Option<Vec<f64>>> = vec![None; last];
+        let mut samplers: Vec<Option<WeightedIndex<f64>>> = vec![None; last];
         diameters
             .iter()
             .map(|&d| {
@@ -225,14 +211,14 @@ impl ProductionTable {
                     )));
                 }
                 let j = self.log_d.partition_point(|&x| x <= d.ln()).saturating_sub(1).min(last - 1);
-                if cdfs[j].is_none() {
+                if samplers[j].is_none() {
                     let w: Vec<f64> = self.cumulative.rows().into_iter().map(|row| row[j] - row[j + 1]).collect();
-                    let cdf = weights_to_cdf(&w).map_err(|_| {
+                    let sampler = weighted_sampler(&w).map_err(|_| {
                         CratermakerError::InvalidInput(format!("no craters of diameter {d} form between the times"))
                     })?;
-                    cdfs[j] = Some(cdf);
+                    samplers[j] = Some(sampler);
                 }
-                let k = weighted_index(rng, cdfs[j].as_ref().unwrap());
+                let k = sample_weighted(rng, samplers[j].as_ref().unwrap());
                 Ok(uniform(rng, self.times[k], self.times[k + 1]))
             })
             .collect()

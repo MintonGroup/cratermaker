@@ -49,18 +49,19 @@ pub fn build_spherical_voronoi_from_hull<'py>(
         return Err(PyValueError::new_err("simplices must have shape (n_tri, 3)"));
     }
     let pts_cow = pts_arr.as_standard_layout();
-    let pts_slice = pts_cow
-        .as_slice()
-        .ok_or_else(|| PyValueError::new_err("points must be contiguous"))?;
     let simp_cow = simp_arr.as_standard_layout();
-    let simp_slice = simp_cow
-        .as_slice()
-        .ok_or_else(|| PyValueError::new_err("simplices must be contiguous"))?;
+    let pts_slice: &[[f64; 3]] = bytemuck::cast_slice(
+        pts_cow
+            .as_slice()
+            .ok_or_else(|| PyValueError::new_err("points must be contiguous"))?,
+    );
+    let simp_slice: &[[i32; 3]] = bytemuck::cast_slice(
+        simp_cow
+            .as_slice()
+            .ok_or_else(|| PyValueError::new_err("simplices must be contiguous"))?,
+    );
 
-    let pts_vec: Vec<[f64; 3]> = pts_slice.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
-    let simp_vec: Vec<[i32; 3]> = simp_slice.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
-
-    let mesh = py.detach(|| build_voronoi_hull_rs(&pts_vec, &simp_vec, merge_tolerance, fill_value));
+    let mesh = py.detach(|| build_voronoi_hull_rs(pts_slice, simp_slice, merge_tolerance, fill_value));
     let conn = Array2::from_shape_vec((mesh.n_face, mesh.n_max_corners), mesh.face_node_connectivity)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok((
@@ -186,7 +187,7 @@ impl PySphericalKDTree {
         lat_deg: f64,
         angle_rad: f64,
     ) -> Bound<'py, PyArray1<i64>> {
-        let out = self.inner.query_radius(lon_deg, lat_deg, angle_rad);
+        let out = py.detach(|| self.inner.query_radius(lon_deg, lat_deg, angle_rad));
         PyArray1::from_vec(py, out)
     }
 
@@ -219,13 +220,14 @@ pub fn build_spherical_voronoi<'py>(
         return Err(PyValueError::new_err("points must have shape (n_face, 3)"));
     }
     let pts_cow = pts_arr.as_standard_layout();
-    let pts_slice = pts_cow
-        .as_slice()
-        .ok_or_else(|| PyValueError::new_err("points must be contiguous"))?;
-    let pts_vec: Vec<[f64; 3]> = pts_slice.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let pts_slice: &[[f64; 3]] = bytemuck::cast_slice(
+        pts_cow
+            .as_slice()
+            .ok_or_else(|| PyValueError::new_err("points must be contiguous"))?,
+    );
 
     let mesh = py
-        .detach(|| build_voronoi_rs(&pts_vec, merge_tolerance, fill_value))
+        .detach(|| build_voronoi_rs(pts_slice, merge_tolerance, fill_value))
         .map_err(to_py_err)?;
     let conn = Array2::from_shape_vec((mesh.n_face, mesh.n_max_corners), mesh.face_node_connectivity)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -273,16 +275,14 @@ pub fn rotate_point_cloud<'py>(
         return Err(PyValueError::new_err("points must have shape (N, 3)"));
     }
     let cow = arr.as_standard_layout();
-    let sl = cow
-        .as_slice()
-        .ok_or_else(|| PyValueError::new_err("points must be contiguous"))?;
-    let pts: Vec<[f64; 3]> = sl.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
-    let rot = py.detach(|| rotate_pts_rs(&pts, lon_deg, lat_deg));
-    let mut flat = Vec::with_capacity(rot.len() * 3);
-    for p in rot {
-        flat.extend_from_slice(&p);
-    }
-    let out = Array2::from_shape_vec((pts.len(), 3), flat)
+    let pts: &[[f64; 3]] = bytemuck::cast_slice(
+        cow.as_slice()
+            .ok_or_else(|| PyValueError::new_err("points must be contiguous"))?,
+    );
+    let rot = py.detach(|| rotate_pts_rs(pts, lon_deg, lat_deg));
+    let n_pts = rot.len();
+    let flat: Vec<f64> = bytemuck::cast_vec(rot);
+    let out = Array2::from_shape_vec((n_pts, 3), flat)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok(PyArray2::from_owned_array(py, out))
 }
@@ -347,10 +347,7 @@ pub fn build_superdomain_rings<'py>(
         )
     });
     let n = rings.len();
-    let mut flat = Vec::with_capacity(n * 3);
-    for p in rings {
-        flat.extend_from_slice(&p);
-    }
+    let flat: Vec<f64> = bytemuck::cast_vec(rings);
     let arr = Array2::from_shape_vec((n, 3), flat)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok(PyArray2::from_owned_array(py, arr))

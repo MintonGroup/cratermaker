@@ -18,7 +18,7 @@
 use super::TAG_EXTENT;
 use crate::surface::reference::median_in_place as median;
 use crate::{CratermakerError, Result};
-use nalgebra::{DMatrix, DVector};
+use ndarray::Array2;
 use std::f64::consts::TAU;
 
 /// The range of radii (reference radii) searched for the highest point at each bearing, which sets the typical crest radius. It
@@ -239,7 +239,90 @@ fn max_azimuthal_gap(theta: &[f64], rows: &[usize]) -> f64 {
     gap
 }
 
-fn robust_fourier_fit(theta: &[f64], y: &[f64], kmax: usize, min_sigma: f64) -> Option<DVector<f64>> {
+/// Solve the linear least-squares problem $\min_x \|A x - b\|_2$ ($m \ge p$) via column-pivoted Householder QR,
+/// truncating numerical rank at `rtol * |R_{0,0}|`.
+fn qr_least_squares(mut a: Array2<f64>, mut b: Vec<f64>, rtol: f64) -> Option<Vec<f64>> {
+    let (m, p) = a.dim();
+    if m < p || b.len() != m || p == 0 {
+        return None;
+    }
+    let mut perm: Vec<usize> = (0..p).collect();
+    let mut v = vec![0.0_f64; m];
+    let mut r_max = 0.0_f64;
+    let mut rank = p;
+
+    for k in 0..p {
+        // Pivot on the remaining column with largest 2-norm
+        let (best_j, best_norm2) = (k..p)
+            .map(|j| {
+                let norm2: f64 = (k..m).map(|i| a[[i, j]] * a[[i, j]]).sum();
+                (j, norm2)
+            })
+            .max_by(|x, y| x.1.total_cmp(&y.1))?;
+        let alpha = best_norm2.sqrt();
+        if k == 0 {
+            if !(alpha > rtol && alpha.is_finite()) {
+                return None;
+            }
+            r_max = alpha;
+        } else if !(alpha > rtol * r_max && alpha.is_finite()) {
+            rank = k;
+            break;
+        }
+        if best_j != k {
+            perm.swap(k, best_j);
+            for i in 0..m {
+                a.swap((i, k), (i, best_j));
+            }
+        }
+
+        let x0 = a[[k, k]];
+        let sigma = if x0 >= 0.0 { -alpha } else { alpha };
+        v[k] = x0 - sigma;
+        for i in (k + 1)..m {
+            v[i] = a[[i, k]];
+        }
+        let v_norm2: f64 = v[k..m].iter().map(|&val| val * val).sum();
+        if v_norm2 > 0.0 {
+            let two_over_v2 = 2.0 / v_norm2;
+            a[[k, k]] = sigma;
+            for i in (k + 1)..m {
+                a[[i, k]] = 0.0;
+            }
+            for j in (k + 1)..p {
+                let dot: f64 = (k..m).map(|i| v[i] * a[[i, j]]).sum();
+                let tau = two_over_v2 * dot;
+                for i in k..m {
+                    a[[i, j]] -= tau * v[i];
+                }
+            }
+            let dot_b: f64 = (k..m).map(|i| v[i] * b[i]).sum();
+            let tau_b = two_over_v2 * dot_b;
+            for i in k..m {
+                b[i] -= tau_b * v[i];
+            }
+        }
+    }
+
+    let mut z = vec![0.0_f64; p];
+    for i in (0..rank).rev() {
+        let mut s = b[i];
+        for j in (i + 1)..rank {
+            s -= a[[i, j]] * z[j];
+        }
+        z[i] = s / a[[i, i]];
+        if !z[i].is_finite() {
+            return None;
+        }
+    }
+    let mut x = vec![0.0_f64; p];
+    for (j, &col) in perm.iter().enumerate() {
+        x[col] = z[j];
+    }
+    Some(x)
+}
+
+fn robust_fourier_fit(theta: &[f64], y: &[f64], kmax: usize, min_sigma: f64) -> Option<Vec<f64>> {
     if theta.len() < 3 {
         return None;
     }
@@ -248,7 +331,7 @@ fn robust_fourier_fit(theta: &[f64], y: &[f64], kmax: usize, min_sigma: f64) -> 
         return None;
     }
     let n_coef = 2 * kmax + 1;
-    let design = DMatrix::from_fn(theta.len(), n_coef, |i, c| match c {
+    let design = Array2::from_shape_fn((theta.len(), n_coef), |(i, c)| match c {
         0 => 1.0,
         _ => {
             let k = c.div_ceil(2);
@@ -276,12 +359,17 @@ fn robust_fourier_fit(theta: &[f64], y: &[f64], kmax: usize, min_sigma: f64) -> 
         if rows.len() < active_cols {
             break;
         }
-        let a = design.columns(0, active_cols).select_rows(&rows);
-        let b = DVector::from_iterator(rows.len(), rows.iter().map(|&i| y[i]));
-        let c_active = a.svd(true, true).solve(&b, 1e-12).ok()?;
-        let mut c = DVector::zeros(n_coef);
-        c.rows_mut(0, active_cols).copy_from(&c_active);
-        let residual = &design * &c - DVector::from_column_slice(y);
+        let a = Array2::from_shape_fn((rows.len(), active_cols), |(r, c)| design[[rows[r], c]]);
+        let b: Vec<f64> = rows.iter().map(|&i| y[i]).collect();
+        let c_active = qr_least_squares(a, b, 1e-12)?;
+        let mut c = vec![0.0_f64; n_coef];
+        c[..active_cols].copy_from_slice(&c_active);
+        let residual: Vec<f64> = (0..theta.len())
+            .map(|i| {
+                let pred: f64 = (0..active_cols).map(|col| design[[i, col]] * c[col]).sum();
+                pred - y[i]
+            })
+            .collect();
         let mut kept_abs: Vec<f64> = rows.iter().map(|&i| residual[i].abs()).collect();
         let sigma = (1.4826 * median(&mut kept_abs)).max(min_sigma);
         let new_keep: Vec<bool> = residual.iter().map(|r| r.abs() <= OUTLINE_CLIP * sigma).collect();

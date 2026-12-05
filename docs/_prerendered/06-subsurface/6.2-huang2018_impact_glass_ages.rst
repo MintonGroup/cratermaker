@@ -151,13 +151,13 @@ References
     Local region pixel size: 250.0 m
     Generated 1257 points in the local region.
     Generated 25437 points in the superdomain region.
-    onset=10R, depth=0.10 m -> fraction < 500 Ma:   9.9% (uniform = 16.7%)
-    onset=10R, depth=1.00 m -> fraction < 500 Ma:   6.8% (uniform = 16.7%)
-    onset=10R, depth=3.00 m -> fraction < 500 Ma:   5.1% (uniform = 16.7%)
-    depth=0.10 m, onset= 0.0 R -> fraction < 500 Ma:   7.8% (uniform = 16.7%)
-    depth=0.10 m, onset= 3.0 R -> fraction < 500 Ma:   7.7% (uniform = 16.7%)
-    depth=0.10 m, onset=10.0 R -> fraction < 500 Ma:   9.9% (uniform = 16.7%)
-    depth=0.10 m, onset=20.0 R -> fraction < 500 Ma:  30.5% (uniform = 16.7%)
+    onset=10R, depth=0.10 m -> fraction < 500 Ma:  23.5% (uniform = 16.7%)
+    onset=10R, depth=1.00 m -> fraction < 500 Ma:  13.6% (uniform = 16.7%)
+    onset=10R, depth=3.00 m -> fraction < 500 Ma:  10.0% (uniform = 16.7%)
+    depth=0.10 m, onset= 0.0 R -> fraction < 500 Ma:  10.8% (uniform = 16.7%)
+    depth=0.10 m, onset= 3.0 R -> fraction < 500 Ma:  10.7% (uniform = 16.7%)
+    depth=0.10 m, onset=10.0 R -> fraction < 500 Ma:  23.5% (uniform = 16.7%)
+    depth=0.10 m, onset=20.0 R -> fraction < 500 Ma:  66.3% (uniform = 16.7%)
 
 
 
@@ -308,7 +308,7 @@ References
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 52.502 seconds)
+   **Total running time of the script:** (0 minutes 43.720 seconds)
 
 
 .. _sphx_glr_download_auto_examples_06-subsurface_6.2-huang2018_impact_glass_ages.py:

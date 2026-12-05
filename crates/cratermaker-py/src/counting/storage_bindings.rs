@@ -1,6 +1,7 @@
+use crate::convert::{extract_time_variables, time_variables_to_py, to_py_err};
 use cratermaker_components::counting::storage::{ColData, CountingStore, CraterTable};
 use numpy::{PyArray1, PyReadonlyArray1};
-use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 use std::collections::BTreeMap;
@@ -183,7 +184,7 @@ impl PyCountingStore {
     pub fn new(py: Python<'_>, store_dir: String, shard_size: Option<usize>) -> PyResult<Self> {
         let inner = py
             .detach(|| CountingStore::open_or_create(&store_dir, shard_size))
-            .map_err(PyRuntimeError::new_err)?;
+            .map_err(to_py_err)?;
         Ok(Self { inner })
     }
 
@@ -205,23 +206,15 @@ impl PyCountingStore {
             Some(e) if !e.is_none() => Some(py_to_crater_table(e)?),
             _ => None,
         };
-        let mut tv_map = BTreeMap::new();
-        if let Some(tvd) = time_variables {
-            for (k, v) in tvd.iter() {
-                let ks: String = k.extract()?;
-                if let Ok(fv) = v.extract::<f64>() {
-                    tv_map.insert(ks, fv);
-                }
-            }
-        }
+        let tv_map = extract_time_variables(time_variables)?;
         let inner = &mut self.inner;
         py.detach(|| inner.save_interval(interval, obs_tbl.as_ref(), emp_tbl.as_ref(), &tv_map, flush))
-            .map_err(PyRuntimeError::new_err)
+            .map_err(to_py_err)
     }
 
     pub fn flush(&mut self, py: Python<'_>) -> PyResult<()> {
         let inner = &mut self.inner;
-        py.detach(|| inner.flush()).map_err(PyRuntimeError::new_err)
+        py.detach(|| inner.flush()).map_err(to_py_err)
     }
 
     pub fn load_observed<'py>(
@@ -232,7 +225,7 @@ impl PyCountingStore {
         let inner = &self.inner;
         let tbl = py
             .detach(|| inner.load_observed(interval))
-            .map_err(PyRuntimeError::new_err)?;
+            .map_err(to_py_err)?;
         crater_table_to_py(py, tbl)
     }
 
@@ -244,7 +237,7 @@ impl PyCountingStore {
         let inner = &self.inner;
         let tbl = py
             .detach(|| inner.load_emplaced(interval))
-            .map_err(PyRuntimeError::new_err)?;
+            .map_err(to_py_err)?;
         crater_table_to_py(py, tbl)
     }
 
@@ -258,21 +251,12 @@ impl PyCountingStore {
         py: Python<'py>,
         interval: Option<i64>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let tv = self.inner.get_time_variables(interval);
-        let outer = PyDict::new(py);
-        for (iv, map) in tv {
-            let inner = PyDict::new(py);
-            for (k, v) in map {
-                inner.set_item(k, v)?;
-            }
-            outer.set_item(iv, inner)?;
-        }
-        Ok(outer)
+        time_variables_to_py(py, self.inner.get_time_variables(interval))
     }
 
     pub fn truncate_from(&mut self, py: Python<'_>, interval: i64) -> PyResult<()> {
         let inner = &mut self.inner;
         py.detach(|| inner.truncate_from(interval))
-            .map_err(PyRuntimeError::new_err)
+            .map_err(to_py_err)
     }
 }

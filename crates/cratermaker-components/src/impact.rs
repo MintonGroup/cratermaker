@@ -181,6 +181,29 @@ pub fn random_location<R: Rng + ?Sized>(rng: &mut R) -> (f64, f64) {
     ((theta - PI).to_degrees(), (phi - PI / 2.0).to_degrees())
 }
 
+/// Draw `n` impact velocities (m/s) for mean velocity `mean` and optional body `escape` velocity (Maxwellian if `None`).
+pub fn impact_velocities<R: Rng + ?Sized>(rng: &mut R, mean: f64, n: usize, escape: Option<f64>) -> Vec<f64> {
+    match escape {
+        Some(e) => (0..n).map(|_| impact_velocity(rng, mean, e)).collect(),
+        None => (0..n).map(|_| maxwellian_speed(rng, mean)).collect(),
+    }
+}
+
+/// Draw `n` impact angles from horizontal (degrees) from the Shoemaker (1962) $\sin(2\theta)$ distribution.
+pub fn impact_angles<R: Rng + ?Sized>(rng: &mut R, n: usize) -> Vec<f64> {
+    (0..n).map(|_| impact_angle(rng)).collect()
+}
+
+/// Draw `n` impact azimuths (degrees clockwise from north) uniformly in `[0, 360)`.
+pub fn impact_directions<R: Rng + ?Sized>(rng: &mut R, n: usize) -> Vec<f64> {
+    (0..n).map(|_| impact_direction(rng)).collect()
+}
+
+/// Draw `n` uniform locations on the sphere as `(longitudes_deg, latitudes_deg)`.
+pub fn random_locations<R: Rng + ?Sized>(rng: &mut R, n: usize) -> (Vec<f64>, Vec<f64>) {
+    (0..n).map(|_| random_location(rng)).unzip()
+}
+
 /// The quantity that sets the size of an impact.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SizeKind {
@@ -330,8 +353,7 @@ impl ImpactModel {
                 (d, td, size, given.morphology_type.unwrap_or(t))
             }
         };
-        // Evaluated as Crater.maker does, so that the crater ids (hashes of the bit patterns) agree
-        let projectile_mass = (4.0 / 3.0) * PI * (projectile_diameter / 2.0).powf(3.0) * self.projectile_density;
+        let projectile_mass = (4.0 / 3.0) * PI * (0.5 * projectile_diameter).powi(3) * self.projectile_density;
         Ok(Impact {
             diameter,
             transient_diameter,

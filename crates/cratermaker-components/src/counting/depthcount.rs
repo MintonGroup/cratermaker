@@ -4,6 +4,7 @@
 
 use crate::morphology::basicmoon::{nominal_nonsimple_relief, nominal_simple_relief};
 use crate::scaling::LUNAR_TRANSITION_DIAMETER;
+use rayon::prelude::*;
 
 /// Below this lunar-equivalent diameter (m), simple craters are extrapolated by geometric similarity (that of the morphometry fits).
 const D_SIMPLE_MIN: f64 = 114.29288745466218;
@@ -23,8 +24,8 @@ const C2: f64 = -0.00754720521516688;
 pub const D_OVER_D_CUTOFF: f64 = 0.025;
 /// The fractional relief retention at the simple-to-complex transition that matches [`D_OVER_D_CUTOFF`].
 const F_COMPLEX_NOM: f64 = 0.12076638085489855;
-/// The smallest positive value used to keep ratios finite (that of Python's `cratermaker.constants._VSMALL`).
-const VSMALL: f64 = 10.0 * f64::MIN_POSITIVE;
+/// Smallest positive denominator floor used to keep ratios finite.
+const SAFE_TINY: f64 = 10.0 * f64::MIN_POSITIVE;
 
 /// The morphology of a counted crater, as far as the model needs it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,8 +68,8 @@ impl CountedCrater {
     /// The coefficient and exponent of the depth decay, d/d_orig = (a / (K/r² + a))^p, evaluated at the lunar-equivalent
     /// diameter `d_eq = diameter * (LUNAR_TRANSITION_DIAMETER / transition_diameter)`.
     fn a_and_p(&self, transition_diameter: f64) -> (f64, f64) {
-        let scale = (transition_diameter / LUNAR_TRANSITION_DIAMETER).max(VSMALL);
-        let d_eq = (self.diameter / scale).max(VSMALL);
+        let scale = (transition_diameter / LUNAR_TRANSITION_DIAMETER).max(SAFE_TINY);
+        let d_eq = (self.diameter / scale).max(SAFE_TINY);
         let a = if self.is_simple(transition_diameter) {
             S0 + S1 * d_eq.clamp(D_SIMPLE_MIN, LUNAR_TRANSITION_DIAMETER).ln()
         } else {
@@ -83,8 +84,8 @@ impl CountedCrater {
         match self.initial_d_over_d {
             Some(v) if v.is_finite() && v > 0.0 => v,
             _ => {
-                let scale = (transition_diameter / LUNAR_TRANSITION_DIAMETER).max(VSMALL);
-                let d_eq = (self.diameter / scale).max(VSMALL);
+                let scale = (transition_diameter / LUNAR_TRANSITION_DIAMETER).max(SAFE_TINY);
+                let d_eq = (self.diameter / scale).max(SAFE_TINY);
                 let relief = if self.is_simple(transition_diameter) {
                     nominal_simple_relief(d_eq)
                 } else {
@@ -136,12 +137,12 @@ impl DepthCountModel {
             return 0.0;
         };
         let dtr = self.effective_dtr();
-        let ratio = measured / c.initial(dtr).max(VSMALL);
+        let ratio = measured / c.initial(dtr).max(SAFE_TINY);
         if ratio >= 1.0 {
             return 0.0;
         }
         let (a, p) = c.a_and_p(dtr);
-        a * (ratio.max(VSMALL).powf(-1.0 / p) - 1.0) * c.radius().powi(2)
+        a * (ratio.max(SAFE_TINY).powf(-1.0 / p) - 1.0) * c.radius().powi(2)
     }
 
     /// The degradation state (m²) at which a crater is no longer recognized.
@@ -150,17 +151,39 @@ impl DepthCountModel {
             return kv1 * c.radius().powf(self.gamma);
         }
         let dtr = self.effective_dtr();
-        let initial = c.initial(dtr).max(VSMALL);
+        let initial = c.initial(dtr).max(SAFE_TINY);
         let f_cut = if c.is_simple(dtr) {
             self.d_over_d_cutoff / initial
         } else {
-            let scale = (dtr / LUNAR_TRANSITION_DIAMETER).max(VSMALL);
-            let d_eq = (c.diameter / scale).max(VSMALL);
+            let scale = (dtr / LUNAR_TRANSITION_DIAMETER).max(SAFE_TINY);
+            let d_eq = (c.diameter / scale).max(SAFE_TINY);
             let nominal = nominal_nonsimple_relief(d_eq) / d_eq;
             F_COMPLEX_NOM * (self.d_over_d_cutoff / D_OVER_D_CUTOFF) * (nominal / initial)
         };
         let (a, p) = c.a_and_p(dtr);
         a * (f_cut.clamp(0.05, 0.90).powf(-1.0 / p) - 1.0) * c.radius().powi(2)
+    }
+
+    /// Evaluate `(degradation_state, visibility)` across a batch of craters (parallelized when large).
+    pub fn degradation_and_visibility_batch(&self, craters: &[CountedCrater]) -> (Vec<f64>, Vec<f64>) {
+        let n = craters.len();
+        let mut kd = vec![0.0_f64; n];
+        let mut kv = vec![0.0_f64; n];
+        if n < 512 {
+            for (i, c) in craters.iter().enumerate() {
+                kd[i] = self.degradation_state(c);
+                kv[i] = self.visibility(c);
+            }
+        } else {
+            kd.par_iter_mut()
+                .zip(kv.par_iter_mut())
+                .zip(craters.par_iter())
+                .for_each(|((d_out, v_out), c)| {
+                    *d_out = self.degradation_state(c);
+                    *v_out = self.visibility(c);
+                });
+        }
+        (kd, kv)
     }
 }
 

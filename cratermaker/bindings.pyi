@@ -32,27 +32,27 @@ class counting_bindings:
         ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
 
     class CountingStore:
-        def __init__(self, path: str, shard_size: int | None = None) -> None: ...
+        def __init__(self, store_dir: str, shard_size: int | None = 50) -> None: ...
         def save_interval(
             self,
             interval: int,
-            kind: str,
-            ids: NDArray[np.uint64],
-            columns: dict[str, Any],
+            observed: tuple[NDArray[np.uint64], dict[str, Any]] | None = None,
+            emplaced: tuple[NDArray[np.uint64], dict[str, Any]] | None = None,
             time_variables: dict[str, float] | None = None,
+            flush: bool = True,
         ) -> None: ...
+        def flush(self) -> None: ...
         def get_saved_interval_numbers(self) -> tuple[list[int], list[int]]: ...
         def get_time_variables(self, interval: int | None = None) -> dict[int, dict[str, float]]: ...
+        def truncate_from(self, interval: int) -> None: ...
         def load_observed(
             self,
-            interval: int | None = None,
-            columns: list[str] | None = None,
-        ) -> dict[int, tuple[NDArray[np.uint64], dict[str, Any]]]: ...
+            interval: int,
+        ) -> tuple[NDArray[np.uint64], dict[str, Any]]: ...
         def load_emplaced(
             self,
-            interval: int | None = None,
-            columns: list[str] | None = None,
-        ) -> dict[int, tuple[NDArray[np.uint64], dict[str, Any]]]: ...
+            interval: int,
+        ) -> tuple[NDArray[np.uint64], dict[str, Any]]: ...
 
     @staticmethod
     def measure_crater(region: Any, crater: Any) -> tuple[float, float, float]: ...
@@ -106,6 +106,9 @@ class counting_bindings:
     ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
 
 class basicmoon_bindings:
+    DEFAULT_CRITICAL_SLOPE_ANGLE: float
+    VALID_DIAMETER_MIN: float
+    VALID_DIAMETER_MAX: float
     DEFAULT_DEGRADATION_FE: float
     DEFAULT_EJECTA_SOFTEN_FACTOR: float
     DEFAULT_DEG_RB: float
@@ -153,6 +156,11 @@ class basicmoon_bindings:
         degradation_params: dict[str, float] | None = None,
     ) -> NDArray[np.float64]: ...
     @staticmethod
+    def deg_kd1(
+        fe: float | None = None,
+        degradation_params: dict[str, float] | None = None,
+    ) -> float: ...
+    @staticmethod
     def subpixel_degradation_quadrature(
         dc_min: float,
         dc_max: float,
@@ -179,7 +187,16 @@ class basicmoon_bindings:
         ray_params: dict[str, float] | None = None,
     ) -> float: ...
     @staticmethod
-    def rmax(*args: Any, **kwargs: Any) -> float: ...
+    def rmax(
+        crater: Any,
+        minimum_thickness: float,
+        feature: str,
+        lower_limit: float,
+        upper_limit: float,
+        min_face_area: float | None = None,
+        fe: float | None = None,
+        degradation_params: dict[str, float] | None = None,
+    ) -> float: ...
     @staticmethod
     def expand_bin_kdiff(
         n_face: int,
@@ -321,45 +338,70 @@ class montecarlo_bindings:
     def sample_population(*args: Any, **kwargs: Any) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
 
 class production_bindings:
+    DEFAULT_POWERLAW_CRATER_N1: float
+    DEFAULT_POWERLAW_CRATER_SLOPE: float
+    DEFAULT_POWERLAW_PROJ_N1: float
+    DEFAULT_POWERLAW_PROJ_SLOPE: float
+    ZAHNLE_DEFAULT_NJ15: float
+
     class ProductionModel:
         @property
-        def sfd_range(self) -> tuple[float, float]: ...
-        @staticmethod
-        def powerlaw(n1_coef: float, slope: float) -> production_bindings.ProductionModel: ...
+        def generator_type(self) -> str: ...
+        @property
+        def valid_time(self) -> tuple[float | None, float | None]: ...
+        @property
+        def parameters(self) -> dict[str, Any]: ...
         @staticmethod
         def neukum(version: str, flux_multiplier: float = 1.0) -> production_bindings.ProductionModel: ...
         @staticmethod
-        def zahnle(target: str, case: str) -> production_bindings.ProductionModel: ...
+        def robbins(fit: str) -> production_bindings.ProductionModel: ...
         @staticmethod
-        def kuiperbelt(
-            target: str,
-            branch: str,
-            use_grav_focusing: bool,
-            eccentricity: float,
-            inclination: float,
-            escape_velocity: float,
+        def power_law(
+            n1_coef: float,
+            slope: float,
+            projectile: bool = False,
         ) -> production_bindings.ProductionModel: ...
         @staticmethod
-        def robbins(target: str) -> production_bindings.ProductionModel: ...
-        def evaluate(
+        def zahnle(
+            version: str,
+            case: str,
+            decay: bool,
+            nj_15: float,
+            target_radius: float,
+        ) -> production_bindings.ProductionModel: ...
+        @staticmethod
+        def kuiper_belt(version: str, decay: bool) -> production_bindings.ProductionModel: ...
+        def csfd(self, diameter: NDArray[np.float64]) -> NDArray[np.float64]: ...
+        def chronology(
             self,
-            diameters: NDArray[np.float64],
             time_start: NDArray[np.float64],
             time_end: NDArray[np.float64],
         ) -> NDArray[np.float64]: ...
-        def csfd(self, diameters: NDArray[np.float64]) -> NDArray[np.float64]: ...
-        def chronology(self, time: NDArray[np.float64]) -> NDArray[np.float64]: ...
-        def age_from_d_n(self, diameter: float, cumulative_number_density: float) -> float: ...
+        def age_from_d_n(
+            self,
+            diameter: NDArray[np.float64],
+            cumulative_number_density: NDArray[np.float64],
+        ) -> NDArray[np.float64]: ...
+        def d_from_n_age(
+            self,
+            cumulative_number_density: NDArray[np.float64],
+            time_start: float | NDArray[np.float64],
+            time_end: float | NDArray[np.float64],
+        ) -> NDArray[np.float64]: ...
+        def sample_times(
+            self,
+            rng: Any,
+            time_start: float,
+            time_end: float,
+            diameters: NDArray[np.float64],
+        ) -> NDArray[np.float64]: ...
         def sample(
             self,
             rng: Any,
-            d_min: float,
-            d_max: float,
             time_start: float,
             time_end: float,
+            diameter_range: tuple[float, float],
             area: float,
-            n_grid: int,
-            expected_count: float | None = None,
         ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
 
     @staticmethod
@@ -367,7 +409,7 @@ class production_bindings:
     @staticmethod
     def neukum_projectile_flux_ratios() -> dict[str, float]: ...
     @staticmethod
-    def zahnle_pec() -> dict[str, dict[str, float | None]]: ...
+    def zahnle_pec() -> dict[str, float]: ...
     @staticmethod
     def kuiper_belt_elbow_fluxes() -> dict[str, float]: ...
     @staticmethod
@@ -478,6 +520,11 @@ class scaling_bindings:
     def projectile_to_transient(*args: Any, **kwargs: Any) -> float: ...
     @staticmethod
     def transient_to_projectile(*args: Any, **kwargs: Any) -> float: ...
+    @staticmethod
+    def transition_diameter_from_gravity(
+        gravity: float,
+        transition_scale_type: str,
+    ) -> float: ...
 
 class subsurface_bindings:
     SEC_MAX_FRAC: float
@@ -506,6 +553,8 @@ class subsurface_bindings:
     class CompositionStack:
         def __init__(self, n_face: int) -> None: ...
         @property
+        def n_face(self) -> int: ...
+        @property
         def materials(self) -> list[dict[str, Any]]: ...
         @property
         def material_names(self) -> list[str]: ...
@@ -531,6 +580,7 @@ class subsurface_bindings:
         ) -> None: ...
         def set_age_bins(self, time_start: float, time_end: float, bin_width: float) -> None: ...
         def set_glass_production(self, *args: Any, **kwargs: Any) -> None: ...
+        def set_glass_production_model(self, *args: Any, **kwargs: Any) -> None: ...
         def clear_glass_productions(self) -> None: ...
         def set_deposit_materials(
             self,
@@ -542,6 +592,13 @@ class subsurface_bindings:
         def set_secondary_mixing_factor(self, factor: float) -> None: ...
         def set_secondary_mixing_params(self, *args: Any, **kwargs: Any) -> None: ...
         def apply_vertical_mixing(self, depths: NDArray[np.float64]) -> None: ...
+        def apply_poisson_mixing(
+            self,
+            face_indices: NDArray[np.int64],
+            depths: NDArray[np.float64],
+            probs: NDArray[np.float64],
+            seed: int,
+        ) -> int: ...
         def apply_poisson_mixing_binned(
             self,
             bin_face_indices: Sequence[NDArray[np.int64]],
@@ -558,9 +615,22 @@ class subsurface_bindings:
         def age_distribution(
             self,
             material: str,
-            depth: float,
+            depth: float = 0.10,
             face_indices: NDArray[np.int64] | None = None,
         ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+        def age_distribution_pdf(
+            self,
+            material: str,
+            depth: float = 0.10,
+            sigma: float = 50.0,
+            n_points: int = 601,
+            face_indices: NDArray[np.int64] | None = None,
+        ) -> tuple[
+            NDArray[np.float64],
+            NDArray[np.float64],
+            NDArray[np.float64],
+            NDArray[np.float64],
+        ]: ...
         def surface_fraction(
             self,
             material: str,
@@ -627,33 +697,115 @@ class surface_bindings:
         def query_radius(self, lon_deg: float, lat_deg: float, radius_rad: float) -> NDArray[np.int64]: ...
 
     class RaggedFaceData:
-        def __init__(self, *args: Any, **kwargs: Any) -> None: ...
+        @staticmethod
+        def scalar(
+            n_face: int,
+            dtype: str = "uint64",
+            attrs: dict[str, Any] | None = None,
+        ) -> surface_bindings.RaggedFaceData: ...
+        @staticmethod
+        def record(
+            n_face: int,
+            fields: dict[str, str],
+            attrs: dict[str, Any] | None = None,
+        ) -> surface_bindings.RaggedFaceData: ...
+        @staticmethod
+        def nested(
+            n_face: int,
+            outer_fields: dict[str, str],
+            inner_field_name: str,
+            inner_fields: dict[str, str],
+            attrs: dict[str, Any] | None = None,
+        ) -> surface_bindings.RaggedFaceData: ...
         @staticmethod
         def from_dense_u64(
             dense: NDArray[np.uint64],
             attrs: dict[str, Any] | None = None,
         ) -> surface_bindings.RaggedFaceData: ...
-        def to_csr_u64(self) -> tuple[NDArray[np.uint64], NDArray[np.uint64]]: ...
+        @property
+        def n_face(self) -> int: ...
+        @property
+        def attrs(self) -> dict[str, Any]: ...
+        def set_attr(self, key: str, value: Any) -> None: ...
+        def face_lengths(self) -> NDArray[np.uint64]: ...
+        def total_outer_len(self) -> int: ...
+        def clear(self) -> None: ...
+        def push_u64(self, face_indices: NDArray[np.int64], tag: int) -> None: ...
+        def remove_u64(
+            self,
+            remove_ids: NDArray[np.uint64],
+            face_indices: NDArray[np.int64] | None = None,
+        ) -> None: ...
+        def unique_u64(
+            self,
+            face_indices: NDArray[np.int64] | None = None,
+        ) -> NDArray[np.uint64]: ...
+        def contains_u64(
+            self,
+            tag: int,
+            face_indices: NDArray[np.int64] | None = None,
+        ) -> bool: ...
+        def set_face_record(self, face_idx: int, cols: dict[str, Any]) -> None: ...
+        def set_face_nested(
+            self,
+            face_idx: int,
+            outer_cols: dict[str, Any],
+            inner_offsets: NDArray[np.uint64],
+            inner_cols: dict[str, Any],
+        ) -> None: ...
+        def to_csr(
+            self,
+            face_indices: NDArray[np.int64] | None = None,
+        ) -> tuple[
+            NDArray[np.uint64],
+            dict[str, Any],
+            NDArray[np.uint64] | None,
+            dict[str, Any],
+            str,
+            dict[str, Any],
+        ]: ...
+        def to_awkward(
+            self,
+            face_indices: NDArray[np.int64] | None = None,
+        ) -> Any: ...
 
     class SurfaceStore:
         def __init__(
             self,
-            path: str,
-            shard_size: int | None = None,
+            store_dir: str,
+            shard_size: int | None = 50,
             storage_precision: float | None = None,
         ) -> None: ...
         def get_saved_interval_numbers(self) -> list[int]: ...
         def get_time_variables(self, interval: int | None = None) -> dict[int, dict[str, float]]: ...
-        def save_static(self, static_vars: dict[str, Any]) -> None: ...
+        def save_static(self, vars: dict[str, Any]) -> None: ...
         def save_interval(
             self,
             interval: int,
-            dynamic_vars: dict[str, Any],
-            time_variables: dict[str, float],
-        ) -> None: ...
-        def save_ragged_interval(self, interval: int, ragged_map: dict[str, Any]) -> None: ...
-        def load_interval(self, interval: int) -> dict[str, Any]: ...
-        def load_ragged_interval(self, interval: int) -> dict[str, Any]: ...
+            vars: dict[str, Any],
+            time_variables: dict[str, float] | None = None,
+        ) -> bool: ...
+        def load_interval(
+            self,
+            interval: int,
+            var_names: list[str] | None = None,
+            include_static: bool = True,
+        ) -> dict[str, Any]: ...
+        def step_interval(
+            self,
+            from_interval: int,
+            to_interval: int,
+            current_state: dict[str, Any],
+            var_names: list[str] | None = None,
+        ) -> dict[str, Any]: ...
+        def truncate_from(self, interval: int) -> None: ...
+        def save_ragged_interval(self, interval: int, ragged_dict: dict[str, Any]) -> None: ...
+        def list_ragged_names(self, interval: int) -> list[str]: ...
+        def load_ragged_interval(
+            self,
+            interval: int,
+            names: list[str] | None = None,
+        ) -> dict[str, surface_bindings.RaggedFaceData]: ...
 
     @staticmethod
     def build_surface_grid(*args: Any, **kwargs: Any) -> dict[str, Any]: ...
@@ -737,6 +889,19 @@ class surface_bindings:
         radius_m: float,
         n: int,
     ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+    @staticmethod
+    def normalize_coords(lon_deg: float, lat_deg: float) -> tuple[float, float]: ...
+    @staticmethod
+    def location_extents_deg(
+        lon_deg: float,
+        lat_deg: float,
+        region_radius_m: float,
+        body_radius_m: float,
+    ) -> tuple[float, float, float, float]: ...
+    @staticmethod
+    def compute_face_bins(
+        face_area: NDArray[np.float64],
+    ) -> tuple[list[NDArray[np.int64]], list[float], list[int], list[int]]: ...
     @staticmethod
     def distribute_points_deserno(
         distance: float,

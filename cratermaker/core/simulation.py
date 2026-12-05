@@ -1853,7 +1853,7 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
             minval = self._get_diameter_limit("smallest", crater_diameter=value)
             maxval = min(
                 self.production.diameter_range[1],
-                self._get_diameter_limit("smallest", crater_diameter=self.max_crater_diameter_range[1]),
+                self._get_diameter_limit("largest", crater_diameter=self.max_crater_diameter_range[1]),
             )
         else:
             raise ValueError("Unknown Production generator_type. Expecting either 'crater' or 'projectile'")
@@ -1886,7 +1886,7 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
         elif self.production.generator_type == "projectile":
             minval = max(
                 self.production.diameter_range[0],
-                self._get_diameter_limit("largest", crater_diameter=self.max_crater_diameter_range[0]),
+                self._get_diameter_limit("smallest", crater_diameter=self.max_crater_diameter_range[0]),
             )
             maxval = self._get_diameter_limit("largest", crater_diameter=value)
         else:

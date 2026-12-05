@@ -340,7 +340,7 @@ fn normalized_noise(
     wavelength: f64,
     model: &PeakModel,
     rng: &mut ChaCha8Rng,
-) -> Result<Option<Array1<f64>>, String> {
+) -> crate::Result<Option<Array1<f64>>> {
     let anchor = Array2::from_shape_fn((model.octaves, 3), |_| rng.random_range(0.0..std::f64::consts::TAU));
     let x = Array1::from_iter(faces.iter().map(|&f| frame[f].0));
     let y = Array1::from_iter(faces.iter().map(|&f| frame[f].1));
@@ -363,4 +363,123 @@ fn normalized_noise(
         return Ok(None);
     }
     Ok(Some(noise.mapv(|v| (v - mean) / sd)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::surface::grid::{INT_FILL_VALUE, SurfaceGrid};
+    use crate::surface::meshgen::build_icosphere_voronoi;
+    use crate::surface::{compute_distances_and_bearings, compute_edge_distances};
+
+    #[test]
+    fn central_peak_conserves_volume_and_validates_angle() {
+        let body_r = 100.0e3;
+        let ico = build_icosphere_voronoi(3, INT_FILL_VALUE);
+        let fnc = Array2::from_shape_vec((ico.n_face, 6), ico.face_node_connectivity).unwrap();
+        let grid = SurfaceGrid::from_topology(
+            Array1::from_vec(ico.node_lon),
+            Array1::from_vec(ico.node_lat),
+            fnc,
+        )
+        .unwrap();
+        let face_area = grid.face_area.mapv(|a| a * body_r * body_r);
+        let edge_length = compute_edge_distances(
+            grid.edge_node_connectivity.view(),
+            grid.node_lon.mapv(f64::to_radians).view(),
+            grid.node_lat.mapv(f64::to_radians).view(),
+            body_r,
+        )
+        .unwrap();
+        let edge_face_distance = compute_edge_distances(
+            grid.edge_face_connectivity.view(),
+            grid.face_lon.mapv(f64::to_radians).view(),
+            grid.face_lat.mapv(f64::to_radians).view(),
+            body_r,
+        )
+        .unwrap();
+        let (fd, fb, fpx, fpy) = compute_distances_and_bearings(
+            grid.face_lon.view(),
+            grid.face_lat.view(),
+            None,
+            Some((0.0, 0.0)),
+            Some((0.0, 0.0)),
+            body_r,
+            true,
+        )
+        .unwrap();
+        let (nd, nb, npx, npy) = compute_distances_and_bearings(
+            grid.node_lon.view(),
+            grid.node_lat.view(),
+            None,
+            Some((0.0, 0.0)),
+            Some((0.0, 0.0)),
+            body_r,
+            true,
+        )
+        .unwrap();
+        let (fd, fb, fpx, fpy) = (fd.unwrap(), fb.unwrap(), fpx.unwrap(), fpy.unwrap());
+        let (nd, nb, npx, npy) = (nd.unwrap(), nb.unwrap(), npx.unwrap(), npy.unwrap());
+
+        let region = CraterRegionView {
+            face_area: face_area.view(),
+            face_lon: grid.face_lon.view(),
+            face_lat: grid.face_lat.view(),
+            face_distance: fd.view(),
+            face_bearing: fb.view(),
+            face_proj_x: fpx.view(),
+            face_proj_y: fpy.view(),
+            node_distance: nd.view(),
+            node_bearing: nb.view(),
+            node_proj_x: npx.view(),
+            node_proj_y: npy.view(),
+            edge_length: edge_length.view(),
+            edge_face_distance: edge_face_distance.view(),
+            face_edge_connectivity: grid.face_edge_connectivity.view(),
+            face_node_connectivity: grid.face_node_connectivity.view(),
+            face_face_connectivity: grid.face_face_connectivity.view(),
+            node_face_connectivity: grid.node_face_connectivity.view(),
+            edge_face_connectivity: grid.edge_face_connectivity.view(),
+        };
+
+        let absent = CentralPeak {
+            height: 0.0,
+            width: 10e3,
+            ring_radius: 0.0,
+            floor_radius: 60e3,
+            center: Some((0.0, 0.0)),
+            elongation: Some((1.0, 0.0)),
+            seed: 42,
+        };
+        let zero_change = central_peak(&region, &absent, &PeakModel::default()).unwrap();
+        assert!(zero_change.iter().all(|&v| v == 0.0));
+
+        let present = CentralPeak {
+            height: 1500.0,
+            width: 15e3,
+            ring_radius: 0.0,
+            floor_radius: 60e3,
+            center: Some((0.0, 0.0)),
+            elongation: Some((1.2, 30.0)),
+            seed: 42,
+        };
+        let change = central_peak(&region, &present, &PeakModel::default()).unwrap();
+        let max_change = change.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        assert!(max_change > 500.0);
+        let net_vol: f64 = (&change * &face_area).sum();
+        let pos_vol: f64 = change
+            .iter()
+            .zip(face_area.iter())
+            .filter(|(c, _)| **c > 0.0)
+            .map(|(c, a)| c * a)
+            .sum();
+        assert!(net_vol.abs() < 1e-9 * pos_vol);
+
+        let bad_model = PeakModel {
+            critical_angle: 5.0,
+            angle_spread: 10.0,
+            ..PeakModel::default()
+        };
+        assert!(central_peak(&region, &present, &bad_model).is_err());
+    }
 }

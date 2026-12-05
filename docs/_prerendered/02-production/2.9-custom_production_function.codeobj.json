@@ -333,15 +333,6 @@
    "name": "Simulation"
   }
  ],
- "__name__": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "str"
-  }
- ],
  "ages": [
   {
    "is_class": false,

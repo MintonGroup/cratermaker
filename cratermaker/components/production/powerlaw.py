@@ -4,6 +4,7 @@ from cratermaker.bindings import production_bindings
 from cratermaker.components.production import ModelProduction, Production
 from cratermaker.constants import FloatLike
 from cratermaker.core.rng import Rng
+from cratermaker.utils.general_utils import parameter
 
 
 @Production.register("powerlaw")
@@ -50,30 +51,25 @@ class PowerLawProduction(ModelProduction):
         object.__setattr__(self, "_valid_generator_types", ["crater", "projectile"])
         self.generator_type = generator_type
 
-        # Default values that are approximately equal to the NPF for the Moon
-        default_N1_coef = {"crater": 5.429e-3, "projectile": 7.989e-7}
+        # Default values from Rust matching fits to the lunar NPF
+        default_N1_coef = {
+            "crater": float(production_bindings.DEFAULT_POWERLAW_CRATER_N1),
+            "projectile": float(production_bindings.DEFAULT_POWERLAW_PROJ_N1),
+        }
+        default_slope = {
+            "crater": float(production_bindings.DEFAULT_POWERLAW_CRATER_SLOPE),
+            "projectile": float(production_bindings.DEFAULT_POWERLAW_PROJ_SLOPE),
+        }
 
-        default_slope = {"crater": -3.155, "projectile": -2.634}
-
-        # Set the power law parameters for the production function along with defaults
         if N1_coef is None:
-            N1_coef = default_N1_coef[self.generator_type]
+            object.__setattr__(self, "_N1_coef", default_N1_coef[self.generator_type])
+        else:
+            self.N1_coef = N1_coef
 
-        if not isinstance(N1_coef, FloatLike):
-            raise TypeError("N1_coef must be a float")
-        if N1_coef < 0.0:
-            raise ValueError("N1_coef must be positive")
-        self.N1_coef = N1_coef
-
-        # Set the power law exponent for the production function along with defaults
         if slope is None:
-            slope = default_slope[self.generator_type]
-
-        if not isinstance(slope, FloatLike):
-            raise TypeError("slope must be a float")
-        elif slope > 0.0:  # Slope must be negative, but convention in the field is mixed. So we flip the sign if it is positive.
-            slope *= -1
-        self.slope = slope
+            object.__setattr__(self, "_slope", default_slope[self.generator_type])
+        else:
+            self.slope = slope
 
         super().__init__(rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
 
@@ -90,26 +86,29 @@ class PowerLawProduction(ModelProduction):
             float(self.N1_coef), float(self.slope), self.generator_type == "projectile"
         )
 
-    @property
-    def N1_coef(self):
+    @parameter
+    def N1_coef(self) -> float:
         """The N1 coefficient of the power law production function (N>1 m per My per m²)."""
         return self._N1_coef
 
     @N1_coef.setter
-    def N1_coef(self, value):
-        if not isinstance(value, FloatLike):
+    def N1_coef(self, value: FloatLike) -> None:
+        if not isinstance(value, FloatLike) or isinstance(value, bool):
             raise TypeError("N1_coef must be a numeric value (float or int)")
         if value < 0:
             raise ValueError("N1_coef must be positive")
-        self._N1_coef = value
+        self._N1_coef = float(value)
 
-    @property
-    def slope(self):
+    @parameter
+    def slope(self) -> float:
         """The slope of the power law production function."""
         return self._slope
 
     @slope.setter
-    def slope(self, value):
-        if not isinstance(value, FloatLike):
+    def slope(self, value: FloatLike) -> None:
+        if not isinstance(value, FloatLike) or isinstance(value, bool):
             raise TypeError("slope must be a numeric value (float or int)")
-        self._slope = value
+        val = float(value)
+        if val > 0.0:
+            val = -val
+        self._slope = val

@@ -215,7 +215,7 @@ pub fn geodesic_ellipse_lonlat(
 ///
 /// Distance in meters between the two points along the surface of the sphere.
 #[inline]
-fn compute_one_distance(lon1: f64, lat1: f64, lon2: f64, lat2: f64, radius: f64) -> f64 {
+pub(crate) fn compute_one_distance(lon1: f64, lat1: f64, lon2: f64, lat2: f64, radius: f64) -> f64 {
     // Make sure to deal with edge cases near the dateline and antipodes
     let dlon = positive_mod(lon2 - lon1 + PI, TAU) - PI;
     let dlat = lat2 - lat1;
@@ -474,7 +474,7 @@ pub(crate) fn compute_dt_max(face_kappa: ArrayView1<'_, f64>, region: &LocalSurf
             continue;
         }
 
-        let (f1, f2) = match extract_edge_faces(faces, e, region.n_face, "compute_dt_max") {
+        let (f1, f2) = match extract_edge_faces(faces, region.n_face) {
             Some(pair) => pair,
             None => continue,
         };
@@ -498,57 +498,24 @@ pub(crate) fn compute_dt_max(face_kappa: ArrayView1<'_, f64>, region: &LocalSurf
         .fold(f64::INFINITY, f64::min)
 }
 
-/// Safely extract a pair of face indices (f1, f2) from an edge-face row.
+/// Safely extract a pair of interior face indices `(f1, f2)` in `[0, n_face)` from an edge-face connectivity row.
 ///
-/// Returns `Some((f1, f2))` if:
-/// - the row is contiguous,
-/// - it has exactly two entries,
-/// - both are within `[0, n_face)`.
-///
-/// Otherwise logs a message with `context` and returns `None`.
-pub(crate) fn extract_edge_faces(
-    row: ArrayView1<'_, i64>,
-    edge_id: usize,
-    n_face: usize,
-    context: &str,
-) -> Option<(usize, usize)> {
-    let slice = match row.as_slice() {
-        Some(s) => s,
-        None => {
-            eprintln!(
-                "{}: non-contiguous edge_face row at edge {}, skipping",
-                context, edge_id
-            );
-            return None;
-        }
-    };
-
-    let [f1_raw, f2_raw] = match <[i64; 2]>::try_from(slice) {
-        Ok(pair) => pair,
-        Err(_) => {
-            eprintln!(
-                "{}: invalid face pair at edge {}, slice = {:?}",
-                context, edge_id, slice
-            );
-            return None;
-        }
-    };
-
-    // Negative entries are standard UXarray fill values (boundary/one-sided edges); skip silently.
+/// Boundary/one-sided edges (negative fill values) and out-of-range rows return `None` silently.
+#[inline]
+pub(crate) fn extract_edge_faces(row: ArrayView1<'_, i64>, n_face: usize) -> Option<(usize, usize)> {
+    if row.len() != 2 {
+        return None;
+    }
+    let f1_raw = row[0];
+    let f2_raw = row[1];
     if f1_raw < 0 || f2_raw < 0 {
         return None;
     }
-
     let f1 = f1_raw as usize;
     let f2 = f2_raw as usize;
     if f1 >= n_face || f2 >= n_face {
-        eprintln!(
-            "{}: face index out of range at edge {}, f1={}, f2={}, n_face={}",
-            context, edge_id, f1, f2, n_face
-        );
         return None;
     }
-
     Some((f1, f2))
 }
 
@@ -587,6 +554,113 @@ pub fn reset_radial_distances(
     }
 
     Ok((x_out, y_out, z_out))
+}
+
+/// Normalize `(lon_deg, lat_deg)` so longitude lies in `[-180, 180)` and latitude lies in `[-90, 90]`,
+/// reflecting polar overshoot across the pole and flipping longitude by 180°.
+#[inline]
+pub fn normalize_coords_deg_one(lon_deg: f64, lat_deg: f64) -> (f64, f64) {
+    let mut norm_lon = (lon_deg + 180.0).rem_euclid(360.0) - 180.0;
+    let norm_lat = if lat_deg > 90.0 {
+        norm_lon = lon_deg.rem_euclid(360.0) - 180.0;
+        180.0 - lat_deg
+    } else if lat_deg < -90.0 {
+        norm_lon = lon_deg.rem_euclid(360.0) - 180.0;
+        -180.0 - lat_deg
+    } else {
+        lat_deg
+    };
+    (norm_lon, norm_lat.clamp(-90.0, 90.0))
+}
+
+/// Compute `(lon_min, lon_max, lat_min, lat_max)` in degrees bounding a circular region of radius
+/// `region_radius_m` around `(lon_deg, lat_deg)` on a sphere of `body_radius_m`.
+#[inline]
+pub fn location_extents_deg(
+    lon_deg: f64,
+    lat_deg: f64,
+    region_radius_m: f64,
+    body_radius_m: f64,
+) -> (f64, f64, f64, f64) {
+    let alpha_deg = rad_to_deg(region_radius_m / body_radius_m);
+    let lat_min = (-90.0_f64).max(lat_deg - alpha_deg);
+    let lat_max = 90.0_f64.min(lat_deg + alpha_deg);
+    let (lon_min, lon_max) = if lat_deg.abs() + alpha_deg >= 90.0 {
+        (-180.0, 180.0)
+    } else {
+        let half_lon_span = (alpha_deg / deg_to_rad(lat_deg).cos()).min(180.0);
+        (lon_deg - half_lon_span, lon_deg + half_lon_span)
+    };
+    (lon_min, lon_max, lat_min, lat_max)
+}
+
+/// Partition mesh faces into dyadic area bins (`floor(log2(max(area / min_area, 1)))`) in a single O(N) pass.
+///
+/// Returns `(bin_indices, bin_total_area, bin_argmin, bin_argmax)` ordered by ascending bin index.
+pub fn compute_face_bins(
+    face_area: &[f64],
+) -> (Vec<Vec<i64>>, Vec<f64>, Vec<usize>, Vec<usize>) {
+    if face_area.is_empty() {
+        return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    }
+    let min_area = face_area
+        .iter()
+        .copied()
+        .fold(f64::INFINITY, f64::min)
+        .max(f64::MIN_POSITIVE);
+
+    struct BinAcc {
+        indices: Vec<i64>,
+        sum_area: f64,
+        min_val: f64,
+        argmin: usize,
+        max_val: f64,
+        argmax: usize,
+    }
+
+    let mut bins: std::collections::BTreeMap<i64, BinAcc> = std::collections::BTreeMap::new();
+    for (idx, &a) in face_area.iter().enumerate() {
+        let ratio = (a / min_area).max(1.0);
+        let bin_id = if ratio.is_finite() {
+            ratio.log2().floor() as i64
+        } else {
+            0
+        };
+        bins.entry(bin_id)
+            .and_modify(|acc| {
+                acc.indices.push(idx as i64);
+                acc.sum_area += a;
+                if a < acc.min_val {
+                    acc.min_val = a;
+                    acc.argmin = idx;
+                }
+                if a > acc.max_val {
+                    acc.max_val = a;
+                    acc.argmax = idx;
+                }
+            })
+            .or_insert_with(|| BinAcc {
+                indices: vec![idx as i64],
+                sum_area: a,
+                min_val: a,
+                argmin: idx,
+                max_val: a,
+                argmax: idx,
+            });
+    }
+
+    let k = bins.len();
+    let mut out_indices = Vec::with_capacity(k);
+    let mut out_areas = Vec::with_capacity(k);
+    let mut out_argmin = Vec::with_capacity(k);
+    let mut out_argmax = Vec::with_capacity(k);
+    for (_, acc) in bins {
+        out_indices.push(acc.indices);
+        out_areas.push(acc.sum_area);
+        out_argmin.push(acc.argmin);
+        out_argmax.push(acc.argmax);
+    }
+    (out_indices, out_areas, out_argmin, out_argmax)
 }
 
 #[cfg(test)]
@@ -686,6 +760,32 @@ mod tests {
         .unwrap();
         assert!((rx[0] - 6.0).abs() < 1e-12 && (ry[0] - 8.0).abs() < 1e-12);
         assert!((rz[1] - 5.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn normalize_extents_face_bins_and_ellipse() {
+        let (lon1, lat1) = normalize_coords_deg_one(370.0, 95.0);
+        assert!((lon1 - -170.0).abs() < 1e-12 && (lat1 - 85.0).abs() < 1e-12);
+        let (lon2, lat2) = normalize_coords_deg_one(-185.0, -100.0);
+        assert!((lon2 - -5.0).abs() < 1e-12 && (lat2 - -80.0).abs() < 1e-12);
+
+        let (lmin, lmax, bmin, bmax) = location_extents_deg(0.0, 85.0, 200e3, 1737.4e3);
+        assert_eq!((lmin, lmax), (-180.0, 180.0));
+        assert!(bmin < 85.0 && (bmax - 90.0).abs() < 1e-12);
+
+        let (empty_idx, empty_area, _, _) = compute_face_bins(&[]);
+        assert!(empty_idx.is_empty() && empty_area.is_empty());
+
+        let (bins, areas, argmin, argmax) = compute_face_bins(&[1.0, 1.5, 2.2, 4.8]);
+        assert_eq!(bins.len(), 3);
+        assert_eq!(bins[0], vec![0, 1]);
+        assert!((areas[0] - 2.5).abs() < 1e-12);
+        assert_eq!(argmin[0], 0);
+        assert_eq!(argmax[0], 1);
+
+        let (elon, elat) = geodesic_ellipse_lonlat(10.0, -20.0, 50e3, 30e3, 45.0, 1737.4e3, 65);
+        assert_eq!(elon.len(), 65);
+        assert!((elon[0] - elon[64]).abs() < 1e-12 && (elat[0] - elat[64]).abs() < 1e-12);
     }
 }
 

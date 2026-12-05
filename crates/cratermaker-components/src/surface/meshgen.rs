@@ -6,11 +6,12 @@ use crate::morphology::basicmoon::{
     degradation_function_with_params, rmax as basicmoon_rmax, sample_basicmoon_morphometry,
 };
 use crate::rng::new_rng;
+use crate::rootfind::{BRENTQ_MAXITER, BRENTQ_RTOL, BRENTQ_XTOL, BrentqResult, brentq};
 use crate::scaling::FinalScaling;
 use crate::surface::kdtree::lonlat_deg_to_unit_xyz;
 use crate::{CratermakerError, Result};
 use rayon::prelude::*;
-use std::collections::{HashMap, HashSet};
+use rustc_hash::FxHashMap;
 use std::f64::consts::{PI, TAU};
 
 /// Minimum allowed `pix / target_radius` ratio for `HiResLocalSurface`.
@@ -142,7 +143,8 @@ pub fn build_icosphere_voronoi(gridlevel: usize, fill_value: i64) -> IcosphereVo
 
     // 2. Recursive midpoint subdivision (4^gridlevel triangles)
     for _ in 0..gridlevel {
-        let mut edge_mid: HashMap<u64, u32> = HashMap::with_capacity(tris.len() * 3 / 2);
+        let mut edge_mid: FxHashMap<u64, u32> =
+            FxHashMap::with_capacity_and_hasher(tris.len() * 3 / 2, Default::default());
         let mut next_tris: Vec<[u32; 3]> = Vec::with_capacity(tris.len() * 4);
         verts.reserve(tris.len() * 3 / 2);
 
@@ -274,11 +276,6 @@ pub fn distribute_points_deserno(
     let dtheta = PI / (mtheta as f64);
     let dphi = a / dtheta;
 
-    let decimals = ((2.0 * PI * radius) / distance).log10().ceil() as i32;
-    let scale = 10.0_f64.powi(decimals);
-    let inv_scale = 1.0 / scale;
-
-    let mut seen: HashSet<(i64, i64, i64)> = HashSet::with_capacity(n + 16);
     let mut xs = Vec::with_capacity(n + 16);
     let mut ys = Vec::with_capacity(n + 16);
     let mut zs = Vec::with_capacity(n + 16);
@@ -288,10 +285,9 @@ pub fn distribute_points_deserno(
         if theta < theta_lo || theta >= theta_hi {
             continue;
         }
-        let sin_t = theta.sin();
-        let cos_t = theta.cos();
+        let (sin_t, cos_t) = theta.sin_cos();
         let r_sin_t = radius * sin_t;
-        let z_raw = radius * cos_t;
+        let z_val = radius * cos_t;
         let mphi = ((2.0 * PI * sin_t / dphi).round() as usize).max(1);
         let step_phi = 2.0 * PI / (mphi as f64);
         for ip in 0..mphi {
@@ -299,16 +295,10 @@ pub fn distribute_points_deserno(
             if phi < phi_lo || phi >= phi_hi {
                 continue;
             }
-            let x_raw = r_sin_t * phi.cos();
-            let y_raw = r_sin_t * phi.sin();
-            let kx = (x_raw * scale).round() as i64;
-            let ky = (y_raw * scale).round() as i64;
-            let kz = (z_raw * scale).round() as i64;
-            if seen.insert((kx, ky, kz)) {
-                xs.push((kx as f64) * inv_scale);
-                ys.push((ky as f64) * inv_scale);
-                zs.push((kz as f64) * inv_scale);
-            }
+            let (sin_p, cos_p) = phi.sin_cos();
+            xs.push(r_sin_t * cos_p);
+            ys.push(r_sin_t * sin_p);
+            zs.push(z_val);
         }
     }
 
@@ -700,82 +690,84 @@ pub fn superdomain_pix(r: f64, pix: f64, local_radius: f64, slope: f64, exponent
     pix + slope * beyond.powf(exponent)
 }
 
-/// Fit a 2-parameter power law `y = a * x^b` via damped Gauss-Newton / Levenberg-Marquardt
-/// starting from `(a, b) = (1.0, 1.0)`.
+/// Fit a 2-parameter power law `y = a * x^b` via separable nonlinear least squares (variable projection):
+/// for any exponent `b`, the globally optimal amplitude is `a(b) = (sum x_i^b y_i) / (sum x_i^{2b})`,
+/// reducing the problem to a 1D stationary equation `d/db ||a(b) x^b - y||^2 = 0` solved via [`brentq`].
 fn fit_power_law_lm(xs: &[f64], ys: &[f64]) -> Option<(f64, f64)> {
     if xs.len() < 2 || xs.len() != ys.len() {
         return None;
     }
-    let mut a = 1.0_f64;
-    let mut b = 1.0_f64;
-    let mut lambda = 1e-3_f64;
+    if xs.iter().any(|&x| !(x > 0.0 && x.is_finite())) || ys.iter().any(|&y| !y.is_finite()) {
+        return None;
+    }
+    let ln_xs: Vec<f64> = xs.iter().map(|&x| x.ln()).collect();
 
-    let cost_at = |a_v: f64, b_v: f64| -> Option<f64> {
-        if !a_v.is_finite() || !b_v.is_finite() {
-            return None;
-        }
-        let mut s = 0.0_f64;
-        for (&x, &y) in xs.iter().zip(ys) {
-            let r = a_v * x.powf(b_v) - y;
-            if !r.is_finite() {
+    let optimal_a = |b: f64| -> Option<f64> {
+        let mut num = 0.0_f64;
+        let mut den = 0.0_f64;
+        for (&lx, &y) in ln_xs.iter().zip(ys) {
+            let xb = (b * lx).exp();
+            if !xb.is_finite() {
                 return None;
             }
-            s += r * r;
+            num += xb * y;
+            den += xb * xb;
         }
-        Some(s)
+        if den > 0.0 && den.is_finite() && num.is_finite() {
+            Some(num / den)
+        } else {
+            None
+        }
     };
 
-    let mut cur_cost = cost_at(a, b)?;
-    for _ in 0..200 {
-        let (mut j00, mut j01, mut j11) = (0.0_f64, 0.0_f64, 0.0_f64);
-        let (mut g0, mut g1) = (0.0_f64, 0.0_f64);
-        for (&x, &y) in xs.iter().zip(ys) {
-            let xb = x.powf(b);
-            let pred = a * xb;
-            let r = pred - y;
-            let d_a = xb;
-            let d_b = pred * x.ln();
-            j00 += d_a * d_a;
-            j01 += d_a * d_b;
-            j11 += d_b * d_b;
-            g0 += d_a * r;
-            g1 += d_b * r;
+    let grad_b = |b: f64| -> Result<f64> {
+        let a = optimal_a(b).ok_or_else(|| CratermakerError::ConvergenceFailure("overflow in power-law fit".into()))?;
+        let mut g = 0.0_f64;
+        for ((&lx, &y), _) in ln_xs.iter().zip(ys).zip(xs) {
+            let xb = (b * lx).exp();
+            g += a * (a * xb - y) * xb * lx;
         }
-        let m00 = j00 + lambda * (j00 + 1.0);
-        let m11 = j11 + lambda * (j11 + 1.0);
-        let det = m00 * m11 - j01 * j01;
-        if !(det.abs() > 1e-30 && det.is_finite()) {
-            lambda *= 10.0;
-            if lambda > 1e12 {
-                break;
-            }
-            continue;
-        }
-        let da = -(m11 * g0 - j01 * g1) / det;
-        let db = -(-j01 * g0 + m00 * g1) / det;
-        let na = a + da;
-        let nb = b + db;
-        if let Some(nc) = cost_at(na, nb)
-            && nc <= cur_cost
-        {
-            let converged =
-                da.abs() <= 1e-11 * (1.0 + a.abs()) && db.abs() <= 1e-11 * (1.0 + b.abs());
-            a = na;
-            b = nb;
-            cur_cost = nc;
-            lambda = (lambda * 0.1).max(1e-12);
-            if converged {
-                return Some((a, b));
-            }
-        } else {
-            lambda *= 10.0;
-            if lambda > 1e12 {
-                break;
+        Ok(g)
+    };
+
+    // Initial log-OLS estimate on strictly positive `ys`
+    let mut b_init = 1.0_f64;
+    let pos: Vec<(f64, f64)> = ln_xs
+        .iter()
+        .zip(ys)
+        .filter(|&(_, &y)| y > 0.0)
+        .map(|(&lx, &y)| (lx, y.ln()))
+        .collect();
+    if pos.len() >= 2 {
+        let n_f = pos.len() as f64;
+        let mx = pos.iter().map(|p| p.0).sum::<f64>() / n_f;
+        let my = pos.iter().map(|p| p.1).sum::<f64>() / n_f;
+        let sxx: f64 = pos.iter().map(|p| (p.0 - mx).powi(2)).sum();
+        let sxy: f64 = pos.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum();
+        if sxx > 0.0 {
+            let slope = sxy / sxx;
+            if slope.is_finite() {
+                b_init = slope.clamp(-8.0, 8.0);
             }
         }
     }
-    if a.is_finite() && b.is_finite() {
-        Some((a, b))
+
+    // Search expanding brackets around `b_init` for a sign change of `grad_b`
+    let mut best_b = b_init;
+    for half in [0.5, 2.0, 6.0, 12.0] {
+        let lo = (b_init - half).max(-15.0);
+        let hi = (b_init + half).min(15.0);
+        if let (Ok(glo), Ok(ghi)) = (grad_b(lo), grad_b(hi))
+            && (glo == 0.0 || ghi == 0.0 || glo.is_sign_negative() != ghi.is_sign_negative())
+            && let Ok(BrentqResult::Converged(b_opt)) = brentq(grad_b, lo, hi, BRENTQ_XTOL, BRENTQ_RTOL, BRENTQ_MAXITER)
+        {
+            best_b = b_opt;
+            break;
+        }
+    }
+    let a = optimal_a(best_b)?;
+    if a.is_finite() && best_b.is_finite() {
+        Some((a, best_b))
     } else {
         None
     }

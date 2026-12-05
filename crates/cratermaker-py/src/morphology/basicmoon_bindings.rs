@@ -135,7 +135,6 @@ pub fn resolve_ray_rotation_rad(
     .map_err(crate::convert::to_py_err)
 }
 
-/// Evaluates the crater profile height at a single radial distance `r`.
 /// The nominal rim-to-floor relief (m) of a fresh crater of the given diameter (m): that of a simple crater if `simple`,
 /// otherwise the post-relaxation relief of a non-simple crater or basin.
 #[pyfunction]
@@ -143,6 +142,7 @@ pub fn nominal_relief(diameter: f64, simple: bool) -> f64 {
     if simple { basicmoon::nominal_simple_relief(diameter) } else { basicmoon::nominal_nonsimple_relief(diameter) }
 }
 
+/// Evaluates the crater profile height at a single radial distance `r`.
 #[pyfunction]
 pub fn crater_profile_function<'py>(
     _py: Python<'py>,
@@ -213,12 +213,15 @@ pub fn volume_integrand<'py>(
     include_ejecta: bool,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
     let crater: BasicMoonCrater = crater.into();
-    let result = cratermaker_components::morphology::basicmoon::volume_integrand(
-        radial_distances.as_array(),
-        &crater,
-        include_crater,
-        include_ejecta,
-    );
+    let r_view = radial_distances.as_array();
+    let result = py.detach(|| {
+        cratermaker_components::morphology::basicmoon::volume_integrand(
+            r_view,
+            &crater,
+            include_crater,
+            include_ejecta,
+        )
+    });
     Ok(PyArray1::from_owned_array(py, result))
 }
 
@@ -301,12 +304,25 @@ pub fn degradation_function_array<'py>(
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
     let params =
         super::form_crater_bindings::parse_degradation_params(fe, degradation_params.as_ref())?;
-    let result =
+    let d_view = diameter.as_array();
+    let result = py.detach(|| {
         cratermaker_components::morphology::basicmoon::degradation_function_array_with_params(
-            diameter.as_array(),
-            &params,
-        );
+            d_view, &params,
+        )
+    });
     Ok(PyArray1::from_owned_array(py, result))
+}
+
+/// Compute the effective small-crater degradation coefficient `K_{d,1}` (Minton et al. 2019 Eq. 32, or explicit override).
+#[pyfunction]
+#[pyo3(signature = (fe=None, degradation_params=None))]
+pub fn deg_kd1(
+    fe: Option<f64>,
+    degradation_params: Option<HashMap<String, f64>>,
+) -> PyResult<f64> {
+    let params =
+        super::form_crater_bindings::parse_degradation_params(fe, degradation_params.as_ref())?;
+    Ok(params.effective_kd1())
 }
 
 type ArrayPair<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
@@ -389,6 +405,7 @@ pub fn morphometry_parameter_names() -> Vec<&'static str> {
 ))]
 #[allow(clippy::too_many_arguments)]
 pub fn sample_basicmoon_morphometry(
+    py: Python<'_>,
     diameter: f64,
     morphology_type: &str,
     valid_d_min: f64,
@@ -443,7 +460,15 @@ pub fn sample_basicmoon_morphometry(
         scarp_height,
         scarp_width,
     };
-    morphometry_array(&basicmoon::sample_basicmoon_morphometry(diameter, morphology_type, &settings, &given, seed))
+    py.detach(|| {
+        morphometry_array(&basicmoon::sample_basicmoon_morphometry(
+            diameter,
+            morphology_type,
+            &settings,
+            &given,
+            seed,
+        ))
+    })
 }
 
 /// New craters of the given sizes (m) and kind ("diameter", "transient_diameter" or "projectile_diameter"), drawn one after
@@ -524,13 +549,14 @@ pub fn expand_bin_kdiff<'py>(
     bin_values: PyReadonlyArray1<'py, f64>,
 ) -> Bound<'py, PyArray1<f64>> {
     let views: Vec<_> = bin_indices.iter().map(|a| a.as_array()).collect();
-    let vals_arr = bin_values.as_array();
-    let vals_owned: Vec<f64> = vals_arr.iter().copied().collect();
-    let result = cratermaker_components::morphology::basicmoon::expand_bin_kdiff(
-        n_face,
-        &views,
-        &vals_owned,
-    );
+    let vals_owned: Vec<f64> = bin_values.as_array().iter().copied().collect();
+    let result = py.detach(|| {
+        cratermaker_components::morphology::basicmoon::expand_bin_kdiff(
+            n_face,
+            &views,
+            &vals_owned,
+        )
+    });
     PyArray1::from_owned_array(py, result)
 }
 
@@ -637,12 +663,18 @@ pub fn form_craters<'py>(
 ///
 /// * The maximum extent (m).
 #[pyfunction]
+#[pyo3(signature = (crater, minimum_thickness, feature, lower_limit, upper_limit, min_face_area=None, fe=None, degradation_params=None))]
+#[allow(clippy::too_many_arguments)]
 pub fn rmax(
+    py: Python<'_>,
     crater: PyBasicMoonCrater,
     minimum_thickness: f64,
     feature: &str,
     lower_limit: f64,
     upper_limit: f64,
+    min_face_area: Option<f64>,
+    fe: Option<f64>,
+    degradation_params: Option<HashMap<String, f64>>,
 ) -> PyResult<f64> {
     let crater: BasicMoonCrater = crater.into();
     let ejecta = match feature {
@@ -654,20 +686,26 @@ pub fn rmax(
             ));
         }
     };
-    cratermaker_components::morphology::basicmoon::rmax(
-        &crater,
-        minimum_thickness,
-        ejecta,
-        lower_limit,
-        upper_limit,
-    )
-    .map_err(PyValueError::new_err)
+    let deg = super::form_crater_bindings::parse_degradation_params(fe, degradation_params.as_ref())?;
+    py.detach(|| {
+        cratermaker_components::morphology::basicmoon::rmax_with_degradation(
+            &crater,
+            minimum_thickness,
+            ejecta,
+            lower_limit,
+            upper_limit,
+            min_face_area,
+            &deg,
+        )
+    })
+    .map_err(crate::convert::to_py_err)
 }
 
 /// Solves for the volume-conserving `(frac_ejrim, ejprofile)` pair in one Rust call.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 pub fn solve_ejecta_volume_balance(
+    py: Python<'_>,
     radius: f64,
     floor_elevation: f64,
     floor_radius: f64,
@@ -713,11 +751,13 @@ pub fn solve_ejecta_volume_balance(
         scarp_height,
         scarp_width,
     };
-    cratermaker_components::morphology::basicmoon::solve_ejecta_volume_balance(
-        &crater,
-        ejecta_truncation,
-        rebound,
-    )
+    py.detach(|| {
+        cratermaker_components::morphology::basicmoon::solve_ejecta_volume_balance(
+            &crater,
+            ejecta_truncation,
+            rebound,
+        )
+    })
 }
 
 /// Generation-stamped O(1)-reset node/face overlap tracker for `CraterQueueManager`.

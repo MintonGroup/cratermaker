@@ -24,6 +24,8 @@ class TestSubsurfaceComposition(unittest.TestCase):
                 quiet=True,
             )
             comp = sim.subsurface.composition
+            self.assertEqual(comp.component_name, "composition")
+            self.assertEqual(sim.subsurface.component_name, ["composition"])
             comp.add_material("anorthosite", bulk_density=2700.0, albedo=0.35)
             comp.add_material("basalt", bulk_density=3000.0, albedo=0.09)
             with self.assertRaises(ValueError):
@@ -104,6 +106,8 @@ class TestSubsurfaceComposition(unittest.TestCase):
                 quiet=True,
             )
             comp = sim.subsurface.composition
+            self.assertEqual(comp.component_name, "composition")
+            self.assertEqual(sim.subsurface.component_name, ["composition"])
             comp.add_material("anorthosite", bulk_density=2700.0, albedo=0.35)
             comp.add_material("basalt", bulk_density=3000.0, albedo=0.09)
             comp.set_basement("anorthosite")
@@ -247,6 +251,8 @@ class TestSubsurfaceComposition(unittest.TestCase):
                 quiet=True,
             )
             comp = sim.subsurface.composition
+            self.assertEqual(comp.component_name, "composition")
+            self.assertEqual(sim.subsurface.component_name, ["composition"])
             comp.add_material("anorthosite", bulk_density=2700.0, albedo=0.35)
             comp.add_material("basalt", bulk_density=3000.0, albedo=0.09)
             comp.add_material("tracer", bulk_density=2800.0, albedo=0.20)
@@ -370,6 +376,8 @@ class TestSubsurfaceComposition(unittest.TestCase):
                 quiet=True,
             )
             comp = sim.subsurface.composition
+            self.assertEqual(comp.component_name, "composition")
+            self.assertEqual(sim.subsurface.component_name, ["composition"])
             comp.add_material("anorthosite", bulk_density=2700.0, albedo=0.35)
             comp.add_material("basalt", bulk_density=3000.0, albedo=0.09)
             comp.add_material("local glass", bulk_density=2850.0, albedo=0.14)
@@ -434,6 +442,8 @@ class TestSubsurfaceComposition(unittest.TestCase):
                 quiet=True,
             )
             comp = sim.subsurface.composition
+            self.assertEqual(comp.component_name, "composition")
+            self.assertEqual(sim.subsurface.component_name, ["composition"])
             comp.add_material("anorthosite", bulk_density=2700.0, albedo=0.35)
             comp.add_material("impact melt", bulk_density=2800.0, albedo=0.12)
             comp.set_basement("anorthosite")
@@ -503,6 +513,8 @@ class TestSubsurfaceComposition(unittest.TestCase):
                 quiet=True,
             )
             comp = sim.subsurface.composition
+            self.assertEqual(comp.component_name, "composition")
+            self.assertEqual(sim.subsurface.component_name, ["composition"])
             comp.add_material("anorthosite", bulk_density=2700.0, albedo=0.35)
             comp.add_material("impact melt", bulk_density=2800.0, albedo=0.12)
             comp.set_basement("anorthosite")

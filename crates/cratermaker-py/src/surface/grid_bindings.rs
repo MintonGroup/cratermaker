@@ -1,30 +1,14 @@
 //! Python bindings for the Rust surface grid (`SurfaceGrid`) and its `grid.zarr` store.
 
-use crate::convert::{json_to_py, py_to_json};
+use crate::convert::{attrs_from_py, attrs_to_py, to_py_err};
 use cratermaker_components::surface::grid::{
     GridRegion, SurfaceGrid, read_grid_attrs as read_attrs_rs, read_grid_region as read_region_rs,
     read_grid_store as read_store_rs, write_grid_region as write_region_rs, write_grid_store as write_store_rs,
 };
 use numpy::{IntoPyArray, PyReadonlyArray1, PyReadonlyArray2};
-use pyo3::exceptions::{PyIOError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use std::path::PathBuf;
-
-fn attrs_from_py(attrs: Option<&Bound<'_, PyDict>>) -> serde_json::Map<String, serde_json::Value> {
-    match attrs.map(|d| py_to_json(d.as_any())) {
-        Some(serde_json::Value::Object(m)) => m,
-        _ => serde_json::Map::new(),
-    }
-}
-
-fn attrs_to_py<'py>(py: Python<'py>, attrs: &serde_json::Map<String, serde_json::Value>) -> PyResult<Bound<'py, PyDict>> {
-    let d = PyDict::new(py);
-    for (k, v) in attrs {
-        d.set_item(k, json_to_py(py, v)?)?;
-    }
-    Ok(d)
-}
 
 /// Move every array of a `SurfaceGrid` into a dict of NumPy arrays (no copies), keyed by the UGRID/UXarray names.
 fn grid_to_dict<'py>(py: Python<'py>, g: SurfaceGrid) -> PyResult<Bound<'py, PyDict>> {
@@ -72,7 +56,7 @@ pub fn build_surface_grid<'py>(
     );
     let grid = py
         .detach(|| SurfaceGrid::from_topology(lon, lat, fnc))
-        .map_err(PyValueError::new_err)?;
+        .map_err(to_py_err)?;
     grid_to_dict(py, grid)
 }
 
@@ -87,7 +71,7 @@ pub fn load_surface_grid<'py>(py: Python<'py>, path: PathBuf) -> PyResult<(Bound
             let attrs = topo.attrs.clone();
             SurfaceGrid::from_store_topology(topo).map(|g| (g, attrs))
         })
-        .map_err(PyIOError::new_err)?;
+        .map_err(to_py_err)?;
     Ok((grid_to_dict(py, grid)?, attrs_to_py(py, &attrs)?))
 }
 
@@ -104,13 +88,13 @@ pub fn save_grid_store<'py>(
 ) -> PyResult<()> {
     let attrs = attrs_from_py(attrs);
     let (lon, lat, fnc) = (node_lon.as_array(), node_lat.as_array(), face_node_connectivity.as_array());
-    py.detach(|| write_store_rs(&path, lon, lat, fnc, &attrs)).map_err(PyIOError::new_err)
+    py.detach(|| write_store_rs(&path, lon, lat, fnc, &attrs)).map_err(to_py_err)
 }
 
 /// Read the root attributes of `grid.zarr` without loading its arrays.
 #[pyfunction]
 pub fn read_grid_attrs<'py>(py: Python<'py>, path: PathBuf) -> PyResult<Bound<'py, PyDict>> {
-    let attrs = py.detach(|| read_attrs_rs(&path)).map_err(PyIOError::new_err)?;
+    let attrs = py.detach(|| read_attrs_rs(&path)).map_err(to_py_err)?;
     attrs_to_py(py, &attrs)
 }
 
@@ -132,13 +116,13 @@ pub fn save_grid_region<'py>(
         edge_indices: edge_indices.as_array().to_owned(),
         attrs: attrs_from_py(attrs),
     };
-    py.detach(|| write_region_rs(&path, name, &region)).map_err(PyIOError::new_err)
+    py.detach(|| write_region_rs(&path, name, &region)).map_err(to_py_err)
 }
 
 /// Read a named region of `grid.zarr` as a dict (`face_indices`, `node_indices`, `edge_indices`, `attrs`), or None.
 #[pyfunction]
 pub fn load_grid_region<'py>(py: Python<'py>, path: PathBuf, name: &str) -> PyResult<Option<Bound<'py, PyDict>>> {
-    let Some(region) = py.detach(|| read_region_rs(&path, name)).map_err(PyIOError::new_err)? else {
+    let Some(region) = py.detach(|| read_region_rs(&path, name)).map_err(to_py_err)? else {
         return Ok(None);
     };
     let d = PyDict::new(py);

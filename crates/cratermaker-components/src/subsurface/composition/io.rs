@@ -6,13 +6,14 @@ use super::physics::SecondaryMixingParams;
 use super::stack::CompositionStack;
 use super::types::{AgeBinConfig, GlassProductionConfig, MaterialSpec, TransportMode};
 use crate::surface::ragged::{RaggedCol, RaggedDtype, RaggedFaceData};
+use crate::{CratermakerError, Result};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 impl CompositionStack {
     /// Export this `CompositionStack` into a [`RaggedFaceData`] (`kind="record"`) suitable for
     /// attaching to `Surface.ragged` and persisting in `surface.zarr/ragged_shards/`.
-    pub fn to_ragged_face_data(&self) -> Result<RaggedFaceData, String> {
+    pub fn to_ragged_face_data(&self) -> Result<RaggedFaceData> {
         let mut fields = BTreeMap::new();
         fields.insert("thickness".to_string(), RaggedDtype::F64);
         fields.insert("fragmented".to_string(), RaggedDtype::F32);
@@ -31,11 +32,11 @@ impl CompositionStack {
         let mut attrs = Map::new();
         attrs.insert(
             "materials".to_string(),
-            serde_json::to_value(&self.materials).map_err(|e| e.to_string())?,
+            serde_json::to_value(&self.materials)?,
         );
         attrs.insert(
             "transport_mode".to_string(),
-            serde_json::to_value(self.transport_mode).map_err(|e| e.to_string())?,
+            serde_json::to_value(self.transport_mode)?,
         );
         attrs.insert("merge_tolerance".to_string(), Value::from(self.merge_tolerance));
         attrs.insert(
@@ -52,18 +53,18 @@ impl CompositionStack {
         );
         attrs.insert(
             "secondary_mixing_params".to_string(),
-            serde_json::to_value(self.secondary_mixing_params).map_err(|e| e.to_string())?,
+            serde_json::to_value(self.secondary_mixing_params)?,
         );
         if let Some(ab) = self.age_bin_config {
             attrs.insert(
                 "age_bin_config".to_string(),
-                serde_json::to_value(ab).map_err(|e| e.to_string())?,
+                serde_json::to_value(ab)?,
             );
         }
         if !self.glass_productions.is_empty() {
             attrs.insert(
                 "glass_productions".to_string(),
-                serde_json::to_value(&self.glass_productions).map_err(|e| e.to_string())?,
+                serde_json::to_value(&self.glass_productions)?,
             );
         }
         if let Some(eid) = self.ejecta_material_id {
@@ -80,7 +81,7 @@ impl CompositionStack {
             let bases: Vec<u64> = self.columns.iter().map(|c| c.basement_id as u64).collect();
             attrs.insert(
                 "basement_per_face".to_string(),
-                serde_json::to_value(bases).map_err(|e| e.to_string())?,
+                serde_json::to_value(bases)?,
             );
         }
         let first_frag = self
@@ -101,7 +102,7 @@ impl CompositionStack {
             let frags: Vec<f64> = self.columns.iter().map(|c| c.basement_fragmented).collect();
             attrs.insert(
                 "basement_fragmented_per_face".to_string(),
-                serde_json::to_value(frags).map_err(|e| e.to_string())?,
+                serde_json::to_value(frags)?,
             );
         }
 
@@ -187,12 +188,11 @@ impl CompositionStack {
     }
 
     /// Reconstruct a [`CompositionStack`] from a saved [`RaggedFaceData`] record dataset.
-    pub fn from_ragged_face_data(rdata: &RaggedFaceData) -> Result<Self, String> {
+    pub fn from_ragged_face_data(rdata: &RaggedFaceData) -> Result<Self> {
         let mut stack = Self::new(rdata.n_face());
         let attrs = rdata.attrs();
         if let Some(mats_val) = attrs.get("materials") {
-            let mats: Vec<MaterialSpec> =
-                serde_json::from_value(mats_val.clone()).map_err(|e| e.to_string())?;
+            let mats: Vec<MaterialSpec> = serde_json::from_value(mats_val.clone())?;
             stack.materials = mats;
         }
         if let Some(tm_val) = attrs.get("transport_mode")
@@ -279,7 +279,11 @@ impl CompositionStack {
         let offsets = &csr.outer_offsets;
         let thicks = match csr.outer_cols.get("thickness") {
             Some(RaggedCol::F64(v)) => v,
-            _ => return Err("Missing f64 'thickness' column in composition ragged data".into()),
+            _ => {
+                return Err(CratermakerError::DataCorruption(
+                    "Missing f64 'thickness' column in composition ragged data".into(),
+                ));
+            }
         };
         let frag_col: Option<&[f32]> = match csr.outer_cols.get("fragmented") {
             Some(RaggedCol::F32(v)) => Some(v.as_slice()),
@@ -290,7 +294,12 @@ impl CompositionStack {
         for mat in &stack.materials {
             match csr.outer_cols.get(&mat.name) {
                 Some(RaggedCol::F32(v)) => mat_cols.push(v.as_slice()),
-                _ => return Err(format!("Missing f32 column {:?} in composition ragged data", mat.name)),
+                _ => {
+                    return Err(CratermakerError::DataCorruption(format!(
+                        "Missing f32 column {:?} in composition ragged data",
+                        mat.name
+                    )));
+                }
             }
         }
         // New compact sparse nested format: inner_offsets + inner_cols["key"], inner_cols["frac"]

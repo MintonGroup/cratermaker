@@ -124,11 +124,8 @@ class DepthCount(Counting):
         surf = getattr(self, "surface", None)
         target = getattr(surf, "target", None) if surf is not None else None
         if target is not None and getattr(target, "gravity", None) is not None and target.gravity > 0.0:
-            if getattr(target, "transition_scale_type", "silicate") == "ice":
-                A, B = -0.7066985617230864, 3.52268633631802
-            else:
-                A, B = -0.5484575694575697, 4.273339
-            return float(10.0 ** (A * math.log10(float(target.gravity)) + B))
+            scale_type = getattr(target, "transition_scale_type", "silicate") or "silicate"
+            return float(scaling_bindings.transition_diameter_from_gravity(float(target.gravity), scale_type))
         return float(scaling_bindings.LUNAR_TRANSITION_DIAMETER)
 
     def _model(

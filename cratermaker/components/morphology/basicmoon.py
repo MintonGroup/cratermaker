@@ -649,7 +649,7 @@ class BasicMoonMorphology(Morphology):
     # with the same mesh gradient (Lunar_Morphometry_Revisited, scripts/interior_slopes.py) sit at the angle of repose, about 35
     # degrees on their walls, but rarely exceed 40 degrees (0.1% of the interior of simple craters at the SLDEM spacing), so
     # collapse removes only slopes steeper than real craters have.
-    _CRITICAL_SLOPE_ANGLE = 40.0
+    _CRITICAL_SLOPE_ANGLE = float(basicmoon_bindings.DEFAULT_CRITICAL_SLOPE_ANGLE)
 
     def form_crater(self, crater: Crater, **kwargs: Any) -> None:
         """
@@ -1299,21 +1299,8 @@ class BasicMoonMorphology(Morphology):
         lower_limit = crater.radius * 1.0001
         upper_limit = self.ejecta_truncation * crater.radius if self.ejecta_truncation else np.pi * self.surface.target.radius
 
-        # The profile crossing is found with a compiled port of scipy.optimize.brentq
-        r_ext = float(
-            basicmoon_bindings.rmax(
-                crater=crater,
-                minimum_thickness=float(minimum_thickness),
-                feature=feature,
-                lower_limit=float(lower_limit),
-                upper_limit=float(upper_limit),
-            )
-        )
+        min_face_area = None
         if feature == "ejecta" and self.surface is not None:
-            # Distal secondary-crater degradation (Minton et al., 2019) extends to DEGRADATION_FE = 100 R.
-            # Extend the extracted region to 100 R (capped by upper_limit) whenever the crater's degradation
-            # diffusivity is non-negligible compared to the mesh's minimum face area, so distal rays are
-            # not clipped short by the r^-3 ejecta thickness cutoff while keeping tiny near-pixel craters fast.
             min_face_area = getattr(self, "_min_face_area", None)
             if min_face_area is None:
                 fa = getattr(self.surface, "face_area", None)
@@ -1324,16 +1311,19 @@ class BasicMoonMorphology(Morphology):
                     pix = getattr(self.surface, "pix", None)
                     if pix is not None and pix > 0:
                         min_face_area = float(pix) ** 2
-            if min_face_area is not None:
-                fe = float(self.fe)
-                kd = basicmoon_bindings.degradation_function(
-                    float(crater.diameter), fe=fe, degradation_params=self._degradation_params_dict()
-                )
-                if kd >= 5e-6 * min_face_area:
-                    r_deg = min(fe * float(crater.radius), float(upper_limit))
-                    if r_deg > r_ext:
-                        r_ext = r_deg
-        return r_ext
+
+        return float(
+            basicmoon_bindings.rmax(
+                crater=crater,
+                minimum_thickness=float(minimum_thickness),
+                feature=feature,
+                lower_limit=float(lower_limit),
+                upper_limit=float(upper_limit),
+                min_face_area=min_face_area,
+                fe=float(self.fe),
+                degradation_params=self._degradation_params_dict(),
+            )
+        )
 
     def estimate_volume(self, crater: BasicMoonCrater, include_crater: bool, include_ejecta: bool, **kwargs) -> np.float64:
         """
@@ -1759,20 +1749,7 @@ class BasicMoonMorphology(Morphology):
         """
         if self._deg_kd1 is not None:
             return self._deg_kd1
-        return float(
-            self._deg_kv1
-            * (
-                math.pi
-                * (self._fe**2)
-                * self._deg_neq1
-                * (
-                    self._deg_gamma
-                    * self._deg_beta
-                    / ((self._deg_eta - 2.0) * (self._deg_beta + self._deg_gamma - self._deg_eta))
-                )
-            )
-            ** (-self._deg_gamma / (self._deg_eta - self._deg_beta))
-        )
+        return float(basicmoon_bindings.deg_kd1(fe=self._fe, degradation_params=self._degradation_params_dict()))
 
     @deg_kd1.setter
     def deg_kd1(self, value: FloatLike | None) -> None:
@@ -1901,4 +1878,4 @@ class BasicMoonMorphology(Morphology):
 
         Craters with diameters outside the range will use the morphometric property models at the nearest boundary diameter.
         """
-        return (100.0, 3000.0e3)
+        return (float(basicmoon_bindings.VALID_DIAMETER_MIN), float(basicmoon_bindings.VALID_DIAMETER_MAX))

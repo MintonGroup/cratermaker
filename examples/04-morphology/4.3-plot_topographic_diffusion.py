@@ -12,16 +12,12 @@ For this example we will use the "hireslocal" surface type, which will give us a
 
 import matplotlib.pyplot as plt
 import numpy as np
-from scipy.interpolate import griddata
 
 from cratermaker import Surface
 
 fig, ax = plt.subplots(layout="constrained")
 
-
 simdir = "simdata-4_3"
-
-# We pass overwrite=True so re-running the example cleanly replaces previous output.
 
 
 def analytical_elevation(r, h0, sigma, kappa, t):

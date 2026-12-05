@@ -127,10 +127,6 @@ pub fn random_locations_on_faces<'py>(
     Ok((lon.into_pyarray(py), lat.into_pyarray(py)))
 }
 
-fn draw_n<'py>(py: Python<'py>, n: usize, mut f: impl FnMut() -> f64) -> Bound<'py, PyArray1<f64>> {
-    (0..n).map(|_| f()).collect::<Vec<f64>>().into_pyarray(py)
-}
-
 /// `n` impact velocities (m/s) for projectiles of mean velocity `mean` on a body of escape velocity `escape` (see
 /// `cratermaker_components::impact::impact_velocity`). Without `escape`, the speeds are Maxwellian.
 #[pyfunction]
@@ -143,30 +139,31 @@ pub fn impact_velocities<'py>(
     escape: Option<f64>,
 ) -> Bound<'py, PyArray1<f64>> {
     let r = &mut rng.inner;
-    match escape {
-        Some(e) => draw_n(py, n, || impact::impact_velocity(r, mean, e)),
-        None => draw_n(py, n, || impact::maxwellian_speed(r, mean)),
-    }
+    let out = py.detach(|| impact::impact_velocities(r, mean, n, escape));
+    out.into_pyarray(py)
 }
 
 /// `n` impact angles from the horizontal (degrees), from the distribution of Shoemaker (1962).
 #[pyfunction]
 pub fn impact_angles<'py>(py: Python<'py>, mut rng: PyRefMut<'py, PyRng>, n: usize) -> Bound<'py, PyArray1<f64>> {
     let r = &mut rng.inner;
-    draw_n(py, n, || impact::impact_angle(r))
+    let out = py.detach(|| impact::impact_angles(r, n));
+    out.into_pyarray(py)
 }
 
 /// `n` impact directions (degrees clockwise from north), uniform in [0, 360).
 #[pyfunction]
 pub fn impact_directions<'py>(py: Python<'py>, mut rng: PyRefMut<'py, PyRng>, n: usize) -> Bound<'py, PyArray1<f64>> {
     let r = &mut rng.inner;
-    draw_n(py, n, || impact::impact_direction(r))
+    let out = py.detach(|| impact::impact_directions(r, n));
+    out.into_pyarray(py)
 }
 
 /// `n` locations uniform on the sphere. Returns (lon, lat) arrays in degrees, with longitude in [-180, 180).
 #[pyfunction]
 pub fn random_locations<'py>(py: Python<'py>, mut rng: PyRefMut<'py, PyRng>, n: usize) -> LonLat<'py> {
-    let (lon, lat): (Vec<f64>, Vec<f64>) = (0..n).map(|_| impact::random_location(&mut rng.inner)).unzip();
+    let r = &mut rng.inner;
+    let (lon, lat) = py.detach(|| impact::random_locations(r, n));
     (lon.into_pyarray(py), lat.into_pyarray(py))
 }
 

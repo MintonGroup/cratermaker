@@ -1,12 +1,12 @@
 //! Python bindings for the simulation random number generator (`cratermaker_components::rng`) and the crater id hash.
 
 use crate::convert::to_py_err;
-use cratermaker_components::crater::crater_id as crater_id_rs;
+use cratermaker_components::crater::{crater_id as crater_id_rs, crater_ids_batch};
 use cratermaker_components::rng::{self, GENERATOR_NAME, RngState, SimRng};
 use numpy::ndarray::{ArrayD, IxDyn};
-use numpy::{IntoPyArray, PyReadonlyArray1};
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use numpy::{IntoPyArray, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::BoundObject;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -29,18 +29,23 @@ impl Size {
     }
 }
 
-/// One value (a Python scalar) when `size` is None, otherwise an array of the given shape, filled in C order by `draw`.
+/// One value (a Python scalar) when `size` is None, otherwise an array of the given shape, filled in C order with GIL detached.
 fn draw_into<'py, T, F>(py: Python<'py>, size: Option<Size>, mut draw: F) -> PyResult<Bound<'py, PyAny>>
 where
-    T: numpy::Element + IntoPyObject<'py>,
-    F: FnMut() -> PyResult<T>,
+    T: numpy::Element + IntoPyObject<'py> + Send,
+    F: FnMut() -> cratermaker_components::Result<T> + Send,
 {
     match size {
-        None => Ok(draw()?.into_pyobject(py).map_err(Into::into)?.into_any().into_bound()),
+        None => {
+            let val = draw().map_err(to_py_err)?;
+            Ok(val.into_pyobject(py).map_err(Into::into)?.into_any().into_bound())
+        }
         Some(size) => {
             let shape = size.shape()?;
             let n: usize = shape.iter().product();
-            let values = (0..n).map(|_| draw()).collect::<PyResult<Vec<T>>>()?;
+            let values = py
+                .detach(|| (0..n).map(|_| draw()).collect::<cratermaker_components::Result<Vec<T>>>())
+                .map_err(to_py_err)?;
             let arr = ArrayD::from_shape_vec(IxDyn(&shape), values).map_err(|e| PyValueError::new_err(e.to_string()))?;
             Ok(arr.into_pyarray(py).into_any())
         }
@@ -48,15 +53,6 @@ where
 }
 
 /// The random number generator of a simulation: a ChaCha8 stream (the Rust `rand_chacha` crate).
-///
-/// Parameters
-/// ----------
-/// seed : int, optional
-///     A seed in [0, 2**64). If None, the generator is seeded from operating-system entropy.
-/// stream : int, optional
-///     The stream number, in [0, 2**64). Generators with the same seed and different streams are independent.
-///
-/// Its `state` (a dict of plain values, saved in the simulation configuration) restores it exactly.
 #[pyclass(name = "Rng", module = "cratermaker.bindings.rng_bindings", subclass)]
 pub struct PyRng {
     pub inner: SimRng,
@@ -67,7 +63,9 @@ impl PyRng {
     #[new]
     #[pyo3(signature = (seed=None, stream=0))]
     fn new(seed: Option<u64>, stream: u64) -> Self {
-        Self { inner: rng::new_rng(seed, stream) }
+        Self {
+            inner: rng::new_rng(seed, stream),
+        }
     }
 
     /// The state of the generator: a dict with the keys `generator` ("ChaCha8"), `seed` (the 256-bit key as 64 hex
@@ -85,9 +83,12 @@ impl PyRng {
 
     #[setter]
     fn set_state(&mut self, state: &Bound<'_, PyAny>) -> PyResult<()> {
-        let d = state.cast::<PyDict>().map_err(|_| PyTypeError::new_err("rng_state must be a dict"))?;
+        let d = state
+            .cast::<PyDict>()
+            .map_err(|_| PyTypeError::new_err("rng_state must be a dict"))?;
         let get = |k: &str| -> PyResult<Bound<'_, PyAny>> {
-            d.get_item(k)?.ok_or_else(|| PyValueError::new_err(format!("rng_state has no '{k}' entry")))
+            d.get_item(k)?
+                .ok_or_else(|| PyValueError::new_err(format!("rng_state has no '{k}' entry")))
         };
         let generator: String = get("generator")?.extract()?;
         let hex: String = get("seed")?.extract()?;
@@ -98,19 +99,21 @@ impl PyRng {
         Ok(())
     }
 
-    /// Uniform deviates in [0, 1).
+    /// Uniform deviates in `[0, 1)`.
     #[pyo3(signature = (size=None))]
     fn random<'py>(&mut self, py: Python<'py>, size: Option<Size>) -> PyResult<Bound<'py, PyAny>> {
-        draw_into(py, size, || Ok(rng::random(&mut self.inner)))
+        let r = &mut self.inner;
+        draw_into(py, size, || Ok(rng::random(r)))
     }
 
     /// Standard normal deviates.
     #[pyo3(signature = (size=None))]
     fn standard_normal<'py>(&mut self, py: Python<'py>, size: Option<Size>) -> PyResult<Bound<'py, PyAny>> {
-        draw_into(py, size, || Ok(rng::standard_normal(&mut self.inner)))
+        let r = &mut self.inner;
+        draw_into(py, size, || Ok(rng::standard_normal(r)))
     }
 
-    /// Uniform integers in [low, high), or in [0, low) if `high` is None. The values must fit in int64.
+    /// Uniform integers in `[low, high)`, or in `[0, low)` if `high` is None. The values must fit in `int64`.
     #[pyo3(signature = (low, high=None, size=None))]
     fn integers<'py>(
         &mut self,
@@ -123,18 +126,18 @@ impl PyRng {
             Some(h) => (low, h),
             None => (0, low),
         };
-        draw_into(py, size, || rng::integer(&mut self.inner, low, high).map_err(to_py_err))
+        let r = &mut self.inner;
+        draw_into(py, size, || rng::integer(r, low, high))
     }
 
     /// Poisson deviates with mean `lam`.
     #[pyo3(signature = (lam=1.0, size=None))]
     fn poisson<'py>(&mut self, py: Python<'py>, lam: f64, size: Option<Size>) -> PyResult<Bound<'py, PyAny>> {
-        draw_into(py, size, || {
-            rng::poisson(&mut self.inner, lam).map(|k| k as i64).map_err(to_py_err)
-        })
+        let r = &mut self.inner;
+        draw_into(py, size, || rng::poisson(r, lam).map(|k| k as i64))
     }
 
-    /// Indices in [0, n), uniform, or with the probabilities `p` (normalized to sum to 1) if given.
+    /// Indices in `[0, n)`, uniform, or with the probabilities `p` (normalized to sum to 1) if given.
     #[pyo3(signature = (n, size=None, p=None))]
     fn choice_indices<'py>(
         &mut self,
@@ -143,18 +146,22 @@ impl PyRng {
         size: Option<Size>,
         p: Option<PyReadonlyArray1<'py, f64>>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        if n == 0 {
-            return Err(PyValueError::new_err("cannot choose from an empty population"));
-        }
-        match p {
-            None => draw_into(py, size, || rng::integer(&mut self.inner, 0, n as i128).map_err(to_py_err)),
-            Some(p) => {
-                let p = p.as_slice()?;
-                if p.len() != n {
-                    return Err(PyValueError::new_err(format!("p has {} entries but the population has {n}", p.len())));
-                }
-                let cdf = rng::weights_to_cdf(p).map_err(to_py_err)?;
-                draw_into(py, size, || Ok(rng::weighted_index(&mut self.inner, &cdf) as i64))
+        let weights = p.as_ref().map(|arr| arr.as_slice()).transpose()?;
+        let r = &mut self.inner;
+        match size {
+            None => {
+                let v = rng::choice_indices(r, n, 1, weights).map_err(to_py_err)?;
+                Ok(v[0].into_pyobject(py)?.into_any().into_bound())
+            }
+            Some(size) => {
+                let shape = size.shape()?;
+                let count: usize = shape.iter().product();
+                let values = py
+                    .detach(|| rng::choice_indices(r, n, count, weights))
+                    .map_err(to_py_err)?;
+                let arr = ArrayD::from_shape_vec(IxDyn(&shape), values)
+                    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+                Ok(arr.into_pyarray(py).into_any())
             }
         }
     }
@@ -171,24 +178,11 @@ pub fn crater_id(values: Vec<Option<f64>>) -> u64 {
     crater_id_rs(&values)
 }
 
-/// The ids of many craters from a (n, len(CRATER_ID_FIELDS)) array of their identifying fields (NaN for a field that is not set).
+/// The ids of many craters from a `(n, len(CRATER_ID_FIELDS))` array of their identifying fields (`NaN` for a field that is not set).
 #[pyfunction]
-pub fn crater_ids<'py>(py: Python<'py>, values: numpy::PyReadonlyArray2<'py, f64>) -> PyResult<Bound<'py, numpy::PyArray1<u64>>> {
-    let values = values.as_array();
-    let n_fields = cratermaker_components::crater::CRATER_ID_FIELDS.len();
-    if values.ncols() != n_fields {
-        return Err(PyValueError::new_err(format!("crater_ids needs {n_fields} columns, not {}", values.ncols())));
-    }
-    let ids: Vec<u64> = py.detach(|| {
-        values
-            .rows()
-            .into_iter()
-            .map(|row| {
-                let fields: Vec<Option<f64>> = row.iter().map(|&v| if v.is_nan() { None } else { Some(v) }).collect();
-                crater_id_rs(&fields)
-            })
-            .collect()
-    });
+pub fn crater_ids<'py>(py: Python<'py>, values: PyReadonlyArray2<'py, f64>) -> PyResult<Bound<'py, numpy::PyArray1<u64>>> {
+    let view = values.as_array();
+    let ids = py.detach(|| crater_ids_batch(view)).map_err(to_py_err)?;
     Ok(ids.into_pyarray(py))
 }
 

@@ -13,15 +13,16 @@ pub use degradation::{
     subpixel_degradation_quadrature_with_params,
 };
 pub use params::{
-    DEFAULT_DEG_BETA, DEFAULT_DEG_DELTA, DEFAULT_DEG_ETA, DEFAULT_DEG_GAMMA, DEFAULT_DEG_KV1,
-    DEFAULT_DEG_NEQ1, DEFAULT_DEG_PSI_1, DEFAULT_DEG_PSI_2, DEFAULT_DEG_RB,
-    DEFAULT_DEGRADATION_FE, DEFAULT_EJECTA_SOFTEN_FACTOR, DEFAULT_RAY_NMAX, DEFAULT_RAY_NPATT,
-    DEFAULT_RAY_P, DEFAULT_RAY_Q, DEFAULT_RAY_REDUCTION, DegradationParams, RayParams,
+    DEFAULT_CRITICAL_SLOPE_ANGLE, DEFAULT_DEG_BETA, DEFAULT_DEG_DELTA, DEFAULT_DEG_ETA,
+    DEFAULT_DEG_GAMMA, DEFAULT_DEG_KV1, DEFAULT_DEG_NEQ1, DEFAULT_DEG_PSI_1, DEFAULT_DEG_PSI_2,
+    DEFAULT_DEG_RB, DEFAULT_DEGRADATION_FE, DEFAULT_EJECTA_SOFTEN_FACTOR, DEFAULT_RAY_NMAX,
+    DEFAULT_RAY_NPATT, DEFAULT_RAY_P, DEFAULT_RAY_Q, DEFAULT_RAY_REDUCTION, DegradationParams,
+    RayParams, VALID_DIAMETER_MAX, VALID_DIAMETER_MIN,
 };
 pub use profile::{
     SCARP_BACK_SLOPE, basicmoon_parts, basicmoon_parts_one, basicmoon_profile,
     basicmoon_profile_one, combine_profile, crater_profile_function, ejecta_profile_function,
-    rmax, scarp_function, volume_integrand,
+    rmax, rmax_with_degradation, scarp_function, volume_integrand,
 };
 pub(crate) use profile::{ejecta_rim_function, interior_wall_elevation, upliftfunc};
 pub use rays::{

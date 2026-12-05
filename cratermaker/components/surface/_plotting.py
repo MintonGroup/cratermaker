@@ -466,21 +466,6 @@ class _LocalSurfacePlotMixin:
             plotter.update()
             return
 
-        def _help_message(help_message: str | None = None):
-            import pyvista as pv
-
-            help_message += "\nv: Isometric view"
-            help_message += "\nUp/Down: Zoom in/out"
-            help_message += "\n+/-: Increase/decrease point size"
-            help_message += "\nw: Wireframe view"
-            help_message += "\ns: Shaded view"
-            help_message += "\nC: Enable cell picking"
-            help_message += "\nh: Toggle this help message"
-            help_message += "\nq: Quit"
-            help_actor = pv.CornerAnnotation(0, help_message, name="help")
-            help_actor.SetVisibility(False)
-            return help_actor
-
         def reset_view(plotter):
             if self.is_global:
                 plotter.reset_camera()

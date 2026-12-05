@@ -25,7 +25,7 @@
 Counting
 ========
 
-The :py:class:`~cratermaker.components.counting.Counting` component tracks craters emplaced onto a surface and evaluates which craters remain recognizable over the course of a landscape evolution run. During simulation runs, :py:meth:`~cratermaker.components.counting.Counting.tally` measures topographic rim crests and floor depths in parallel in Rust, while :py:meth:`~cratermaker.components.counting.Counting.fit_crater` provides a single-crater helper interface.
+The :py:class:`~cratermaker.components.counting.Counting` component tracks craters emplaced onto a surface and evaluates which craters remain recognizable over the course of a landscape evolution run. During simulation runs, :py:meth:`~cratermaker.components.counting.Counting.tally` measures topographic rim crests and floor depths in parallel in Rust, while :py:meth:`~cratermaker.components.counting.depthcount.DepthCount.measure_degradation_state` evaluates the diffusive degradation state of individual craters.
 
 Tracking emplaced and observed craters
 --------------------------------------

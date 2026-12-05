@@ -461,6 +461,35 @@ class TestProduction(unittest.TestCase):
         with self.assertRaises(ValueError):
             Production("kuiperbelt", version="invalid_body")
 
+    def test_production_to_config_and_broadcast_d_from_n_age(self):
+        # PowerLawProduction round-trip preserves custom N1_coef and slope
+        pl = Production("powerlaw", N1_coef=1.2e-3, slope=-2.8)
+        pl_cfg = pl.to_config(remove_common_args=True)
+        self.assertAlmostEqual(pl_cfg["N1_coef"], 1.2e-3)
+        self.assertAlmostEqual(pl_cfg["slope"], -2.8)
+        pl_reloaded = Production("powerlaw", **pl_cfg)
+        self.assertAlmostEqual(pl_reloaded.N1_coef, 1.2e-3)
+        self.assertAlmostEqual(pl_reloaded.slope, -2.8)
+
+        # ZahnleProduction and KuiperBeltProduction round-trip preserve chronology_mode
+        z_const = Production("zahnle", target="Europa", chronology="constant")
+        z_reloaded = Production("zahnle", target="Europa", **z_const.to_config(remove_common_args=True))
+        self.assertEqual(z_reloaded.chronology_mode, "constant")
+
+        kb_decay = Production("kuiperbelt", target="Pluto", chronology="decay")
+        kb_reloaded = Production("kuiperbelt", target="Pluto", **kb_decay.to_config(remove_common_args=True))
+        self.assertEqual(kb_reloaded.chronology_mode, "decay")
+
+        # D_from_N_age supports array-valued time_start and time_end
+        npf = Production("neukum")
+        ages = np.array([1000.0, 2000.0, 3000.0])
+        n_vals = npf.function(diameter=1000.0, time_start=ages, time_end=0.0)
+        d_recovered = npf.D_from_N_age(cumulative_number_density=n_vals, time_start=ages, time_end=np.zeros(3))
+        np.testing.assert_allclose(d_recovered, 1000.0, rtol=1e-6)
+
+        self.assertIsInstance(npf.N_unit, str)
+        self.assertIsInstance(npf.N_D_units, str)
+
 
 if __name__ == "__main__":
     unittest.main()

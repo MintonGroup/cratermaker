@@ -400,10 +400,24 @@ class _CountingStorageMixin:
             return np.empty(0, dtype=np.float64)
 
         # crater_type == "emplaced"
+        def _craters_to_chunk(craters_seq) -> NDArray[np.float64] | None:
+            ed = np.fromiter((c.diameter for c in craters_seq), dtype=np.float64, count=len(craters_seq))
+            mask = np.isfinite(ed) & (ed > 0.0)
+            if d_min is not None:
+                mask &= ed >= d_min
+            if d_max is not None:
+                mask &= ed <= d_max
+            if not np.any(mask):
+                return None
+            lons = np.fromiter((c.location[0] for c in craters_seq), dtype=np.float64, count=len(craters_seq))[mask]
+            lats = np.fromiter((c.location[1] for c in craters_seq), dtype=np.float64, count=len(craters_seq))[mask]
+            return self._filter_to_counting_region(ed[mask], lons, lats)
+
         chunks: list[NDArray[np.float64]] = []
         if self._has_parquet_store():
             store = self._get_counting_store(create=False)
             _, emp_ivs = store.get_saved_interval_numbers()
+            loaded_ids: set[int] = set()
             if emp_ivs:
                 if interval is None:
                     target_ivs = emp_ivs if cumulative_emplaced else [emp_ivs[-1]]
@@ -411,7 +425,9 @@ class _CountingStorageMixin:
                     target = emp_ivs[interval] if interval < 0 else interval
                     target_ivs = [iv for iv in emp_ivs if iv <= target] if cumulative_emplaced else ([target] if target in emp_ivs else [])
                 for iv in target_ivs:
-                    _, cols = store.load_emplaced(int(iv))
+                    ids, cols = store.load_emplaced(int(iv))
+                    if interval is None:
+                        loaded_ids.update(int(x) for x in ids)
                     if not cols:
                         continue
                     ed = self._extract_diameters_from_columns(cols, use_measured_properties=False)
@@ -425,14 +441,23 @@ class _CountingStorageMixin:
                     lons = np.asarray(cols["longitude"], dtype=np.float64)[mask] if "longitude" in cols else None
                     lats = np.asarray(cols["latitude"], dtype=np.float64)[mask] if "latitude" in cols else None
                     chunks.append(self._filter_to_counting_region(ed[mask], lons, lats))
-            if interval is None and self.emplaced and not (emp_ivs and len(self.emplaced) == 0):
-                # Include unsaved in-memory emplaced craters if not yet written to the store
-                pass
+                if interval is None and not cumulative_emplaced and len(emp_ivs) > 1 and self.emplaced:
+                    # Also exclude IDs from earlier saved shards when checking for unsaved craters
+                    for iv in emp_ivs[:-1]:
+                        prev_ids, _ = store.load_emplaced(int(iv), columns=[])
+                        loaded_ids.update(int(x) for x in prev_ids)
+            if interval is None and self.emplaced:
+                unsaved = [c for c in self.emplaced if int(c.id) not in loaded_ids]
+                if unsaved:
+                    if not cumulative_emplaced:
+                        chunks.clear()
+                    chunk = _craters_to_chunk(unsaved)
+                    if chunk is not None:
+                        chunks.append(chunk)
         elif self.emplaced:
-            ed = np.fromiter((c.diameter for c in self.emplaced), dtype=np.float64, count=len(self.emplaced))
-            lons = np.fromiter((c.location[0] for c in self.emplaced), dtype=np.float64, count=len(self.emplaced))
-            lats = np.fromiter((c.location[1] for c in self.emplaced), dtype=np.float64, count=len(self.emplaced))
-            chunks.append(self._filter_to_counting_region(_apply_bounds(ed), lons[np.isfinite(ed) & (ed > 0.0)], lats[np.isfinite(ed) & (ed > 0.0)]))
+            chunk = _craters_to_chunk(self.emplaced)
+            if chunk is not None:
+                chunks.append(chunk)
 
         if not chunks:
             return np.empty(0, dtype=np.float64)

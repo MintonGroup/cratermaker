@@ -6,9 +6,11 @@
 use cratermaker_components::CratermakerError;
 use cratermaker_components::crater::Crater;
 use cratermaker_components::morphology::basicmoon::BasicMoonCrater;
+use numpy::PyReadonlyArray1;
 use pyo3::exceptions::{PyAttributeError, PyIOError, PyIndexError, PyKeyError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString};
+use std::collections::BTreeMap;
 
 /// Extract an optional attribute from a Python object, returning `Ok(None)` when the attribute is `None` or missing.
 pub fn getattr_optional<'py, T>(obj: &Bound<'py, PyAny>, name: &str) -> PyResult<Option<T>>
@@ -221,4 +223,77 @@ pub fn json_to_py<'py>(py: Python<'py>, val: &serde_json::Value) -> PyResult<Bou
             Ok(dict.into_any())
         }
     }
+}
+
+/// Validate and convert a 1D `i64` NumPy array into non-negative `usize` indices.
+pub fn extract_usize_indices(arr: &PyReadonlyArray1<'_, i64>) -> PyResult<Vec<usize>> {
+    arr.as_slice()?
+        .iter()
+        .map(|&i| {
+            usize::try_from(i)
+                .map_err(|_| PyValueError::new_err(format!("negative index {i} is not allowed")))
+        })
+        .collect()
+}
+
+/// Validate and convert an optional 1D `i64` NumPy array into non-negative `usize` indices.
+pub fn extract_opt_usize_indices(
+    arr: &Option<PyReadonlyArray1<'_, i64>>,
+) -> PyResult<Option<Vec<usize>>> {
+    arr.as_ref().map(extract_usize_indices).transpose()
+}
+
+/// Convert an optional Python `dict` of JSON-compatible attributes into a [`serde_json::Map`].
+pub fn attrs_from_py(attrs: Option<&Bound<'_, PyDict>>) -> serde_json::Map<String, serde_json::Value> {
+    let mut m = serde_json::Map::new();
+    if let Some(d) = attrs {
+        for (k, v) in d.iter() {
+            if let Ok(ks) = k.extract::<String>() {
+                m.insert(ks, py_to_json(&v));
+            }
+        }
+    }
+    m
+}
+
+/// Convert a [`serde_json::Map`] of attributes into a Python `dict`.
+pub fn attrs_to_py<'py>(
+    py: Python<'py>,
+    attrs: &serde_json::Map<String, serde_json::Value>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    for (k, v) in attrs {
+        d.set_item(k, json_to_py(py, v)?)?;
+    }
+    Ok(d)
+}
+
+/// Extract scalar `f64` time variables from an optional Python `dict`.
+pub fn extract_time_variables(tv: Option<&Bound<'_, PyDict>>) -> PyResult<BTreeMap<String, f64>> {
+    let mut tv_map = BTreeMap::new();
+    if let Some(tvd) = tv {
+        for (k, v) in tvd.iter() {
+            let ks: String = k.extract()?;
+            if let Ok(fv) = v.extract::<f64>() {
+                tv_map.insert(ks, fv);
+            }
+        }
+    }
+    Ok(tv_map)
+}
+
+/// Convert an `interval -> {name -> value}` time-variables map into nested Python dicts.
+pub fn time_variables_to_py<'py>(
+    py: Python<'py>,
+    tv: BTreeMap<i64, BTreeMap<String, f64>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let outer = PyDict::new(py);
+    for (iv, map) in tv {
+        let inner = PyDict::new(py);
+        for (k, v) in map {
+            inner.set_item(k, v)?;
+        }
+        outer.set_item(iv, inner)?;
+    }
+    Ok(outer)
 }

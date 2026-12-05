@@ -171,18 +171,26 @@ impl Default for SecondaryMixingParams {
 }
 
 impl SecondaryMixingParams {
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> crate::Result<()> {
         if !(self.max_frac.is_finite() && self.max_frac > 0.0) {
-            return Err("sec_max_frac must be finite and positive".into());
+            return Err(crate::CratermakerError::InvalidInput(
+                "sec_max_frac must be finite and positive".into(),
+            ));
         }
         if !(self.d_min.is_finite() && self.d_min > 0.0) {
-            return Err("sec_d_min must be finite and positive".into());
+            return Err(crate::CratermakerError::InvalidInput(
+                "sec_d_min must be finite and positive".into(),
+            ));
         }
         if !(self.h_ratio.is_finite() && self.h_ratio > 0.0) {
-            return Err("sec_h_ratio must be finite and positive".into());
+            return Err(crate::CratermakerError::InvalidInput(
+                "sec_h_ratio must be finite and positive".into(),
+            ));
         }
         if !(self.kp1.is_finite() && self.kp1 > 0.0) {
-            return Err("sec_kp1 must be finite and positive".into());
+            return Err(crate::CratermakerError::InvalidInput(
+                "sec_kp1 must be finite and positive".into(),
+            ));
         }
         Ok(())
     }
@@ -299,36 +307,15 @@ pub fn sample_secondary_poisson_depth_with_params(
         return 0.0;
     }
 
-    // Analytic q -> 0 initial guess, clamped inside (z_lo, z_max), refined by safeguarded Newton-bisection
+    // Exact closed-form root of `pref * (delta_k / z^2) * (1 - 3 q^2 + 2 q^3) = target_lam` on `q = z / z_max in (0, 1)`
+    // via depressed cubic `u^3 - (3 + c) u + 2 = 0` in `u = 1 / q > 1`, where `c = target_lam * z_max^2 / (pref * delta_k)`.
     let ln_span = (ds_max / params.d_min).ln().max(1.0);
     let pref = scale_factor * (2.0 * params.h_ratio * params.h_ratio) / (3.0 * params.kp1 * ln_span);
-    let mut lo = z_lo;
-    let mut hi = z_max;
-    let mut z = ((pref * delta_k / target_lam).sqrt()).clamp(lo * 1.0001, hi * 0.9999);
-
-    for _ in 0..8 {
-        let q = z / z_max;
-        let taper = (1.0 - 3.0 * q * q + 2.0 * q * q * q).max(0.0);
-        let lam = pref * (delta_k / (z * z)) * taper;
-        let f = lam - target_lam;
-        if f.abs() <= 1e-10 * target_lam {
-            break;
-        }
-        if f > 0.0 {
-            lo = z;
-        } else {
-            hi = z;
-        }
-        // Derivative d(lam)/dz = -2 * pref * delta_k / z^3 * (1 - 3 q^3 + ... -> exact: d/dz [z^-2 - 3 z_max^-2 + 2 z / z_max^3] = -2 z^-3 + 2 z_max^-3)
-        let dlam_dz = pref * delta_k * (-2.0 / (z * z * z) + 2.0 / (z_max * z_max * z_max));
-        let next = if dlam_dz < -1e-30 { z - f / dlam_dz } else { 0.5 * (lo + hi) };
-        z = if next > lo && next < hi {
-            next
-        } else {
-            0.5 * (lo + hi)
-        };
-    }
-    z
+    let c = target_lam * z_max * z_max / (pref * delta_k);
+    let p_over_3 = 1.0 + c / 3.0;
+    let cos_3theta = (-p_over_3.powf(-1.5)).clamp(-1.0, 0.0);
+    let u = 2.0 * p_over_3.sqrt() * (cos_3theta.acos() / 3.0).cos();
+    (z_max / u).clamp(z_lo, z_max)
 }
 
 
@@ -347,7 +334,7 @@ pub struct PoissonMixingTerm {
 #[derive(Clone, Debug)]
 pub struct PoissonMixingBin {
     /// Global face indices belonging to this bin.
-    pub face_indices: Vec<i64>,
+    pub face_indices: Vec<usize>,
     /// Geometric depth grid `z` (m) of length `n_depths`.
     pub depths: Vec<f64>,
     /// Primary and (optional) secondary quadrature terms.
@@ -363,39 +350,7 @@ pub struct PoissonMixingPlan {
     pub crater_edges: Array1<f64>,
 }
 
-#[inline]
-fn geomspace_vec(start: f64, end: f64, n: usize) -> Vec<f64> {
-    if n == 0 {
-        return Vec::new();
-    }
-    if n == 1 {
-        return vec![start];
-    }
-    let ratio = end / start;
-    (0..n)
-        .map(|i| start * ratio.powf((i as f64) / ((n - 1) as f64)))
-        .collect()
-}
-
-#[inline]
-fn interp_clamped(x: f64, xp: &[f64], fp: &[f64], left: f64, right: f64) -> f64 {
-    if xp.is_empty() {
-        return right;
-    }
-    if x < xp[0] {
-        return left;
-    }
-    let last = xp.len() - 1;
-    if x > xp[last] {
-        return right;
-    }
-    let j = xp.partition_point(|&v| v <= x).saturating_sub(1);
-    if j >= last || xp[j + 1] <= xp[j] {
-        fp[j]
-    } else {
-        fp[j] + (x - xp[j]) / (xp[j + 1] - xp[j]) * (fp[j + 1] - fp[j])
-    }
-}
+use crate::math::{geomspace as geomspace_vec, interp_clamped_bounds as interp_clamped};
 
 impl PoissonMixingPlan {
     /// Return the midpoint crater diameters for each active bin's secondary overturning term
@@ -444,7 +399,7 @@ impl PoissonMixingPlan {
     /// Build a cached [`PoissonMixingPlan`] across all mesh face-size bins.
     #[allow(clippy::too_many_arguments)]
     pub fn build(
-        bin_face_indices: Vec<Vec<i64>>,
+        bin_face_indices: Vec<Vec<usize>>,
         bin_max_sizes: &[f64],
         smallest_length: f64,
         target_radius: f64,

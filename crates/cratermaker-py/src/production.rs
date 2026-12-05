@@ -139,9 +139,9 @@ impl PyProductionModel {
 
     /// The cumulative number larger than each diameter (m) per m² formed in the last 1 My.
     fn csfd<'py>(&self, py: Python<'py>, diameter: PyReadonlyArray1<'py, f64>) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        let d = diameter.as_array();
+        let d = diameter.as_slice()?;
         let inner = &self.inner;
-        let out: Vec<f64> = py.detach(|| d.iter().map(|&x| inner.csfd(x)).collect());
+        let out = py.detach(|| inner.csfd_slice(d));
         Ok(out.into_pyarray(py))
     }
 
@@ -152,17 +152,11 @@ impl PyProductionModel {
         time_start: PyReadonlyArray1<'py, f64>,
         time_end: PyReadonlyArray1<'py, f64>,
     ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        let (t0, t1) = (time_start.as_array(), time_end.as_array());
-        if t0.len() != t1.len() {
-            return Err(PyValueError::new_err("time_start and time_end must have the same length"));
-        }
+        let (t0, t1) = (time_start.as_slice()?, time_end.as_slice()?);
         let inner = &self.inner;
-        let out: Vec<f64> = py.detach(|| {
-            t0.iter()
-                .zip(t1.iter())
-                .map(|(&a, &b)| inner.chronology(a, b))
-                .collect()
-        });
+        let out = py
+            .detach(|| inner.chronology_slice(t0, t1))
+            .map_err(to_py_err)?;
         Ok(out.into_pyarray(py))
     }
 
@@ -173,18 +167,10 @@ impl PyProductionModel {
         diameter: PyReadonlyArray1<'py, f64>,
         cumulative_number_density: PyReadonlyArray1<'py, f64>,
     ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        let (d, n) = (diameter.as_array(), cumulative_number_density.as_array());
-        if d.len() != n.len() {
-            return Err(PyValueError::new_err("diameter and cumulative_number_density must have the same length"));
-        }
+        let (d, n) = (diameter.as_slice()?, cumulative_number_density.as_slice()?);
         let inner = &self.inner;
         let ages = py
-            .detach(|| {
-                d.iter()
-                    .zip(n.iter())
-                    .map(|(&d, &n)| inner.age_from_d_n(d, n))
-                    .collect::<cratermaker_components::Result<Vec<f64>>>()
-            })
+            .detach(|| inner.age_from_d_n_slice(d, n))
             .map_err(to_py_err)?;
         Ok(ages.into_pyarray(py))
     }
@@ -194,17 +180,15 @@ impl PyProductionModel {
         &self,
         py: Python<'py>,
         cumulative_number_density: PyReadonlyArray1<'py, f64>,
-        time_start: f64,
-        time_end: f64,
+        time_start: &Bound<'py, PyAny>,
+        time_end: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        let n = cumulative_number_density.as_array();
+        let n = cumulative_number_density.as_slice()?;
+        let ts = extract_scalar_or_vec(time_start, n.len(), "time_start")?;
+        let te = extract_scalar_or_vec(time_end, n.len(), "time_end")?;
         let inner = &self.inner;
         let d = py
-            .detach(|| {
-                n.iter()
-                    .map(|&n| inner.d_from_n_age(n, time_start, time_end))
-                    .collect::<cratermaker_components::Result<Vec<f64>>>()
-            })
+            .detach(|| inner.d_from_n_age_slice(n, &ts, &te))
             .map_err(to_py_err)?;
         Ok(d.into_pyarray(py))
     }
@@ -249,6 +233,23 @@ impl PyProductionModel {
     fn __repr__(&self) -> String {
         format!("{:?}", self.inner)
     }
+}
+
+fn extract_scalar_or_vec(obj: &Bound<'_, PyAny>, n: usize, name: &str) -> PyResult<Vec<f64>> {
+    if let Ok(arr) = obj.extract::<PyReadonlyArray1<'_, f64>>() {
+        let s = arr.as_slice()?;
+        if s.len() == n {
+            return Ok(s.to_vec());
+        } else if s.len() == 1 {
+            return Ok(vec![s[0]; n]);
+        }
+        return Err(PyValueError::new_err(format!(
+            "{name} length {} does not match {n}",
+            s.len()
+        )));
+    }
+    let val: f64 = obj.extract()?;
+    Ok(vec![val; n])
 }
 
 /// The Neukum production polynomial coefficients by version.

@@ -25,7 +25,7 @@ use crate::morphology::basicmoon::{
     degradation_function_with_params, ray_intensity_with_params, ray_patterns_with_params,
 };
 use crate::morphology::central_peak::{CentralPeak, central_peak, PeakModel};
-use crate::morphology::realmoon::{RealMoonField, realmoon_profile};
+use crate::morphology::realmoon::{RealMoonField, compute_min_wavelength_rho, realmoon_profile};
 use crate::subsurface::composition::{
     CraterEventInfo, CraterTransportConfig, FaceColumn, apply_crater_transport,
     apply_interior_melt_sheet, apply_lateral_transport, apply_structural_deformation,
@@ -82,6 +82,26 @@ pub trait CraterProfile: Sync {
         include_ejecta: bool,
     ) -> ArrayResult;
 
+    /// Evaluate the crater/ejecta profile on `region`, allowing models to adapt sub-grid wavelength cutoffs
+    /// directly from `region.face_area`.
+    fn profile_on_region(
+        &self,
+        _region: &CraterRegionView<'_>,
+        radial_distances: ArrayView1<'_, f64>,
+        bearings: ArrayView1<'_, f64>,
+        reference_elevations: ArrayView1<'_, f64>,
+        include_crater: bool,
+        include_ejecta: bool,
+    ) -> ArrayResult {
+        self.profile(
+            radial_distances,
+            bearings,
+            reference_elevations,
+            include_crater,
+            include_ejecta,
+        )
+    }
+
     /// Ray pattern intensity at each point (bearings in radians).
     fn ray_intensity(
         &self,
@@ -112,7 +132,7 @@ pub trait CraterProfile: Sync {
         seed: u64,
         fe: f64,
         ray: &RayParams,
-    ) -> Result<(Array1<f64>, Array1<f64>), String> {
+    ) -> crate::Result<(Array1<f64>, Array1<f64>)> {
         ray_patterns_with_params(radial_distances, bearings, self.diameter(), seed, fe, ray)
     }
 
@@ -302,6 +322,30 @@ impl CraterProfile for RealMoonModel<'_> {
         )
     }
 
+    fn profile_on_region(
+        &self,
+        region: &CraterRegionView<'_>,
+        radial_distances: ArrayView1<'_, f64>,
+        bearings: ArrayView1<'_, f64>,
+        reference_elevations: ArrayView1<'_, f64>,
+        include_crater: bool,
+        include_ejecta: bool,
+    ) -> ArrayResult {
+        let mut field = self.field;
+        if field.min_wavelength_rho <= 0.0 {
+            field.min_wavelength_rho = compute_min_wavelength_rho(region.face_area, self.crater.radius);
+        }
+        realmoon_profile(
+            radial_distances,
+            bearings,
+            reference_elevations,
+            self.crater,
+            &field,
+            include_crater,
+            include_ejecta,
+        )
+    }
+
     fn central_peak(&self) -> Option<CentralPeak> {
         let peak = CentralPeak {
             height: self.crater.peak_height,
@@ -372,7 +416,7 @@ impl CraterRegionView<'_> {
     }
 
     /// Checks that every array has the length implied by the number of faces, nodes, and edges.
-    fn validate(&self) -> Result<(), String> {
+    fn validate(&self) -> crate::Result<()> {
         let (nf, nn, ne) = (self.n_face(), self.n_node(), self.edge_length.len());
         let checks = [
             ("face_lon", self.face_lon.len(), nf),
@@ -413,7 +457,9 @@ impl CraterRegionView<'_> {
         ];
         for (name, len, expected) in checks {
             if len != expected {
-                return Err(format!("{name} has length {len}, expected {expected}"));
+                return Err(crate::CratermakerError::DimensionMismatch(format!(
+                    "{name} has length {len}, expected {expected}"
+                )));
             }
         }
         Ok(())
@@ -522,7 +568,7 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
     region: &CraterRegionView<'_>,
     state: &mut CraterSurfaceState,
     options: &FormCraterOptions,
-) -> Result<FormCraterOutcome, String> {
+) -> crate::Result<FormCraterOutcome> {
     region.validate()?;
     let nf = region.n_face();
     let nn = region.n_node();
@@ -530,7 +576,9 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
         || state.regolith_thickness.len() != nf
         || state.node_elevation.len() != nn
     {
-        return Err("the surface state arrays do not match the size of the region".to_string());
+        return Err(crate::CratermakerError::DimensionMismatch(
+            "the surface state arrays do not match the size of the region".to_string(),
+        ));
     }
 
     // Faces followed by nodes, as the crater and ejecta shapes are evaluated at both
@@ -616,7 +664,8 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
         let w = t * t * (3.0 - 2.0 * t);
         reference_elevation[i] = base + w * (original_elevation[i] - base);
     }
-    let mut new_elevation = model.profile(
+    let mut new_elevation = model.profile_on_region(
+        region,
         distance.view(),
         bearing.view(),
         reference_elevation.view(),
@@ -674,7 +723,7 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
     // 4-5. Ejecta blanket and the degradation it causes
     let zeros = Array1::<f64>::zeros(distance.len());
     let mut thickness =
-        model.profile(distance.view(), bearing.view(), zeros.view(), false, true)?;
+        model.profile_on_region(region, distance.view(), bearing.view(), zeros.view(), false, true)?;
     let degradation_intensity = match options.ray_seed {
         Some(seed) => {
             let ray_bearing = if options.ray_rotation != 0.0 {
@@ -865,8 +914,7 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
             let (delta, transfers) = {
                 let view =
                     region.kernel_view(state.face_elevation.view());
-                slope_collapse_with_topology(critical_slope, &view, &mut topology, true)
-                    .map_err(|e| e.to_string())?
+                slope_collapse_with_topology(critical_slope, &view, &mut topology, true)?
             };
             apply_lateral_transport(cols, region.face_area, &transfers, cfg);
             apply_face_change(region, state, &delta, reg.slope_collapse);
@@ -874,8 +922,7 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
             let (delta, _) = {
                 let view =
                     region.kernel_view(state.face_elevation.view());
-                slope_collapse_with_topology(critical_slope, &view, &mut topology, false)
-                    .map_err(|e| e.to_string())?
+                slope_collapse_with_topology(critical_slope, &view, &mut topology, false)?
             };
             apply_face_change(region, state, &delta, reg.slope_collapse);
         }
@@ -903,9 +950,11 @@ fn diffuse(
     track_regolith: bool,
     composition_config: Option<&CraterTransportConfig>,
     topology: &mut Option<DiffusionTopology>,
-) -> Result<(), String> {
+) -> crate::Result<()> {
     if kdiff.iter().any(|&k| k < 0.0) {
-        return Err("kdiff must be greater than 0.0".to_string());
+        return Err(crate::CratermakerError::InvalidInput(
+            "kdiff must be greater than 0.0".to_string(),
+        ));
     }
     // A step with no diffusivity anywhere would change nothing, but would still re-interpolate the node elevations
     if !kdiff.iter().any(|&k| k > 0.0) {
@@ -921,8 +970,7 @@ fn diffuse(
                 &view,
                 topology,
                 true,
-            )
-            .map_err(|e| e.to_string())?
+            )?
         };
         apply_lateral_transport(cols, region.face_area, &transfers, cfg);
         apply_face_change(region, state, &delta, track_regolith);
@@ -936,8 +984,7 @@ fn diffuse(
                 &view,
                 topology,
                 false,
-            )
-            .map_err(|e| e.to_string())?
+            )?
         };
         apply_face_change(region, state, &delta, track_regolith);
     }
@@ -971,14 +1018,16 @@ fn face_volume(elevation: ArrayView1<'_, f64>, face_area: ArrayView1<'_, f64>) -
 }
 
 /// Converts global `i64` indices to `usize`, checking that each is within `[0, n_total)`.
-fn checked_indices(indices: ArrayView1<'_, i64>, n_total: usize, what: &str) -> Result<Vec<usize>, String> {
+fn checked_indices(indices: ArrayView1<'_, i64>, n_total: usize, what: &str) -> crate::Result<Vec<usize>> {
     indices
         .iter()
         .map(|&i| {
             if i >= 0 && (i as usize) < n_total {
                 Ok(i as usize)
             } else {
-                Err(format!("{what} index {i} is out of range [0, {n_total})"))
+                Err(crate::CratermakerError::IndexOutOfBounds(format!(
+                    "{what} index {i} is out of range [0, {n_total})"
+                )))
             }
         })
         .collect()
@@ -990,7 +1039,7 @@ thread_local! {
 }
 
 /// Checks that no index appears in more than one of the lists.
-fn check_disjoint(lists: &[Vec<usize>], n_total: usize, what: &str) -> Result<(), String> {
+fn check_disjoint(lists: &[Vec<usize>], n_total: usize, what: &str) -> crate::Result<()> {
     if lists.len() < 2 {
         return Ok(());
     }
@@ -1015,9 +1064,9 @@ fn check_disjoint(lists: &[Vec<usize>], n_total: usize, what: &str) -> Result<()
             }
         }
         match overlap {
-            Some((k, i)) => Err(format!(
+            Some((k, i)) => Err(crate::CratermakerError::InvalidInput(format!(
                 "the regions of the craters in a batch must not overlap, but {what} {i} of crater {k} belongs to an earlier crater"
-            )),
+            ))),
             None => Ok(()),
         }
     })
@@ -1026,7 +1075,7 @@ fn check_disjoint(lists: &[Vec<usize>], n_total: usize, what: &str) -> Result<()
 /// Parses an optional map of regolith source flags into [`RegolithSources`].
 pub fn parse_regolith_sources(
     sources: Option<&std::collections::HashMap<String, bool>>,
-) -> Result<RegolithSources, String> {
+) -> crate::Result<RegolithSources> {
     let mut out = RegolithSources::default();
     if let Some(map) = sources {
         for (key, &value) in map {
@@ -1036,9 +1085,9 @@ pub fn parse_regolith_sources(
                 "diffusion" => out.diffusion = value,
                 "slope_collapse" => out.slope_collapse = value,
                 other => {
-                    return Err(format!(
+                    return Err(crate::CratermakerError::InvalidInput(format!(
                         "Unknown regolith source '{other}'. Valid sources are: ejecta, breccia_lens, diffusion, slope_collapse"
-                    ));
+                    )));
                 }
             }
         }
@@ -1067,7 +1116,7 @@ pub fn form_craters_batch<P: CraterProfile>(
     degradation: Option<DegradationParams>,
     ray: Option<RayParams>,
     ejecta_soften_factor: Option<f64>,
-) -> Result<Vec<(f64, Option<f64>)>, String> {
+) -> crate::Result<Vec<(f64, Option<f64>)>> {
     use rayon::prelude::*;
 
     let n = models.len();
@@ -1076,33 +1125,35 @@ pub fn form_craters_batch<P: CraterProfile>(
         || node_indices.len() != n
         || ray_seeds.len() != n
     {
-        return Err(
+        return Err(crate::CratermakerError::DimensionMismatch(
             "craters, regions, face_indices, node_indices, and ray_seeds must all have the same length"
                 .to_string(),
-        );
+        ));
     }
     if regolith_global.len() != face_global.len() {
-        return Err("regolith_thickness must have one value per face".to_string());
+        return Err(crate::CratermakerError::DimensionMismatch(
+            "regolith_thickness must have one value per face".to_string(),
+        ));
     }
 
     let faces: Vec<Vec<usize>> = face_indices
         .iter()
         .map(|&idx| checked_indices(idx, face_global.len(), "face"))
-        .collect::<Result<_, _>>()?;
+        .collect::<crate::Result<_>>()?;
     let nodes: Vec<Vec<usize>> = node_indices
         .iter()
         .map(|&idx| checked_indices(idx, node_global.len(), "node"))
-        .collect::<Result<_, _>>()?;
+        .collect::<crate::Result<_>>()?;
     check_disjoint(&faces, face_global.len(), "face")?;
     check_disjoint(&nodes, node_global.len(), "node")?;
 
     let comp_cfg = if let Some(ref comp) = composition {
         if comp.n_face != face_global.len() {
-            return Err(format!(
+            return Err(crate::CratermakerError::DimensionMismatch(format!(
                 "CompositionStack n_face ({}) does not match surface n_face ({})",
                 comp.n_face,
                 face_global.len()
-            ));
+            )));
         }
         Some(CraterTransportConfig {
             n_materials: comp.n_materials(),
@@ -1135,7 +1186,9 @@ pub fn form_craters_batch<P: CraterProfile>(
     ray_params.validate()?;
     let soften = ejecta_soften_factor.unwrap_or(DEFAULT_EJECTA_SOFTEN_FACTOR);
     if !(soften.is_finite() && soften >= 0.0) {
-        return Err("ejecta_soften_factor must be finite and non-negative".into());
+        return Err(crate::CratermakerError::InvalidInput(
+            "ejecta_soften_factor must be finite and non-negative".into(),
+        ));
     }
     let options: Vec<FormCraterOptions> = ray_seeds
         .iter()
@@ -1207,7 +1260,7 @@ pub fn form_craters_batch<P: CraterProfile>(
         .par_iter_mut()
         .enumerate()
         .map(|(k, state)| form_crater(&models[k], &views[k], state, &options[k]))
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<crate::Result<Vec<_>>>()?;
 
     for ((state, f), nd) in guard.states.iter_mut().zip(faces.iter()).zip(nodes.iter()) {
         for (i, &g) in f.iter().enumerate() {
@@ -1265,4 +1318,132 @@ pub fn build_crater_event_infos(
                 .map(crate::subsurface::hash_crater_name),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::morphology::basicmoon::{VALID_DIAMETER_MAX, VALID_DIAMETER_MIN};
+    use crate::morphology::morphometry::{MorphometryOverrides, MorphometrySettings, sample_basicmoon_morphometry};
+    use crate::scaling::LUNAR_TRANSITION_DIAMETER;
+    use crate::surface::grid::{INT_FILL_VALUE, SurfaceGrid};
+    use crate::surface::meshgen::build_icosphere_voronoi;
+    use crate::surface::{compute_distances_and_bearings, compute_edge_distances};
+
+    #[test]
+    fn form_crater_excavates_bowl_and_conserves_volume() {
+        let body_r = 300.0e3;
+        let ico = build_icosphere_voronoi(3, INT_FILL_VALUE);
+        let fnc = Array2::from_shape_vec((ico.n_face, 6), ico.face_node_connectivity).unwrap();
+        let grid = SurfaceGrid::from_topology(
+            Array1::from_vec(ico.node_lon),
+            Array1::from_vec(ico.node_lat),
+            fnc,
+        )
+        .unwrap();
+        let face_area = grid.face_area.mapv(|a| a * body_r * body_r);
+
+        let edge_length = compute_edge_distances(
+            grid.edge_node_connectivity.view(),
+            grid.node_lon.mapv(f64::to_radians).view(),
+            grid.node_lat.mapv(f64::to_radians).view(),
+            body_r,
+        )
+        .unwrap();
+        let edge_face_distance = compute_edge_distances(
+            grid.edge_face_connectivity.view(),
+            grid.face_lon.mapv(f64::to_radians).view(),
+            grid.face_lat.mapv(f64::to_radians).view(),
+            body_r,
+        )
+        .unwrap();
+
+        let (fd, fb, fpx, fpy) = compute_distances_and_bearings(
+            grid.face_lon.view(),
+            grid.face_lat.view(),
+            None,
+            Some((0.0, 0.0)),
+            Some((0.0, 0.0)),
+            body_r,
+            true,
+        )
+        .unwrap();
+        let (nd, nb, npx, npy) = compute_distances_and_bearings(
+            grid.node_lon.view(),
+            grid.node_lat.view(),
+            None,
+            Some((0.0, 0.0)),
+            Some((0.0, 0.0)),
+            body_r,
+            true,
+        )
+        .unwrap();
+        let (fd, fb, fpx, fpy) = (fd.unwrap(), fb.unwrap(), fpx.unwrap(), fpy.unwrap());
+        let (nd, nb, npx, npy) = (nd.unwrap(), nb.unwrap(), npx.unwrap(), npy.unwrap());
+
+        let region = CraterRegionView {
+            face_area: face_area.view(),
+            face_lon: grid.face_lon.view(),
+            face_lat: grid.face_lat.view(),
+            face_distance: fd.view(),
+            face_bearing: fb.view(),
+            face_proj_x: fpx.view(),
+            face_proj_y: fpy.view(),
+            node_distance: nd.view(),
+            node_bearing: nb.view(),
+            node_proj_x: npx.view(),
+            node_proj_y: npy.view(),
+            edge_length: edge_length.view(),
+            edge_face_distance: edge_face_distance.view(),
+            face_edge_connectivity: grid.face_edge_connectivity.view(),
+            face_node_connectivity: grid.face_node_connectivity.view(),
+            face_face_connectivity: grid.face_face_connectivity.view(),
+            node_face_connectivity: grid.node_face_connectivity.view(),
+            edge_face_connectivity: grid.edge_face_connectivity.view(),
+        };
+
+        let diameter = 150.0e3;
+        let settings = MorphometrySettings {
+            valid_d_min: VALID_DIAMETER_MIN,
+            valid_d_max: VALID_DIAMETER_MAX,
+            compute_nominal: true,
+            conserve_volume: true,
+            peak_in_profile: false,
+            ejecta_truncation: 20.0,
+            transition_diameter: LUNAR_TRANSITION_DIAMETER,
+        };
+        let m = sample_basicmoon_morphometry(diameter, "simple", &settings, &MorphometryOverrides::default(), 0);
+        let mut crater = m.crater(diameter, "simple");
+        crater.transient_radius = Some(0.42 * diameter);
+
+        let mut state = CraterSurfaceState {
+            face_elevation: Array1::zeros(grid.n_face),
+            node_elevation: Array1::zeros(grid.n_node),
+            regolith_thickness: Array1::zeros(grid.n_face),
+            composition: None,
+        };
+        let options = FormCraterOptions {
+            conserve_volume: true,
+            ray_seed: Some(7),
+            ray_rotation: 0.0,
+            degradation: DegradationParams::default(),
+            ray: RayParams::default(),
+            ejecta_soften_factor: DEFAULT_EJECTA_SOFTEN_FACTOR,
+            critical_slope: Some(40.0_f64.to_radians().tan()),
+            regolith_sources: RegolithSources::default(),
+            composition_config: None,
+            crater_event: None,
+        };
+
+        let outcome = form_crater(&BasicMoonModel { crater: &crater }, &region, &mut state, &options).unwrap();
+        assert!(outcome.excavated_volume < 0.0);
+        assert!(outcome.conservation_factor.unwrap() > 0.0);
+
+        let net_vol: f64 = (&state.face_elevation * &face_area).sum();
+        assert!(net_vol.abs() < 1e-6 * outcome.excavated_volume.abs());
+
+        let min_elev = state.face_elevation.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_elev = state.face_elevation.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        assert!(min_elev < -100.0 && max_elev > 0.0);
+    }
 }

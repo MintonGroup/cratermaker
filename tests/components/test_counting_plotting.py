@@ -119,3 +119,21 @@ class TestCountingAndSimulationPlotting:
         assert out_3p.exists()
         assert len(axes2) == 3
         plt.close(fig2)
+
+    def test_pyvista_custom_crater_list_and_unsaved_emplaced_diameters(self, small_sim):
+        cnt = small_sim.counting
+        extra = small_sim.crater(diameter=900.0, location=(0.0, 0.0))
+        plotter = cnt.pyvista_plotter(crater_type=[extra], enable_interactive=False)
+        try:
+            assert "custom_rings" in plotter.actors
+        finally:
+            plotter.close()
+
+        # Adding an unsaved crater in-memory must appear immediately in get_diameters("emplaced")
+        before = cnt.get_diameters("emplaced")
+        cnt.add(extra, add_to_observed=False, add_to_emplaced=True)
+        try:
+            after = cnt.get_diameters("emplaced")
+            assert after.size == before.size + 1
+        finally:
+            cnt.emplaced.pop()

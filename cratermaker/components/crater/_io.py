@@ -44,37 +44,42 @@ def _convert_tuple_vars(input_dict: dict, inverse: bool = False) -> dict:
         "production_ND": ["production_D", "production_N", "production_N_stdev"],
         "production_time": ["production_time", "production_time_stdev"],
     }
-    new_dict = {k: v for k, v in input_dict.items() if v is not None and v != ""}
+    work = dict(input_dict)
+    new_dict = {k: v for k, v in work.items() if v is not None and v != ""}
 
     if inverse:
         # Process aliases
-        if "production_D" in input_dict and "production_N" in input_dict:
-            prod_diam = input_dict.pop("production_D")
-            nval = input_dict.pop("production_N")
-            nstdev = input_dict.pop("production_N_stdev", 0.0)
+        if "production_D" in work and "production_N" in work:
+            prod_diam = work.pop("production_D")
+            nval = work.pop("production_N")
+            nstdev = work.pop("production_N_stdev", 0.0)
+            for k in ("production_D", "production_N", "production_N_stdev"):
+                new_dict.pop(k, None)
             if nstdev is None or nstdev == "":
                 nstdev = 0.0
             new_dict["production_ND"] = [prod_diam, nval, nstdev]
-        if "production_time" in input_dict:
-            time_mean = input_dict.pop("production_time")
-            time_stdev = input_dict.pop("production_time_stdev", 0.0)
+        if "production_time" in work and not isinstance(work["production_time"], (list, tuple)):
+            time_mean = work.pop("production_time")
+            time_stdev = work.pop("production_time_stdev", 0.0)
+            new_dict.pop("production_time_stdev", None)
             if time_stdev is None or time_stdev == "":
                 time_stdev = 0.0
             new_dict["production_time"] = [time_mean, time_stdev]
 
     for tup, varlist in tuple_map.items():
         if inverse:
-            if any(var in varlist for var in input_dict):
-                if tup not in input_dict:
+            if any(var in varlist for var in work):
+                if tup not in work:
                     new_dict[tup] = [None] * len(varlist)
                 for idx, var in enumerate(varlist):
-                    if var != tup and var in input_dict and input_dict[var] is not None:
-                        new_dict[tup][idx] = input_dict.get(var)
+                    if var != tup and var in work and work[var] is not None:
+                        new_dict[tup][idx] = work.get(var)
+                        new_dict.pop(var, None)
         else:
-            if tup in input_dict:
+            if tup in work:
                 _ = new_dict.pop(tup, None)
                 for idx, var in enumerate(varlist):
-                    new_dict[var] = input_dict[tup][idx]
+                    new_dict[var] = work[tup][idx]
     return new_dict
 
 

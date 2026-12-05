@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -855,6 +856,14 @@ class _CountingPlotMixin:
                 measured = [False]
                 toggle = ["t"]
                 crater_color = [crater_color[-1]]
+        elif isinstance(crater_type, Sequence):
+            craterlistlist = [list(crater_type)]
+            namelist = ["custom"]
+            measured = [False]
+            toggle = ["c"]
+            crater_color = [crater_color[0]]
+        else:
+            raise TypeError("crater_type must be 'observed', 'emplaced', 'both', or a list of Crater objects")
 
         if enable_interactive:
             styles = valid_crater_styles

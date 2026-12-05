@@ -282,7 +282,7 @@ class LocalSurface(_LocalSurfaceExportMixin, _LocalSurfaceRasterMixin, _LocalSur
         When passing combined data, the first part of the array will be used for face elevation and the second part for node elevation.
         """
 
-        def raise_invalid_elevation_error(e):
+        def raise_invalid_elevation_error(e: Exception | None = None):
             raise ValueError(
                 "new_elev must be None, a scalar, or an array with the same size as the number of nodes, faces, or nodes+faces, a rasterio DatasetReader object or list of objects, or a string, pathlike, or url (or list of such types) that can be read by rasterio."
             ) from e
@@ -580,12 +580,10 @@ class LocalSurface(_LocalSurfaceExportMixin, _LocalSurfaceRasterMixin, _LocalSur
                 pers=0.5,
                 anchor=anchor,
                 seed=self.surface.rng.integers(0, 2**32 - 1),
+                face_area=np.ascontiguousarray(self.face_area, dtype=np.float64),
             )
         else:
             raise ValueError(f"Unknown noise model: {model}")
-        # Compute the weighted mean to ensure volume conservation
-        mean = np.sum(noise[: self.n_face] * self.face_area) / self.area
-        noise -= mean
         self.update_elevation(noise)
         return
 

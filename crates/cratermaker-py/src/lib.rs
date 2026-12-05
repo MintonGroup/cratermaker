@@ -16,13 +16,6 @@ pub mod subsurface;
 pub mod surface;
 pub mod target;
 
-#[cfg(not(target_env = "msvc"))]
-use tikv_jemallocator::Jemalloc;
-
-#[cfg(not(target_env = "msvc"))]
-#[global_allocator]
-static GLOBAL: Jemalloc = Jemalloc;
-
 use pyo3::prelude::*;
 
 #[pymodule]
@@ -57,13 +50,22 @@ mod cratermaker {
     mod basicmoon_bindings {
         #[pymodule_export]
         use crate::morphology::basicmoon_bindings::{
-            PyOverlapReservationTracker, basicmoon_profile, crater_profile_function,
+            PyOverlapReservationTracker, basicmoon_profile, crater_profile_function, deg_kd1,
             degradation_function, degradation_function_array, ejecta_profile_function,
             estimate_volume, expand_bin_kdiff, form_craters, morphometry_parameter_names,
             nominal_relief, ray_intensity, resolve_ray_rotation_rad, rmax,
             sample_basicmoon_morphometry, sample_new_craters, solve_ejecta_volume_balance,
             subpixel_degradation_quadrature, volume_integrand, volume_integrand_fracs,
         };
+        #[pymodule_export]
+        const DEFAULT_CRITICAL_SLOPE_ANGLE: f64 =
+            cratermaker_components::morphology::basicmoon::DEFAULT_CRITICAL_SLOPE_ANGLE;
+        #[pymodule_export]
+        const VALID_DIAMETER_MIN: f64 =
+            cratermaker_components::morphology::basicmoon::VALID_DIAMETER_MIN;
+        #[pymodule_export]
+        const VALID_DIAMETER_MAX: f64 =
+            cratermaker_components::morphology::basicmoon::VALID_DIAMETER_MAX;
         #[pymodule_export]
         const DEFAULT_DEGRADATION_FE: f64 =
             cratermaker_components::morphology::basicmoon::DEFAULT_DEGRADATION_FE;
@@ -136,6 +138,21 @@ mod cratermaker {
             neukum_sfd_tables, protected_zone_mask, quasimc_merge_order, robbins_fits,
             solve_quasimc_times_custom, solve_quasimc_times_model, zahnle_pec,
         };
+        #[pymodule_export]
+        const DEFAULT_POWERLAW_CRATER_N1: f64 =
+            cratermaker_components::production::DEFAULT_POWERLAW_CRATER_N1;
+        #[pymodule_export]
+        const DEFAULT_POWERLAW_CRATER_SLOPE: f64 =
+            cratermaker_components::production::DEFAULT_POWERLAW_CRATER_SLOPE;
+        #[pymodule_export]
+        const DEFAULT_POWERLAW_PROJ_N1: f64 =
+            cratermaker_components::production::DEFAULT_POWERLAW_PROJ_N1;
+        #[pymodule_export]
+        const DEFAULT_POWERLAW_PROJ_SLOPE: f64 =
+            cratermaker_components::production::DEFAULT_POWERLAW_PROJ_SLOPE;
+        #[pymodule_export]
+        const ZAHNLE_DEFAULT_NJ15: f64 =
+            cratermaker_components::production::ZAHNLE_DEFAULT_NJ15;
     }
 
     #[pymodule]
@@ -149,7 +166,7 @@ mod cratermaker {
         #[pymodule_export]
         use crate::scaling::scaling_bindings::{
             PyFinalScaling, PyImpactModel, material_catalogue, projectile_to_transient,
-            transient_to_projectile,
+            transient_to_projectile, transition_diameter_from_gravity,
         };
         #[pymodule_export]
         const LUNAR_TRANSITION_DIAMETER: f64 =
@@ -199,9 +216,10 @@ mod cratermaker {
             apply_diffusion, build_local_connectivity, build_region_indices,
             build_region_indices_batch, compute_azimuthal_gradient, compute_bearings,
             compute_distances, compute_distances_and_bearings, compute_edge_distances,
-            compute_location_from_distance_bearing, compute_radial_gradient, compute_slope,
-            geodesic_ellipse_lonlat, interpolate_node_elevation_from_faces, prepare_regions_batch,
-            reference_surface, remap_connectivity_to_local, reset_radial_distances, slope_collapse,
+            compute_face_bins, compute_location_from_distance_bearing, compute_radial_gradient,
+            compute_slope, geodesic_ellipse_lonlat, interpolate_node_elevation_from_faces,
+            location_extents_deg, normalize_coords, prepare_regions_batch, reference_surface,
+            remap_connectivity_to_local, reset_radial_distances, slope_collapse,
             slope_collapse_field, turbulence_noise,
         };
         #[pymodule_export]

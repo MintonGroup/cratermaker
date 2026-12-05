@@ -6,6 +6,7 @@ from warnings import warn
 import numpy as np
 import yaml
 
+from cratermaker.bindings import surface_bindings
 from cratermaker.constants import FloatLike
 
 
@@ -251,24 +252,7 @@ def normalize_coords(location: tuple[FloatLike, FloatLike]) -> tuple[float, floa
     (-5.0, 80.0)
     """
     lon, lat = location
-
-    # Normalize longitude to be within [-180, 180)
-    normalized_lon = ((lon + 180) % 360) - 180
-
-    # Normalize latitude
-    if lat > 90:
-        normalized_lat = 180 - lat
-        normalized_lon = ((lon - 180 + 180) % 360) - 180  # Flip the longitude, and keep it within [-180, 180)
-    elif lat < -90:
-        normalized_lat = -180 - lat
-        normalized_lon = ((lon - 180 + 180) % 360) - 180  # Flip the longitude, and keep it within [-180, 180)
-    else:
-        normalized_lat = lat
-
-    # Ensure latitude is within the range [-90, 90] after adjustments
-    normalized_lat = np.clip(normalized_lat, -90, 90)
-
-    return float(normalized_lon), float(normalized_lat)
+    return surface_bindings.normalize_coords(float(lon), float(lat))
 
 
 # How far from a pole a user-given latitude is kept (degrees; see validate_and_normalize_location)

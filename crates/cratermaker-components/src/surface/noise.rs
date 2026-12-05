@@ -87,10 +87,35 @@ pub fn turbulence_noise(
     anchor: ArrayView2<'_, f64>,
     seed: u32,
 ) -> ArrayResult {
+    turbulence_noise_conserved(x, y, z, noise_height, noise_width, freq, pers, anchor, seed, None)
+}
+
+/// Computes 3D multi-octave rotated simplex turbulence noise in a single parallel pass over points,
+/// optionally subtracting the area-weighted mean when `face_area` is supplied.
+#[allow(clippy::too_many_arguments)]
+pub fn turbulence_noise_conserved(
+    x: ArrayView1<'_, f64>,
+    y: ArrayView1<'_, f64>,
+    z: ArrayView1<'_, f64>,
+    noise_height: f64,
+    noise_width: f64,
+    freq: f64,
+    pers: f64,
+    anchor: ArrayView2<'_, f64>,
+    seed: u32,
+    face_area: Option<ArrayView1<'_, f64>>,
+) -> ArrayResult {
     let n_points = x.len();
     if y.len() != n_points || z.len() != n_points {
         return Err(CratermakerError::DimensionMismatch(
             "x, y, and z must have the same length".into(),
+        ));
+    }
+    if let Some(area) = face_area
+        && area.len() != n_points
+    {
+        return Err(CratermakerError::DimensionMismatch(
+            "face_area must match x, y, z length".into(),
         ));
     }
     if anchor.ncols() < 3 {
@@ -103,41 +128,118 @@ pub fn turbulence_noise(
             "noise_width must be positive and finite".into(),
         ));
     }
-    let mut result = Array1::<f64>::zeros(n_points);
     let num_octaves = anchor.nrows();
-
     let mut norm = 0.5;
-    for i in 0..num_octaves {
-        let spatial_fac = freq.powi(i as i32) / noise_width;
-        let noise_mag = pers.powi(i as i32);
-        let rot_x = anchor[[i, 0]];
-        let rot_y = anchor[[i, 1]];
-        let rot_z = anchor[[i, 2]];
-        norm += 0.5 * noise_mag;
+    let base = SuperSimplex::new(seed);
+    let octaves: Vec<(RotatePoint<ScalePoint<SuperSimplex>>, f64)> = (0..num_octaves)
+        .map(|oct| {
+            let spatial_fac = freq.powi(oct as i32) / noise_width;
+            let noise_mag = pers.powi(oct as i32);
+            norm += 0.5 * noise_mag;
+            let scaled = ScalePoint::new(base).set_scale(spatial_fac);
+            let rotated = RotatePoint::new(scaled).set_angles(
+                anchor[[oct, 0]],
+                anchor[[oct, 1]],
+                anchor[[oct, 2]],
+                0.0,
+            );
+            (rotated, noise_mag)
+        })
+        .collect();
 
-        //let noise_source = Source::simplex(32345142).scale([spatial_fac, spatial_fac, spatial_fac]).rotate([rot_x,rot_y,rot_z]);
-        let base = SuperSimplex::new(seed);
-        let scaled = ScalePoint::new(base).set_scale(spatial_fac);
-        let noise_source = RotatePoint::new(scaled).set_angles(rot_x, rot_y, rot_z, 0.0);
+    let scale = noise_height / norm;
+    let mut values = vec![0.0_f64; n_points];
+    values.par_iter_mut().enumerate().for_each(|(i, dst)| {
+        let pt = [x[i], y[i], z[i]];
+        let mut sum = 0.0_f64;
+        for (source, mag) in &octaves {
+            sum += source.get(pt) * *mag;
+        }
+        *dst = sum * scale;
+    });
 
-        let noise_values: Vec<f64> = (0..n_points)
-            .into_par_iter()
-            .map(|i| {
-                let xv = x[i];
-                let yv = y[i];
-                let zv = z[i];
-                noise_source.get([xv, yv, zv]) * noise_mag
-            })
-            .collect();
-        for (r, &val) in result.iter_mut().zip(noise_values.iter()) {
-            *r += val;
+    if let Some(area) = face_area {
+        let mut weighted_sum = 0.0_f64;
+        let mut total_area = 0.0_f64;
+        for (i, &val) in values.iter().enumerate() {
+            let a = area[i];
+            weighted_sum += val * a;
+            total_area += a;
+        }
+        if total_area > 0.0 {
+            let offset = weighted_sum / total_area;
+            for val in &mut values {
+                *val -= offset;
+            }
         }
     }
 
-    for val in result.iter_mut() {
-        *val *= noise_height / norm;
-    }
+    Ok(Array1::from_vec(values))
+}
 
-    Ok(result)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::array;
+
+    #[test]
+    fn turbulence_noise_conserves_weighted_mean_and_validates_inputs() {
+        let x = array![1.0, -1.0, 0.0, 0.0, 0.5, -0.5];
+        let y = array![0.0, 0.0, 1.0, -1.0, 0.5, -0.5];
+        let z = array![
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            std::f64::consts::FRAC_1_SQRT_2,
+            -std::f64::consts::FRAC_1_SQRT_2
+        ];
+        let areas = array![1.0, 2.0, 3.0, 4.0, 1.5, 2.5];
+        let anchor = array![[0.1, 0.2, 0.3], [1.1, 1.2, 1.3], [2.1, 2.2, 2.3]];
+
+        let n1 = turbulence_noise_conserved(
+            x.view(),
+            y.view(),
+            z.view(),
+            100.0,
+            0.5,
+            2.0,
+            0.5,
+            anchor.view(),
+            42,
+            Some(areas.view()),
+        )
+        .unwrap();
+        let n2 = turbulence_noise_conserved(
+            x.view(),
+            y.view(),
+            z.view(),
+            100.0,
+            0.5,
+            2.0,
+            0.5,
+            anchor.view(),
+            42,
+            Some(areas.view()),
+        )
+        .unwrap();
+        assert_eq!(n1, n2);
+        let weighted_mean = (&n1 * &areas).sum() / areas.sum();
+        assert!(weighted_mean.abs() < 1e-12);
+
+        // Zero or negative noise_width is rejected
+        assert!(turbulence_noise(
+            x.view(),
+            y.view(),
+            z.view(),
+            100.0,
+            0.0,
+            2.0,
+            0.5,
+            anchor.view(),
+            42,
+        )
+        .is_err());
+    }
 }
 

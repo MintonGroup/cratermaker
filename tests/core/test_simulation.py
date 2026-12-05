@@ -20,12 +20,11 @@ def warning_with_breakpoint(message, category, filename, lineno, file=None, line
     return
 
 
-warnings.simplefilter("always")  # Always trigger the warnings
-warnings.showwarning = warning_with_breakpoint
-
-
 class TestSimulation(unittest.TestCase):
     def setUp(self):
+        orig_showwarning = warnings.showwarning
+        warnings.showwarning = warning_with_breakpoint
+        self.addCleanup(setattr, warnings, "showwarning", orig_showwarning)
         # Initialize a target and surface for testing
         target = Target(name="Moon")
         self.pix = target.radius / 10.0
@@ -730,6 +729,25 @@ class TestPre10API(unittest.TestCase):
             self.assertEqual(leg_surf.output_dir.resolve(), (legacy_dir / "surface").resolve())
             leg_cnt = cratermaker.Counting("depthcount", surface=leg_surf, sim_dir=legacy_dir)
             self.assertEqual(leg_cnt.output_dir.resolve(), (legacy_dir / "counting").resolve())
+
+    def test_smallest_and_largest_crater_projectile_bounds(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = cratermaker.Simulation(
+                sim_dir=simdir,
+                target="Europa",
+                grid_level=4,
+                overwrite=True,
+                save_actions=[],
+                quiet=True,
+            )
+            self.assertEqual(sim.production.generator_type, "projectile")
+            sim.smallest_crater = 5e3
+            sim.largest_crater = 80e3
+            p_lo, p_hi = sim.production.diameter_range
+            self.assertGreater(p_lo, 0.0)
+            self.assertGreater(p_hi, p_lo)
+            self.assertAlmostEqual(sim.smallest_crater, 5e3, delta=10.0)
+            self.assertAlmostEqual(sim.largest_crater, 80e3, delta=100.0)
 
 
 if __name__ == "__main__":

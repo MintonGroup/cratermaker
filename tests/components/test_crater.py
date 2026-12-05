@@ -123,6 +123,50 @@ class TestCrater(unittest.TestCase):
         self.assertTrue(scaling.monte_carlo)
         self.assertTrue(scaling.projectile.monte_carlo)
 
+    def test_from_scc_and_convert_tuple_vars_non_mutating(self):
+        import tempfile
+
+        from cratermaker import Simulation
+        from cratermaker.components.crater._io import _convert_tuple_vars
+
+        # Verify _convert_tuple_vars never mutates the caller's input dictionary
+        src = {"longitude": 12.5, "latitude": -34.0, "production_D": 1000.0, "production_N": 1e-4, "production_time": 3500.0}
+        snapshot = dict(src)
+        inv = _convert_tuple_vars(src, inverse=True)
+        self.assertEqual(src, snapshot)
+        self.assertEqual(inv["location"], [12.5, -34.0])
+        self.assertEqual(inv["production_ND"], [1000.0, 1e-4, 0.0])
+        self.assertEqual(inv["production_time"], [3500.0, 0.0])
+
+        # Verify SCC export -> Crater.from_file round-trip on a local region
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                sim_dir=simdir,
+                surface="hireslocal",
+                local_location=(25.0, -15.0),
+                local_radius=5000.0,
+                resolution=100.0,
+                morphology="basicmoon",
+                overwrite=True,
+                save_actions=[],
+                quiet=True,
+                seed=12,
+            )
+            sim.emplace(diameter=1000.0, location=(25.0, -15.0))
+            sim.save()
+            sim.counting.export(
+                driver="SCC",
+                crater_type="emplaced",
+                interval=sim.interval,
+                use_measured_properties=False,
+                ask_overwrite=False,
+            )
+            scc_files = list(sim.counting.export_dir.glob("*.scc"))
+            self.assertGreaterEqual(len(scc_files), 1)
+            loaded = Crater.from_file(scc_files[0])
+            self.assertEqual(len(loaded), 1)
+            self.assertAlmostEqual(loaded[0].diameter, 1000.0, delta=20.0)
+
 
 if __name__ == "__main__":
     unittest.main()

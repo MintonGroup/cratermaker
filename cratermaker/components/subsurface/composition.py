@@ -45,9 +45,9 @@ class CompositionModel:
         self._bin_resolution_cache: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None
 
     @property
-    def component_name(self) -> list[str]:
-        """Enabled subsurface sub-model names for YAML configuration serialization."""
-        return list(self._enabled_models)
+    def component_name(self) -> str:
+        """Sub-model name for configuration serialization."""
+        return "composition"
 
     @property
     def surface(self) -> Surface:
@@ -205,7 +205,7 @@ class CompositionModel:
         min_crater_distance: float | None = None,
         max_crater_distance: float | None = None,
         crater_name: str | None = None,
-    ) -> None:
+    ) -> CompositionModel:
         """Attach a built-in Tier-1 Rust production & shock/melt destruction rule to ``material``.
 
         Multiple rules may be registered (one per target glass or impact melt material),
@@ -261,30 +261,17 @@ class CompositionModel:
         .. [#sub_prod_a12] Abramov, O., Wong, S.M., Kring, D.A., 2012. Differential melt scaling for oblique impacts on terrestrial planets. Icarus 218, 906-916. `doi:10.1016/j.icarus.2011.12.022 <https://doi.org/10.1016/j.icarus.2011.12.022>`_
         .. [#sub_prod_cg98] Cintala, M.J., Grieve, R.A.F., 1998. Scaling impact-melt and crater dimensions: Implications for the lunar cratering record. Meteoritics and Planetary Science 33, 889-912. `doi:10.1111/j.1945-5100.1998.tb01695.x <https://doi.org/10.1111/j.1945-5100.1998.tb01695.x>`_
         """
-        model_norm = str(model).lower()
-        if model_norm == "impact_melt":
-            emplace_interior_melt = True
-            eff_glass_fraction = 1.0 if glass_fraction is None else float(glass_fraction)
-            eff_onset_ratio = 0.0 if onset_radius_ratio is None else float(onset_radius_ratio)
-        elif model_norm in ("huang2018_glass", "cintala_grieve_glass", "impact_glass"):
-            emplace_interior_melt = False
-            eff_glass_fraction = 0.05 if glass_fraction is None else float(glass_fraction)
-            eff_onset_ratio = 10.0 if onset_radius_ratio is None else float(onset_radius_ratio)
-        else:
-            raise ValueError(
-                f"Unknown production model {model!r}; expected 'huang2018_glass', 'cintala_grieve_glass', or 'impact_melt'"
-            )
-        self._stack.set_glass_production(
+        self._stack.set_glass_production_model(
             str(material),
-            eff_glass_fraction,
-            eff_onset_ratio,
+            str(model),
+            None if glass_fraction is None else float(glass_fraction),
+            None if onset_radius_ratio is None else float(onset_radius_ratio),
             float(shock_radius_ratio),
             float(melt_energy),
             str(source_material) if source_material is not None else None,
             float(min_crater_distance) if min_crater_distance is not None else None,
             float(max_crater_distance) if max_crater_distance is not None else None,
             str(crater_name) if crater_name is not None else None,
-            emplace_interior_melt,
         )
         self._glass_melt_energy = float(melt_energy)
         return self
@@ -380,29 +367,18 @@ class CompositionModel:
             face_indices = self._region_face_indices(region)
         elif not superdomain and hasattr(self._surface, "local") and self._surface.local is not None:
             face_indices = self._region_face_indices(self._surface.local)
-        centers, abundances = self._stack.age_distribution(str(material), float(depth), face_indices)
-        centers = np.asarray(centers, dtype=np.float64)
-        abundances = np.asarray(abundances, dtype=np.float64)
-
-        total = float(abundances.sum())
-        ages_grid = np.linspace(0.0, float(centers.max() + 0.5 * (centers[1] - centers[0])) if len(centers) > 1 else 3000.0, 601)
-        rel_prob = np.zeros_like(ages_grid)
-        if total > 0.0 and sigma > 0.0:
-            weights = abundances / total
-            # Gaussian kernel sum matching Huang et al. (2018) §2
-            diff = ages_grid[:, None] - centers[None, :]
-            rel_prob = np.sum(
-                weights[None, :] * np.exp(-0.5 * (diff / sigma) ** 2) / (np.sqrt(2.0 * np.pi) * sigma),
-                axis=1,
-            )
-            area = float(np.trapezoid(rel_prob, ages_grid))
-            if area > 0.0:
-                rel_prob /= area
+        centers, abundances, ages_grid, rel_prob = self._stack.age_distribution_pdf(
+            str(material),
+            float(depth),
+            float(sigma),
+            601,
+            face_indices,
+        )
         return {
-            "bin_centers": centers,
-            "abundances": abundances,
-            "ages": ages_grid,
-            "relative_probability": rel_prob,
+            "bin_centers": np.asarray(centers, dtype=np.float64),
+            "abundances": np.asarray(abundances, dtype=np.float64),
+            "ages": np.asarray(ages_grid, dtype=np.float64),
+            "relative_probability": np.asarray(rel_prob, dtype=np.float64),
         }
 
     def set_transport(self, mode: str = "maxwell_z") -> CompositionModel:

@@ -54,6 +54,7 @@ class KuiperBeltProduction(ModelProduction):
         self,
         version: str | None = None,
         chronology: str = "constant",
+        chronology_mode: str | None = None,
         target: Target | str | None = None,
         rng: Rng | None = None,
         rng_seed: int | None = None,
@@ -89,6 +90,9 @@ class KuiperBeltProduction(ModelProduction):
         target_obj = target if isinstance(target, Target) else Target.maker(target or "Pluto", **kwargs)
         if version is None:
             version = target_obj.name if target_obj.name in self._ELBOW_FLUX_PER_M2_PER_MY else "Pluto"
+
+        if chronology_mode is not None:
+            chronology = chronology_mode
 
         object.__setattr__(self, "_generator_type", "projectile")
         self.version = version

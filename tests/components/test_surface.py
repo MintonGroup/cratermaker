@@ -651,9 +651,6 @@ class TestHiResLocalGrid(unittest.TestCase):
             self.assertEqual(g[1], grids[0][1])
             np.testing.assert_array_equal(g[2], grids[0][2])
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class TestGeoTiffExport(unittest.TestCase):
     def test_export_geotiff(self):
@@ -1241,3 +1238,7 @@ class TestOfflineDataSurfaceAndComposer(unittest.TestCase):
                 sim_dir=simdir,
             )
             self.assertTrue(Path(surf.grid_file).exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

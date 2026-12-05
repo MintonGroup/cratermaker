@@ -6,6 +6,7 @@ pub mod crater;
 pub mod error;
 pub mod fft;
 pub mod impact;
+pub mod math;
 pub mod montecarlo;
 pub mod morphology;
 pub mod production;

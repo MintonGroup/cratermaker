@@ -175,15 +175,13 @@ pub fn remap_connectivity_to_local(
     }))
 }
 
-/// Converts row indices to `usize`, accepting negative indices that count from the end.
+/// Converts non-negative row indices in `[0, n_rows)` to `usize`.
 fn to_row_indices(row_indices: ArrayView1<'_, i64>, n_rows: usize) -> Result<Vec<usize>> {
     row_indices
         .iter()
         .map(|&r| {
             if r >= 0 && (r as usize) < n_rows {
                 Ok(r as usize)
-            } else if r < 0 && ((-r) as usize) <= n_rows {
-                Ok((n_rows as i64 + r) as usize)
             } else {
                 Err(CratermakerError::IndexOutOfBounds(format!(
                     "row index {r} is out of bounds for connectivity with {n_rows} rows"
@@ -499,5 +497,63 @@ pub fn build_region_indices(
     c.add_rows(fnn, face_node.ncols(), &faces);
     let nodes = c.finish()?;
     Ok((faces, nodes, edges))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::surface::grid::{INT_FILL_VALUE, SurfaceGrid};
+    use crate::surface::meshgen::build_icosphere_voronoi;
+    use ndarray::array;
+
+    #[test]
+    fn region_indices_and_remap_reject_negative_and_out_of_bounds_indices() {
+        let ico = build_icosphere_voronoi(2, INT_FILL_VALUE);
+        let fnc = Array2::from_shape_vec((ico.n_face, 6), ico.face_node_connectivity).unwrap();
+        let grid = SurfaceGrid::from_topology(
+            Array1::from_vec(ico.node_lon),
+            Array1::from_vec(ico.node_lat),
+            fnc,
+        )
+        .unwrap();
+        let global = GlobalConnectivity {
+            face_edge: grid.face_edge_connectivity.view(),
+            face_node: grid.face_node_connectivity.view(),
+            face_face: grid.face_face_connectivity.view(),
+            node_face: grid.node_face_connectivity.view(),
+            edge_face: grid.edge_face_connectivity.view(),
+            edge_node: grid.edge_node_connectivity.view(),
+            n_face: grid.n_face,
+            n_node: grid.n_node,
+            n_edge: grid.n_edge,
+            fill_value: INT_FILL_VALUE,
+        };
+
+        let (faces, nodes, edges) = build_region_indices(array![0_i64].view(), &global).unwrap();
+        assert!(faces.contains(&0));
+        assert!(faces.windows(2).all(|w| w[1] > w[0]));
+        assert!(!nodes.is_empty() && !edges.is_empty());
+
+        let local = build_local_connectivity(
+            Array1::from_vec(faces.clone()).view(),
+            Array1::from_vec(nodes.clone()).view(),
+            Array1::from_vec(edges).view(),
+            &global,
+        )
+        .unwrap();
+        assert_eq!(local.face_node.nrows(), faces.len());
+        assert_eq!(local.node_face.nrows(), nodes.len());
+
+        // Negative indices must NOT wrap Python-style
+        assert!(build_region_indices(array![-1_i64].view(), &global).is_err());
+        assert!(remap_connectivity_to_local(
+            grid.face_node_connectivity.view(),
+            array![-1_i64].view(),
+            array![0_i64].view(),
+            grid.n_node,
+            INT_FILL_VALUE,
+        )
+        .is_err());
+    }
 }
 

@@ -61,6 +61,7 @@ References
 .. [#] Orgel, C., Michael, G., Fassett, C.I., van der Bogert, C.H., Riedel, C., Kneissl, T., Hiesinger, H., 2018. Ancient Bombardment of the Inner Solar System: Reinvestigation of the "Fingerprints" of Different Impactor Populations on the Lunar Surface. Journal of Geophysical Research: Planets 123, 748-762. `doi:10.1002/2017JE005451 <https://doi.org/10.1002/2017JE005451>`_
 """
 
+import matplotlib.pyplot as plt
 import numpy as np
 
 from cratermaker import Production, Simulation
@@ -93,68 +94,68 @@ class Nesvorny2023Production(Production):
         return (0.0, 4560.0)
 
 
-if __name__ == "__main__":
-    import matplotlib.pyplot as plt
+# %%
+# Compare the chronologies
+# ------------------------
+#
+# Here we make a version of Fig. 12 of Nesvorný et al. (2023): the number of craters larger than 1 km and larger than 20 km
+# as a function of the age of the surface, for our new production function and the two built-in lunar chronologies,
+# Neukum et al. (2001) and Robbins (2014). Our production function is made like any other, by its registered name. The
+# built-in functions have a fixed size distribution, so their two curves have the same shape; ours do not. The points with
+# error bars are the crater density at the Chang'e-5 landing site, whose basalts are 1963 My old (Che et al., 2021), and the
+# density of craters larger than 20 km on the 3.92 Gy old Fra Mauro and Imbrium highlands (Orgel et al., 2018).
+nesvorny = Production("nesvorny2023")
+neukum = Production("neukum")
+robbins = Production("robbins")
 
-    # Compare the chronologies
-    # ------------------------
-    #
-    # Here we make a version of Fig. 12 of Nesvorný et al. (2023): the number of craters larger than 1 km and larger than 20 km
-    # as a function of the age of the surface, for our new production function and the two built-in lunar chronologies,
-    # Neukum et al. (2001) and Robbins (2014). Our production function is made like any other, by its registered name. The
-    # built-in functions have a fixed size distribution, so their two curves have the same shape; ours do not. The points with
-    # error bars are the crater density at the Chang'e-5 landing site, whose basalts are 1963 My old (Che et al., 2021), and the
-    # density of craters larger than 20 km on the 3.92 Gy old Fra Mauro and Imbrium highlands (Orgel et al., 2018).
-    nesvorny = Production("nesvorny2023")
-    neukum = Production("neukum")
-    robbins = Production("robbins")
-
-    ages = np.linspace(0.0, 4500.0, 1000)
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4.5), layout="constrained")
-    for ax, diameter in zip(axes, (1e3, 20e3), strict=True):
-        for production, label, color in [
-            (nesvorny, "Nesvorný et al. (2023)", "#257de0"),
-            (neukum, "Neukum et al. (2001)", "#f47230"),
-            (robbins, "Robbins (2014)", "#00b894"),
-        ]:
-            # function() gives the number of craters per m², so we convert to per 10⁶ km²
-            n = production.function(diameter=diameter, age=ages) * 1e12
-            ax.plot(ages * 1e-3, n, "-", color=color, linewidth=2.0, label=label)
-        ax.set_yscale("log")
-        ax.set_xlim(4.5, 0.0)
-        ax.set_xlabel("Age (Gy)")
-        ax.set_ylabel(f"N({diameter * 1e-3:.0f}) per 10⁶ km²")
-    axes[0].errorbar(1.963, 1500.0, xerr=0.057, yerr=300.0, fmt="o", color="black", label="Chang'e-5 (Che et al., 2021)")
-    axes[0].set_ylim(1e2, 1e7)
-    axes[1].errorbar(3.92, 26.0, yerr=5.0, fmt="s", color="black", label="Fra Mauro (Orgel et al., 2018)")
-    axes[1].set_ylim(1e-1, 1e4)
-    for ax in axes:
-        ax.legend()
-
-    # Run it in a simulation
-    # ----------------------
-    #
-    # The registered name is all a simulation needs. Here we generate the craters larger than 20 km that formed on the whole
-    # Moon since 4.5 Gy ago (without emplacing them on the surface) and compare the histogram of their formation times with the
-    # number expected in each time bin, which is given by the production function between the edges of the bin. Nearly all of
-    # them formed in the first few hundred My.
-    sim = Simulation(sim_dir="simdata-2.9", production="nesvorny2023", seed=788563223, overwrite=True)
-    sim.smallest_crater = 20e3
-    craters = sim.populate(age=4500.0, emplace=False)
-    times = np.array([crater.time for crater in craters])
-
-    edges = np.arange(3000.0, 4500.0 + 1.0, 50.0)
-    expected = sim.production.function(diameter=sim.smallest_crater, time_start=edges[1:], time_end=edges[:-1])
-    expected *= sim.target.surface_area
-
-    fig, ax = plt.subplots(figsize=(7, 4.5), layout="constrained")
-    ax.hist(times * 1e-3, bins=edges * 1e-3, color="#257de0", alpha=0.6, label=f"Simulated ({len(craters)} craters)")
-    ax.step(edges[1:] * 1e-3, expected, where="pre", color="black", linewidth=1.5, label="Expected")
+ages = np.linspace(0.0, 4500.0, 1000)
+fig, axes = plt.subplots(1, 2, figsize=(11, 4.5), layout="constrained")
+for ax, diameter in zip(axes, (1e3, 20e3), strict=True):
+    for production, label, color in [
+        (nesvorny, "Nesvorný et al. (2023)", "#257de0"),
+        (neukum, "Neukum et al. (2001)", "#f47230"),
+        (robbins, "Robbins (2014)", "#00b894"),
+    ]:
+        # function() gives the number of craters per m², so we convert to per 10⁶ km²
+        n = production.function(diameter=diameter, age=ages) * 1e12
+        ax.plot(ages * 1e-3, n, "-", color=color, linewidth=2.0, label=label)
     ax.set_yscale("log")
-    ax.set_xlim(4.5, 3.0)
-    ax.set_xlabel("Formation time (Gy ago)")
-    ax.set_ylabel("Craters larger than 20 km per 50 My")
-    ax.set_title("Craters larger than 20 km on the Moon (Nesvorný et al., 2023)")
+    ax.set_xlim(4.5, 0.0)
+    ax.set_xlabel("Age (Gy)")
+    ax.set_ylabel(f"N({diameter * 1e-3:.0f}) per 10⁶ km²")
+axes[0].errorbar(1.963, 1500.0, xerr=0.057, yerr=300.0, fmt="o", color="black", label="Chang'e-5 (Che et al., 2021)")
+axes[0].set_ylim(1e2, 1e7)
+axes[1].errorbar(3.92, 26.0, yerr=5.0, fmt="s", color="black", label="Fra Mauro (Orgel et al., 2018)")
+axes[1].set_ylim(1e-1, 1e4)
+for ax in axes:
     ax.legend()
+plt.show()
 
-    plt.show()
+# %%
+# Run it in a simulation
+# ----------------------
+#
+# The registered name is all a simulation needs. Here we generate the craters larger than 20 km that formed on the whole
+# Moon since 4.5 Gy ago (without emplacing them on the surface) and compare the histogram of their formation times with the
+# number expected in each time bin, which is given by the production function between the edges of the bin. Nearly all of
+# them formed in the first few hundred My.
+sim = Simulation(sim_dir="simdata-2.9", production="nesvorny2023", seed=788563223, overwrite=True)
+sim.smallest_crater = 20e3
+craters = sim.populate(age=4500.0, emplace=False)
+times = np.array([crater.time for crater in craters])
+
+edges = np.arange(3000.0, 4500.0 + 1.0, 50.0)
+expected = sim.production.function(diameter=sim.smallest_crater, time_start=edges[1:], time_end=edges[:-1])
+expected *= sim.target.surface_area
+
+fig, ax = plt.subplots(figsize=(7, 4.5), layout="constrained")
+ax.hist(times * 1e-3, bins=edges * 1e-3, color="#257de0", alpha=0.6, label=f"Simulated ({len(craters)} craters)")
+ax.step(edges[1:] * 1e-3, expected, where="pre", color="black", linewidth=1.5, label="Expected")
+ax.set_yscale("log")
+ax.set_xlim(4.5, 3.0)
+ax.set_xlabel("Formation time (Gy ago)")
+ax.set_ylabel("Craters larger than 20 km per 50 My")
+ax.set_title("Craters larger than 20 km on the Moon (Nesvorný et al., 2023)")
+ax.legend()
+
+plt.show()

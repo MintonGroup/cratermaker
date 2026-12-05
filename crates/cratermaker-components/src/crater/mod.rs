@@ -40,20 +40,61 @@ pub const CRATER_ID_FIELDS: [&str; 11] = [
     "semiminor_axis",
 ];
 
+use crate::{CratermakerError, Result};
+use ndarray::ArrayView2;
+
 /// The 64-bit id of a crater: the XXH3 hash of the bit patterns of its identifying fields ([`CRATER_ID_FIELDS`]).
 ///
 /// Each field that is set contributes its position and its little-endian bytes, so a field that is not set is not
 /// confused with another. Craters with identical fields have the same id; distinct craters collide with a
 /// probability of about 2^-64 per pair.
 pub fn crater_id(values: &[Option<f64>]) -> u64 {
-    let mut bytes = Vec::with_capacity(values.len() * 9);
-    for (i, v) in values.iter().enumerate() {
-        if let Some(v) = v {
-            bytes.push(i as u8);
-            bytes.extend_from_slice(&v.to_le_bytes());
+    if values.len() <= CRATER_ID_FIELDS.len() {
+        let mut buf = [0u8; CRATER_ID_FIELDS.len() * 9];
+        let mut len = 0usize;
+        for (i, v) in values.iter().enumerate() {
+            if let Some(v) = v {
+                buf[len] = i as u8;
+                buf[len + 1..len + 9].copy_from_slice(&v.to_le_bytes());
+                len += 9;
+            }
         }
+        xxhash_rust::xxh3::xxh3_64(&buf[..len])
+    } else {
+        let mut bytes = Vec::with_capacity(values.len() * 9);
+        for (i, v) in values.iter().enumerate() {
+            if let Some(v) = v {
+                bytes.push(i as u8);
+                bytes.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        xxhash_rust::xxh3::xxh3_64(&bytes)
     }
-    xxhash_rust::xxh3::xxh3_64(&bytes)
+}
+
+/// Compute 64-bit crater IDs for a batch of `(n_craters, CRATER_ID_FIELDS.len())` rows (`NaN` marks unset fields).
+pub fn crater_ids_batch(values: ArrayView2<'_, f64>) -> Result<Vec<u64>> {
+    let n_fields = CRATER_ID_FIELDS.len();
+    if values.ncols() != n_fields {
+        return Err(CratermakerError::DimensionMismatch(format!(
+            "crater_ids needs {n_fields} columns, not {}",
+            values.ncols()
+        )));
+    }
+    let mut ids = Vec::with_capacity(values.nrows());
+    let mut buf = [0u8; CRATER_ID_FIELDS.len() * 9];
+    for row in values.rows() {
+        let mut len = 0usize;
+        for (i, &v) in row.iter().enumerate() {
+            if !v.is_nan() {
+                buf[len] = i as u8;
+                buf[len + 1..len + 9].copy_from_slice(&v.to_le_bytes());
+                len += 9;
+            }
+        }
+        ids.push(xxhash_rust::xxh3::xxh3_64(&buf[..len]));
+    }
+    Ok(ids)
 }
 
 #[cfg(test)]

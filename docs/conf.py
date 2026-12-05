@@ -5,6 +5,8 @@ import re
 import sys
 from pathlib import Path
 
+os.environ.setdefault("TQDM_DISABLE", "1")
+
 import pyvista
 from pyvista.plotting.utilities.sphinx_gallery import DynamicScraper
 
@@ -97,8 +99,6 @@ intersphinx_mapping = {
     "uxarray": ("https://uxarray.readthedocs.io/en/latest/", None),
 }
 
-templates_path = ["_templates"]
-
 sphinx_gallery_conf = {
     "examples_dirs": "../examples",
     "gallery_dirs": "auto_examples",
@@ -157,7 +157,7 @@ def html_page_context(app, pagename, templatename, context, doctree):
 
 
 rst_prolog = """
-.. |simdir| replace:: The main project simulation directory. Default is the current working directory if None.
+.. |simdir| replace:: The main project simulation directory. If None, an ephemeral temporary directory is used and cleaned up automatically when the simulation closes.
 .. |rng| replace:: A :py:class:`~cratermaker.core.rng.Rng` random number generator (a ChaCha8 stream computed in Rust). If None, a new generator is created using ``seed`` if it is provided.
 .. |rng_seed| replace:: The seed for the RNG, an integer in [0, 2**64). If None, a new RNG is seeded from operating-system entropy.
 .. |rng_state| replace:: The state of the random number generator (the dict of :py:attr:`~cratermaker.core.rng.Rng.state`). If None, a new state is created.

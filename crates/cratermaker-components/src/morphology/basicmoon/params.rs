@@ -1,6 +1,14 @@
 //! Ray-pattern and topographic degradation parameter configurations.
 
+use crate::{CratermakerError, Result};
 use std::f64::consts::PI;
+
+/// Default critical angle of repose (degrees) for fresh lunar crater walls.
+pub const DEFAULT_CRITICAL_SLOPE_ANGLE: f64 = 40.0;
+/// Lower bound (m) of the calibrated lunar morphometry diameter range.
+pub const VALID_DIAMETER_MIN: f64 = 100.0;
+/// Upper bound (m) of the calibrated lunar morphometry diameter range.
+pub const VALID_DIAMETER_MAX: f64 = 3.0e6;
 
 /// Default CTEM / Blevins et al. (2025) ray pattern parameters.
 pub const DEFAULT_RAY_NMAX: usize = 5;
@@ -72,7 +80,7 @@ impl DegradationParams {
     pub fn from_map(
         fe: Option<f64>,
         params: Option<&std::collections::HashMap<String, f64>>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self> {
         let mut out = Self::default();
         if let Some(map) = params {
             for (key, &val) in map {
@@ -88,7 +96,11 @@ impl DegradationParams {
                     "gamma" | "deg_gamma" => out.gamma = val,
                     "beta" | "deg_beta" => out.beta = val,
                     "kd1" | "deg_kd1" => out.kd1 = Some(val),
-                    other => return Err(format!("Unknown degradation parameter '{other}'")),
+                    other => {
+                        return Err(CratermakerError::InvalidInput(format!(
+                            "Unknown degradation parameter '{other}'"
+                        )));
+                    }
                 }
             }
         }
@@ -99,61 +111,91 @@ impl DegradationParams {
         Ok(out)
     }
 
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<()> {
         if !(self.fe.is_finite() && self.fe > 1.0) {
-            return Err("fe must be finite and greater than 1.0".into());
+            return Err(CratermakerError::InvalidInput(
+                "fe must be finite and greater than 1.0".into(),
+            ));
         }
         if !(self.rb.is_finite() && self.rb > 0.0) {
-            return Err("deg_rb must be finite and positive".into());
+            return Err(CratermakerError::InvalidInput(
+                "deg_rb must be finite and positive".into(),
+            ));
         }
         if !self.psi_1.is_finite() || !self.psi_2.is_finite() {
-            return Err("deg_psi_1 and deg_psi_2 must be finite".into());
+            return Err(CratermakerError::InvalidInput(
+                "deg_psi_1 and deg_psi_2 must be finite".into(),
+            ));
         }
         if !(self.delta.is_finite() && self.delta > 0.0) {
-            return Err("deg_delta must be finite and positive".into());
+            return Err(CratermakerError::InvalidInput(
+                "deg_delta must be finite and positive".into(),
+            ));
         }
         if let Some(kd1_val) = self.kd1 {
             if !(kd1_val.is_finite() && kd1_val > 0.0) {
-                return Err("deg_kd1 must be finite and positive".into());
+                return Err(CratermakerError::InvalidInput(
+                    "deg_kd1 must be finite and positive".into(),
+                ));
             }
             return Ok(());
         }
         if !(self.kv1.is_finite() && self.kv1 > 0.0) {
-            return Err("deg_kv1 must be finite and positive".into());
+            return Err(CratermakerError::InvalidInput(
+                "deg_kv1 must be finite and positive".into(),
+            ));
         }
         if !(self.neq1.is_finite() && self.neq1 > 0.0) {
-            return Err("deg_neq1 must be finite and positive".into());
+            return Err(CratermakerError::InvalidInput(
+                "deg_neq1 must be finite and positive".into(),
+            ));
         }
         if !(self.eta.is_finite() && self.eta > 2.0) {
-            return Err("deg_eta must be finite and greater than 2.0".into());
+            return Err(CratermakerError::InvalidInput(
+                "deg_eta must be finite and greater than 2.0".into(),
+            ));
         }
         if !(self.gamma.is_finite() && self.gamma > 0.0) {
-            return Err("deg_gamma must be finite and positive".into());
+            return Err(CratermakerError::InvalidInput(
+                "deg_gamma must be finite and positive".into(),
+            ));
         }
         if !(self.beta.is_finite() && self.beta > 0.0) {
-            return Err("deg_beta must be finite and positive".into());
+            return Err(CratermakerError::InvalidInput(
+                "deg_beta must be finite and positive".into(),
+            ));
         }
         if !(self.eta > self.beta && (self.beta + self.gamma) > self.eta) {
-            return Err(
+            return Err(CratermakerError::InvalidInput(
                 "degradation parameters must satisfy deg_beta < deg_eta < deg_beta + deg_gamma"
                     .into(),
-            );
+            ));
         }
         Ok(())
     }
 
+    /// Effective small-crater degradation coefficient $K_{d,1}$ (Minton et al. 2019 Eq. 32, or explicit override).
     #[inline]
-    pub fn breakpoint_coefficient(&self) -> f64 {
-        let kdmare_rb = if let Some(kd1_val) = self.kd1 {
-            kd1_val * self.rb.powf(self.psi_1)
+    pub fn effective_kd1(&self) -> f64 {
+        if let Some(kd1_val) = self.kd1 {
+            kd1_val
         } else {
-            let kd1 = self.kv1
+            self.kv1
                 * (PI
-                    * self.fe.powf(2.0)
+                    * self.fe.powi(2)
                     * self.neq1
                     * (self.gamma * self.beta
                         / ((self.eta - 2.0) * (self.beta + self.gamma - self.eta))))
-                    .powf(-self.gamma / (self.eta - self.beta));
+                    .powf(-self.gamma / (self.eta - self.beta))
+        }
+    }
+
+    #[inline]
+    pub fn breakpoint_coefficient(&self) -> f64 {
+        let kd1 = self.effective_kd1();
+        let kdmare_rb = if self.kd1.is_some() {
+            kd1 * self.rb.powf(self.psi_1)
+        } else {
             let psi = self.gamma * ((self.eta - 2.0) / (self.eta - self.beta));
             kd1 * self.rb.powf(psi)
         };
@@ -194,20 +236,24 @@ impl RayParams {
     /// Parse optional ray parameter overrides and validate the resulting configuration.
     pub fn from_map(
         params: Option<&std::collections::HashMap<String, f64>>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self> {
         let mut out = Self::default();
         if let Some(map) = params {
             for (key, &val) in map {
                 match key.as_str() {
                     "nmax" | "ray_nmax" => {
                         if !(val.is_finite() && val >= 1.0) {
-                            return Err("ray_nmax must be >= 1".into());
+                            return Err(CratermakerError::InvalidInput(
+                                "ray_nmax must be >= 1".into(),
+                            ));
                         }
                         out.nmax = val.round() as usize;
                     }
                     "npatt" | "ray_npatt" => {
                         if !(val.is_finite() && val >= 1.0) {
-                            return Err("ray_npatt must be >= 1".into());
+                            return Err(CratermakerError::InvalidInput(
+                                "ray_npatt must be >= 1".into(),
+                            ));
                         }
                         out.npatt = val.round() as usize;
                     }
@@ -215,11 +261,17 @@ impl RayParams {
                     "p" | "ray_p" => out.p = val,
                     "q" | "ray_q" => {
                         if !(val.is_finite() && val >= 1.0) {
-                            return Err("ray_q must be >= 1".into());
+                            return Err(CratermakerError::InvalidInput(
+                                "ray_q must be >= 1".into(),
+                            ));
                         }
                         out.q = val.round() as i32;
                     }
-                    other => return Err(format!("Unknown ray parameter '{other}'")),
+                    other => {
+                        return Err(CratermakerError::InvalidInput(format!(
+                            "Unknown ray parameter '{other}'"
+                        )));
+                    }
                 }
             }
         }
@@ -227,21 +279,25 @@ impl RayParams {
         Ok(out)
     }
 
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<()> {
         if self.nmax == 0 {
-            return Err("ray_nmax must be >= 1".into());
+            return Err(CratermakerError::InvalidInput("ray_nmax must be >= 1".into()));
         }
         if self.npatt == 0 {
-            return Err("ray_npatt must be >= 1".into());
+            return Err(CratermakerError::InvalidInput("ray_npatt must be >= 1".into()));
         }
         if !(self.reduction.is_finite() && self.reduction > 0.0 && self.reduction <= 1.0) {
-            return Err("ray_reduction must be finite and in (0, 1]".into());
+            return Err(CratermakerError::InvalidInput(
+                "ray_reduction must be finite and in (0, 1]".into(),
+            ));
         }
         if !(self.p.is_finite() && self.p > 0.0) {
-            return Err("ray_p must be finite and positive".into());
+            return Err(CratermakerError::InvalidInput(
+                "ray_p must be finite and positive".into(),
+            ));
         }
         if self.q < 1 {
-            return Err("ray_q must be >= 1".into());
+            return Err(CratermakerError::InvalidInput("ray_q must be >= 1".into()));
         }
         Ok(())
     }

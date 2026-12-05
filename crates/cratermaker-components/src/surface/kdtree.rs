@@ -51,22 +51,17 @@ fn dist2(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 impl SphericalKDTree {
     /// Build a KD-tree from 3D Cartesian coordinates normalized radially onto the unit sphere.
-    pub fn from_xyz(x: &[f64], y: &[f64], z: &[f64], radius: f64) -> Self {
+    pub fn from_xyz(x: &[f64], y: &[f64], z: &[f64], _radius: f64) -> Self {
         let n = x.len().min(y.len()).min(z.len());
-        let inv_r = if radius > 0.0 && radius.is_finite() {
-            1.0 / radius
-        } else {
-            1.0
-        };
         let mut points: Vec<PointItem> = (0..n)
             .map(|i| {
-                let (sx, sy, sz) = (x[i] * inv_r, y[i] * inv_r, z[i] * inv_r);
-                let norm2 = sx * sx + sy * sy + sz * sz;
-                let xyz = if norm2 > 0.0 && (norm2 - 1.0).abs() > 1e-12 {
-                    let inv = 1.0 / norm2.sqrt();
-                    [sx * inv, sy * inv, sz * inv]
+                let (px, py, pz) = (x[i], y[i], z[i]);
+                let norm = (px * px + py * py + pz * pz).sqrt();
+                let xyz = if norm > 0.0 && norm.is_finite() {
+                    let inv = 1.0 / norm;
+                    [px * inv, py * inv, pz * inv]
                 } else {
-                    [sx, sy, sz]
+                    [0.0, 0.0, 0.0]
                 };
                 PointItem { xyz, idx: i as u32 }
             })
@@ -223,6 +218,7 @@ impl SphericalKDTree {
 
     /// Parallel nearest-neighbor query for many `(lon_deg, lat_deg)` points.
     pub fn query_nearest_many(&self, lons_deg: &[f64], lats_deg: &[f64]) -> Vec<i64> {
+        debug_assert_eq!(lons_deg.len(), lats_deg.len());
         let n = lons_deg.len().min(lats_deg.len());
         if n < 1024 {
             lons_deg[..n]

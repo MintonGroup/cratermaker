@@ -1,5 +1,4 @@
-//! The texture of a realmoon crater's field: the steps that finish the field drawn from the H-field model (see
-//! `RealMoonMorphology.hfield_data` in realmoon.py, which holds the parameters and their calibration).
+//! The texture of a realmoon crater's field: the steps that finish the field drawn from the H-field model.
 //!
 //! The field is given on a polar grid: `n_theta` bearings (i + 1/2) 360 / n_theta degrees clockwise from north, by the warped
 //! radii `rho` (in rim radii, evenly spaced from 0), in units of the crater's relief. In order:
@@ -21,14 +20,14 @@
 //! points. All random draws come from one generator seeded by `seed`.
 
 use crate::{CratermakerError, Result};
-use crate::fft::{lowpass_periodic, plan};
+use crate::fft::{irfft_unnormalized, lowpass_periodic, plan};
 use crate::morphology::basicmoon::{BasicMoonCrater, basicmoon_profile};
 use crate::morphology::realmoon::{
     DrawnWallLevels, FLOOR_FIELD_FADE, WALL_FIELD_KMIN, WALL_TURBULENCE_OCTAVES,
     draw_wall_levels, raw_turbulence, turbulence_moments,
 };
 use crate::morphology::{cosine_step, standard_normal};
-use crate::rng::{SimRng, integer as rng_integer, standard_normal as rng_standard_normal};
+use crate::rng::{SimRng, integer as rng_integer, new_rng, standard_normal as rng_standard_normal};
 use noise::SuperSimplex;
 use ndarray::prelude::*;
 use rand::prelude::*;
@@ -87,6 +86,10 @@ pub const TEXTURE_ENVELOPE_NODES: [f64; 7] = [0.0, 0.5, 0.55, 0.9, 1.1, 1.5, 2.0
 pub const TEXTURE_ENVELOPE_SIGMA: [f64; 7] = [0.36, 0.36, 0.30, 0.30, 0.27, 0.50, 0.50];
 /// Largest wavelength (rim radii) of the planar turbulence envelope.
 pub const TEXTURE_ENVELOPE_WAVELENGTH: f64 = 2.1;
+/// ChaCha8 stream index used for per-crater main H-field/wall/texture draws when `hfield_seed` is provided.
+pub const HFIELD_MAIN_STREAM: u64 = 0;
+/// ChaCha8 stream index used for per-crater multiring scarp outline draws when `hfield_seed` is provided.
+pub const HFIELD_SCARP_STREAM: u64 = 1;
 
 /// The radius (rim radii) out to which the ejecta texture is drawn at the field's azimuthal spacing at the rim, and the range
 /// over which it blends into the coarser texture beyond (see `ejecta_plane`).
@@ -195,60 +198,28 @@ pub fn finish_texture(x: ArrayView2<'_, f64>, rho: ArrayView1<'_, f64>, spec: &T
     field
 }
 
-/// A vector of standard normal deviates.
-fn normals(rng: &mut ChaCha8Rng, n: usize) -> Vec<f64> {
-    (0..n).map(|_| standard_normal(rng)).collect()
-}
-
 /// The part of the field at azimuthal wavenumbers |k| < kmin (its broad structure), column by column.
 pub(crate) fn broad_part(x: ArrayView2<'_, f64>, kmin: usize) -> Array2<f64> {
     let (n_theta, n_rho) = x.dim();
-    let forward = plan(n_theta, false);
-    let inverse = plan(n_theta, true);
+    if kmin == 0 || n_theta == 0 || n_rho == 0 {
+        return Array2::<f64>::zeros((n_theta, n_rho));
+    }
     let mut out = Array2::<f64>::zeros((n_theta, n_rho));
-    let mut buffer = vec![Complex::new(0.0, 0.0); n_theta];
+    let mut col_buf = vec![0.0_f64; n_theta];
     for j in 0..n_rho {
         for i in 0..n_theta {
-            buffer[i] = Complex::new(x[[i, j]], 0.0);
+            col_buf[i] = x[[i, j]];
         }
-        forward.process(&mut buffer);
-        for (i, b) in buffer.iter_mut().enumerate() {
-            let k = if i <= n_theta / 2 { i } else { n_theta - i };
-            if k >= kmin {
-                *b = Complex::new(0.0, 0.0);
-            }
-        }
-        inverse.process(&mut buffer);
+        lowpass_periodic(&mut col_buf, kmin - 1);
         for i in 0..n_theta {
-            out[[i, j]] = buffer[i].re / n_theta as f64;
+            out[[i, j]] = col_buf[i];
         }
     }
     out
 }
 
-/// The inverse 2-D FFT (unnormalized) of a row-major rows x cols array, returned transposed (row-major cols x rows): the rows
-/// are transformed, the array transposed, and its new rows transformed, so that both passes run over contiguous memory.
-fn ifft2_transposed(data: &mut [Complex<f64>], rows: usize, cols: usize) -> Vec<Complex<f64>> {
-    let row_plan = plan(cols, true);
-    let mut scratch = vec![Complex::new(0.0, 0.0); row_plan.get_inplace_scratch_len()];
-    for r in data.chunks_exact_mut(cols) {
-        row_plan.process_with_scratch(r, &mut scratch);
-    }
-    let mut t = vec![Complex::new(0.0, 0.0); rows * cols];
-    for r in 0..rows {
-        for c in 0..cols {
-            t[c * rows + r] = data[r * cols + c];
-        }
-    }
-    let col_plan = plan(rows, true);
-    let mut scratch = vec![Complex::new(0.0, 0.0); col_plan.get_inplace_scratch_len()];
-    for c in t.chunks_exact_mut(rows) {
-        col_plan.process_with_scratch(c, &mut scratch);
-    }
-    t
-}
-
-/// The signed frequency of index i of an FFT of length n (as numpy.fft.fftfreq(n) * n).
+/// Signed discrete frequency index (`0, 1, ..., n/2 - 1, -n/2, ..., -1`).
+#[inline]
 fn freq(i: usize, n: usize) -> f64 {
     if i < n.div_ceil(2) { i as f64 } else { i as f64 - n as f64 }
 }
@@ -268,25 +239,63 @@ impl PlaneGrid {
     }
 
     /// An isotropic Gaussian random field with a 2-D power spectrum ~ kappa^-(slope + 1) for kappa >= kappa_min (cycles per
-    /// rim radius), with its arbitrary scale.
+    /// rim radius), synthesized via 2-D Hermitian real inverse FFT (`(n/2 + 1) x n` -> `n x n`).
     fn gaussian(rng: &mut ChaCha8Rng, n: usize, h: f64, kappa_min: f64, slope: f64) -> Self {
-        let draws = normals(rng, 2 * n * n);
+        let n_half = n / 2 + 1;
         let exponent = -(slope + 1.0) / 2.0;
-        let mut data = vec![Complex::new(0.0, 0.0); n * n];
-        for a in 0..n {
-            let kx = freq(a, n) / (n as f64 * h);
-            for b in 0..n {
-                let ky = freq(b, n) / (n as f64 * h);
-                let kappa = kx.hypot(ky);
-                if kappa >= kappa_min && kappa > 0.0 {
-                    let amp = kappa.powf(exponent);
-                    let idx = a * n + b;
-                    data[idx] = Complex::new(amp * draws[2 * idx], amp * draws[2 * idx + 1]);
+        let inv_nh = 1.0 / (n as f64 * h);
+        let sqrt2 = std::f64::consts::SQRT_2;
+
+        // Build half-spectrum `spec[kx * n + ky]` of shape `(n_half, n)` with Hermitian symmetry on `kx = 0` and `kx = n/2`
+        let mut spec = vec![Complex::new(0.0_f64, 0.0_f64); n_half * n];
+        for a in 0..n_half {
+            let kx = a as f64 * inv_nh;
+            let row = &mut spec[a * n..(a + 1) * n];
+            let self_conj_row = a == 0 || (n.is_multiple_of(2) && a == n / 2);
+            if self_conj_row {
+                for b in 0..=n / 2 {
+                    let ky = freq(b, n) * inv_nh;
+                    let kappa = kx.hypot(ky);
+                    if kappa >= kappa_min && kappa > 0.0 {
+                        let amp = kappa.powf(exponent);
+                        let self_conj_mode = b == 0 || (n.is_multiple_of(2) && b == n / 2);
+                        if self_conj_mode {
+                            row[b] = Complex::new(amp * sqrt2 * standard_normal(rng), 0.0);
+                        } else {
+                            let c = Complex::new(amp * standard_normal(rng), amp * standard_normal(rng));
+                            row[b] = c;
+                            row[n - b] = c.conj();
+                        }
+                    }
+                }
+            } else {
+                for (b, slot) in row.iter_mut().enumerate() {
+                    let ky = freq(b, n) * inv_nh;
+                    let kappa = kx.hypot(ky);
+                    if kappa >= kappa_min && kappa > 0.0 {
+                        let amp = kappa.powf(exponent);
+                        *slot = Complex::new(amp * standard_normal(rng), amp * standard_normal(rng));
+                    }
                 }
             }
         }
-        // The transform of the array indexed [x][y] comes back transposed, indexed [y][x]
-        let values = ifft2_transposed(&mut data, n, n).iter().map(|c| c.re).collect();
+
+        // 1. Complex inverse FFT along `ky -> iy` on each of the `n_half` rows of length `n`
+        let col_plan = plan(n, true);
+        let mut scratch = vec![Complex::new(0.0, 0.0); col_plan.get_inplace_scratch_len()];
+        for row in spec.chunks_exact_mut(n) {
+            col_plan.process_with_scratch(row, &mut scratch);
+        }
+
+        // 2. Cache-blocked transpose `(n_half, n)` -> `(n, n_half)` (`by_iy[iy * n_half + kx]`)
+        let mut by_iy = vec![Complex::new(0.0_f64, 0.0_f64); n * n_half];
+        transpose::transpose(&spec, &mut by_iy, n, n_half);
+
+        // 3. Real inverse FFT (`c2r`) along `kx -> ix` on each of the `n` rows into `values[iy * n + ix]`
+        let mut values = vec![0.0_f64; n * n];
+        for (in_row, out_row) in by_iy.chunks_exact_mut(n_half).zip(values.chunks_exact_mut(n)) {
+            irfft_unnormalized(in_row, out_row);
+        }
         Self { values, n, h }
     }
 
@@ -635,20 +644,9 @@ pub fn ejecta_texture_calibration(morphology_type: &str) -> ([f64; 3], [f64; 3])
     (nodes, rms)
 }
 
-/// Piecewise-linear interpolation clamped at the endpoints (matching `numpy.interp`).
+/// Piecewise-linear interpolation clamped at the endpoints.
 fn interp_clamped(x: &[f64], xp: &[f64], fp: &[f64]) -> Array1<f64> {
-    let last = xp.len() - 1;
-    Array1::from_iter(x.iter().map(|&xi| {
-        if xi <= xp[0] {
-            fp[0]
-        } else if xi >= xp[last] {
-            fp[last]
-        } else {
-            let j = xp.partition_point(|&v| v <= xi).saturating_sub(1).min(last - 1);
-            let t = (xi - xp[j]) / (xp[j + 1] - xp[j]);
-            fp[j] + t * (fp[j + 1] - fp[j])
-        }
-    }))
+    Array1::from_iter(x.iter().map(|&xi| crate::math::interp_clamped(xi, xp, fp)))
 }
 
 /// Fading factor `[0, 1]` of proximal ejecta texture with ejecta thickness beyond the outermost calibration node.
@@ -1074,6 +1072,47 @@ impl HfieldModel {
         );
         Ok((rim, height))
     }
+
+    /// Prepare a crater's H-field/wall/texture job using `hfield_seed` on [`HFIELD_MAIN_STREAM`] if provided,
+    /// or `fallback_rng` otherwise.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_crater_job_seeded(
+        &self,
+        crater: &BasicMoonCrater,
+        morphology_type: &str,
+        diameter: f64,
+        lunar_diameter_scale: f64,
+        pix: f64,
+        hfield_seed: Option<u64>,
+        fallback_rng: &mut SimRng,
+    ) -> Result<PreparedHfieldJob> {
+        match hfield_seed {
+            Some(seed) => {
+                let mut local_rng = new_rng(Some(seed), HFIELD_MAIN_STREAM);
+                self.prepare_crater_job(&mut local_rng, crater, morphology_type, diameter, lunar_diameter_scale, pix)
+            }
+            None => self.prepare_crater_job(fallback_rng, crater, morphology_type, diameter, lunar_diameter_scale, pix),
+        }
+    }
+
+    /// Draw a multiring basin's ring-scarp outline using `hfield_seed` on [`HFIELD_SCARP_STREAM`] if provided,
+    /// or `fallback_rng` otherwise.
+    pub fn draw_scarp_outline_seeded(
+        &self,
+        crater: &BasicMoonCrater,
+        has_scarp: bool,
+        lunar_diameter_scale: f64,
+        hfield_seed: Option<u64>,
+        fallback_rng: &mut SimRng,
+    ) -> Result<(Array1<f64>, Array1<f64>)> {
+        match hfield_seed {
+            Some(seed) => {
+                let mut local_rng = new_rng(Some(seed), HFIELD_SCARP_STREAM);
+                self.draw_scarp_outline(&mut local_rng, crater, has_scarp, lunar_diameter_scale)
+            }
+            None => self.draw_scarp_outline(fallback_rng, crater, has_scarp, lunar_diameter_scale),
+        }
+    }
 }
 
 impl HfieldModel {
@@ -1179,44 +1218,36 @@ impl HfieldModel {
             }
         }
 
-        let ifft = plan(n_theta, true);
-        let mut buf = vec![Complex::new(0.0_f64, 0.0_f64); n_theta];
+        let mut spec = vec![Complex::new(0.0_f64, 0.0_f64); n_half];
+        let mut out_col = vec![0.0_f64; n_theta];
 
-        // Rim outline: exp(irfft(F[1..=k_rim, 0] * n_theta * lobe_scale))
-        // Note: rustfft inverse DFT is unnormalized (= numpy irfft * n_theta).
+        // Rim outline: exp(irfft_unnormalized(F[1..=k_rim, 0] * lobe_scale))
         let k_rim = self.kmax_rim.min(kmax);
         let lobe_cap = (self.basin_scale_max_diameter / diameter.max(1.0)).min(1.0);
         let lobe_scale = lobe_cap
             * (self.rim_lobe_sigma_ln * standard_normal(&mut rng)
                 - self.rim_lobe_sigma_ln * self.rim_lobe_sigma_ln)
                 .exp();
-        buf.fill(Complex::new(0.0, 0.0));
+        spec.fill(Complex::new(0.0, 0.0));
         for k in 1..=k_rim {
-            let c = f_mat[k * n_elem] * lobe_scale;
-            buf[k] = c;
-            buf[n_theta - k] = c.conj();
+            spec[k] = f_mat[k * n_elem] * lobe_scale;
         }
-        ifft.process(&mut buf);
-        let rim = Array1::from_iter(buf.iter().map(|c| c.re.exp()));
+        irfft_unnormalized(&mut spec, &mut out_col);
+        let rim = Array1::from_iter(out_col.iter().map(|&v| v.exp()));
 
         // Field columns: elements[1..]
         let n_cols = n_elem - 1;
         let mut x_field = Array2::<f64>::zeros((n_theta, n_cols));
         for col in 0..n_cols {
             let ei = col + 1;
-            buf.fill(Complex::new(0.0, 0.0));
-            buf[0] = f_mat[ei];
+            spec.fill(Complex::new(0.0, 0.0));
+            spec[0] = Complex::new(f_mat[ei].re, 0.0);
             for k in 1..=kmax {
-                let c = f_mat[k * n_elem + ei];
-                buf[k] = c;
-                buf[n_theta - k] = c.conj();
+                spec[k] = f_mat[k * n_elem + ei];
             }
-            if n_theta.is_multiple_of(2) && kmax == n_theta / 2 {
-                buf[n_theta / 2] = f_mat[(n_theta / 2) * n_elem + ei];
-            }
-            ifft.process(&mut buf);
-            for t in 0..n_theta {
-                x_field[[t, col]] = buf[t].re;
+            irfft_unnormalized(&mut spec, &mut out_col);
+            for (t, &v) in out_col.iter().enumerate() {
+                x_field[[t, col]] = v;
             }
         }
         Ok((rim, x_field))

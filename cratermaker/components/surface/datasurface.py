@@ -192,57 +192,65 @@ class DataSurface(HiResLocalSurface):
         )
 
         src_list = []
+        vrt_list = []
         print("Reading DEM files:")
         try:
-            for f in self.dem_file_list:
-                print(f"  {f}")
-                src_list.append(rasterio.open(f))
-        except Exception as e:
-            raise RuntimeError(f"Error reading DEM file(s): {e}") from e
-        dtype = src_list[0].dtypes[0]
+            try:
+                for f in self.dem_file_list:
+                    print(f"  {f}")
+                    src_list.append(rasterio.open(f))
+            except Exception as e:
+                raise RuntimeError(f"Error reading DEM file(s): {e}") from e
+            dtype = src_list[0].dtypes[0]
 
-        if "float" in dtype:
-            nodata_val = np.finfo(dtype).min
-        elif "int" in dtype:
-            nodata_val = np.iinfo(dtype).min
+            if "float" in dtype:
+                nodata_val = np.finfo(dtype).min
+            elif "int" in dtype:
+                nodata_val = np.iinfo(dtype).min
 
-        target_res = min(s.res[0] for s in src_list)
-        self._pix = target_res
-        dst_width = int(np.ceil(2 * half_box_size / target_res))
-        dst_height = dst_width
-        dst_transform = Affine(target_res, 0.0, -half_box_size, 0.0, -target_res, half_box_size)
-        vrt_list = [
-            WarpedVRT(
-                src,
-                crs=dst_crs,
-                transform=dst_transform,
-                width=dst_width,
-                height=dst_height,
-                resampling=Resampling.bilinear,
-                nodata=nodata_val,
-                src_nodata=src.nodata if src.nodata is not None else nodata_val,
-                init_dest_nodata=True,
+            target_res = min(s.res[0] for s in src_list)
+            self._pix = target_res
+            dst_width = int(np.ceil(2 * half_box_size / target_res))
+            dst_height = dst_width
+            dst_transform = Affine(target_res, 0.0, -half_box_size, 0.0, -target_res, half_box_size)
+            for src in src_list:
+                vrt_list.append(
+                    WarpedVRT(
+                        src,
+                        crs=dst_crs,
+                        transform=dst_transform,
+                        width=dst_width,
+                        height=dst_height,
+                        resampling=Resampling.bilinear,
+                        nodata=nodata_val,
+                        src_nodata=src.nodata if src.nodata is not None else nodata_val,
+                        init_dest_nodata=True,
+                    )
+                )
+            # Ensure nodata is respected; if missing, use NaN and float32
+            mosaic, transform = merge(vrt_list, nodata=nodata_val, dtype="float32" if np.isnan(nodata_val) else None, masked=True)
+
+            out_meta = src_list[0].meta.copy()
+            out_meta.update(
+                {
+                    "driver": "GTiff",
+                    "height": mosaic.shape[1],
+                    "width": mosaic.shape[2],
+                    "transform": transform,
+                    "crs": dst_crs,
+                    "nodata": nodata_val,
+                }
             )
-            for src in src_list
-        ]
-        # Ensure nodata is respected; if missing, use NaN and float32
-        mosaic, transform = merge(vrt_list, nodata=nodata_val, dtype="float32" if np.isnan(nodata_val) else None, masked=True)
-
-        out_meta = src_list[0].meta.copy()
-        out_meta.update(
-            {
-                "driver": "GTiff",
-                "height": mosaic.shape[1],
-                "width": mosaic.shape[2],
-                "transform": transform,
-                "crs": dst_crs,
-                "nodata": nodata_val,
-            }
-        )
+            src_units = src_list[0].units
+            scale = src_list[0].scales[0]
+        finally:
+            for vrt in vrt_list:
+                vrt.close()
+            for src in src_list:
+                src.close()
 
         with MemoryFile() as memfile, memfile.open(**out_meta) as src:
-            src.units = src_list[0].units
-            scale = src_list[0].scales[0]
+            src.units = src_units
             src.write(mosaic)
 
             window = Window(0, 0, src.width, src.height)

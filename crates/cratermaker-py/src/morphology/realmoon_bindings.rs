@@ -1,4 +1,4 @@
-use crate::convert::PyBasicMoonCrater;
+use crate::convert::{PyBasicMoonCrater, extract_usize_indices};
 use crate::morphology::form_crater_bindings::{PyCraterRegion, run_form_craters};
 use crate::subsurface::PyCompositionStack;
 use crate::rng::PyRng;
@@ -7,14 +7,11 @@ use cratermaker_components::morphology::basicmoon::{
 };
 use cratermaker_components::morphology::central_peak::{CentralPeak, PeakModel};
 use cratermaker_components::morphology::form_crater::{RealMoonModel, build_crater_event_infos};
-use cratermaker_components::morphology::realmoon::{
-    RealMoonField, WallLevels, compute_min_wavelength_rho,
-};
+use cratermaker_components::morphology::realmoon::{RealMoonField, WallLevels};
 use cratermaker_components::morphology::realmoon_texture::{
     HfieldDrawJob, HfieldModel, PreparedHfieldJob, TextureFinishJob, TextureParams, TextureSpec,
     finish_texture as finish_texture_impl, finish_textures_batch as finish_textures_batch_impl,
 };
-use cratermaker_components::rng::new_rng;
 use numpy::{PyArray1, PyArray2, PyArray3, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3, PyReadonlyArray4};
 use numpy::ndarray::ArrayView1;
 use pyo3::exceptions::PyValueError;
@@ -147,11 +144,6 @@ pub fn form_craters<'py>(
     }
     let models: Vec<RealMoonModel> = (0..n)
         .map(|i| {
-            let min_wavelength_rho = regions[i]
-                .getattr("face_area")
-                .and_then(|a| a.extract::<PyReadonlyArray1<'py, f64>>().map_err(Into::into))
-                .map(|arr| compute_min_wavelength_rho(arr.as_array(), craters[i].radius))
-                .unwrap_or(0.0);
             Ok(RealMoonModel {
                 crater: &craters[i],
                 field: RealMoonField {
@@ -161,7 +153,7 @@ pub fn form_craters<'py>(
                     scarp_radius: scarp_radii[i].as_array(),
                     scarp_height: scarp_heights[i].as_array(),
                     wall: wall_view(Some(&wall_nominals[i]), Some(&wall_levels[i]), Some(&wall_params[i]))?,
-                    min_wavelength_rho,
+                    min_wavelength_rho: 0.0,
                 },
             })
         })
@@ -558,11 +550,7 @@ impl PyHfieldModel {
         basin_scale_max_diameter: f64,
         rim_lobe_sigma_ln: f64,
     ) -> PyResult<Self> {
-        let nearest_usize: Vec<usize> = nearest
-            .as_slice()?
-            .iter()
-            .map(|&v| usize::try_from(v).map_err(|_| PyValueError::new_err("nearest must be non-negative")))
-            .collect::<PyResult<_>>()?;
+        let nearest_usize = extract_usize_indices(&nearest)?;
         let mut nbt = HashMap::with_capacity(nodes_by_type.len());
         for (k, (idxs, log_d)) in nodes_by_type {
             let u_idxs: Vec<usize> = idxs
@@ -623,26 +611,16 @@ impl PyHfieldModel {
         let crater: BasicMoonCrater = crater.into();
         let fallback_inner = &mut fallback_rng.inner;
         let mut prepared = py
-            .detach(|| match hfield_seed {
-                Some(seed) => {
-                    let mut local_rng = new_rng(Some(seed), 0);
-                    self.inner.prepare_crater_job(
-                        &mut local_rng,
-                        &crater,
-                        morphology_type,
-                        diameter,
-                        lunar_diameter_scale,
-                        pix,
-                    )
-                }
-                None => self.inner.prepare_crater_job(
-                    fallback_inner,
+            .detach(|| {
+                self.inner.prepare_crater_job_seeded(
                     &crater,
                     morphology_type,
                     diameter,
                     lunar_diameter_scale,
                     pix,
-                ),
+                    hfield_seed,
+                    fallback_inner,
+                )
             })
             .map_err(crate::convert::to_py_err)?;
 
@@ -651,7 +629,7 @@ impl PyHfieldModel {
                 (
                     PyArray1::from_owned_array(py, w.nominal),
                     PyArray3::from_owned_array(py, w.levels),
-                    PyArray1::from_owned_array(py, w.params),
+                    PyArray1::from_vec(py, vec![w.turbulence, w.wavelength, w.seed as f64]),
                 )
             }),
             PreparedHfieldJob::Draw { .. } => None,
@@ -695,15 +673,14 @@ impl PyHfieldModel {
         let crater: BasicMoonCrater = crater.into();
         let fallback_inner = &mut fallback_rng.inner;
         let (rim, height) = py
-            .detach(|| match hfield_seed {
-                Some(seed) => {
-                    let mut local_rng = new_rng(Some(seed), 1);
-                    self.inner
-                        .draw_scarp_outline(&mut local_rng, &crater, has_scarp, lunar_diameter_scale)
-                }
-                None => self
-                    .inner
-                    .draw_scarp_outline(fallback_inner, &crater, has_scarp, lunar_diameter_scale),
+            .detach(|| {
+                self.inner.draw_scarp_outline_seeded(
+                    &crater,
+                    has_scarp,
+                    lunar_diameter_scale,
+                    hfield_seed,
+                    fallback_inner,
+                )
             })
             .map_err(crate::convert::to_py_err)?;
         Ok((
@@ -724,11 +701,7 @@ impl PyHfieldModel {
         elements: PyReadonlyArray1<'py, i64>,
         seed: u64,
     ) -> PyResult<HfieldDrawResult<'py>> {
-        let elems: Vec<usize> = elements
-            .as_slice()?
-            .iter()
-            .map(|&v| usize::try_from(v).map_err(|_| PyValueError::new_err("element index must be non-negative")))
-            .collect::<PyResult<_>>()?;
+        let elems = extract_usize_indices(&elements)?;
         let (rim, x_field) = py
             .detach(|| {
                 self.inner
@@ -757,11 +730,7 @@ impl PyHfieldModel {
         rho: PyReadonlyArray1<'py, f64>,
     ) -> PyResult<WallHfieldResult<'py>> {
         let crater: BasicMoonCrater = crater.into();
-        let elems: Vec<usize> = elements
-            .as_slice()?
-            .iter()
-            .map(|&v| usize::try_from(v).map_err(|_| PyValueError::new_err("element index must be non-negative")))
-            .collect::<PyResult<_>>()?;
+        let elems = extract_usize_indices(&elements)?;
         let rho_view = rho.as_array();
         let rng_inner = &mut rng.inner;
         let (rim, x_field, wall, floor_blend, lowest) = py
@@ -783,7 +752,7 @@ impl PyHfieldModel {
             (
                 PyArray1::from_owned_array(py, w.nominal),
                 PyArray3::from_owned_array(py, w.levels),
-                PyArray1::from_owned_array(py, w.params),
+                PyArray1::from_vec(py, vec![w.turbulence, w.wavelength, w.seed as f64]),
             )
         });
         let py_fb = floor_blend.map(|fb| PyArray1::from_owned_array(py, fb));
@@ -804,12 +773,7 @@ impl PyHfieldModel {
     ) -> PyResult<Vec<HfieldDrawResult<'py>>> {
         let mut owned = Vec::with_capacity(jobs.len());
         for j in jobs {
-            let elements: Vec<usize> = j
-                .elements
-                .as_slice()?
-                .iter()
-                .map(|&v| usize::try_from(v).map_err(|_| PyValueError::new_err("element index must be non-negative")))
-                .collect::<PyResult<_>>()?;
+            let elements = extract_usize_indices(&j.elements)?;
             owned.push(HfieldDrawJob {
                 morphology_type: j.morphology_type,
                 diameter: j.diameter,

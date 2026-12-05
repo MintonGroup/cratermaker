@@ -2,6 +2,7 @@
 
 use crate::storage_common::{byte_shuffle, dir_disk_bytes};
 use crate::surface::ragged::RaggedSchema;
+use crate::{CratermakerError, Result};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -94,23 +95,23 @@ impl VarData {
         }
     }
 
-    /// View underlying elements as raw little-endian bytes for bitwise XOR.
-    pub fn to_le_bytes(&self) -> Vec<u8> {
+    /// Borrow underlying elements as raw little-endian bytes on little-endian targets (allocating only on big-endian).
+    pub fn as_le_bytes(&self) -> std::borrow::Cow<'_, [u8]> {
         #[cfg(target_endian = "little")]
         {
             match self {
-                VarData::F64(v) => bytemuck::cast_slice(v).to_vec(),
-                VarData::F32(v) => bytemuck::cast_slice(v).to_vec(),
-                VarData::U64(v) => bytemuck::cast_slice(v).to_vec(),
-                VarData::I64(v) => bytemuck::cast_slice(v).to_vec(),
-                VarData::U32(v) => bytemuck::cast_slice(v).to_vec(),
-                VarData::I32(v) => bytemuck::cast_slice(v).to_vec(),
-                VarData::Bool(v) => v.clone(),
+                VarData::F64(v) => std::borrow::Cow::Borrowed(bytemuck::cast_slice(v)),
+                VarData::F32(v) => std::borrow::Cow::Borrowed(bytemuck::cast_slice(v)),
+                VarData::U64(v) => std::borrow::Cow::Borrowed(bytemuck::cast_slice(v)),
+                VarData::I64(v) => std::borrow::Cow::Borrowed(bytemuck::cast_slice(v)),
+                VarData::U32(v) => std::borrow::Cow::Borrowed(bytemuck::cast_slice(v)),
+                VarData::I32(v) => std::borrow::Cow::Borrowed(bytemuck::cast_slice(v)),
+                VarData::Bool(v) => std::borrow::Cow::Borrowed(v.as_slice()),
             }
         }
         #[cfg(not(target_endian = "little"))]
         {
-            match self {
+            std::borrow::Cow::Owned(match self {
                 VarData::F64(v) => v.iter().flat_map(|x| x.to_bits().to_le_bytes()).collect(),
                 VarData::F32(v) => v.iter().flat_map(|x| x.to_bits().to_le_bytes()).collect(),
                 VarData::U64(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
@@ -118,53 +119,76 @@ impl VarData {
                 VarData::U32(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
                 VarData::I32(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
                 VarData::Bool(v) => v.clone(),
-            }
+            })
         }
     }
 
+    /// Own underlying elements as raw little-endian bytes for mutable in-place XOR application.
+    pub fn to_le_bytes(&self) -> Vec<u8> {
+        self.as_le_bytes().into_owned()
+    }
+
     /// Reconstruct [`VarData`] from raw little-endian bytes.
-    pub fn from_le_bytes(dtype: &str, bytes: &[u8]) -> Result<Self, String> {
+    pub fn from_le_bytes(dtype: &str, bytes: &[u8]) -> Result<Self> {
         #[cfg(target_endian = "little")]
         {
             match dtype {
                 "float64" => {
                     if !bytes.len().is_multiple_of(8) {
-                        return Err(format!("Invalid byte length {} for float64", bytes.len()));
+                        return Err(CratermakerError::DataCorruption(format!(
+                            "Invalid byte length {} for float64",
+                            bytes.len()
+                        )));
                     }
                     Ok(VarData::F64(bytemuck::pod_collect_to_vec(bytes)))
                 }
                 "float32" => {
                     if !bytes.len().is_multiple_of(4) {
-                        return Err(format!("Invalid byte length {} for float32", bytes.len()));
+                        return Err(CratermakerError::DataCorruption(format!(
+                            "Invalid byte length {} for float32",
+                            bytes.len()
+                        )));
                     }
                     Ok(VarData::F32(bytemuck::pod_collect_to_vec(bytes)))
                 }
                 "uint64" => {
                     if !bytes.len().is_multiple_of(8) {
-                        return Err(format!("Invalid byte length {} for uint64", bytes.len()));
+                        return Err(CratermakerError::DataCorruption(format!(
+                            "Invalid byte length {} for uint64",
+                            bytes.len()
+                        )));
                     }
                     Ok(VarData::U64(bytemuck::pod_collect_to_vec(bytes)))
                 }
                 "int64" => {
                     if !bytes.len().is_multiple_of(8) {
-                        return Err(format!("Invalid byte length {} for int64", bytes.len()));
+                        return Err(CratermakerError::DataCorruption(format!(
+                            "Invalid byte length {} for int64",
+                            bytes.len()
+                        )));
                     }
                     Ok(VarData::I64(bytemuck::pod_collect_to_vec(bytes)))
                 }
                 "uint32" => {
                     if !bytes.len().is_multiple_of(4) {
-                        return Err(format!("Invalid byte length {} for uint32", bytes.len()));
+                        return Err(CratermakerError::DataCorruption(format!(
+                            "Invalid byte length {} for uint32",
+                            bytes.len()
+                        )));
                     }
                     Ok(VarData::U32(bytemuck::pod_collect_to_vec(bytes)))
                 }
                 "int32" => {
                     if !bytes.len().is_multiple_of(4) {
-                        return Err(format!("Invalid byte length {} for int32", bytes.len()));
+                        return Err(CratermakerError::DataCorruption(format!(
+                            "Invalid byte length {} for int32",
+                            bytes.len()
+                        )));
                     }
                     Ok(VarData::I32(bytemuck::pod_collect_to_vec(bytes)))
                 }
                 "bool" => Ok(VarData::Bool(bytes.to_vec())),
-                other => Err(format!("Unsupported dtype: {other}")),
+                other => Err(CratermakerError::InvalidInput(format!("Unsupported dtype: {other}"))),
             }
         }
         #[cfg(not(target_endian = "little"))]
@@ -207,7 +231,7 @@ impl VarData {
                         .collect(),
                 )),
                 "bool" => Ok(VarData::Bool(bytes.to_vec())),
-                other => Err(format!("Unsupported dtype: {other}")),
+                other => Err(CratermakerError::InvalidInput(format!("Unsupported dtype: {other}"))),
             }
         }
     }
@@ -312,9 +336,11 @@ pub(super) fn compute_delta(
     old_data: &VarData,
     new_data: &VarData,
     precision: Option<f64>,
-) -> Result<ComputedDelta, String> {
+) -> Result<ComputedDelta> {
     if old_data.dtype_str() != new_data.dtype_str() || old_data.len() != new_data.len() {
-        return Err("Variable dtype or length mismatch during delta computation".to_string());
+        return Err(CratermakerError::DimensionMismatch(
+            "Variable dtype or length mismatch during delta computation".to_string(),
+        ));
     }
     let n = new_data.len();
     let itemsize = new_data.itemsize();
@@ -353,8 +379,8 @@ pub(super) fn compute_delta(
         _ => new_data.clone(),
     };
 
-    let old_bytes = old_data.to_le_bytes();
-    let new_bytes = effective_new.to_le_bytes();
+    let old_bytes = old_data.as_le_bytes();
+    let new_bytes = effective_new.as_le_bytes();
 
     // Compute element-wise XOR bytes and count non-zero elements in parallel
     let mut xor_bytes = vec![0u8; old_bytes.len()];
@@ -404,24 +430,24 @@ pub(super) fn compute_delta(
 
 
 /// Create (or overwrite the metadata of) a Zarr v3 group at `path`.
-pub(crate) fn ensure_group(store: &ReadableWritableListableStorage, path: &str) -> Result<(), String> {
+pub(crate) fn ensure_group(store: &ReadableWritableListableStorage, path: &str) -> Result<()> {
     let group = GroupBuilder::new()
         .build(store.clone(), path)
-        .map_err(|e| format!("Failed to build Zarr group {path}: {e}"))?;
+        .map_err(|e| CratermakerError::Storage(format!("Failed to build Zarr group {path}: {e}")))?;
     group
         .store_metadata()
-        .map_err(|e| format!("Failed to write Zarr group metadata {path}: {e}"))?;
+        .map_err(|e| CratermakerError::Storage(format!("Failed to write Zarr group metadata {path}: {e}")))?;
     Ok(())
 }
 
 /// Write `payload` as a single-chunk, Zstd-compressed Zarr v3 array at `path` (with dimension names and
 /// `_ARRAY_DIMENSIONS` for xarray interoperability). Returns the compressed bytes on disk.
 pub(crate) fn write_typed_array(
-store: &ReadableWritableListableStorage,
-root_dir: &Path,
-path: &str,
-payload: &VarPayload,
-) -> Result<u64, String> {
+    store: &ReadableWritableListableStorage,
+    root_dir: &Path,
+    path: &str,
+    payload: &VarPayload,
+) -> Result<u64> {
     let shape_u64: Vec<u64> = payload.shape.iter().map(|&s| s as u64).collect();
     let chunk_shape: Vec<u64> = shape_u64.iter().map(|&s| s.max(1)).collect();
     let mut builder = ArrayBuilder::new(
@@ -443,10 +469,10 @@ payload: &VarPayload,
 
     let array = builder
         .build(store.clone(), path)
-        .map_err(|e| format!("Failed to build Zarr array {path}: {e}"))?;
+        .map_err(|e| CratermakerError::Storage(format!("Failed to build Zarr array {path}: {e}")))?;
     array
         .store_metadata()
-        .map_err(|e| format!("Failed to store metadata for {path}: {e}"))?;
+        .map_err(|e| CratermakerError::Storage(format!("Failed to store metadata for {path}: {e}")))?;
 
     if !payload.data.is_empty() {
         let chunk_idx = vec![0u64; payload.shape.len()];
@@ -462,7 +488,7 @@ payload: &VarPayload,
                 array.store_chunk(&chunk_idx, bv.as_slice())
             }
         }
-        .map_err(|e| format!("Failed to write chunk for {path}: {e}"))?;
+        .map_err(|e| CratermakerError::Storage(format!("Failed to write chunk for {path}: {e}")))?;
     }
 
     // Compute compressed chunk size on disk
@@ -473,13 +499,13 @@ payload: &VarPayload,
 
 /// Read a single-chunk Zarr v3 array of the given `dtype` and `shape` written by [`write_typed_array`].
 pub(crate) fn read_typed_array(
-store: &ReadableWritableListableStorage,
-path: &str,
-dtype: &str,
-shape: &[usize],
-) -> Result<VarData, String> {
+    store: &ReadableWritableListableStorage,
+    path: &str,
+    dtype: &str,
+    shape: &[usize],
+) -> Result<VarData> {
     let array = Array::open(store.clone(), path)
-        .map_err(|e| format!("Failed to open Zarr array {path}: {e}"))?;
+        .map_err(|e| CratermakerError::Storage(format!("Failed to open Zarr array {path}: {e}")))?;
     let total: usize = shape.iter().product();
     if total == 0 {
         return VarData::from_le_bytes(dtype, &[]);
@@ -489,46 +515,46 @@ shape: &[usize],
         "float64" => {
             let v: Vec<f64> = array
                 .retrieve_chunk(&chunk_idx)
-                .map_err(|e| format!("Failed to read {path}: {e}"))?;
+                .map_err(|e| CratermakerError::Storage(format!("Failed to read {path}: {e}")))?;
             Ok(VarData::F64(v))
         }
         "float32" => {
             let v: Vec<f32> = array
                 .retrieve_chunk(&chunk_idx)
-                .map_err(|e| format!("Failed to read {path}: {e}"))?;
+                .map_err(|e| CratermakerError::Storage(format!("Failed to read {path}: {e}")))?;
             Ok(VarData::F32(v))
         }
         "uint64" => {
             let v: Vec<u64> = array
                 .retrieve_chunk(&chunk_idx)
-                .map_err(|e| format!("Failed to read {path}: {e}"))?;
+                .map_err(|e| CratermakerError::Storage(format!("Failed to read {path}: {e}")))?;
             Ok(VarData::U64(v))
         }
         "int64" => {
             let v: Vec<i64> = array
                 .retrieve_chunk(&chunk_idx)
-                .map_err(|e| format!("Failed to read {path}: {e}"))?;
+                .map_err(|e| CratermakerError::Storage(format!("Failed to read {path}: {e}")))?;
             Ok(VarData::I64(v))
         }
         "uint32" => {
             let v: Vec<u32> = array
                 .retrieve_chunk(&chunk_idx)
-                .map_err(|e| format!("Failed to read {path}: {e}"))?;
+                .map_err(|e| CratermakerError::Storage(format!("Failed to read {path}: {e}")))?;
             Ok(VarData::U32(v))
         }
         "int32" => {
             let v: Vec<i32> = array
                 .retrieve_chunk(&chunk_idx)
-                .map_err(|e| format!("Failed to read {path}: {e}"))?;
+                .map_err(|e| CratermakerError::Storage(format!("Failed to read {path}: {e}")))?;
             Ok(VarData::I32(v))
         }
         "bool" => {
             let v: Vec<bool> = array
                 .retrieve_chunk(&chunk_idx)
-                .map_err(|e| format!("Failed to read {path}: {e}"))?;
+                .map_err(|e| CratermakerError::Storage(format!("Failed to read {path}: {e}")))?;
             Ok(VarData::Bool(v.into_iter().map(u8::from).collect()))
         }
-        other => Err(format!("Unsupported dtype {other} at {path}")),
+        other => Err(CratermakerError::Storage(format!("Unsupported dtype {other} at {path}"))),
     }
 }
 

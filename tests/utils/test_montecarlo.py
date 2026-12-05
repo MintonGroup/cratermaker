@@ -19,9 +19,10 @@ class TestMonteCarlo(unittest.TestCase):
         # Do three trials. If all three fail, the test fails.
         ntrials = 3
         trial_results = []
+        rng = cratermaker.Rng(seed=101)
         for _ in range(ntrials):
             size = 1000
-            points = get_random_location(size=size)
+            points = get_random_location(size=size, rng=rng)
 
             lons = points["lon"]
             lats = points["lat"]
@@ -62,7 +63,7 @@ class TestMonteCarlo(unittest.TestCase):
     def test_get_random_impact_angle(self):
         """Test get_random_impact_angle function."""
         size = 10000
-        angles = get_random_impact_angle(size=size)
+        angles = get_random_impact_angle(size=size, rng=cratermaker.Rng(seed=202))
 
         # Check type and morphology
         self.assertIsInstance(angles, np.ndarray)
@@ -94,9 +95,10 @@ class TestMonteCarlo(unittest.TestCase):
         model_cdf = C*diameters**-p
 
         # Generate multiple populations of sizes and bin the results from each population
+        rng = cratermaker.Rng(seed=303)
         all_counts = []
         for _ in range(num_realizations):
-            random_sizes = get_random_size(diameters, model_cdf, mu=size)
+            random_sizes = get_random_size(diameters, model_cdf, mu=size, rng=rng)
             counts, _ = np.histogram(random_sizes, bins=diameters)
             cumulative_counts = np.cumsum(counts[::-1])[::-1]
             all_counts.append(cumulative_counts)

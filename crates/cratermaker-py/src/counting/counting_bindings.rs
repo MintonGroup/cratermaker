@@ -214,23 +214,21 @@ impl PyDepthCountModel {
             return Err(PyValueError::new_err("all arrays must have the same length"));
         }
         let model = self.inner;
-        let (kd, kv): (Vec<f64>, Vec<f64>) = py.detach(|| {
+        let (kd, kv) = py.detach(|| {
             let known = |v: f64| (!v.is_nan()).then_some(v);
-            (0..n)
-                .map(|k| {
-                    let c = CountedCrater {
-                        diameter: d[k],
-                        measured_d_over_d: known(m[k]),
-                        initial_d_over_d: known(i[k]),
-                        morphology: match t[k] {
-                            0 => CountedType::Simple,
-                            1 => CountedType::NonSimple,
-                            _ => CountedType::Unknown,
-                        },
-                    };
-                    (model.degradation_state(&c), model.visibility(&c))
+            let craters: Vec<CountedCrater> = (0..n)
+                .map(|k| CountedCrater {
+                    diameter: d[k],
+                    measured_d_over_d: known(m[k]),
+                    initial_d_over_d: known(i[k]),
+                    morphology: match t[k] {
+                        0 => CountedType::Simple,
+                        1 => CountedType::NonSimple,
+                        _ => CountedType::Unknown,
+                    },
                 })
-                .unzip()
+                .collect();
+            model.degradation_and_visibility_batch(&craters)
         });
         Ok((PyArray1::from_vec(py, kd), PyArray1::from_vec(py, kv)))
     }

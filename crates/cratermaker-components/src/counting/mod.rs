@@ -9,8 +9,9 @@ use crate::{CratermakerError, Result};
 use ndarray::prelude::*;
 use rayon::prelude::*;
 use rim::{RimMeasurement, measure_rim};
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 
 /// The reference plane of a crater is fitted to the faces within this many of its original radii.
 const REFERENCE_RADIUS_RATIO: f64 = 2.0;
@@ -327,13 +328,14 @@ pub fn tally_craters(
     let ff_ncols = ff_cow.ncols();
 
     let n_craters = craters.len();
-    let mut id_to_idx: HashMap<u64, usize> = HashMap::with_capacity(n_craters * 2);
+    let mut id_to_idx: FxHashMap<u64, usize> =
+        FxHashMap::with_capacity_and_hasher(n_craters * 2, Default::default());
     for (k, c) in craters.iter().enumerate() {
         id_to_idx.insert(c.id, k);
     }
 
     let mut tagged_faces: Vec<Vec<usize>> = vec![Vec::new(); n_craters];
-    let mut orphan_set: HashSet<u64> = HashSet::new();
+    let mut orphan_set: FxHashSet<u64> = FxHashSet::default();
     let mut evaluated: Vec<bool> = vec![active_faces.is_none() || tags_complete_in_active; n_craters];
 
     if let Some(sub_faces) = active_faces {

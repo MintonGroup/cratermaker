@@ -37,12 +37,10 @@ ax.set_xlabel("Surface Gravity [cm/s²]")
 ax.set_ylabel("Transition Diameter [km]")
 ax.set_xlim((4, 2000))
 ax.set_ylim((0.6, 200))
-color_index = 0
-label_color_map = {}
 nsamples = 100
 bodies = silicate_bodies + ice_bodies
-for body in bodies:
-    scaling = Scaling(target=body)
+for idx, body in enumerate(bodies):
+    scaling = Scaling(target=body, seed=100 + idx)
     Dt_list = []
     g_list = []
     for _ in range(nsamples):

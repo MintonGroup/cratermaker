@@ -138,6 +138,17 @@ pub fn kuiper_belt_elbow_fluxes() -> [(&'static str, f64); 3] {
     [("Arrokoth", arrokoth), ("Pluto", pluto), ("Charon", 0.16 * (1188.3f64 / 606.0).powi(2) * pluto)]
 }
 
+/// Default `N(>1 m)` per m² per My for `PowerLaw` crater mode (fit to lunar NPF).
+pub const DEFAULT_POWERLAW_CRATER_N1: f64 = 5.429e-3;
+/// Default cumulative power-law slope for `PowerLaw` crater mode (fit to lunar NPF).
+pub const DEFAULT_POWERLAW_CRATER_SLOPE: f64 = -3.155;
+/// Default `N(>1 m)` per m² per My for `PowerLaw` projectile mode (fit to lunar NPF).
+pub const DEFAULT_POWERLAW_PROJ_N1: f64 = 7.989e-7;
+/// Default cumulative power-law slope for `PowerLaw` projectile mode (fit to lunar NPF).
+pub const DEFAULT_POWERLAW_PROJ_SLOPE: f64 = -2.634;
+/// Default present-day annual Jupiter impact rate for `d > 1.5 km` (`yr^-1`; Zahnle et al., 2003).
+pub const ZAHNLE_DEFAULT_NJ15: f64 = 0.005;
+
 /// The age of the Solar System (My), from which the 1/t decay of the outer Solar System impact rate starts.
 const SOLAR_SYSTEM_AGE_MY: f64 = 4560.0;
 /// The smallest time since the formation of the Solar System (My) in the 1/t decay, which keeps it finite.
@@ -607,6 +618,64 @@ impl ProductionModel {
             brentq(f, D_BRACKET.0, D_BRACKET.1, ROOT_XTOL, BRENTQ_RTOL, BRENTQ_MAXITER)?,
             "cumulative number and age",
         )
+    }
+
+    /// Batch evaluation of [`Self::csfd`] over a slice of diameters (m).
+    pub fn csfd_slice(&self, diameters: &[f64]) -> Vec<f64> {
+        diameters.iter().map(|&d| self.csfd(d)).collect()
+    }
+
+    /// Batch evaluation of [`Self::chronology`] over matching `time_starts` and `time_ends` slices (My).
+    pub fn chronology_slice(&self, time_starts: &[f64], time_ends: &[f64]) -> Result<Vec<f64>> {
+        if time_starts.len() != time_ends.len() {
+            return Err(CratermakerError::DimensionMismatch(format!(
+                "time_starts and time_ends have different lengths ({} and {})",
+                time_starts.len(),
+                time_ends.len()
+            )));
+        }
+        Ok(time_starts
+            .iter()
+            .zip(time_ends.iter())
+            .map(|(&ts, &te)| self.chronology(ts, te))
+            .collect())
+    }
+
+    /// Batch evaluation of [`Self::age_from_d_n`] over matching slices.
+    pub fn age_from_d_n_slice(&self, diameters: &[f64], cnd: &[f64]) -> Result<Vec<f64>> {
+        if diameters.len() != cnd.len() {
+            return Err(CratermakerError::DimensionMismatch(format!(
+                "diameters and cumulative_number_density have different lengths ({} and {})",
+                diameters.len(),
+                cnd.len()
+            )));
+        }
+        diameters
+            .iter()
+            .zip(cnd.iter())
+            .map(|(&d, &n)| self.age_from_d_n(d, n))
+            .collect()
+    }
+
+    /// Batch evaluation of [`Self::d_from_n_age`] over matching slices.
+    pub fn d_from_n_age_slice(
+        &self,
+        cnd: &[f64],
+        time_starts: &[f64],
+        time_ends: &[f64],
+    ) -> Result<Vec<f64>> {
+        if cnd.len() != time_starts.len() || cnd.len() != time_ends.len() {
+            return Err(CratermakerError::DimensionMismatch(format!(
+                "cnd, time_starts, and time_ends must have matching lengths ({}, {}, {})",
+                cnd.len(),
+                time_starts.len(),
+                time_ends.len()
+            )));
+        }
+        cnd.iter()
+            .zip(time_starts.iter().zip(time_ends.iter()))
+            .map(|(&n, (&ts, &te))| self.d_from_n_age(n, ts, te))
+            .collect()
     }
 
     /// The model tabulated for sampling between `time_start` and `time_end` (My) with diameters (m) from `dmin` to `dmax`,

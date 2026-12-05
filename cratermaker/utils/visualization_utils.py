@@ -45,7 +45,6 @@ def update_pyvista_help_message(plotter, new_message: str | None = None) -> pv.P
         old_message += "\n+/-: Increase/decrease point size"
         old_message += "\nw: Wireframe view"
         old_message += "\ns: Shaded view"
-        old_message += "\nv: Isometric camera view"
         old_message += "\nf: Focus and zoom in on a point"
         old_message += "\nr: Reset the camera view"
         old_message += "\nshift+s: Save a screenshot (only on BackgroundPlotter)"

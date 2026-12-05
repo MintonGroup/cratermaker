@@ -77,6 +77,15 @@ pub fn transient_to_projectile(
         .map_err(to_py_err)
 }
 
+/// Nominal simple-to-complex transition diameter (m) from target gravity (m/s²) and crustal regime (`"silicate"` or `"ice"`).
+#[pyfunction]
+pub fn transition_diameter_from_gravity(gravity: f64, transition_scale_type: &str) -> PyResult<f64> {
+    let regime = cratermaker_components::target::TransitionScaleType::parse(transition_scale_type)
+        .map_err(to_py_err)?;
+    cratermaker_components::scaling::transition_diameter_from_gravity(gravity, regime)
+        .map_err(to_py_err)
+}
+
 /// Canonical material scaling catalogue `name -> (k1, mu, ybar, density)`.
 #[pyfunction]
 pub fn material_catalogue<'py>(py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyDict>> {

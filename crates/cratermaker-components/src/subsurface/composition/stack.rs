@@ -8,6 +8,8 @@ use super::types::{
     AgeBinConfig, GlassProductionConfig, MaterialSpec, SampledCoreArrays, TransportMode,
     default_albedo, non_positive_or_nan, splitmix64_unit_f64,
 };
+use crate::math::linspace;
+use crate::{CratermakerError, Result};
 use ndarray::{Array1, ArrayView1};
 use rayon::prelude::*;
 
@@ -54,22 +56,36 @@ impl CompositionStack {
         }
     }
 
+    fn check_face_indices(&self, face_indices: Option<&[usize]>) -> Result<()> {
+        if let Some(indices) = face_indices {
+            for &f in indices {
+                if f >= self.n_face {
+                    return Err(CratermakerError::IndexOutOfBounds(format!(
+                        "face index {f} out of bounds (n_face={})",
+                        self.n_face
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn set_deposit_materials(
         &mut self,
         ejecta: Option<&str>,
         breccia: Option<&str>,
-    ) -> Result<(), String> {
+    ) -> Result<()> {
         let eid = match ejecta {
             Some(name) => Some(
                 self.material_index(name)
-                    .ok_or_else(|| format!("Unknown ejecta material '{name}'"))?,
+                    .ok_or_else(|| CratermakerError::InvalidInput(format!("Unknown ejecta material '{name}'")))?,
             ),
             None => None,
         };
         let bid = match breccia {
             Some(name) => Some(
                 self.material_index(name)
-                    .ok_or_else(|| format!("Unknown breccia material '{name}'"))?,
+                    .ok_or_else(|| CratermakerError::InvalidInput(format!("Unknown breccia material '{name}'")))?,
             ),
             None => None,
         };
@@ -83,7 +99,7 @@ impl CompositionStack {
         time_start: f64,
         time_end: f64,
         bin_width: f64,
-    ) -> Result<(), String> {
+    ) -> Result<()> {
         self.age_bin_config = Some(AgeBinConfig::new(time_start, time_end, bin_width)?);
         Ok(())
     }
@@ -101,38 +117,50 @@ impl CompositionStack {
         max_crater_distance: Option<f64>,
         crater_name: Option<&str>,
         emplace_interior_melt: bool,
-    ) -> Result<(), String> {
+    ) -> Result<()> {
         let idx = self
             .material_index(material_name)
-            .ok_or_else(|| format!("Unknown material {material_name:?}"))?;
+            .ok_or_else(|| CratermakerError::InvalidInput(format!("Unknown material {material_name:?}")))?;
         let source_material_id = match source_material {
             Some(name) => Some(
                 self.material_index(name)
-                    .ok_or_else(|| format!("Unknown source material {name:?}"))?,
+                    .ok_or_else(|| CratermakerError::InvalidInput(format!("Unknown source material {name:?}")))?,
             ),
             None => None,
         };
         if !glass_fraction.is_finite() || !(0.0..=1.0).contains(&glass_fraction) {
-            return Err("glass_fraction must be in [0, 1]".into());
+            return Err(CratermakerError::InvalidInput(
+                "glass_fraction must be in [0, 1]".into(),
+            ));
         }
         if !onset_radius_ratio.is_finite() || onset_radius_ratio < 0.0 {
-            return Err("onset_radius_ratio must be finite and non-negative".into());
+            return Err(CratermakerError::InvalidInput(
+                "onset_radius_ratio must be finite and non-negative".into(),
+            ));
         }
         if !shock_radius_ratio.is_finite() || shock_radius_ratio < 1.0 {
-            return Err("shock_radius_ratio must be >= 1.0".into());
+            return Err(CratermakerError::InvalidInput(
+                "shock_radius_ratio must be >= 1.0".into(),
+            ));
         }
         if !melt_energy.is_finite() || melt_energy <= 0.0 {
-            return Err("melt_energy must be positive".into());
+            return Err(CratermakerError::InvalidInput(
+                "melt_energy must be positive".into(),
+            ));
         }
         if let Some(d) = min_crater_distance
             && (!d.is_finite() || d < 0.0)
         {
-            return Err("min_crater_distance must be finite and non-negative".into());
+            return Err(CratermakerError::InvalidInput(
+                "min_crater_distance must be finite and non-negative".into(),
+            ));
         }
         if let Some(d) = max_crater_distance
             && (!d.is_finite() || d < 0.0)
         {
-            return Err("max_crater_distance must be finite and non-negative".into());
+            return Err(CratermakerError::InvalidInput(
+                "max_crater_distance must be finite and non-negative".into(),
+            ));
         }
         let track_age = self.materials[idx].track_age;
         let clean_name = crater_name
@@ -163,6 +191,53 @@ impl CompositionStack {
         Ok(())
     }
 
+    /// Configure an impact-glass or impact-melt production rule from a named preset model
+    /// (`"huang2018_glass"`, `"cintala_grieve_glass"`, `"impact_glass"`, or `"impact_melt"`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_glass_production_model(
+        &mut self,
+        material_name: &str,
+        model: &str,
+        glass_fraction: Option<f64>,
+        onset_radius_ratio: Option<f64>,
+        shock_radius_ratio: f64,
+        melt_energy: f64,
+        source_material: Option<&str>,
+        min_crater_distance: Option<f64>,
+        max_crater_distance: Option<f64>,
+        crater_name: Option<&str>,
+    ) -> Result<()> {
+        let (emplace_interior_melt, eff_frac, eff_onset) = match model.to_ascii_lowercase().as_str() {
+            "impact_melt" => (
+                true,
+                glass_fraction.unwrap_or(1.0),
+                onset_radius_ratio.unwrap_or(0.0),
+            ),
+            "huang2018_glass" | "cintala_grieve_glass" | "impact_glass" => (
+                false,
+                glass_fraction.unwrap_or(0.05),
+                onset_radius_ratio.unwrap_or(10.0),
+            ),
+            _ => {
+                return Err(CratermakerError::InvalidInput(format!(
+                    "Unknown production model {model:?}; expected 'huang2018_glass', 'cintala_grieve_glass', or 'impact_melt'"
+                )));
+            }
+        };
+        self.set_glass_production(
+            material_name,
+            eff_frac,
+            eff_onset,
+            shock_radius_ratio,
+            melt_energy,
+            source_material,
+            min_crater_distance,
+            max_crater_distance,
+            crater_name,
+            emplace_interior_melt,
+        )
+    }
+
     /// Clear all configured impact-glass / impact-melt production rules.
     pub fn clear_glass_productions(&mut self) {
         self.glass_productions.clear();
@@ -174,14 +249,17 @@ impl CompositionStack {
         &self,
         material_name: &str,
         depth: f64,
-        face_indices: Option<&[i64]>,
-    ) -> Result<(Vec<f64>, Vec<f64>), String> {
+        face_indices: Option<&[usize]>,
+    ) -> Result<(Vec<f64>, Vec<f64>)> {
+        self.check_face_indices(face_indices)?;
         let idx = self
             .material_index(material_name)
-            .ok_or_else(|| format!("Unknown material {material_name:?}"))?;
-        let cfg = self
-            .age_bin_config
-            .ok_or_else(|| "Age bins are not configured; call set_age_bins() first".to_string())?;
+            .ok_or_else(|| CratermakerError::InvalidInput(format!("Unknown material {material_name:?}")))?;
+        let cfg = self.age_bin_config.ok_or_else(|| {
+            CratermakerError::InvalidInput(
+                "Age bins are not configured; call set_age_bins() first".to_string(),
+            )
+        })?;
         let n_bins = cfg.n_bins();
         let centers = cfg.bin_centers();
 
@@ -205,7 +283,7 @@ impl CompositionStack {
             Some(indices) => {
                 let s = indices
                     .par_iter()
-                    .map(|&fi| self.columns[fi as usize].surface_age_histogram(idx, depth, n_bins))
+                    .map(|&fi| self.columns[fi].surface_age_histogram(idx, depth, n_bins))
                     .reduce(
                         || vec![0.0_f64; n_bins],
                         |mut a, b| {
@@ -223,6 +301,54 @@ impl CompositionStack {
         Ok((centers, mean_hist))
     }
 
+    /// Compute `(bin_centers, abundances, ages_grid, relative_probability)` with Gaussian kernel
+    /// smoothing of width `sigma` (Ma) normalized to unit trapezoidal area (Huang et al. 2018 §2).
+    #[allow(clippy::type_complexity)]
+    pub fn age_distribution_pdf(
+        &self,
+        material_name: &str,
+        depth: f64,
+        sigma: f64,
+        n_points: usize,
+        face_indices: Option<&[usize]>,
+    ) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>)> {
+        let (centers, abundances) = self.age_distribution(material_name, depth, face_indices)?;
+        let max_age = if centers.len() > 1 {
+            centers.iter().copied().fold(0.0_f64, f64::max) + 0.5 * (centers[1] - centers[0])
+        } else {
+            3000.0
+        };
+        let n_grid = n_points.max(2);
+        let ages_grid = linspace(0.0, max_age, n_grid);
+        let mut rel_prob = vec![0.0_f64; n_grid];
+        let total: f64 = abundances.iter().sum();
+        if total > 0.0 && sigma > 0.0 && sigma.is_finite() {
+            let inv_norm = 1.0 / ((std::f64::consts::TAU).sqrt() * sigma * total);
+            let inv_2s2 = 0.5 / (sigma * sigma);
+            for (k, &age) in ages_grid.iter().enumerate() {
+                let mut sum = 0.0_f64;
+                for (&c, &ab) in centers.iter().zip(abundances.iter()) {
+                    if ab > 0.0 {
+                        let d = age - c;
+                        sum += ab * (-inv_2s2 * d * d).exp();
+                    }
+                }
+                rel_prob[k] = sum * inv_norm;
+            }
+            let mut area = 0.0_f64;
+            for i in 0..n_grid - 1 {
+                area += 0.5 * (rel_prob[i] + rel_prob[i + 1]) * (ages_grid[i + 1] - ages_grid[i]);
+            }
+            if area > 0.0 {
+                let inv_area = 1.0 / area;
+                for p in &mut rel_prob {
+                    *p *= inv_area;
+                }
+            }
+        }
+        Ok((centers, abundances, ages_grid, rel_prob))
+    }
+
     pub fn n_materials(&self) -> usize {
         self.materials.len()
     }
@@ -232,12 +358,12 @@ impl CompositionStack {
     }
 
     /// Register a new material, extending all existing layer fraction vectors with `0.0`.
-    pub fn add_material(&mut self, spec: MaterialSpec) -> Result<usize, String> {
+    pub fn add_material(&mut self, spec: MaterialSpec) -> Result<usize> {
         if !spec.albedo.is_finite() || !(0.0..=1.0).contains(&spec.albedo) {
-            return Err(format!(
+            return Err(CratermakerError::InvalidInput(format!(
                 "Material albedo must be between 0.0 and 1.0, got {}",
                 spec.albedo
-            ));
+            )));
         }
         if let Some(idx) = self.material_index(&spec.name) {
             self.materials[idx] = spec;
@@ -274,10 +400,10 @@ impl CompositionStack {
         &mut self,
         material_name: &str,
         fragmented: f64,
-    ) -> Result<(), String> {
+    ) -> Result<()> {
         let idx = self
             .material_index(material_name)
-            .ok_or_else(|| format!("Unknown material {material_name:?}"))?;
+            .ok_or_else(|| CratermakerError::InvalidInput(format!("Unknown material {material_name:?}")))?;
         let frag = fragmented.clamp(0.0, 1.0);
         for col in &mut self.columns {
             col.basement_id = idx;
@@ -291,17 +417,19 @@ impl CompositionStack {
         &mut self,
         basement_ids: &[usize],
         fragmented: f64,
-    ) -> Result<(), String> {
+    ) -> Result<()> {
         if basement_ids.len() != self.n_face {
-            return Err(format!(
+            return Err(CratermakerError::DimensionMismatch(format!(
                 "basement_ids length ({}) does not match n_face ({})",
                 basement_ids.len(),
                 self.n_face
-            ));
+            )));
         }
         let nm = self.n_materials();
         if basement_ids.iter().any(|&id| id >= nm) {
-            return Err(format!("basement_id out of bounds (n_materials={nm})"));
+            return Err(CratermakerError::IndexOutOfBounds(format!(
+                "basement_id out of bounds (n_materials={nm})"
+            )));
         }
         let frag = fragmented.clamp(0.0, 1.0);
         for (col, &id) in self.columns.iter_mut().zip(basement_ids.iter()) {
@@ -318,17 +446,17 @@ impl CompositionStack {
         material_name: &str,
         thicknesses: &[f64],
         fragmented: f64,
-    ) -> Result<(), String> {
+    ) -> Result<()> {
         if thicknesses.len() != self.n_face {
-            return Err(format!(
+            return Err(CratermakerError::DimensionMismatch(format!(
                 "thicknesses length ({}) does not match n_face ({})",
                 thicknesses.len(),
                 self.n_face
-            ));
+            )));
         }
         let idx = self
             .material_index(material_name)
-            .ok_or_else(|| format!("Unknown material {material_name:?}"))?;
+            .ok_or_else(|| CratermakerError::InvalidInput(format!("Unknown material {material_name:?}")))?;
         let mut fracs = vec![0.0_f64; self.n_materials()];
         fracs[idx] = 1.0;
 
@@ -352,8 +480,9 @@ impl CompositionStack {
     pub fn regolith_thickness(
         &self,
         threshold: f64,
-        face_indices: Option<&[i64]>,
-    ) -> Array1<f64> {
+        face_indices: Option<&[usize]>,
+    ) -> Result<Array1<f64>> {
+        self.check_face_indices(face_indices)?;
         let out: Vec<f64> = match face_indices {
             None => self
                 .columns
@@ -362,14 +491,15 @@ impl CompositionStack {
                 .collect(),
             Some(indices) => indices
                 .par_iter()
-                .map(|&fi| self.columns[fi as usize].regolith_thickness(threshold))
+                .map(|&fi| self.columns[fi].regolith_thickness(threshold))
                 .collect(),
         };
-        Array1::from_vec(out)
+        Ok(Array1::from_vec(out))
     }
 
     /// Compute total integrated fragmented (regolith) thickness (m) across all explicit layers per face.
-    pub fn fragmented_thickness(&self, face_indices: Option<&[i64]>) -> Array1<f64> {
+    pub fn fragmented_thickness(&self, face_indices: Option<&[usize]>) -> Result<Array1<f64>> {
+        self.check_face_indices(face_indices)?;
         let out: Vec<f64> = match face_indices {
             None => self
                 .columns
@@ -378,21 +508,22 @@ impl CompositionStack {
                 .collect(),
             Some(indices) => indices
                 .par_iter()
-                .map(|&fi| self.columns[fi as usize].fragmented_thickness())
+                .map(|&fi| self.columns[fi].fragmented_thickness())
                 .collect(),
         };
-        Array1::from_vec(out)
+        Ok(Array1::from_vec(out))
     }
 
     /// Compute total integrated thickness (m) of a specific material across all explicit layers per face.
     pub fn material_thickness(
         &self,
         material: &str,
-        face_indices: Option<&[i64]>,
-    ) -> Result<Array1<f64>, String> {
+        face_indices: Option<&[usize]>,
+    ) -> Result<Array1<f64>> {
+        self.check_face_indices(face_indices)?;
         let mid = self
             .material_index(material)
-            .ok_or_else(|| format!("Unknown material '{material}'"))?;
+            .ok_or_else(|| CratermakerError::InvalidInput(format!("Unknown material '{material}'")))?;
         let col_thick = |col: &FaceColumn| -> f64 {
             col.layers
                 .iter()
@@ -403,7 +534,7 @@ impl CompositionStack {
             None => self.columns.par_iter().map(col_thick).collect(),
             Some(indices) => indices
                 .par_iter()
-                .map(|&fi| col_thick(&self.columns[fi as usize]))
+                .map(|&fi| col_thick(&self.columns[fi]))
                 .collect(),
         };
         Ok(Array1::from_vec(out))
@@ -413,8 +544,9 @@ impl CompositionStack {
     pub fn surface_fragmented_fraction(
         &self,
         depth: f64,
-        face_indices: Option<&[i64]>,
-    ) -> Array1<f64> {
+        face_indices: Option<&[usize]>,
+    ) -> Result<Array1<f64>> {
+        self.check_face_indices(face_indices)?;
         let out: Vec<f64> = match face_indices {
             None => self
                 .columns
@@ -423,10 +555,10 @@ impl CompositionStack {
                 .collect(),
             Some(indices) => indices
                 .par_iter()
-                .map(|&fi| self.columns[fi as usize].surface_fragmented_fraction(depth))
+                .map(|&fi| self.columns[fi].surface_fragmented_fraction(depth))
                 .collect(),
         };
-        Array1::from_vec(out)
+        Ok(Array1::from_vec(out))
     }
 
     /// Compute the surface fraction of `material_name` averaged over the top `depth` meters
@@ -435,11 +567,12 @@ impl CompositionStack {
         &self,
         material_name: &str,
         depth: f64,
-        face_indices: Option<&[i64]>,
-    ) -> Result<Array1<f64>, String> {
+        face_indices: Option<&[usize]>,
+    ) -> Result<Array1<f64>> {
+        self.check_face_indices(face_indices)?;
         let idx = self
             .material_index(material_name)
-            .ok_or_else(|| format!("Unknown material {material_name:?}"))?;
+            .ok_or_else(|| CratermakerError::InvalidInput(format!("Unknown material {material_name:?}")))?;
         let nm = self.n_materials();
 
         let out: Vec<f64> = match face_indices {
@@ -450,14 +583,7 @@ impl CompositionStack {
                 .collect(),
             Some(indices) => indices
                 .par_iter()
-                .map(|&fi| {
-                    let f = fi as usize;
-                    if f < self.n_face {
-                        self.columns[f].surface_fractions(depth, nm)[idx]
-                    } else {
-                        f64::NAN
-                    }
-                })
+                .map(|&fi| self.columns[fi].surface_fractions(depth, nm)[idx])
                 .collect(),
         };
         Ok(Array1::from_vec(out))
@@ -468,8 +594,9 @@ impl CompositionStack {
     pub fn surface_albedo(
         &self,
         depth: f64,
-        face_indices: Option<&[i64]>,
-    ) -> Result<Array1<f64>, String> {
+        face_indices: Option<&[usize]>,
+    ) -> Result<Array1<f64>> {
+        self.check_face_indices(face_indices)?;
         let nm = self.n_materials();
         if nm == 0 {
             let len = face_indices.map_or(self.n_face, |fi| fi.len());
@@ -489,14 +616,7 @@ impl CompositionStack {
             None => self.columns.par_iter().map(eval_col).collect(),
             Some(indices) => indices
                 .par_iter()
-                .map(|&fi| {
-                    let f = fi as usize;
-                    if f < self.n_face {
-                        eval_col(&self.columns[f])
-                    } else {
-                        f64::NAN
-                    }
-                })
+                .map(|&fi| eval_col(&self.columns[fi]))
                 .collect(),
         };
         Ok(Array1::from_vec(out))
@@ -507,12 +627,12 @@ impl CompositionStack {
         &self,
         face_index: usize,
         max_depth: f64,
-    ) -> Result<Vec<(f64, Vec<f64>, f64)>, String> {
+    ) -> Result<Vec<(f64, Vec<f64>, f64)>> {
         if face_index >= self.n_face {
-            return Err(format!(
+            return Err(CratermakerError::IndexOutOfBounds(format!(
                 "face_index {face_index} out of bounds (n_face={})",
                 self.n_face
-            ));
+            )));
         }
         Ok(self.columns[face_index].sample_core(max_depth, self.n_materials()))
     }
@@ -523,7 +643,7 @@ impl CompositionStack {
         &self,
         face_index: usize,
         max_depth: f64,
-    ) -> Result<SampledCoreArrays, String> {
+    ) -> Result<SampledCoreArrays> {
         let core = self.sample_core(face_index, max_depth)?;
         let n_layers = core.len();
         let nm = self.n_materials();
@@ -541,9 +661,11 @@ impl CompositionStack {
     }
 
     /// Validate and set the secondary crater mixing factor.
-    pub fn set_secondary_mixing_factor(&mut self, factor: f64) -> Result<(), String> {
+    pub fn set_secondary_mixing_factor(&mut self, factor: f64) -> Result<()> {
         if !factor.is_finite() || factor < 0.0 {
-            return Err("secondary_mixing_factor must be finite and non-negative".into());
+            return Err(CratermakerError::InvalidInput(
+                "secondary_mixing_factor must be finite and non-negative".into(),
+            ));
         }
         self.secondary_mixing_factor = factor;
         Ok(())
@@ -556,7 +678,7 @@ impl CompositionStack {
         d_min: Option<f64>,
         h_ratio: Option<f64>,
         kp1: Option<f64>,
-    ) -> Result<(), String> {
+    ) -> Result<()> {
         let mut p = self.secondary_mixing_params;
         if let Some(v) = max_frac {
             p.max_frac = v;
@@ -576,13 +698,13 @@ impl CompositionStack {
     }
 
     /// Vertically mix (garden) the top `mixing_depths[f]` meters of each face column in parallel.
-    pub fn apply_vertical_mixing(&mut self, mixing_depths: &[f64]) -> Result<(), String> {
+    pub fn apply_vertical_mixing(&mut self, mixing_depths: &[f64]) -> Result<()> {
         if mixing_depths.len() != self.n_face {
-            return Err(format!(
+            return Err(CratermakerError::DimensionMismatch(format!(
                 "mixing_depths length ({}) does not match n_face ({})",
                 mixing_depths.len(),
                 self.n_face
-            ));
+            )));
         }
         let nm = self.n_materials();
         if nm == 0 {
@@ -603,20 +725,17 @@ impl CompositionStack {
     }
 
     /// Apply stochastic Gault (1974) / Costello et al. (2018) Poisson overturning to a subset of faces.
-    ///
-    /// `depths` must be strictly increasing positive depths (m) and `probs` must be the corresponding
-    /// non-increasing cumulative probability `P(>=1 overturn to depth >= z)` in `[0, 1]`.
-    /// Each face independently samples a stochastic mixing depth `z_mix` using a deterministic RNG
-    /// seeded from `(seed, face_index)` so results are reproducible and parallel-safe.
     pub fn apply_poisson_mixing(
         &mut self,
-        face_indices: &[i64],
+        face_indices: &[usize],
         depths: &[f64],
         probs: &[f64],
         seed: u64,
-    ) -> Result<usize, String> {
+    ) -> Result<usize> {
         if depths.len() != probs.len() {
-            return Err("depths and probs must have the same length".into());
+            return Err(CratermakerError::DimensionMismatch(
+                "depths and probs must have the same length".into(),
+            ));
         }
         let nm = self.n_materials();
         if nm == 0 || depths.is_empty() || face_indices.is_empty() {
@@ -632,8 +751,7 @@ impl CompositionStack {
         let n_bins = depths.len();
         let log_depths: Vec<f64> = depths.iter().map(|&d| d.ln()).collect();
 
-        let sample_face = |fi: i64| -> Option<(usize, f64)> {
-            let f = fi as usize;
+        let sample_face = |f: usize| -> Option<(usize, f64)> {
             if f >= self.n_face {
                 return None;
             }
@@ -641,12 +759,11 @@ impl CompositionStack {
             if col.layers.is_empty() && (col.basement_fragmented - 1.0).abs() <= merge_tol {
                 return None;
             }
-            let face_seed = seed ^ (fi as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let face_seed = seed ^ (f as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
             let u: f64 = splitmix64_unit_f64(face_seed);
             if u >= p_max {
                 return None;
             }
-            // `probs` is non-increasing: find largest index k where probs[k] >= u
             let mut lo = 0usize;
             let mut hi = n_bins;
             while lo + 1 < hi {
@@ -666,7 +783,6 @@ impl CompositionStack {
             if non_positive_or_nan(z_mix) {
                 return None;
             }
-            // Skip faces whose top layer is already thicker than `z_mix` and already fragmented.
             if let Some(top) = col.layers.last()
                 && top.thickness >= z_mix
                 && (top.fragmented_fraction - 1.0).abs() <= merge_tol
@@ -708,17 +824,17 @@ impl CompositionStack {
     }
 
     /// Apply stochastic Poisson vertical mixing across all face-size bins in a single call.
-    ///
-    /// Returns the total number of faces whose columns were actually mixed.
     pub fn apply_poisson_mixing_binned(
         &mut self,
-        bin_indices: &[&[i64]],
+        bin_indices: &[&[usize]],
         bin_depths: &[&[f64]],
         bin_probs: &[&[f64]],
         seed: u64,
-    ) -> Result<usize, String> {
+    ) -> Result<usize> {
         if bin_indices.len() != bin_depths.len() || bin_indices.len() != bin_probs.len() {
-            return Err("bin_indices, bin_depths, and bin_probs must have the same length".into());
+            return Err(CratermakerError::DimensionMismatch(
+                "bin_indices, bin_depths, and bin_probs must have the same length".into(),
+            ));
         }
         let nm = self.n_materials();
         if nm == 0 || bin_indices.is_empty() {
@@ -737,7 +853,9 @@ impl CompositionStack {
             .enumerate()
         {
             if depths.len() != probs.len() {
-                return Err("depths and probs must have the same length".into());
+                return Err(CratermakerError::DimensionMismatch(
+                    "depths and probs must have the same length".into(),
+                ));
             }
             if depths.is_empty() || fi.is_empty() || non_positive_or_nan(probs[0]) {
                 continue;
@@ -747,8 +865,7 @@ impl CompositionStack {
             let log_depths: Vec<f64> = depths.iter().map(|&d| d.ln()).collect();
             let bin_seed = seed ^ ((b as u64).wrapping_add(1)).wrapping_mul(0xD1B5_4A32_D192_ED03);
 
-            let sample_face = |face_i: i64| -> Option<(usize, f64)> {
-                let f = face_i as usize;
+            let sample_face = |f: usize| -> Option<(usize, f64)> {
                 if f >= self.n_face {
                     return None;
                 }
@@ -756,7 +873,7 @@ impl CompositionStack {
                 if col.layers.is_empty() && (col.basement_fragmented - 1.0).abs() <= merge_tol {
                     return None;
                 }
-                let face_seed = bin_seed ^ (face_i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                let face_seed = bin_seed ^ (f as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
                 let u: f64 = splitmix64_unit_f64(face_seed);
                 if u >= p_max {
                     return None;
@@ -824,15 +941,14 @@ impl CompositionStack {
         plan: &PoissonMixingPlan,
         n_formed: &[f64],
         seed: u64,
-    ) -> crate::Result<usize> {
+    ) -> Result<usize> {
         let Some(probs_owned) = plan.evaluate_probs(n_formed)? else {
             return Ok(0);
         };
-        let bin_fi: Vec<&[i64]> = plan.bins.iter().map(|b| b.face_indices.as_slice()).collect();
+        let bin_fi: Vec<&[usize]> = plan.bins.iter().map(|b| b.face_indices.as_slice()).collect();
         let bin_depths: Vec<&[f64]> = plan.bins.iter().map(|b| b.depths.as_slice()).collect();
         let bin_probs: Vec<&[f64]> = probs_owned.iter().map(|p| p.as_slice()).collect();
         self.apply_poisson_mixing_binned(&bin_fi, &bin_depths, &bin_probs, seed)
-            .map_err(crate::CratermakerError::InvalidInput)
     }
 
     /// Per-face count of explicit layers.

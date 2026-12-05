@@ -156,15 +156,12 @@ def _task(api: _Api, task: str, sim_path: Path) -> dict:
         shutil.rmtree(sim_path)
 
     if task == "mesh_icosphere9":
-        maker = cm.Surface.maker
-        kw = {
-            api.pick(maker, "sim_dir", "simdir"): str(sim_path),
-            api.pick(maker, "grid_level", "gridlevel"): 9,
-            api.pick(maker, "reset"): True,
-        }
-        if not api.new:
-            kw["ask_overwrite"] = False
-        surf = maker(surface="icosphere", **kw)
+        if api.new:
+            surf = cm.Surface.maker(surface="icosphere", sim_dir=str(sim_path), grid_level=9, reset=True)
+        else:
+            surf = cm.Surface.maker(
+                surface="icosphere", simdir=str(sim_path), gridlevel=9, reset=True, ask_overwrite=False
+            )
         return {"n_face": int(surf.n_face), "n_node": int(surf.n_node)}
 
     if task == "mesh_hireslocal":

@@ -1,6 +1,7 @@
 //! Configuration types, material specs, and crater event metadata for subsurface stratigraphy.
 
 use super::physics::abramov_melt_fraction;
+use crate::{CratermakerError, Result};
 use serde::{Deserialize, Serialize};
 
 /// Fast, stateless SplitMix64 hash mapping a `u64` seed to a uniform `f64` in `[0.0, 1.0)`.
@@ -55,15 +56,21 @@ pub enum TransportMode {
     InvertedStratigraphy,
 }
 
+impl Default for MaterialSpec {
+    fn default() -> Self {
+        Self::new("default")
+    }
+}
+
 impl TransportMode {
     /// Parse a transport mode identifier (`"inverted_stratigraphy"` / `"maxwell_z"` / `"well_mixed"`).
-    pub fn parse(mode: &str) -> Result<Self, String> {
+    pub fn parse(mode: &str) -> Result<Self> {
         match mode.to_lowercase().as_str() {
             "inverted_stratigraphy" | "maxwell_z" | "inverted" => Ok(Self::InvertedStratigraphy),
             "well_mixed" | "mixed" => Ok(Self::WellMixed),
-            other => Err(format!(
+            other => Err(CratermakerError::InvalidInput(format!(
                 "Unknown transport mode {other:?}; expected 'maxwell_z'/'inverted_stratigraphy' or 'well_mixed'"
-            )),
+            ))),
         }
     }
 }
@@ -80,12 +87,16 @@ pub struct AgeBinConfig {
 }
 
 impl AgeBinConfig {
-    pub fn new(time_start: f64, time_end: f64, bin_width: f64) -> Result<Self, String> {
+    pub fn new(time_start: f64, time_end: f64, bin_width: f64) -> Result<Self> {
         if !time_start.is_finite() || !time_end.is_finite() || !bin_width.is_finite() || bin_width <= 0.0 {
-            return Err("time_start, time_end must be finite and bin_width must be positive".into());
+            return Err(CratermakerError::InvalidInput(
+                "time_start, time_end must be finite and bin_width must be positive".into(),
+            ));
         }
         if time_start <= time_end {
-            return Err("time_start (oldest age, Ma) must be greater than time_end (youngest age, Ma)".into());
+            return Err(CratermakerError::InvalidInput(
+                "time_start (oldest age, Ma) must be greater than time_end (youngest age, Ma)".into(),
+            ));
         }
         Ok(Self {
             time_start,

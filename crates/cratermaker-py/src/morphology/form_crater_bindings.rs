@@ -4,6 +4,7 @@
 //! overlap validation, gather/scatter, and Rayon-parallel crater formation batch to
 //! [`cratermaker_components::morphology::form_crater::form_craters_batch`] with the GIL released.
 
+use crate::convert::to_py_err;
 use crate::subsurface::PyCompositionStack;
 use cratermaker_components::morphology::basicmoon::{DegradationParams, RayParams};
 use cratermaker_components::morphology::form_crater::{
@@ -11,7 +12,6 @@ use cratermaker_components::morphology::form_crater::{
 };
 use cratermaker_components::subsurface::composition::CraterEventInfo;
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
-use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::collections::HashMap;
 
@@ -98,11 +98,11 @@ pub fn parse_degradation_params(
     fe: Option<f64>,
     params: Option<&HashMap<String, f64>>,
 ) -> PyResult<DegradationParams> {
-    DegradationParams::from_map(fe, params).map_err(PyValueError::new_err)
+    DegradationParams::from_map(fe, params).map_err(to_py_err)
 }
 
 pub fn parse_ray_params(params: Option<&HashMap<String, f64>>) -> PyResult<RayParams> {
-    RayParams::from_map(params).map_err(PyValueError::new_err)
+    RayParams::from_map(params).map_err(to_py_err)
 }
 
 /// Forms a batch of craters with non-overlapping regions, updating the global surface arrays in place.
@@ -134,7 +134,7 @@ pub fn run_form_craters<'py, P: CraterProfile>(
     let deg = parse_degradation_params(fe, degradation_params.as_ref())?;
     let ray = parse_ray_params(ray_params.as_ref())?;
     let regolith_sources =
-        parse_regolith_sources(regolith_sources.as_ref()).map_err(PyValueError::new_err)?;
+        parse_regolith_sources(regolith_sources.as_ref()).map_err(to_py_err)?;
     let regions_py: Vec<PyCraterRegion> = regions
         .iter()
         .map(PyCraterRegion::from_py)
@@ -172,5 +172,5 @@ pub fn run_form_craters<'py, P: CraterProfile>(
             ejecta_soften_factor,
         )
     })
-    .map_err(PyValueError::new_err)
+    .map_err(to_py_err)
 }

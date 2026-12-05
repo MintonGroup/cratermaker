@@ -78,14 +78,28 @@ class Projectile(ComponentBase):
 
         super().__init__(rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
 
-        object.__setattr__(self, "_monte_carlo", monte_carlo)
-        object.__setattr__(self, "_mean_velocity", projectile_mean_velocity)
-        object.__setattr__(self, "_velocity", projectile_velocity)
-        object.__setattr__(self, "_density", projectile_density)
-        object.__setattr__(self, "_angle", projectile_angle)
-        object.__setattr__(self, "_direction", projectile_direction)
-        object.__setattr__(self, "_location", projectile_location)
+        object.__setattr__(self, "_monte_carlo", None)
+        object.__setattr__(self, "_mean_velocity", None)
+        object.__setattr__(self, "_velocity", None)
+        object.__setattr__(self, "_density", None)
+        object.__setattr__(self, "_angle", None)
+        object.__setattr__(self, "_direction", None)
+        object.__setattr__(self, "_location", None)
         object.__setattr__(self, "_target", Target.maker(target, **kwargs))
+
+        self.monte_carlo = monte_carlo
+        if projectile_mean_velocity is not None:
+            self.projectile_mean_velocity = projectile_mean_velocity
+        if projectile_velocity is not None:
+            self.projectile_velocity = projectile_velocity
+        if projectile_density is not None:
+            self.projectile_density = projectile_density
+        if projectile_angle is not None:
+            self.projectile_angle = projectile_angle
+        if projectile_direction is not None:
+            self.projectile_direction = projectile_direction
+        if projectile_location is not None:
+            self.projectile_location = projectile_location
 
         if self.monte_carlo:
             if self.projectile_mean_velocity is None:
@@ -408,10 +422,10 @@ class Projectile(ComponentBase):
     def projectile_angle(self, value):
         if isinstance(value, np.ndarray):
             value = value.item()
-        if not isinstance(value, FloatLike):
+        if not isinstance(value, FloatLike) or isinstance(value, bool):
             raise TypeError("projectile_angle must be a numeric value")
-        if value < 0:
-            raise ValueError("projectile_angle must be a positive number")
+        if value < 0 or value > 90:
+            raise ValueError("projectile_angle must be between 0 and 90 degrees")
         self._angle = float(value)
 
     @property
@@ -498,9 +512,9 @@ class Projectile(ComponentBase):
 
     @projectile_density.setter
     def projectile_density(self, value):
-        if not isinstance(value, FloatLike):
+        if not isinstance(value, FloatLike) or isinstance(value, bool):
             raise TypeError("projectile_density must be a numeric value")
-        if value < 0:
+        if value <= 0:
             raise ValueError("projectile_density must be a positive number")
         self._density = float(value)
 

@@ -4,6 +4,7 @@
 //! Implements CATWG (1979), Michael (2013), Robbins et al. (2018), Minton et al. (2019),
 //! and Bell & Robbins (2026) in pure Rust.
 
+use crate::math::{geomspace, interp_clamped as interp_clamped_slice};
 use crate::rng::standard_normal_inv_cdf;
 use crate::{CratermakerError, Result};
 use std::f64::consts::{LN_10, PI, SQRT_2, TAU};
@@ -145,7 +146,9 @@ fn log_gamma_kernel(a: f64, x: f64) -> f64 {
     deviance + 0.5 * (a / TAU).ln() - stirling_rem
 }
 
-/// Regularized lower and upper incomplete gamma `(P(a, x), Q(a, x))` for `a > 0`, `x >= 0`.
+/// Regularized lower and upper incomplete gamma `(P(a, x), Q(a, x))` for `a > 0`, `x >= 0`,
+/// evaluated from the NIST DLMF §8.7.3 ascending power series (`x < a + 1`) and NIST DLMF §8.9.2
+/// Legendre continued fraction (`x >= a + 1`) via rescaled Euler-Wallis continuants.
 fn regularized_gamma_pq(a: f64, x: f64) -> (f64, f64) {
     if x <= 0.0 {
         return (0.0, 1.0);
@@ -157,45 +160,58 @@ fn regularized_gamma_pq(a: f64, x: f64) -> (f64, f64) {
     let pref = log_pref.exp();
     let max_terms = 300 + (15.0 * a.sqrt()) as usize;
     if x < a + 1.0 {
-        let mut ap = a;
+        // NIST DLMF 8.7.3: P(a, x) = (x^a e^-x / Gamma(a)) * sum_{k=0}^inf x^k / (a (a + 1) ... (a + k))
+        let mut denom = a;
         let mut term = 1.0 / a;
-        let mut sum = term;
+        let mut series = term;
         for _ in 0..max_terms {
-            ap += 1.0;
-            term *= x / ap;
-            sum += term;
-            if term.abs() <= sum.abs() * 1e-16 {
+            denom += 1.0;
+            term *= x / denom;
+            series += term;
+            if term.abs() <= series.abs() * 1e-16 {
                 break;
             }
         }
-        let p = (pref * sum).clamp(0.0, 1.0);
+        let p = (pref * series).clamp(0.0, 1.0);
         (p, 1.0 - p)
     } else {
-        let tiny = 1e-300_f64;
-        let mut b = x + 1.0 - a;
-        let mut c = 1.0 / tiny;
-        let mut d = 1.0 / b.max(tiny);
-        let mut h = d;
-        for i in 1..=max_terms {
-            let i_f = i as f64;
-            let an = -i_f * (i_f - a);
-            b += 2.0;
-            d = an * d + b;
-            if d.abs() < tiny {
-                d = tiny;
+        // NIST DLMF 8.9.2: Q(a, x) = (x^a e^-x / Gamma(a)) / (beta_0 + K_{k=1}^inf (alpha_k / beta_k))
+        // with beta_k = x + 2k + 1 - a and alpha_k = -k (k - a).
+        let beta0 = (x + 1.0 - a).max(f64::MIN_POSITIVE);
+        let mut p_prev = 0.0_f64;
+        let mut q_prev = 1.0_f64;
+        let mut p_curr = 1.0_f64;
+        let mut q_curr = beta0;
+        let mut ratio = p_curr / q_curr;
+        for k in 1..=max_terms {
+            let kf = k as f64;
+            let alpha = -kf * (kf - a);
+            let beta = x + 2.0 * kf + 1.0 - a;
+            let p_next = beta * p_curr + alpha * p_prev;
+            let q_next = beta * q_curr + alpha * q_prev;
+            p_prev = p_curr;
+            q_prev = q_curr;
+            p_curr = p_next;
+            q_curr = q_next;
+
+            let scale = q_curr.abs();
+            if scale > 1e100 || (scale > 0.0 && scale < 1e-100) {
+                let inv = 1.0 / scale;
+                p_prev *= inv;
+                q_prev *= inv;
+                p_curr *= inv;
+                q_curr *= inv;
             }
-            c = b + an / c;
-            if c.abs() < tiny {
-                c = tiny;
-            }
-            d = 1.0 / d;
-            let del = d * c;
-            h *= del;
-            if (del - 1.0).abs() <= 1e-16 {
-                break;
+            if q_curr != 0.0 {
+                let next_ratio = p_curr / q_curr;
+                if (next_ratio - ratio).abs() <= 1e-16 * next_ratio.abs() {
+                    ratio = next_ratio;
+                    break;
+                }
+                ratio = next_ratio;
             }
         }
-        let q = (pref * h).clamp(0.0, 1.0);
+        let q = (pref * ratio).clamp(0.0, 1.0);
         (1.0 - q, q)
     }
 }
@@ -408,35 +424,6 @@ fn histogram_counts(diameters: &[f64], bins: &[f64]) -> Vec<usize> {
         counts[idx] += 1;
     }
     counts
-}
-
-fn geomspace(lo: f64, hi: f64, n: usize) -> Vec<f64> {
-    if n == 0 {
-        return Vec::new();
-    }
-    if n == 1 {
-        return vec![lo];
-    }
-    let log_lo = lo.ln();
-    let log_hi = hi.ln();
-    let step = (log_hi - log_lo) / (n - 1) as f64;
-    let mut out: Vec<f64> = (0..n).map(|i| (log_lo + i as f64 * step).exp()).collect();
-    out[0] = lo;
-    out[n - 1] = hi;
-    out
-}
-
-fn interp_clamped_slice(x: f64, xp: &[f64], fp: &[f64]) -> f64 {
-    let last = xp.len() - 1;
-    if x <= xp[0] {
-        fp[0]
-    } else if x >= xp[last] {
-        fp[last]
-    } else {
-        let j = xp.partition_point(|&v| v <= x).saturating_sub(1).min(last - 1);
-        let t = (x - xp[j]) / (xp[j + 1] - xp[j]);
-        fp[j] + t * (fp[j + 1] - fp[j])
-    }
 }
 
 /// Compute a cumulative crater size-frequency distribution `N(>D)`.
@@ -1212,5 +1199,100 @@ mod tests {
             assert!((dif[i] * d[i].powi(3) - rel[i]).abs() < 1e-14);
             assert!((rel[i] - 3.08).abs() < 1e-15);
         }
+    }
+
+    #[test]
+    fn cumulative_differential_relative_and_hartmann_estimators() {
+        // Synthetic power-law sample: 200 craters between 100 m and 2000 m on a 1e8 m^2 area
+        let diameters: Vec<f64> = (0..200)
+            .map(|i| {
+                let u = (i as f64 + 0.5) / 200.0;
+                100.0 * (1.0 - 0.9975 * u).powf(-0.5)
+            })
+            .collect();
+        let area = 1.0e8;
+
+        let cum_pts = compute_cumulative(
+            &diameters,
+            area,
+            "points",
+            "root-2",
+            Some("gamma_log"),
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(cum_pts.n_craters, 200);
+        assert_eq!(cum_pts.x.len(), 200);
+        let (lo, hi) = (cum_pts.y_lo.as_ref().unwrap(), cum_pts.y_hi.as_ref().unwrap());
+        assert!(cum_pts.y.iter().enumerate().all(|(i, &y)| lo[i] < y && y < hi[i]));
+
+        let cum_bin = compute_cumulative(
+            &diameters,
+            area,
+            "binned",
+            "root-2",
+            Some("sqrt"),
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(!cum_bin.x.is_empty());
+
+        let sash_cfg = SashConfig::default();
+        let diff_std = compute_differential(
+            &diameters,
+            area,
+            "binned",
+            "root-2",
+            Some("gamma_log"),
+            None,
+            None,
+            true,
+            KdeBandwidth::Silverman,
+            &sash_cfg,
+        )
+        .unwrap();
+        assert!(!diff_std.x.is_empty());
+        assert!(diff_std.y.iter().all(|&v| v > 0.0 && v.is_finite()));
+
+        let diff_sash = compute_differential(
+            &diameters,
+            area,
+            "sash",
+            "root-2",
+            Some("gamma_log"),
+            None,
+            None,
+            false,
+            KdeBandwidth::Silverman,
+            &sash_cfg,
+        )
+        .unwrap();
+        assert!(!diff_sash.x.is_empty());
+        assert!(diff_sash.y.iter().all(|&v| v >= 0.0 && v.is_finite()));
+
+        let rel = compute_relative(
+            &diameters,
+            area,
+            "binned",
+            "root-2",
+            Some("gamma_log"),
+            None,
+            None,
+            KdeBandwidth::Silverman,
+            &sash_cfg,
+        )
+        .unwrap();
+        assert_eq!(rel.x.len(), diff_std.x.len());
+
+        let hart = compute_hartmann(&diameters, area, "root-2", Some("gamma_log"), None, None).unwrap();
+        assert!(!hart.x.is_empty());
+
+        let (mids, widths) = r_to_csfd_quadrature_nodes(100.0, 1000.0);
+        assert_eq!(mids.len(), widths.len());
+        assert!(!mids.is_empty() && mids.windows(2).all(|w| w[1] > w[0]));
     }
 }

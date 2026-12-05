@@ -3,6 +3,7 @@
 
 use crate::production::ProductionModel;
 use crate::rng::{SimRng, normal, truncated_normal, uniform};
+use crate::surface::geodesy::compute_one_distance;
 use crate::{CratermakerError, Result};
 use std::collections::BTreeMap;
 
@@ -57,12 +58,10 @@ pub fn protected_zone_mask(
 
     let lons_rad: Vec<f64> = lons_deg.iter().map(|&v| v.to_radians()).collect();
     let lats_rad: Vec<f64> = lats_deg.iter().map(|&v| v.to_radians()).collect();
-    let cos_lats: Vec<f64> = lats_rad.iter().map(|&v| v.cos()).collect();
 
     for zone in zones {
         let lon0 = zone.lon_deg.to_radians();
         let lat0 = zone.lat_deg.to_radians();
-        let cos_lat0 = lat0.cos();
 
         for i in 0..n {
             if blocked[i] || diameters[i] <= zone.max_diameter {
@@ -81,12 +80,7 @@ pub fn protected_zone_mask(
                     continue;
                 }
             }
-            let dlon = lons_rad[i] - lon0;
-            let dlat = lats_rad[i] - lat0;
-            let s_dlat = (0.5 * dlat).sin();
-            let s_dlon = (0.5 * dlon).sin();
-            let a = s_dlat * s_dlat + cos_lat0 * cos_lats[i] * s_dlon * s_dlon;
-            let dist = 2.0 * body_radius * a.clamp(0.0, 1.0).sqrt().asin();
+            let dist = compute_one_distance(lon0, lat0, lons_rad[i], lats_rad[i], body_radius);
             let allowed = zone.radius + zone.standoff_radii * 0.5 * diameters[i];
             if dist <= allowed {
                 blocked[i] = true;
@@ -729,5 +723,57 @@ mod tests {
         )
         .unwrap();
         assert_eq!(mask, vec![false, true, true, false]);
+    }
+
+    #[test]
+    fn merge_order_and_pav_isotonic_age_solver() {
+        use rand::SeedableRng;
+
+        // Swap-mode QMC crater (qmc_in_zone = false) replaces the matching >=20 km random crater,
+        // then merges oldest-to-youngest.
+        let order = quasimc_merge_order(
+            &[25e3, 5e3],
+            &[3000.0, 1000.0],
+            &[20e3],
+            &[2000.0],
+            &[false],
+        )
+        .unwrap();
+        assert_eq!(order, vec![(true, 0), (false, 1)]);
+
+        // PAV isotonic solver resolves inverted sequence anchors cleanly
+        let model = ProductionModel::neukum("Moon").unwrap();
+        let mut rng = SimRng::seed_from_u64(99);
+        let records = vec![
+            QuasiMcRecord {
+                sequence: Some(1),
+                anchor: RawQuasiMcAnchor::Time {
+                    tmean: 3800.0,
+                    tsig: 50.0,
+                },
+            },
+            QuasiMcRecord {
+                sequence: Some(2),
+                anchor: RawQuasiMcAnchor::Time {
+                    // Inverted nominal age (3900 > 3800) triggers PAV pooling
+                    tmean: 3900.0,
+                    tsig: 50.0,
+                },
+            },
+            QuasiMcRecord {
+                sequence: Some(3),
+                anchor: RawQuasiMcAnchor::Unanchored,
+            },
+        ];
+        let times = solve_quasimc_times_model(&mut rng, &model, &records).unwrap();
+        assert_eq!(times.len(), 3);
+        assert!(times[0] >= times[1] && times[1] >= times[2] && times[2] >= 0.0);
+
+        // Missing anchor on the lowest sequence number must return InvalidInput
+        let bad_records = vec![QuasiMcRecord {
+            sequence: Some(1),
+            anchor: RawQuasiMcAnchor::Unanchored,
+        }];
+        assert!(solve_quasimc_times_model(&mut rng, &model, &bad_records).is_err());
     }
 }

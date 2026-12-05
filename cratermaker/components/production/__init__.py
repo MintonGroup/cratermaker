@@ -695,7 +695,10 @@ class Production(_ProductionQuasiMCMixin, ComponentBase):
         model = self._rust_model
         if model is not None:
             return _elementwise(
-                lambda n: model.d_from_n_age(n, float(time_start), float(time_end or 0.0)), cumulative_number_density
+                model.d_from_n_age,
+                cumulative_number_density,
+                time_start,
+                0.0 if time_end is None else time_end,
             )
 
         def _root_func(d, n, time_start, time_end):
@@ -1179,7 +1182,7 @@ class Production(_ProductionQuasiMCMixin, ComponentBase):
         """
         The conversion factor used to convert N in N(D) format into number of craters per m².
 
-        Only three options are allowed, 1.0 for units of '# per m²', 1e6 for units of '# per km²', or 1e12 for units of per 10⁶ km². The default value is 1e12."
+        Only three options are allowed, 1.0 for units of '# per m²', 1e6 for units of '# per km²', or 1e12 for units of per 10⁶ km². The default value is 1e12.
         """
         if self._N_conversion_factor is None:
             self._N_conversion_factor = 1.0e12
@@ -1195,7 +1198,7 @@ class Production(_ProductionQuasiMCMixin, ComponentBase):
             raise ValueError("N_conversion factor can only be 1.0, 1e6, or 1e12")
 
     @property
-    def N_unit(self) -> float:
+    def N_unit(self) -> str:
         """
         Units of N in the N(D) format convention.
         """
@@ -1209,7 +1212,7 @@ class Production(_ProductionQuasiMCMixin, ComponentBase):
             return "UNKNOWN UNIT"
 
     @property
-    def N_D_units(self) -> float:
+    def N_D_units(self) -> str:
         """
         Units used in the N(D) format convention.
         """

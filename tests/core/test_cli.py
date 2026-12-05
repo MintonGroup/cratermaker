@@ -1,45 +1,42 @@
-"""Unit tests for the `cratermaker` command-line interface."""
+"""Unit tests for the unified ``cratermaker`` command-line interface."""
 
-import contextlib
-import io
-import tempfile
-import unittest
-from pathlib import Path
+from __future__ import annotations
 
-import cratermaker as cm
-from cratermaker.cli import main
+import pytest
+
+from cratermaker import Simulation
+from cratermaker.cli import main as cli_main
 
 
-class TestCLI(unittest.TestCase):
-    def test_info_command_on_saved_simulation(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
-            sim = cm.Simulation(sim_dir=simdir, grid_level=3, morphology="basicmoon", seed=1)
-            sim.emplace(diameter=300e3, location=(0.0, 0.0))
-            sim.save()
+def test_cli_info_and_plot(tmp_path, capsys):
+    simdir = tmp_path / "cli_sim"
+    sim = Simulation(
+        sim_dir=simdir,
+        grid_level=4,
+        overwrite=True,
+        save_actions=[],
+        quiet=True,
+        seed=7,
+    )
+    sim.emplace(diameter=200e3, location=(10.0, -5.0))
+    sim.save()
 
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                rc = main(["info", simdir])
-            self.assertEqual(rc, 0)
-            out = buf.getvalue()
-            self.assertIn("Moon", out)
+    rc = cli_main(["info", str(simdir)])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "Zarr v3" in out
+    assert "Parquet" in out
 
-    def test_info_command_missing_directory_returns_nonzero(self):
-        missing = str(Path(tempfile.gettempdir()) / "cratermaker_definitely_does_not_exist_12345")
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            rc = main(["info", missing])
-        self.assertNotEqual(rc, 0)
+    out_png = tmp_path / "cli_plot.png"
+    rc_plot = cli_main(["plot", str(simdir), "--no-show", "-o", str(out_png)])
+    assert rc_plot == 0
+    assert out_png.exists() and out_png.stat().st_size > 1000
 
-    def test_help_exits_cleanly(self):
-        buf = io.StringIO()
-        with self.assertRaises(SystemExit) as ctx, contextlib.redirect_stdout(buf):
-            main(["--help"])
-        self.assertEqual(ctx.exception.code, 0)
-        out = buf.getvalue()
-        for subcmd in ("info", "plot", "show3d", "migrate"):
-            self.assertIn(subcmd, out)
+    # Missing directory returns exit code 1
+    rc_missing = cli_main(["info", str(tmp_path / "does_not_exist")])
+    assert rc_missing == 1
 
-
-if __name__ == "__main__":
-    unittest.main()
+    # --version exits cleanly with code 0
+    with pytest.raises(SystemExit) as exc:
+        cli_main(["--version"])
+    assert exc.value.code == 0

@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -95,12 +96,17 @@ class TestBase(unittest.TestCase):
             self.assertTrue(base.simdir.is_dir())
             self.assertEqual(base.simdir, target_path)
 
-            # Test with a relative path
-            relative_path = "relative_simdir"
-            base.simdir = relative_path
-            self.assertTrue(base.simdir.is_dir())
-            self.assertEqual(str(base.simdir), relative_path)
-            base.simdir.rmdir()
+            # Test with a relative path inside the temp directory (never polluting CWD)
+            orig_cwd = Path.cwd()
+            try:
+                os.chdir(simdir)
+                relative_path = "relative_simdir"
+                base.simdir = relative_path
+                self.assertTrue(base.simdir.is_dir())
+                self.assertEqual(str(base.simdir), relative_path)
+                base.simdir.rmdir()
+            finally:
+                os.chdir(orig_cwd)
 
             # Test with an invalid path
             with self.assertRaises(TypeError):

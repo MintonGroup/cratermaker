@@ -10,8 +10,8 @@
 //!
 //! where the basic profile is that of `basicmoon_profile` evaluated at the warped radius (so its rim crest follows the outline),
 //! and D is the field, given on a regular grid of `n_theta` bearings (theta_i = (i + 1/2) 360 / n_theta degrees) and `n_rho`
-//! radii from 0 to `rho_max` (inclusive), in meters. The field is drawn in Python from the H-field model of fresh lunar
-//! craters (Lunar_Morphometry_Revisited). Beyond `rho_max` it is zero.
+//! radii from 0 to `rho_max` (inclusive), in meters, drawn from the fresh lunar crater H-field model
+//! (Lunar_Morphometry_Revisited). Beyond `rho_max` it is zero.
 //!
 //! The field is the variation of the whole topography about the mean profile, so where the basic profile stands above the
 //! reference surface (the rim and the ejecta blanket) it is shared between the crater (structural uplift) and the ejecta in
@@ -27,8 +27,8 @@
 //! continuous, nearly round curve with lobes of its own, whose scarps merge where they collide. For these craters the field holds
 //! only the fine texture, and the rim outline is the outermost level.
 
-use crate::{ArrayResult, Result};
-use crate::fft::{lowpass_periodic, plan};
+use crate::{ArrayResult, CratermakerError, Result};
+use crate::fft::{irfft_unnormalized, lowpass_periodic};
 use crate::morphology::basicmoon::{BasicMoonCrater, basicmoon_parts, basicmoon_profile, combine_profile, scarp_function};
 use crate::morphology::{smootherstep, standard_normal};
 use crate::rng::SimRng;
@@ -82,28 +82,31 @@ pub struct DrawnWallLevels {
     pub nominal: Array1<f64>,
     /// Radius, scarp strength, and elevation offset `(3, n_levels, n_theta)`.
     pub levels: Array3<f64>,
-    /// Wall turbulence `[amplitude_m, wavelength_rho, seed_f64]`.
-    pub params: Array1<f64>,
+    /// Standard deviation of the wall turbulence (m).
+    pub turbulence: f64,
+    /// Wavelength of the largest octave of the wall turbulence (rim radii).
+    pub wavelength: f64,
+    /// Seed of the wall turbulence.
+    pub seed: u32,
 }
 
 /// Random periodic function at `n` bearings with power $\propto k^{-\text{slope}}$ for $1 \le k \le \text{kmax}$ and given `rms`.
 pub fn periodic_noise(rng: &mut SimRng, n: usize, rms: f64, kmax: usize, slope: f64) -> Vec<f64> {
-    if n < 2 {
+    if n <= 2 {
         return vec![0.0; n];
     }
     let n_half = n / 2 + 1;
     let k_hi = kmax.min(n / 2 - 1);
-    let zr: Vec<f64> = (0..n_half).map(|_| standard_normal(rng)).collect();
-    let zi: Vec<f64> = (0..n_half).map(|_| standard_normal(rng)).collect();
-    let mut buf = vec![Complex::new(0.0_f64, 0.0_f64); n];
-    for k in 1..=k_hi {
-        let amp = (k as f64).powf(-0.5 * slope);
-        let c = Complex::new(amp * zr[k], amp * zi[k]);
-        buf[k] = c;
-        buf[n - k] = c.conj();
+    if k_hi == 0 {
+        return vec![0.0; n];
     }
-    plan(n, true).process(&mut buf);
-    let mut values: Vec<f64> = buf.into_iter().map(|c| c.re).collect();
+    let mut spec = vec![Complex::new(0.0_f64, 0.0_f64); n_half];
+    for (k, slot) in spec.iter_mut().enumerate().take(k_hi + 1).skip(1) {
+        let amp = (k as f64).powf(-0.5 * slope);
+        *slot = Complex::new(amp * standard_normal(rng), amp * standard_normal(rng));
+    }
+    let mut values = vec![0.0_f64; n];
+    irfft_unnormalized(&mut spec, &mut values);
     let mean = values.iter().sum::<f64>() / n as f64;
     let var = values.iter().map(|&v| (v - mean).powi(2)).sum::<f64>() / n as f64;
     let sd = var.sqrt();
@@ -118,19 +121,14 @@ pub fn periodic_noise(rng: &mut SimRng, n: usize, rms: f64, kmax: usize, slope: 
 
 /// Periodic 1-D turbulence at `n` bearings with zero mean and given `rms` across `WALL_OFFSET_OCTAVES` octaves.
 pub fn periodic_turbulence(rng: &mut SimRng, n: usize, rms: f64, k0: usize) -> Vec<f64> {
-    if n < 2 {
+    if n <= 2 {
         return vec![0.0; n];
     }
     let n_half = n / 2 + 1;
     let k_limit = n / 2 - 1;
-    let ifft = plan(n, true);
-    // Draw all octave normal variates up front (`(octave, re/im, k)`) matching the Python draw order
-    let mut draws = vec![0.0_f64; WALL_OFFSET_OCTAVES * 2 * n_half];
-    for d in &mut draws {
-        *d = standard_normal(rng);
-    }
     let mut values = vec![0.0_f64; n];
-    let mut buf = vec![Complex::new(0.0_f64, 0.0_f64); n];
+    let mut spec = vec![Complex::new(0.0_f64, 0.0_f64); n_half];
+    let mut oct_buf = vec![0.0_f64; n];
     for oct in 0..WALL_OFFSET_OCTAVES {
         let lo = (k0 << oct).max(1);
         let hi_excl = k0 << (oct + 1);
@@ -138,21 +136,17 @@ pub fn periodic_turbulence(rng: &mut SimRng, n: usize, rms: f64, k0: usize) -> V
             continue;
         }
         let hi = (hi_excl - 1).min(k_limit);
-        let re_off = oct * 2 * n_half;
-        let im_off = re_off + n_half;
-        buf.fill(Complex::new(0.0, 0.0));
-        for k in lo..=hi {
-            let c = Complex::new(draws[re_off + k], draws[im_off + k]);
-            buf[k] = c;
-            buf[n - k] = c.conj();
+        spec.fill(Complex::new(0.0, 0.0));
+        for slot in &mut spec[lo..=hi] {
+            *slot = Complex::new(standard_normal(rng), standard_normal(rng));
         }
-        ifft.process(&mut buf);
-        let oct_mean = buf.iter().map(|c| c.re).sum::<f64>() / n as f64;
-        let oct_sd = (buf.iter().map(|c| (c.re - oct_mean).powi(2)).sum::<f64>() / n as f64).sqrt();
+        irfft_unnormalized(&mut spec, &mut oct_buf);
+        let oct_mean = oct_buf.iter().sum::<f64>() / n as f64;
+        let oct_sd = (oct_buf.iter().map(|&v| (v - oct_mean).powi(2)).sum::<f64>() / n as f64).sqrt();
         if oct_sd > 0.0 {
             let w = WALL_TURBULENCE_PERSISTENCE.powi(oct as i32) / oct_sd;
-            for (v, c) in values.iter_mut().zip(buf.iter()) {
-                *v += w * c.re.abs();
+            for (v, &o) in values.iter_mut().zip(oct_buf.iter()) {
+                *v += w * o.abs();
             }
         }
     }
@@ -224,16 +218,13 @@ pub fn draw_wall_levels(
             data[[2, j, t]] = off_row[t];
         }
     }
-    let wall_seed = crate::rng::integer(rng, 0, 1i128 << 31)? as f64;
-    let params = Array1::from_vec(vec![
-        WALL_TURBULENCE_AMP * drop,
-        WALL_TURBULENCE_WAVELENGTH * scale_cap,
-        wall_seed,
-    ]);
+    let wall_seed = crate::rng::integer(rng, 0, 1i128 << 31)? as u32;
     Ok(Some(DrawnWallLevels {
         nominal,
         levels: data,
-        params,
+        turbulence: WALL_TURBULENCE_AMP * drop,
+        wavelength: WALL_TURBULENCE_WAVELENGTH * scale_cap,
+        seed: wall_seed,
     }))
 }
 
@@ -245,6 +236,7 @@ pub fn draw_wall_levels(
 /// between them; inside the lowest level the basic profile follows that level's outline. Over the wall (from the lowest level to
 /// the crest) a turbulence field is added: octaves of the absolute value of simplex noise, normalized to zero mean and unit
 /// standard deviation, times `turbulence`.
+#[derive(Clone, Copy)]
 pub struct WallLevels<'a> {
     /// The nominal radii of the levels (rim radii), from the crest (1) inward.
     pub nominal: ArrayView1<'a, f64>,
@@ -297,6 +289,7 @@ fn terrace(t: f64) -> f64 {
 }
 
 /// The rim outline and field of variation of a crater.
+#[derive(Clone, Copy)]
 pub struct RealMoonField<'a> {
     /// R_rim(theta) / R at the `n_theta` bearings of the field.
     pub rim: ArrayView1<'a, f64>,
@@ -453,12 +446,14 @@ pub fn realmoon_profile(
     if bearings.len() != radial_distances.len()
         || reference_elevations.len() != radial_distances.len()
     {
-        return Err(
+        return Err(CratermakerError::DimensionMismatch(
             "radial_distances, bearings and reference_elevations must have the same length".into(),
-        );
+        ));
     }
     if data.rim.len() != data.n_theta() || data.field.ncols() < 2 || data.n_theta() < 2 {
-        return Err("the rim outline must have one value per bearing of the field, and the field at least 2 x 2 values".into());
+        return Err(CratermakerError::DimensionMismatch(
+            "the rim outline must have one value per bearing of the field, and the field at least 2 x 2 values".into(),
+        ));
     }
     let radius = crater.radius;
     // The warped radius of each point, and the distance at which the basic profile is evaluated (for a multiring basin, with
@@ -626,7 +621,9 @@ fn wall_delta(
     let n_levels = wall.nominal.len();
     let radius = basic.radius;
     if n_levels < 2 || wall.levels.shape() != [3, n_levels, n_theta] {
-        return Err("the wall levels must be 3 x n_levels x n_theta, with at least two levels".into());
+        return Err(CratermakerError::DimensionMismatch(
+            "the wall levels must be 3 x n_levels x n_theta, with at least two levels".into(),
+        ));
     }
     let n = radial_distances.len();
     let zeros = Array1::<f64>::zeros(n);

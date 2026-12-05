@@ -7,8 +7,9 @@
 use crate::{CratermakerError, Result};
 use rand::{Rng, RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
+use rand_distr::weighted::WeightedIndex;
 use rand_distr::{Distribution, Poisson, StandardNormal};
-use std::f64::consts::FRAC_1_SQRT_2;
+use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
 /// The generator type of a simulation.
 pub type SimRng = ChaCha8Rng;
@@ -71,7 +72,11 @@ pub fn new_rng(seed: Option<u64>, stream: u64) -> SimRng {
 
 /// The state of a generator.
 pub fn get_state(rng: &SimRng) -> RngState {
-    RngState { seed: rng.get_seed(), stream: rng.get_stream(), word_pos: rng.get_word_pos() }
+    RngState {
+        seed: rng.get_seed(),
+        stream: rng.get_stream(),
+        word_pos: rng.get_word_pos(),
+    }
 }
 
 /// A generator in the given state.
@@ -82,19 +87,19 @@ pub fn from_state(state: &RngState) -> SimRng {
     rng
 }
 
-/// A uniform deviate in [0, 1) with 53 bits of precision.
+/// A uniform deviate in `[0, 1)` with 53 bits of precision.
 #[inline]
 pub fn random<R: Rng + ?Sized>(rng: &mut R) -> f64 {
     rng.random::<f64>()
 }
 
-/// A uniform deviate in [low, high): `low + (high - low) * u`.
+/// A uniform deviate in `[low, high)`: `low + (high - low) * u`.
 #[inline]
 pub fn uniform<R: Rng + ?Sized>(rng: &mut R, low: f64, high: f64) -> f64 {
     low + (high - low) * random(rng)
 }
 
-/// A standard normal deviate (the ziggurat method of rand_distr).
+/// A standard normal deviate (the ziggurat method of `rand_distr`).
 #[inline]
 pub fn standard_normal<R: Rng + ?Sized>(rng: &mut R) -> f64 {
     rng.sample::<f64, _>(StandardNormal)
@@ -112,106 +117,76 @@ pub fn standard_normal_cdf(x: f64) -> f64 {
     0.5 * libm::erfc(-x * FRAC_1_SQRT_2)
 }
 
-/// Standard normal quantile function $\Phi^{-1}(p)$ for $p \in (0, 1)$ (Wichura Algorithm AS 241,
-/// *Applied Statistics* 37, 477–484, 1988; accurate to ~16 significant digits across `(0, 1)`).
+/// Standard normal quantile function $\Phi^{-1}(p)$ for $p \in (0, 1)$, evaluated to full 53-bit IEEE-754
+/// precision via Acklam's rational initial approximation followed by two Halley steps against `libm::erfc`.
 #[allow(clippy::excessive_precision)]
 pub fn standard_normal_inv_cdf(p: f64) -> f64 {
-    let q = p - 0.5;
-    if q.abs() <= 0.425 {
-        let r = 0.180625 - q * q;
-        let num = ((((((2.5090809287301226727e3 * r + 3.3430575583588128105e4) * r
-            + 6.7265770927008700853e4)
-            * r
-            + 4.5921953931549871457e4)
-            * r
-            + 1.3731693765509461125e4)
-            * r
-            + 1.9715909503065514427e3)
-            * r
-            + 1.3314166789178437745e2)
-            * r
-            + 3.3871328727963666080;
-        let den = ((((((5.2264952788528545610e3 * r + 2.8729085735721942674e4) * r
-            + 3.9307895800092710610e4)
-            * r
-            + 2.1213794301586595867e4)
-            * r
-            + 5.3941960214247511077e3)
-            * r
-            + 6.8718700749205790830e2)
-            * r
-            + 4.2313330701600911252e1)
-            * r
-            + 1.0;
-        return q * num / den;
+    if p <= 0.0 {
+        return if p < 0.0 { f64::NAN } else { f64::NEG_INFINITY };
+    }
+    if p >= 1.0 {
+        return if p > 1.0 { f64::NAN } else { f64::INFINITY };
+    }
+    if p == 0.5 {
+        return 0.0;
     }
 
-    let r_prob = if q < 0.0 { p } else { 1.0 - p };
-    if r_prob <= 0.0 {
-        return if q < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY };
-    }
-    let r = (-r_prob.ln()).sqrt();
-    let x = if r <= 5.0 {
-        let s = r - 1.6;
-        let num = ((((((7.74545014278341407640e-4 * s + 2.27238449892691845833e-2) * s
-            + 2.41780725177450611770e-1)
-            * s
-            + 1.27045825245236838258)
-            * s
-            + 3.64784832476320460504)
-            * s
-            + 5.76949722146069140550)
-            * s
-            + 4.63033784615654529590)
-            * s
-            + 1.42343711074968357734;
-        let den = ((((((1.05075007164441684324e-9 * s + 5.47593808499534494600e-4) * s
-            + 1.51986665636164571966e-2)
-            * s
-            + 1.48103976427480074590e-1)
-            * s
-            + 6.89767334985100004550e-1)
-            * s
-            + 1.67638483018380384940)
-            * s
-            + 2.05319162663775882187)
-            * s
+    let upper = p > 0.5;
+    let tail_p = if upper { 1.0 - p } else { p };
+
+    // Acklam's rational approximation on `tail_p in (0, 0.5]` (`x <= 0`)
+    let mut x = if tail_p >= 0.02425 {
+        let q = tail_p - 0.5;
+        let r = q * q;
+        let num = ((((-3.969683028665376e1 * r + 2.209460984245205e2) * r - 2.759285104469687e2) * r
+            + 1.383577518672690e2)
+            * r
+            - 3.066479806614716e1)
+            * r
+            + 2.506628277459239;
+        let den = ((((-5.447609879822406e1 * r + 1.615858368580409e2) * r - 1.556989798598866e2) * r
+            + 6.680131188771972e1)
+            * r
+            - 1.328068155288572e1)
+            * r
             + 1.0;
-        num / den
+        q * num / den
     } else {
-        let s = r - 5.0;
-        let num = ((((((2.01033439929228813265e-7 * s + 2.71155556874348757815e-5) * s
-            + 1.24266094738807843860e-3)
-            * s
-            + 2.65321895265761230930e-2)
-            * s
-            + 2.96560571828504891230e-1)
-            * s
-            + 1.78482653991729133580)
-            * s
-            + 5.46378491116411436990)
-            * s
-            + 6.65790464350110377720;
-        let den = ((((((2.04426310338993978564e-15 * s + 1.42151175831644588870e-7) * s
-            + 1.84631831751005468180e-5)
-            * s
-            + 7.86869131145613259100e-4)
-            * s
-            + 1.48753612908506148525e-2)
-            * s
-            + 1.36929880922735805310e-1)
-            * s
-            + 5.99832206555887937690e-1)
-            * s
+        let q = (-2.0 * tail_p.ln()).sqrt();
+        let num = ((((-7.784894002430293e-3 * q - 3.223964580411365e-1) * q - 2.400758277161838) * q
+            - 2.549732539343734)
+            * q
+            + 4.374664141464968)
+            * q
+            + 2.938163982698783;
+        let den = (((7.784695709041462e-3 * q + 3.224671290700398e-1) * q + 2.445134137142996) * q
+            + 3.754408661907416)
+            * q
             + 1.0;
         num / den
     };
-    if q < 0.0 { -x } else { x }
+
+    // Refine to machine precision via Halley's method on `Phi(x) - tail_p = 0` (`x < 0` avoids `1 - p` cancellation)
+    let inv_sqrt_2pi = 1.0 / TAU.sqrt();
+    for _ in 0..2 {
+        let pdf = inv_sqrt_2pi * (-0.5 * x * x).exp();
+        if pdf <= f64::MIN_POSITIVE {
+            break;
+        }
+        let err = standard_normal_cdf(x) - tail_p;
+        let u = err / pdf;
+        let denom = 1.0 + 0.5 * x * u;
+        if denom > 0.0 {
+            x -= u / denom;
+        }
+    }
+
+    if upper { -x } else { x }
 }
 
-/// A deviate of the normal distribution of mean `loc` and standard deviation `scale` truncated to [lower, upper], drawn by
-/// inverting the cumulative distribution. Bounds that lie entirely above the mean are mirrored below it, where the normal
-/// cumulative distribution does not lose precision to rounding near 1.
+/// A deviate of the normal distribution of mean `loc` and standard deviation `scale` truncated to `[lower, upper]`,
+/// drawn by inverting the cumulative distribution. Bounds that lie entirely above the mean are mirrored below it,
+/// where the normal cumulative distribution does not lose precision to rounding near 1.
 pub fn truncated_normal<R: Rng + ?Sized>(rng: &mut R, loc: f64, scale: f64, lower: f64, upper: f64) -> Result<f64> {
     let a = (lower - loc) / scale;
     let b = (upper - loc) / scale;
@@ -234,7 +209,7 @@ pub fn truncated_normal<R: Rng + ?Sized>(rng: &mut R, loc: f64, scale: f64, lowe
     Ok(raw.clamp(lower, upper))
 }
 
-/// A uniform integer in [low, high); the range must lie within int64 (so `high` may be 2^63).
+/// A uniform integer in `[low, high)`; the range must lie within `i64` (so `high` may be `2^63`).
 pub fn integer<R: Rng + ?Sized>(rng: &mut R, low: i128, high: i128) -> Result<i64> {
     if high <= low {
         return Err(CratermakerError::InvalidInput(format!(
@@ -259,8 +234,8 @@ pub fn poisson<R: Rng + ?Sized>(rng: &mut R, lam: f64) -> Result<u64> {
     Ok(dist.sample(rng) as u64)
 }
 
-/// The cumulative distribution of a set of weights, normalized to end at 1.
-pub fn weights_to_cdf(weights: &[f64]) -> Result<Vec<f64>> {
+/// Build a discrete weighted index distribution (`rand_distr::weighted::WeightedIndex`) from non-negative finite weights.
+pub fn weighted_sampler(weights: &[f64]) -> Result<WeightedIndex<f64>> {
     if weights.is_empty() {
         return Err(CratermakerError::InvalidInput("weights must not be empty".into()));
     }
@@ -269,29 +244,41 @@ pub fn weights_to_cdf(weights: &[f64]) -> Result<Vec<f64>> {
             "weights must be finite and non-negative".into(),
         ));
     }
-    let mut cdf = Vec::with_capacity(weights.len());
-    let mut total = 0.0;
-    for w in weights {
-        total += w;
-        cdf.push(total);
-    }
-    if total <= 0.0 {
-        return Err(CratermakerError::InvalidInput(
-            "weights must not all be zero".into(),
-        ));
-    }
-    cdf.iter_mut().for_each(|c| *c /= total);
-    Ok(cdf)
+    WeightedIndex::new(weights)
+        .map_err(|e| CratermakerError::InvalidInput(format!("weights must not all be zero: {e}")))
 }
 
-/// An index drawn with the probabilities of a cumulative distribution from [`weights_to_cdf`].
+/// Draw one index from a [`WeightedIndex`] sampler.
 #[inline]
-pub fn weighted_index<R: Rng + ?Sized>(rng: &mut R, cdf: &[f64]) -> usize {
-    if cdf.is_empty() {
-        return 0;
+pub fn sample_weighted<R: Rng + ?Sized>(rng: &mut R, dist: &WeightedIndex<f64>) -> usize {
+    dist.sample(rng)
+}
+
+/// Draw `count` indices in `[0, n)`, either uniformly (`weights = None`) or weighted by `weights`.
+pub fn choice_indices<R: Rng + ?Sized>(
+    rng: &mut R,
+    n: usize,
+    count: usize,
+    weights: Option<&[f64]>,
+) -> Result<Vec<i64>> {
+    if n == 0 {
+        return Err(CratermakerError::InvalidInput(
+            "cannot choose from an empty population".into(),
+        ));
     }
-    let u = random(rng);
-    cdf.partition_point(|&c| c <= u).min(cdf.len() - 1)
+    match weights {
+        None => (0..count).map(|_| integer(rng, 0, n as i128)).collect(),
+        Some(w) => {
+            if w.len() != n {
+                return Err(CratermakerError::DimensionMismatch(format!(
+                    "p has {} entries but the population has {n}",
+                    w.len()
+                )));
+            }
+            let sampler = weighted_sampler(w)?;
+            Ok((0..count).map(|_| sample_weighted(rng, &sampler) as i64).collect())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -320,12 +307,12 @@ mod tests {
     }
 
     #[test]
-    fn weighted_index_follows_weights() {
-        let cdf = weights_to_cdf(&[0.0, 1.0, 0.0, 3.0]).unwrap();
+    fn weighted_sampler_follows_weights() {
+        let sampler = weighted_sampler(&[0.0, 1.0, 0.0, 3.0]).unwrap();
         let mut rng = new_rng(Some(7), 0);
         let mut counts = [0usize; 4];
         for _ in 0..40_000 {
-            counts[weighted_index(&mut rng, &cdf)] += 1;
+            counts[sample_weighted(&mut rng, &sampler)] += 1;
         }
         assert_eq!(counts[0] + counts[2], 0);
         let frac = counts[3] as f64 / 40_000.0;
@@ -343,14 +330,12 @@ mod tests {
 
     #[test]
     fn standard_normal_cdf_and_inv_cdf_round_trip() {
-        // Lower tail (x <= 0) retains all 53 IEEE-754 significand bits in p = Phi(x)
         for i in -80..=0 {
             let x = i as f64 * 0.1;
             let p = standard_normal_cdf(x);
             let x_rec = standard_normal_inv_cdf(p);
             assert!((x_rec - x).abs() < 1e-14, "x={x}, p={p}, x_rec={x_rec}");
         }
-        // Central + moderate upper tail (where 1 - p retains >= 40 significand bits)
         for i in 1..=35 {
             let x = i as f64 * 0.1;
             let p = standard_normal_cdf(x);

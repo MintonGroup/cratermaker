@@ -1,9 +1,11 @@
-use crate::convert::{json_to_py as json_to_py_value, py_to_json as py_to_json_value};
+use crate::convert::{
+    attrs_from_py, attrs_to_py, extract_time_variables, time_variables_to_py, to_py_err,
+};
 use crate::surface::ragged_bindings::PyRaggedFaceData;
 use cratermaker_components::surface::storage::{SurfaceStore, VarData, VarPayload};
 use numpy::ndarray::{ArrayD, IxDyn};
 use numpy::{PyArrayDyn, PyReadonlyArrayDyn};
-use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 use std::collections::BTreeMap;
@@ -116,19 +118,7 @@ fn py_dict_to_payloads(vars_dict: &Bound<'_, PyDict>) -> PyResult<BTreeMap<Strin
         let arr_obj = tup.get_item(1)?;
         let attrs_obj = tup.get_item(2)?;
         let (shape, data) = extract_var_data(&arr_obj)?;
-        let attrs = if attrs_obj.is_none() {
-            serde_json::Map::new()
-        } else if let Ok(d) = attrs_obj.cast::<PyDict>() {
-            let mut m = serde_json::Map::new();
-            for (ak, av) in d.iter() {
-                if let Ok(aks) = ak.extract::<String>() {
-                    m.insert(aks, py_to_json_value(&av));
-                }
-            }
-            m
-        } else {
-            serde_json::Map::new()
-        };
+        let attrs = attrs_from_py(attrs_obj.cast::<PyDict>().ok());
         out.insert(
             name,
             VarPayload {
@@ -149,10 +139,7 @@ fn payloads_to_py_dict<'py>(
     let dict = PyDict::new(py);
     for (name, payload) in payloads {
         let arr = var_data_to_py(py, &payload.shape, payload.data)?;
-        let attrs_dict = PyDict::new(py);
-        for (ak, av) in &payload.attrs {
-            attrs_dict.set_item(ak, json_to_py_value(py, av)?)?;
-        }
+        let attrs_dict = attrs_to_py(py, &payload.attrs)?;
         let dims_list = PyList::new(py, &payload.dims)?;
         let tup = PyTuple::new(py, [dims_list.into_any(), arr, attrs_dict.into_any()])?;
         dict.set_item(name, tup)?;
@@ -178,7 +165,7 @@ impl PySurfaceStore {
     ) -> PyResult<Self> {
         let inner = py
             .detach(|| SurfaceStore::open_or_create(&store_dir, shard_size, storage_precision))
-            .map_err(PyRuntimeError::new_err)?;
+            .map_err(to_py_err)?;
         Ok(Self { inner })
     }
 
@@ -186,7 +173,7 @@ impl PySurfaceStore {
         let payloads = py_dict_to_payloads(vars)?;
         let inner = &mut self.inner;
         py.detach(|| inner.save_static(&payloads))
-            .map_err(PyRuntimeError::new_err)
+            .map_err(to_py_err)
     }
 
     #[pyo3(signature = (interval, vars, time_variables=None))]
@@ -198,18 +185,10 @@ impl PySurfaceStore {
         time_variables: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<bool> {
         let payloads = py_dict_to_payloads(vars)?;
-        let mut tv_map = BTreeMap::new();
-        if let Some(tvd) = time_variables {
-            for (k, v) in tvd.iter() {
-                let ks: String = k.extract()?;
-                if let Ok(fv) = v.extract::<f64>() {
-                    tv_map.insert(ks, fv);
-                }
-            }
-        }
+        let tv_map = extract_time_variables(time_variables)?;
         let inner = &mut self.inner;
         py.detach(|| inner.save_interval(interval, &payloads, &tv_map))
-            .map_err(PyRuntimeError::new_err)
+            .map_err(to_py_err)
     }
 
     #[pyo3(signature = (interval, var_names=None, include_static=true))]
@@ -223,7 +202,7 @@ impl PySurfaceStore {
         let inner = &self.inner;
         let payloads = py
             .detach(|| inner.load_interval(interval, var_names.as_deref(), include_static))
-            .map_err(PyRuntimeError::new_err)?;
+            .map_err(to_py_err)?;
         payloads_to_py_dict(py, payloads)
     }
 
@@ -240,7 +219,7 @@ impl PySurfaceStore {
         let inner = &self.inner;
         let next = py
             .detach(|| inner.step_interval(from_interval, to_interval, &cur, var_names.as_deref()))
-            .map_err(PyRuntimeError::new_err)?;
+            .map_err(to_py_err)?;
         payloads_to_py_dict(py, next)
     }
 
@@ -254,22 +233,13 @@ impl PySurfaceStore {
         py: Python<'py>,
         interval: Option<i64>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let tv = self.inner.get_time_variables(interval);
-        let outer = PyDict::new(py);
-        for (iv, map) in tv {
-            let inner = PyDict::new(py);
-            for (k, v) in map {
-                inner.set_item(k, v)?;
-            }
-            outer.set_item(iv, inner)?;
-        }
-        Ok(outer)
+        time_variables_to_py(py, self.inner.get_time_variables(interval))
     }
 
     pub fn truncate_from(&mut self, py: Python<'_>, interval: i64) -> PyResult<()> {
         let inner = &mut self.inner;
         py.detach(|| inner.truncate_from(interval))
-            .map_err(PyRuntimeError::new_err)
+            .map_err(to_py_err)
     }
 
     pub fn save_ragged_interval(
@@ -286,7 +256,7 @@ impl PySurfaceStore {
         }
         let inner = &mut self.inner;
         py.detach(|| inner.save_ragged_interval(interval, &map))
-            .map_err(PyRuntimeError::new_err)
+            .map_err(to_py_err)
     }
 
     pub fn list_ragged_names(&self, interval: i64) -> Vec<String> {
@@ -303,7 +273,7 @@ impl PySurfaceStore {
         let inner = &self.inner;
         let loaded = py
             .detach(|| inner.load_ragged_interval(interval, names.as_deref()))
-            .map_err(PyRuntimeError::new_err)?;
+            .map_err(to_py_err)?;
         let dict = PyDict::new(py);
         for (k, v) in loaded {
             dict.set_item(k, Py::new(py, PyRaggedFaceData { inner: v })?)?;

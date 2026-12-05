@@ -72,7 +72,7 @@ def _is_zero_literal(node: ast.AST) -> bool:
 
 
 def _calls_full_simulation(tree: ast.AST) -> bool:
-    """Return True if ``tree`` calls ``Simulation(...)`` without a dummy ``gridlevel=0`` argument."""
+    """Return True if ``tree`` calls ``Simulation(...)`` without a dummy ``grid_level=0`` / ``gridlevel=0`` argument."""
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -82,7 +82,9 @@ def _calls_full_simulation(tree: ast.AST) -> bool:
         )
         if not is_sim:
             continue
-        has_dummy_grid = any(kw.arg == "gridlevel" and _is_zero_literal(kw.value) for kw in node.keywords)
+        has_dummy_grid = any(
+            kw.arg in ("grid_level", "gridlevel") and _is_zero_literal(kw.value) for kw in node.keywords
+        )
         if not has_dummy_grid:
             return True
     return False

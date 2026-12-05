@@ -14,9 +14,6 @@ We will also show how to extract a local region of interest and plot it. The def
 """
 
 import geopandas as gpd
-import matplotlib.pyplot as plt
-import numpy as np
-from matplotlib import colormaps
 
 import cratermaker
 

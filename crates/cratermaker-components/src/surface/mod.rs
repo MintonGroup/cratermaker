@@ -20,6 +20,7 @@ pub(crate) use diffusion::apply_diffusion_with_topology;
 pub use geodesy::*;
 pub use noise::{
     interpolate_node_elevation, interpolate_node_elevation_from_faces, turbulence_noise,
+    turbulence_noise_conserved,
 };
 pub use reference::{fit_reference_plane, reference_surface};
 pub use region::*;
@@ -56,24 +57,6 @@ pub struct LocalSurfaceView<'a> {
     pub location: Option<(f64, f64)>,
 }
 
-/// Applies one explicit diffusion update step over a surface mesh with variable diffusivity.
-///
-/// This function computes the change in elevation for each face on the mesh using a
-/// face-centered finite-volume formulation of the operator:
-///     ∂h/∂t = ∇ · (κ ∇h)
-/// where κ varies per face. For each face, the flux with its neighbors is computed
-/// using the expression (κ_f + κ_n)/2 * (h_n - h_f), summing over all neighbors n.
-///
-/// # Arguments
-///
-/// * `face_kappa` - Topographic diffusivity (1D array of length n_face)
-/// * `face_variable` - The variable to diffuse at each face (1D array of length n_face). Typically it will be region.face_elevation
-/// * `region` - A LocalSurfaceView object representing the local mesh region.
-///
-/// # Returns
-///
-/// A 1D array of shape `(n_face,)` giving the elevation change per face of the local mesh for this update step.
-///
 /// Directed volume transfer between two adjacent local-region faces produced by a diffusion or
 /// slope-collapse step.
 #[derive(Debug, Clone, Copy, PartialEq)]

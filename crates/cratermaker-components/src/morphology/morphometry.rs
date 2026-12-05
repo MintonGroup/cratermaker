@@ -1249,3 +1249,71 @@ pub fn sample_new_craters<R: rand::Rng + ?Sized>(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::morphology::basicmoon::{VALID_DIAMETER_MAX, VALID_DIAMETER_MIN};
+    use crate::scaling::LUNAR_TRANSITION_DIAMETER;
+
+    fn default_settings(compute_nominal: bool) -> MorphometrySettings {
+        MorphometrySettings {
+            valid_d_min: VALID_DIAMETER_MIN,
+            valid_d_max: VALID_DIAMETER_MAX,
+            compute_nominal,
+            conserve_volume: true,
+            peak_in_profile: true,
+            ejecta_truncation: 20.0,
+            transition_diameter: LUNAR_TRANSITION_DIAMETER,
+        }
+    }
+
+    #[test]
+    fn sample_morphometry_regimes_and_overrides() {
+        let nominal = default_settings(true);
+        let no_given = MorphometryOverrides::default();
+
+        let simple = sample_basicmoon_morphometry(1_000.0, "simple", &nominal, &no_given, 42);
+        assert!(simple.rim_height > 0.0);
+        assert!(simple.floor_elevation < 0.0);
+        assert!(simple.floor_radius > 0.0 && simple.floor_radius < 500.0);
+        assert_eq!(simple.peak_height, 0.0);
+        assert_eq!(simple.scarp_radius, 0.0);
+
+        let complex = sample_basicmoon_morphometry(50_000.0, "complex", &nominal, &no_given, 42);
+        assert!(complex.rim_height > 0.0);
+        assert!(complex.floor_elevation < 0.0);
+        assert!(complex.peak_height > 0.0);
+        assert!(complex.peak_width > 0.0);
+
+        let multiring = sample_basicmoon_morphometry(700_000.0, "multiring", &nominal, &no_given, 42);
+        assert!(multiring.scarp_radius > multiring.peak_ring_radius && multiring.scarp_radius < 350_000.0);
+        assert!(multiring.scarp_height > 0.0);
+        assert!(multiring.peak_ring_radius > 0.0);
+
+        // Monte Carlo draw with same seed is deterministic and produces finite positive dimensions
+        let mc = default_settings(false);
+        let mc_a = sample_basicmoon_morphometry(10_000.0, "simple", &mc, &no_given, 12345);
+        let mc_b = sample_basicmoon_morphometry(10_000.0, "simple", &mc, &no_given, 12345);
+        assert_eq!(mc_a.rim_height, mc_b.rim_height);
+        assert_eq!(mc_a.floor_elevation, mc_b.floor_elevation);
+
+        // Explicit overrides take precedence
+        let overrides = MorphometryOverrides {
+            rim_height: Some(123.0),
+            floor_elevation: Some(-456.0),
+            ..Default::default()
+        };
+        let custom = sample_basicmoon_morphometry(2_000.0, "simple", &nominal, &overrides, 0);
+        assert_eq!(custom.rim_height, 123.0);
+        assert_eq!(custom.floor_elevation, -456.0);
+    }
+
+    #[test]
+    fn nominal_relief_increases_with_diameter() {
+        let r_1km = nominal_simple_relief(1_000.0);
+        let r_5km = nominal_simple_relief(5_000.0);
+        let r_50km = nominal_nonsimple_relief(50_000.0);
+        assert!(r_1km > 100.0 && r_5km > r_1km && r_50km > r_5km);
+    }
+}

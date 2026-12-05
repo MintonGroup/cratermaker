@@ -180,12 +180,12 @@ pub fn circumference(radius: f64) -> f64 {
 pub fn default_projectile_model(target_name: &str) -> Option<&'static str> {
     if ASTEROID_VELOCITIES
         .iter()
-        .any(|(name, _)| *name != "MBA" && *name == target_name)
+        .any(|(name, _)| *name != "MBA" && name.eq_ignore_ascii_case(target_name))
     {
         Some("asteroids")
     } else if COMET_VELOCITIES
         .iter()
-        .any(|(name, _)| *name != "KBO" && *name == target_name)
+        .any(|(name, _)| *name != "KBO" && name.eq_ignore_ascii_case(target_name))
     {
         Some("comets")
     } else {
@@ -202,23 +202,26 @@ pub fn default_production_model(
 ) -> Option<(&'static str, &'static str)> {
     let in_neukum = NEUKUM_PROJECTILE_FLUX_RATIO
         .iter()
-        .any(|(name, _)| *name == target_name);
+        .any(|(name, _)| name.eq_ignore_ascii_case(target_name));
     if explicit_neukum || in_neukum {
         let version = match requested_version {
             Some(v) if v.eq_ignore_ascii_case("projectile") => "projectile",
-            _ if target_name == "Moon" => "Moon",
-            _ if target_name == "Mars" => "Mars",
+            _ if target_name.eq_ignore_ascii_case("Moon") => "Moon",
+            _ if target_name.eq_ignore_ascii_case("Mars") => "Mars",
             _ => "projectile",
         };
         return Some(("neukum", version));
     }
     if let Some((name, _)) = kuiper_belt_elbow_fluxes()
         .into_iter()
-        .find(|(name, _)| *name == target_name)
+        .find(|(name, _)| name.eq_ignore_ascii_case(target_name))
     {
         return Some(("kuiperbelt", name));
     }
-    if let Some((name, _)) = ZAHNLE_PEC.iter().find(|(name, _)| *name == target_name) {
+    if let Some((name, _)) = ZAHNLE_PEC
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(target_name))
+    {
         return Some(("zahnle", *name));
     }
     None
