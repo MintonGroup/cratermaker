@@ -819,7 +819,7 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
             let g_eff = options
                 .crater_event
                 .map(|ev| ev.effective_gravity())
-                .unwrap_or(1.62);
+                .unwrap_or(crate::target::LUNAR_SURFACE_GRAVITY);
             // Default `secondary_mixing_factor = 0.1` corresponds to 1.0x nominal Minton-Costello secondary rate
             let sec_scale = (cfg.secondary_mixing_factor / 0.1).max(0.0);
             let primary_diam = 2.0 * radius;
@@ -1291,7 +1291,7 @@ pub fn build_crater_event_infos(
     crater_distances_from_local: Option<&[Option<f64>]>,
     crater_names: Option<&[Option<String>]>,
 ) -> Vec<CraterEventInfo> {
-    let g_val = gravity.unwrap_or(1.62);
+    let g_val = gravity.unwrap_or(crate::target::LUNAR_SURFACE_GRAVITY);
     craters
         .iter()
         .enumerate()

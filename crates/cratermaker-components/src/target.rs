@@ -10,6 +10,9 @@ use std::f64::consts::PI;
 /// CODATA 2022 Newtonian constant of gravitation (m³ kg⁻¹ s⁻²).
 pub const GRAVITATIONAL_CONSTANT: f64 = 6.67430e-11;
 
+/// Nominal lunar surface gravity `G * M_Moon / R_Moon²` (m/s²) derived from [`TARGET_CATALOGUE`].
+pub const LUNAR_SURFACE_GRAVITY: f64 = GRAVITATIONAL_CONSTANT * 7.345789e22 / (1737.53e3 * 1737.53e3);
+
 /// Crustal regime governing the simple-to-complex transition diameter scaling law.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransitionScaleType {

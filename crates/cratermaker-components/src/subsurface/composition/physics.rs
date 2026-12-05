@@ -121,12 +121,13 @@ pub fn oberbeck_mixing_ratio(distance_m: f64, gravity: f64) -> f64 {
     if !distance_m.is_finite() || distance_m <= 0.0 {
         return 0.0;
     }
+    let g_moon = crate::target::LUNAR_SURFACE_GRAVITY;
     let g_eff = if gravity > 0.0 && gravity.is_finite() {
         gravity
     } else {
-        1.62
+        g_moon
     };
-    let r_km_eq = (g_eff / 1.62) * (distance_m * 1e-3);
+    let r_km_eq = (g_eff / g_moon) * (distance_m * 1e-3);
     let mu = 0.0183 * r_km_eq.powf(0.87);
     if mu <= 5.0 {
         mu

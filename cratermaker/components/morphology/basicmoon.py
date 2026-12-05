@@ -780,16 +780,19 @@ class BasicMoonMorphology(Morphology):
         if comp_stack is not None:
             crater_ages = [float(c.time) if c.time is not None else None for c in formed]
             crater_names = [str(c.name) if getattr(c, "name", None) is not None else None for c in formed]
-            g_target = float(getattr(getattr(surface, "target", None), "gravity", 1.62))
+            g_target = float(self.scaling.target.gravity)
             if comp_stack.has_glass_production:
                 from cratermaker.bindings import subsurface_bindings
 
+                default_vel = float(self.scaling.projectile.mean_velocity)
                 crater_projectile_diameters = [
-                    float(c.projectile_diameter) if c.projectile_diameter is not None else 0.05 * float(c.diameter)
+                    float(c.projectile_diameter)
+                    if c.projectile_diameter is not None
+                    else float(self.scaling.nominal_final_to_projectile(float(c.diameter)))
                     for c in formed
                 ]
                 crater_impact_velocities = [
-                    float(c.projectile_velocity) if c.projectile_velocity is not None else 18.3e3
+                    float(c.projectile_velocity) if c.projectile_velocity is not None else default_vel
                     for c in formed
                 ]
                 e_melt = subsurface._composition._glass_melt_energy or 3.4e6

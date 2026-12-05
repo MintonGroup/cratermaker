@@ -380,15 +380,16 @@ mod tests {
     use crate::rng::new_rng;
 
     fn moon(monte_carlo: bool) -> ImpactModel {
+        let entry = crate::target::lookup_target_entry("Moon").unwrap();
         ImpactModel {
             k1: 0.20,
             mu: 0.55,
             ybar: 7.6e6,
             target_density: 2250.0,
-            gravity: 1.62,
-            escape_velocity: 2380.0,
-            projectile_density: 2250.0,
-            mean_velocity: 22.1e3,
+            gravity: crate::target::surface_gravity(entry.mass, entry.radius),
+            escape_velocity: crate::target::escape_velocity(entry.mass, entry.radius),
+            projectile_density: DEFAULT_ASTEROID_DENSITY,
+            mean_velocity: lookup_asteroid_velocity("Moon").unwrap(),
             final_scaling: FinalScaling {
                 transition_nominal: 14.4e3,
                 transition_log10_sigma: 0.07,

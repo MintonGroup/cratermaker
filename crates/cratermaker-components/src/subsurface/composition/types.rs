@@ -214,7 +214,7 @@ pub struct CraterEventInfo {
     pub projectile_diameter: f64,
     /// Projectile impact velocity (m/s), if available.
     pub impact_velocity: f64,
-    /// Target surface gravity (m/s^2); defaults to lunar gravity (`1.62`) if `<= 0.0`.
+    /// Target surface gravity (m/s^2); defaults to [`crate::target::LUNAR_SURFACE_GRAVITY`] if `<= 0.0`.
     pub gravity: f64,
     /// Great-circle distance (m) from the crater center to the local region center (`HiResLocalSurface`), if available.
     pub distance_from_local: Option<f64>,
@@ -223,13 +223,13 @@ pub struct CraterEventInfo {
 }
 
 impl CraterEventInfo {
-    /// Effective surface gravity (m/s^2), defaulting to `1.62` (Moon) if unset.
+    /// Effective surface gravity (m/s^2), defaulting to [`crate::target::LUNAR_SURFACE_GRAVITY`] if unset.
     #[inline]
     pub fn effective_gravity(&self) -> f64 {
         if self.gravity > 0.0 && self.gravity.is_finite() {
             self.gravity
         } else {
-            1.62
+            crate::target::LUNAR_SURFACE_GRAVITY
         }
     }
 

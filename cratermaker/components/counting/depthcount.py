@@ -207,7 +207,8 @@ class DepthCount(Counting):
         When ``Kv1`` is None (default), $K_v$ is evaluated from the calibrated depth-decay curve at the recognition
         threshold: simple craters become unrecognizable when their depth-to-diameter reaches ``d_over_D_cutoff`` (0.025),
         accounting for both small-crater initial shallowing and per-crater Monte Carlo depth scatter, while non-simple
-        craters and basins transition continuously at $D_{tr} = 14.4\\text{ km}$ to a fractional relief retention threshold.
+        craters and basins transition continuously at the target's simple-to-complex transition diameter $D_{tr}$
+        ($14.4\\text{ km}$ on the Moon) to a fractional relief retention threshold.
         If ``Kv1`` is explicitly supplied, the power-law form $K_v = K_{v,1} r^\\gamma$ (eq. 7 of Minton et al., 2019 [#dc_vis_m19]_) is used.
 
         Parameters
