@@ -1614,21 +1614,23 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
             The smallest crater diameter given a projectile diameter or the smallest projectile diameter given a crater diameter
         """
         scaling = Scaling.maker(self.scaling)
-        if limit == "smallest":
-            angle = 1.0
-            projectile_velocity = scaling.projectile.mean_velocity * 0.1
-        elif limit == "largest":
-            angle = 90.0
-            projectile_velocity = scaling.projectile.mean_velocity * 10.0
-        else:
-            raise ValueError("limit must either be 'smallest' or 'largest'")
-
         if (crater_diameter is None and projectile_diameter is None) or (
             crater_diameter is not None and projectile_diameter is not None
         ):
             raise ValueError("Must provide exactly one of either crater_diameter or projectile_diameter")
 
+        if limit not in ("smallest", "largest"):
+            raise ValueError("limit must either be 'smallest' or 'largest'")
+
         if crater_diameter is None:
+            # Forward (projectile -> crater): smallest crater comes from a slow grazing impact;
+            # largest crater comes from a fast vertical impact.
+            if limit == "smallest":
+                angle = 1.0
+                projectile_velocity = scaling.projectile.mean_velocity * 0.1
+            else:
+                angle = 90.0
+                projectile_velocity = scaling.projectile.mean_velocity * 10.0
             crater_diameter = self.Crater.maker(
                 projectile_diameter=projectile_diameter,
                 projectile_angle=angle,
@@ -1636,24 +1638,27 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
                 monte_carlo=False,
                 **vars(self.common_args),
             ).diameter
-            if limit == "smallest":
-                return float(max(crater_diameter, self.max_crater_diameter_range[0]))
-            elif limit == "largest":
-                return float(min(crater_diameter, self.max_crater_diameter_range[1]))
+            return float(np.clip(crater_diameter, self.max_crater_diameter_range[0], self.max_crater_diameter_range[1]))
 
-        if projectile_diameter is None:
-            if limit == "smallest":
-                crater_diameter = max(crater_diameter, self.max_crater_diameter_range[0])
-            elif limit == "largest":
-                crater_diameter = min(crater_diameter, self.max_crater_diameter_range[1])
-            projectile_diameter = self.Crater.maker(
-                diameter=crater_diameter,
-                projectile_angle=angle,
-                projectile_velocity=projectile_velocity,
-                monte_carlo=False,
-                **vars(self.common_args),
-            ).projectile_diameter
-            return float(projectile_diameter)
+        # Inverse (crater -> projectile): the smallest projectile capable of reaching crater_diameter
+        # occurs in a fast vertical impact; the largest projectile that stays <= crater_diameter occurs
+        # in a slow grazing impact.
+        if limit == "smallest":
+            angle = 90.0
+            projectile_velocity = scaling.projectile.mean_velocity * 10.0
+            crater_diameter = max(crater_diameter, self.max_crater_diameter_range[0])
+        else:
+            angle = 1.0
+            projectile_velocity = scaling.projectile.mean_velocity * 0.1
+            crater_diameter = min(crater_diameter, self.max_crater_diameter_range[1])
+        projectile_diameter = self.Crater.maker(
+            diameter=crater_diameter,
+            projectile_angle=angle,
+            projectile_velocity=projectile_velocity,
+            monte_carlo=False,
+            **vars(self.common_args),
+        ).projectile_diameter
+        return float(projectile_diameter)
 
     @property
     def target(self) -> Target | str:
@@ -1838,7 +1843,7 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
         elif self.production.generator_type == "projectile":
             projectile_diameter = self.production.diameter_range[0]
             if projectile_diameter > 0:
-                return self._get_diameter_limit("smallest", projectile_diameter=projectile_diameter)
+                return self._get_diameter_limit("largest", projectile_diameter=projectile_diameter)
             else:
                 return projectile_diameter
 
@@ -1872,7 +1877,7 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
         elif self.production.generator_type == "projectile":
             projectile_diameter = self.production.diameter_range[1]
             if not np.isinf(projectile_diameter):
-                return self._get_diameter_limit("largest", projectile_diameter=projectile_diameter)
+                return self._get_diameter_limit("smallest", projectile_diameter=projectile_diameter)
             else:
                 return projectile_diameter
 
@@ -1919,7 +1924,7 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
             )
         elif self.production.generator_type == "crater":
             minval = max(
-                self._get_diameter_limit("smallest", projectile_diameter=value),
+                self._get_diameter_limit("largest", projectile_diameter=value),
                 self.max_crater_diameter_range[0],
             )
             maxval = min(self.production.diameter_range[1], self.max_crater_diameter_range[1])
@@ -1953,7 +1958,7 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
             maxval = min(value, self._get_diameter_limit("largest", crater_diameter=self.max_crater_diameter_range[1]))
         elif self.production.generator_type == "crater":
             minval = max(self.production.diameter_range[0], self.max_crater_diameter_range[0])
-            maxval = self._get_diameter_limit("largest", projectile_diameter=value)
+            maxval = self._get_diameter_limit("smallest", projectile_diameter=value)
         else:
             raise ValueError("Unknown Production generator_type. Expecting either 'crater' or 'projectile'")
 

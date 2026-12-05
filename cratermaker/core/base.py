@@ -1036,6 +1036,7 @@ def import_components(package_name: str, package_path: list[str], *, skip_privat
 
 def _rng_init(
     rng: Rng | None = None,
+    seed: int | None = None,
     rng_seed: int | None = None,
     rng_state: dict | None = None,
     **kwargs: Any,
@@ -1047,8 +1048,10 @@ def _rng_init(
     ----------
     rng : cratermaker.Rng, optional
         |rng|
-    rng_seed : int, optional
+    seed : int, optional
         |rng_seed|
+    rng_seed : int, optional
+        Deprecated alias for ``seed``.
     rng_state : dict, optional
         Set the rng_state of the RNG.
 
@@ -1061,16 +1064,19 @@ def _rng_init(
 
     Notes
     -----
-    - If rng is provided, it is used directly and any input rng_seed or rng_state is ignored.
-    - If both rng_seed and rng_state are provided, rng_state takes precedence.
-    - If neither rng nor rng_seed is provided, a new RNG is seeded from operating-system entropy.
+    - If rng is provided, it is used directly and any input seed/rng_seed or rng_state is ignored.
+    - If both seed/rng_seed and rng_state are provided, rng_state takes precedence.
+    - If neither rng nor seed/rng_seed is provided, a new RNG is seeded from operating-system entropy.
     """
+    if seed is not None and rng_seed is not None and seed != rng_seed:
+        raise ValueError("Specify only one of 'seed' or 'rng_seed', not both.")
+    effective_seed = seed if seed is not None else rng_seed
     if rng is not None:
         if not isinstance(rng, Rng):
             raise ValueError(f"rng must be a cratermaker.Rng instance, not {type(rng).__name__}.")
     else:
         try:
-            rng = Rng(seed=None if rng_seed is None else int(rng_seed))
+            rng = Rng(seed=None if effective_seed is None else int(effective_seed))
         except (OverflowError, TypeError, ValueError) as e:
             raise ValueError("Invalid rng_seed provided: it must be an integer in [0, 2**64).") from e
         if rng_state is not None:

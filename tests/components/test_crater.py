@@ -167,6 +167,12 @@ class TestCrater(unittest.TestCase):
             self.assertEqual(len(loaded), 1)
             self.assertAlmostEqual(loaded[0].diameter, 1000.0, delta=20.0)
 
+    def test_crater_maker_seed_kwarg(self):
+        c1 = Crater.maker(radius=1.0e3, seed=42)
+        c2 = Crater.maker(radius=1.0e3, seed=42)
+        self.assertEqual(c1.id, c2.id)
+        self.assertAlmostEqual(c1.projectile_velocity, c2.projectile_velocity)
+
 
 if __name__ == "__main__":
     unittest.main()

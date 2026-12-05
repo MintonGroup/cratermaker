@@ -630,8 +630,10 @@ class Crater(_CraterGISMixin, _CraterIOMixin, ComponentBase):
         production_sequence: int | None = None,
         ray_rotation: float | None = None,
         ray_target: PairOfFloats | None = None,
+        sim_dir: str | Path | None = None,
         simdir: str | Path | None = None,
-        rng: Rng = None,
+        rng: Rng | None = None,
+        seed: int | None = None,
         rng_seed: str | int | None = None,
         rng_state: dict | None = None,
         check_redundant_inputs: bool = True,
@@ -725,12 +727,16 @@ class Crater(_CraterGISMixin, _CraterIOMixin, ComponentBase):
             The production time for quasi-Monte Carlo emplacement. Can either be in the form of a tuple of [t,tsigma] or a float of t, where t is the emplacement time in My with an optional 1 sigma uncertainty tsigma.
         production_sequence: int | None = None,
             A positive integer value used to constrain the sequence of quasi-Monte Carlo craters. Craters with a sequence number can only form after craters with a lower sequence number.
-        simdir : str | Path
+        sim_dir : str | Path, optional
             |simdir|
+        simdir : str | Path, optional
+            Deprecated alias for ``sim_dir``.
         rng : cratermaker.Rng | None
             |rng|
-        rng_seed : int, optional
+        seed : int, optional
             |rng_seed|
+        rng_seed : int, optional
+            Deprecated alias for ``seed``.
         rng_state : dict, optional
             |rng_state|
         check_redundant_inputs : bool, optional
@@ -1016,11 +1022,19 @@ class Crater(_CraterGISMixin, _CraterIOMixin, ComponentBase):
 
         else:
             # --- Merge the CommonArgs with any arguments passed here using CratermakerBase ---
-            if simdir is None and isinstance(scaling, Scaling):
+            if sim_dir is None and simdir is None and isinstance(scaling, Scaling):
                 # Inherit the scaling model's (already resolved) simulation directory rather than defaulting to the cwd
-                simdir = scaling.simdir
-            sim_dir_val = kwargs.pop("sim_dir", simdir)
-            argproc = CratermakerBase(sim_dir=sim_dir_val, rng=rng, seed=rng_seed, rng_state=rng_state, **kwargs)
+                sim_dir_val = scaling.simdir
+            else:
+                sim_dir_val = sim_dir if sim_dir is not None else simdir
+            argproc = CratermakerBase(
+                sim_dir=sim_dir_val,
+                rng=rng,
+                seed=seed,
+                rng_seed=rng_seed,
+                rng_state=rng_state,
+                **kwargs,
+            )
             if scaling is not None and isinstance(scaling, Scaling):
                 if projectile is None:
                     projectile = scaling.projectile
@@ -1148,7 +1162,7 @@ class Crater(_CraterGISMixin, _CraterIOMixin, ComponentBase):
             pr = pd / 2
             tr = td / 2
             fr = fd / 2
-            pm = (4.0 / 3.0) * math.pi * pr**3 * prho
+            pm = (4.0 / 3.0) * math.pi * (pr * pr * pr) * prho
 
             if a is None:
                 a = fr

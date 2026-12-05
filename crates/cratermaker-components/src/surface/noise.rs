@@ -112,10 +112,10 @@ pub fn turbulence_noise_conserved(
         ));
     }
     if let Some(area) = face_area
-        && area.len() != n_points
+        && area.len() > n_points
     {
         return Err(CratermakerError::DimensionMismatch(
-            "face_area must match x, y, z length".into(),
+            "face_area length cannot exceed x, y, z length".into(),
         ));
     }
     if anchor.ncols() < 3 {
@@ -161,8 +161,7 @@ pub fn turbulence_noise_conserved(
     if let Some(area) = face_area {
         let mut weighted_sum = 0.0_f64;
         let mut total_area = 0.0_f64;
-        for (i, &val) in values.iter().enumerate() {
-            let a = area[i];
+        for (&val, &a) in values.iter().zip(area.iter()) {
             weighted_sum += val * a;
             total_area += a;
         }
@@ -226,6 +225,24 @@ mod tests {
         assert_eq!(n1, n2);
         let weighted_mean = (&n1 * &areas).sum() / areas.sum();
         assert!(weighted_mean.abs() < 1e-12);
+
+        // Prefix face_area (e.g. n_face < n_face + n_node) zeroes weighted mean over faces
+        let face_prefix = areas.slice(s![..4]);
+        let n_prefix = turbulence_noise_conserved(
+            x.view(),
+            y.view(),
+            z.view(),
+            100.0,
+            0.5,
+            2.0,
+            0.5,
+            anchor.view(),
+            42,
+            Some(face_prefix),
+        )
+        .unwrap();
+        let prefix_mean = (&n_prefix.slice(s![..4]) * &face_prefix).sum() / face_prefix.sum();
+        assert!(prefix_mean.abs() < 1e-12);
 
         // Zero or negative noise_width is rejected
         assert!(turbulence_noise(

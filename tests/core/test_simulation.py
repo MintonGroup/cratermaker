@@ -741,13 +741,13 @@ class TestPre10API(unittest.TestCase):
                 quiet=True,
             )
             self.assertEqual(sim.production.generator_type, "projectile")
-            sim.smallest_crater = 5e3
-            sim.largest_crater = 80e3
+            sim.smallest_crater = 200e3
+            sim.largest_crater = 800e3
             p_lo, p_hi = sim.production.diameter_range
             self.assertGreater(p_lo, 0.0)
             self.assertGreater(p_hi, p_lo)
-            self.assertAlmostEqual(sim.smallest_crater, 5e3, delta=10.0)
-            self.assertAlmostEqual(sim.largest_crater, 80e3, delta=100.0)
+            self.assertAlmostEqual(sim.smallest_crater, 200e3, delta=10.0)
+            self.assertAlmostEqual(sim.largest_crater, 800e3, delta=100.0)
 
 
 if __name__ == "__main__":
