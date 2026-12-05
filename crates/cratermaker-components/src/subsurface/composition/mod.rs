@@ -39,7 +39,7 @@ pub use types::{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::array;
+    use ndarray::{Array1, array};
 
     #[test]
     fn test_column_push_pop_and_surface_fraction() {
@@ -102,6 +102,7 @@ mod tests {
         apply_crater_transport(
             &mut cols,
             dist.view(),
+            Array1::<f64>::zeros(dist.len()).view(),
             area.view(),
             crater_dz.view(),
             None,
@@ -280,6 +281,7 @@ mod tests {
         apply_crater_transport(
             &mut stack.columns,
             dist.view(),
+            Array1::<f64>::zeros(dist.len()).view(),
             area.view(),
             crater_dz.view(),
             None,
@@ -352,6 +354,7 @@ mod tests {
         apply_crater_transport(
             &mut stack.columns,
             dist.view(),
+            Array1::<f64>::zeros(dist.len()).view(),
             area.view(),
             crater_dz.view(),
             None,
@@ -439,6 +442,7 @@ mod tests {
         apply_crater_transport(
             &mut stack.columns,
             dist.view(),
+            Array1::<f64>::zeros(dist.len()).view(),
             area.view(),
             crater_dz.view(),
             None,
@@ -674,6 +678,7 @@ mod tests {
         apply_crater_transport(
             &mut stack.columns,
             dist.view(),
+            Array1::<f64>::zeros(dist.len()).view(),
             area.view(),
             crater_dz.view(),
             None,

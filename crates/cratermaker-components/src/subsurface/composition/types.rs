@@ -53,6 +53,8 @@ pub enum TransportMode {
     WellMixed,
     /// Cumulative volume-matched inverted stratigraphy: inner/deep cavity material maps to
     /// distal ejecta (and rays), while outer/shallow cavity material maps to proximal rim ejecta.
+    /// The mapping is applied within azimuthal sectors of matching volume share, so ejecta lands
+    /// on the side of the crater it was excavated from.
     InvertedStratigraphy,
 }
 

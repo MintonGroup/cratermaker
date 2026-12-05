@@ -804,6 +804,7 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
         apply_crater_transport(
             cols,
             region.face_distance,
+            region.face_bearing,
             region.face_area,
             elevation_change.slice(s![..nf]),
             breccia_arr.as_ref().map(|b| b.view()),

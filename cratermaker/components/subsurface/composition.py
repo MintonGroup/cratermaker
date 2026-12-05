@@ -389,7 +389,9 @@ class CompositionModel:
         ----------
         mode : {"maxwell_z", "inverted_stratigraphy", "well_mixed"}
             ``"maxwell_z"`` / ``"inverted_stratigraphy"`` (default) uses cumulative
-            volume-matched inverted stratigraphy (deep/inner cavity -> distal ejecta/rays).
+            volume-matched inverted stratigraphy (deep/inner cavity -> distal ejecta/rays),
+            applied within azimuthal sectors so ejecta lands on the side of the crater it
+            was excavated from.
             ``"well_mixed"`` homogenizes all excavated cavity material.
         """
         self._stack.set_transport_mode(mode)
