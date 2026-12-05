@@ -146,7 +146,7 @@ class ZahnleProduction(ModelProduction):
 
     @property
     def valid_versions(self) -> list[str]:
-        """Valid target body names supported by the Zahnle et al. (2003) catalogue."""
+        """Valid target body names supported by the Zahnle et al. (2003) [#zahnle_z03]_ catalogue."""
         return list(self._PEC_CATALOGUE.keys())
 
     @property
@@ -156,7 +156,7 @@ class ZahnleProduction(ModelProduction):
 
     @parameter
     def version(self) -> str:
-        """Target body name in the Zahnle et al. (2003) Table 1 catalogue."""
+        """Target body name in the Zahnle et al. (2003) [#zahnle_z03]_ Table 1 catalogue."""
         return self._version
 
     @version.setter

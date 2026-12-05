@@ -34,7 +34,7 @@ We will plot the final surface using a reversed grayscale colormap to somewhat m
 References
 ----------
 
-.. [#] Neukum, G., Ivanov, B.A., Hartmann, W.K., (2001) Cratering Records in the Inner Solar System in Relation to the Lunar Reference System. Space Science Reviews 96, 55-86. `doi: 10.1023/A:1011989004263 <https://doi.org/10.1023/A:1011989004263>`_
+.. [#] Neukum, G., Ivanov, B.A., Hartmann, W.K., 2001. Cratering Records in the Inner Solar System in Relation to the Lunar Reference System. Space Science Reviews 96, 55-86. `doi:10.1023/A:1011989004263 <https://doi.org/10.1023/A:1011989004263>`_
 
 .. GENERATED FROM PYTHON SOURCE LINES 20-40
 
@@ -68,19 +68,8 @@ References
 
 
 
-.. rst-class:: sphx-glr-script-out
-
- .. code-block:: none
-
-    Creating a new grid
-    Generating a mesh with icosphere level 8.
 
 
-
-
-
-
-|
 
 .. code-block:: Python
 
@@ -108,7 +97,7 @@ References
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (6 minutes 53.935 seconds)
+   **Total running time of the script:** (7 minutes 0.303 seconds)
 
 
 .. _sphx_glr_download_auto_examples_01-simulation_and_visualization_1.2-Moon_simulation_pyvista.py:

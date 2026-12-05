@@ -8,15 +8,19 @@ This example uses Cratermaker's |Subsurface| age-binned impact-product engine to
 
 Each simulation tracks impact glass spherules in 50 Ma age bins (0–3000 Ma), coupling:
 
-- Abramov et al. (2012) melt-zone production (``model="huang2018_glass"``),
+- Abramov et al. (2012) [#]_ melt-zone production (``model="huang2018_glass"``),
 - Zone I (melt) and Zone III (shock > 5 GPa) destruction of preexisting glass vs. Zone II survival,
 - Distal onset-distance cutoff (``onset_radius_ratio`` = 0, 3, 10, and 20 crater radii), and
-- CTEM/Blevins crater rays (``do_rays=True``), lateral diffusion/slope collapse, and Costello et al. (2018) / Gault (1974) vertical gardening.
+- CTEM crater rays as modeled by Blevins et al. (2025a) [#]_ (``do_rays=True``), lateral diffusion/slope collapse, and Costello et al. (2018) [#]_ / Gault (1974) [#]_ vertical gardening.
 
 References
 ----------
 
-.. [#] Huang, Y.-H., Minton, D. A., Zellner, N. E. B., Hirabayashi, M., Richardson, J. E., & Fassett, C. I. (2018). No change in the recent lunar impact flux required based on modeling of impact glass spherule age distributions. *Geophysical Research Letters*, 45, 6805–6813. `doi:10.1029/2018GL077254 <https://doi.org/10.1029/2018GL077254>`_
+.. [#] Huang, Y.-H., Minton, D.A., Zellner, N.E.B., Hirabayashi, M., Richardson, J.E., Fassett, C.I., 2018. No Change in the Recent Lunar Impact Flux Required Based on Modeling of Impact Glass Spherule Age Distributions. Geophysical Research Letters 45, 6805-6813. `doi:10.1029/2018GL077254 <https://doi.org/10.1029/2018GL077254>`_
+.. [#] Abramov, O., Wong, S.M., Kring, D.A., 2012. Differential melt scaling for oblique impacts on terrestrial planets. Icarus 218, 906-916. `doi:10.1016/j.icarus.2011.12.022 <https://doi.org/10.1016/j.icarus.2011.12.022>`_
+.. [#] Blevins, A.M., Minton, D.A., Huang, Y.H., Du, J., Tremblay, M.M., Fassett, C.I., 2025. Apollo Impact Melts Record a Rapidly Declining Impact Rate in the Late Imbrian. Journal of Geophysical Research: Planets 130, e2024JE008722. `doi:10.1029/2024JE008722 <https://doi.org/10.1029/2024JE008722>`_
+.. [#] Costello, E.S., Ghent, R.R., Lucey, P.G., 2018. The mixing of lunar regolith: Vital updates to a canonical model. Icarus 314, 327-344. `doi:10.1016/j.icarus.2018.05.023 <https://doi.org/10.1016/j.icarus.2018.05.023>`_
+.. [#] Gault, D.E., Hörz, F., Brownlee, D.E., Hartung, J.B., 1974. Mixing of the lunar regolith, in: Proceedings of the 5th Lunar Science Conference. pp. 2365-2386. `ADS <https://ui.adsabs.harvard.edu/abs/1974LPSC....5.2365G/abstract>`__
 """
 # cratermaker: prerender=true
 

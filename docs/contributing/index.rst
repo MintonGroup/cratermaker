@@ -10,67 +10,98 @@
 Contributing to Cratermaker
 ***************************
 
-Contributions of all kinds—bug reports, feature requests, documentation improvements, and code pull requests—are welcome via our `GitHub repository <https://github.com/MintonGroup/cratermaker>`__ and `Issues <https://github.com/MintonGroup/cratermaker/issues>`__ tracker.
+Contributions of all kinds—bug reports, scientific model improvements, performance optimizations, documentation fixes, and new gallery examples—are welcome via our `GitHub repository <https://github.com/MintonGroup/cratermaker>`__, `Issues tracker <https://github.com/MintonGroup/cratermaker/issues>`__, and `Discussions <https://github.com/MintonGroup/cratermaker/discussions>`__.
 
-Architecture Overview
-=====================
+Developer Guides
+================
 
-Cratermaker is a hybrid Rust/Python project with a strict separation of concerns across three layers:
+.. grid:: 1 1 2 2
+    :gutter: 2
 
-- ``crates/cratermaker-components``: Pure, Python-agnostic Rust library containing all performance-critical algorithms (geodesic mesh generation, spherical KD-trees, crater morphology and parallel emplacement, diffusive degradation, slope collapse, crater counting, subsurface stratigraphy, and Zarr v3 / Parquet storage). This crate has **no** dependency on ``pyo3`` or ``numpy``.
-- ``crates/cratermaker-py``: Thin PyO3/NumPy FFI binding layer that marshals Python/NumPy arrays to and from ``cratermaker-components`` and releases the GIL (``py.detach``) around parallel Rust kernels.
-- ``cratermaker/``: High-level Python package providing the user-facing component API, ``Simulation`` driver, scientific catalogues, visualization, and CLI.
+    .. grid-item-card:: Architecture & Design Principles
+        :link: architecture
+        :link-type: doc
 
-Development Setup
-=================
+        Repository layout, strict separation between Rust (``cratermaker-components``), PyO3 bindings (``cratermaker-py``), and Python (``cratermaker``), storage formats, and reasonable defaults.
 
-1. Install a **nightly Rust toolchain** (automatically selected by ``rust-toolchain.toml`` when using ``rustup``) and **Python 3.12+**. See :ref:`ug-installation-from-source` for system prerequisites.
-2. Create a virtual environment and install Cratermaker with test and documentation dependencies:
+    .. grid-item-card:: Adding & Extending Components
+        :link: components
+        :link-type: doc
+
+        How to implement and register new component models, define ``@parameter`` properties, add Rust kernels and ``.pyi`` type stubs, and wire API documentation.
+
+    .. grid-item-card:: Testing, Linting & Documentation
+        :link: testing-and-docs
+        :link-type: doc
+
+        Running ``cargo test``, ``cargo clippy``, ``pytest``, and ``ruff``, building Sphinx docs, and managing pre-rendered 3D gallery caches with Git LFS.
+
+    .. grid-item-card:: Benchmarking & Profiling
+        :link: benchmarking
+        :link-type: doc
+
+        Tracking cross-release wall time, peak RSS memory, and disk usage with ``benchmarks/bench_releases.py``, plus Python and Rust profiling workflows.
+
+Quickstart Development Setup
+============================
+
+1. **Prerequisites**: Install **Python 3.12+**, the **stable Rust toolchain** (Rust 2024 edition via `rustup <https://rustup.rs/>`__), and `Git LFS <https://git-lfs.com/>`__ (used for pre-rendered 3D ``.vtksz`` documentation scenes). See :ref:`ug-installation-from-source` for platform-specific system libraries.
+
+2. **Clone and create a virtual environment**:
 
    .. code-block:: console
 
+       git clone https://github.com/MintonGroup/cratermaker.git
+       cd cratermaker
+       git lfs pull
+       python3 -m venv .venv
+       source .venv/bin/activate
        pip install -e ".[tests,docs]"
 
-3. Rebuild the optimized Rust extension after Rust changes:
+3. **Install repository Git hooks** (verifies pre-rendered gallery caches stay synchronized before commits without clobbering Git LFS hooks):
 
    .. code-block:: console
 
+       python buildscripts/install_hooks.py
+
+4. **Recompile the Rust extension** after editing files under ``crates/``:
+
+   .. code-block:: console
+
+       # Fast incremental debug build for quick iteration
+       maturin develop
+
+       # Optimized release build (recommended before running full test suites, docs, or benchmarks)
        maturin develop --release
 
-Running Tests and Linters
-=========================
+Pull Request Checklist
+======================
 
-Run the Rust unit test suite:
+Before opening a pull request against ``main``:
 
-.. code-block:: console
+1. **Rust lints & unit tests pass** with zero warnings:
 
-    cargo test -p cratermaker-components
+   .. code-block:: console
 
-Run the Python unit test suite:
+       cargo clippy --workspace --all-targets -- -D warnings
+       cargo test --workspace
 
-.. code-block:: console
+2. **Python lints & unit tests pass**:
 
-    python -m unittest discover -s tests
+   .. code-block:: console
 
-Run Ruff to check Python formatting and linting:
+       ruff check cratermaker tests examples benchmarks
+       pytest -m "not network"
 
-.. code-block:: console
+3. **Type stubs match compiled bindings**: If you added, renamed, or removed any PyO3 functions, classes, or constants in ``crates/cratermaker-py/``, update ``cratermaker/bindings.pyi`` to match.
+4. **Gallery pre-render cache is up to date**: If you modified any script under ``examples/``, run ``make -C docs prerender`` and verify ``python docs/_exts/gallery_prerender.py --check`` exits cleanly.
+5. **Release notes**: Summarize user-visible bug fixes, API additions, or performance improvements under the active development section of ``docs/whats-new.rst``.
 
-    ruff check cratermaker tests
+.. toctree::
+   :maxdepth: 2
+   :hidden:
 
-Documentation
-=============
-
-To build the Sphinx HTML documentation locally:
-
-.. code-block:: console
-
-    cd docs
-    make clean
-    make rtdhtml
-
-If you edit gallery examples, install the repository Git ``pre-commit`` hook so pre-rendered gallery caches stay synchronized:
-
-.. code-block:: console
-
-    python buildscripts/install_hooks.py
+   architecture
+   components
+   testing-and-docs
+   benchmarking

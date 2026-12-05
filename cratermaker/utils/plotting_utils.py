@@ -1361,7 +1361,7 @@ def plot_isochrons(
     equilibrium : bool, str, or float, default=False
         Overlay an equilibrium reference line.
     saturation : bool, default=False
-        Overlay the Melosh (1989) geometric saturation line.
+        Overlay the Melosh (1989) [#]_ geometric saturation line.
     xlim, ylim : tuple of (float, float), optional
         Explicit axis limits in plot units.
     title : str, optional
@@ -1388,6 +1388,10 @@ def plot_isochrons(
     Returns
     -------
     matplotlib.axes.Axes or SFDPlot
+
+    References
+    ----------
+    .. [#] Melosh, H.J., 1989. Impact Cratering: A Geologic Process. Oxford University Press, New York. `ADS <https://ui.adsabs.harvard.edu/abs/1989icgp.book.....M/abstract>`__
     """
     if close_when_done is None:
         close_when_done = save and not show and not return_plot and ax is None

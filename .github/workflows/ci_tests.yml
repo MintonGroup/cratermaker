@@ -76,7 +76,7 @@ jobs:
 
       - name: Lint Python codebase with Ruff
         if: matrix.dep-resolution == 'latest' && matrix.python-version == '3.13'
-        run: .venv/bin/ruff check cratermaker tests examples
+        run: .venv/bin/ruff check cratermaker tests examples benchmarks
 
       - name: Print resolved dependency versions
         if: matrix.dep-resolution == 'latest' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

@@ -170,6 +170,7 @@ convention = "numpy"
 "*.pyi" = ["N801", "D"]
 "cratermaker/_version_utils.py" = ["S603", "S607"]
 "cratermaker/core/_sim_plotting.py" = ["S603"]
+"benchmarks/**/*.py" = ["S603", "S310"]
 "tests/**/*.py" = [
     "D100",
     "D101",

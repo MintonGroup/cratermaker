@@ -280,11 +280,8 @@ class BasicMoonCrater(MorphologyCrater):
         -------
         BasicMoonCrater
             The new crater.
-
-        References
-        ----------
-        TODO: Update with Minton et al. (2026) info once done.
         """
+        # TODO: Add a References section citing Minton et al. (2026) once it is published.
         input_args = locals()
         source = crater
         from cratermaker.components.morphology import Morphology
@@ -1495,7 +1492,7 @@ class BasicMoonMorphology(Morphology):
         """
         Computes the degradation function, which defines the topographic degradation that each crater contributes to the surface.
 
-        This function implements a combination of the model by Minton et al. (2019) [#]_ for small craters and Riedel et al. (2020) [#]_ for large craters. It is currently not well-constrained, so may change in the future.
+        This function implements a combination of the model by Minton et al. (2019) [#bmm_m19]_ for small craters and Riedel et al. (2020) [#bmm_r20]_ for large craters. It is currently not well-constrained, so may change in the future.
 
         Parameters
         ----------
@@ -1512,8 +1509,8 @@ class BasicMoonMorphology(Morphology):
 
         References
         ----------
-        .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., (2019). The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
-        .. [#] Riedel, C., Minton, D.A., Michael, G., Orgel, C., Bogert, C.H. van der, Hiesinger, H., 2020. Degradation of Small Simple and Large Complex Lunar Craters: Not a Simple Scale Dependence. Journal of Geophysical Research: Planets 125, e2019JE006273. `doi:10.1029/2019JE006273 <https://doi.org/10.1029/2019JE006273>`_
+        .. [#bmm_m19] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
+        .. [#bmm_r20] Riedel, C., Minton, D.A., Michael, G., Orgel, C., van der Bogert, C.H., Hiesinger, H., 2020. Degradation of Small Simple and Large Complex Lunar Craters: Not a Simple Scale Dependence. Journal of Geophysical Research: Planets 125, e2019JE006273. `doi:10.1029/2019JE006273 <https://doi.org/10.1029/2019JE006273>`_
         """
         fe_val = float(self.fe if fe is None else fe)
         deg_params = self._degradation_params_dict(fe=fe_val)
@@ -1599,7 +1596,7 @@ class BasicMoonMorphology(Morphology):
     @parameter
     def fe(self) -> float:
         """
-        Distal degradation and ray extent factor (in crater radii ``R``, Minton et al. 2019).
+        Distal degradation and ray extent factor (in crater radii ``R``, Minton et al. 2019 [#bmm_m19]_).
 
         Controls the outer extent of rays and distal degradation, the normalization of ``ray_patterns``,
         ``degradation_function``, subpixel degradation quadrature, and ``HiResLocalSurface`` superdomain sizing.
@@ -1678,7 +1675,7 @@ class BasicMoonMorphology(Morphology):
 
     @parameter
     def deg_kv1(self) -> float:
-        """Calibrated visibility threshold coefficient $K_{v,1}$ in Minton et al. (2019) Eq. 32."""
+        """Calibrated visibility threshold coefficient $K_{v,1}$ in Minton et al. (2019) [#bmm_m19]_ Eq. 32."""
         return self._deg_kv1
 
     @deg_kv1.setter
@@ -1693,7 +1690,7 @@ class BasicMoonMorphology(Morphology):
 
     @parameter
     def deg_neq1(self) -> float:
-        """Mare equilibrium density normalization $N_{eq,1}$ in Minton et al. (2019) Eq. 32."""
+        """Mare equilibrium density normalization $N_{eq,1}$ in Minton et al. (2019) [#bmm_m19]_ Eq. 32."""
         return self._deg_neq1
 
     @deg_neq1.setter
@@ -1708,7 +1705,7 @@ class BasicMoonMorphology(Morphology):
 
     @parameter
     def deg_eta(self) -> float:
-        r"""Production function slope $\eta$ in Minton et al. (2019) Eq. 32."""
+        r"""Production function slope $\eta$ in Minton et al. (2019) [#bmm_m19]_ Eq. 32."""
         return self._deg_eta
 
     @deg_eta.setter
@@ -1723,7 +1720,7 @@ class BasicMoonMorphology(Morphology):
 
     @parameter
     def deg_gamma(self) -> float:
-        r"""Visibility power-law exponent $\gamma$ in Minton et al. (2019) Eq. 32."""
+        r"""Visibility power-law exponent $\gamma$ in Minton et al. (2019) [#bmm_m19]_ Eq. 32."""
         return self._deg_gamma
 
     @deg_gamma.setter
@@ -1738,7 +1735,7 @@ class BasicMoonMorphology(Morphology):
 
     @parameter
     def deg_beta(self) -> float:
-        r"""Crater-to-degradation scaling exponent $\beta$ in Minton et al. (2019) Eq. 32."""
+        r"""Crater-to-degradation scaling exponent $\beta$ in Minton et al. (2019) [#bmm_m19]_ Eq. 32."""
         return self._deg_beta
 
     @deg_beta.setter
@@ -1753,7 +1750,7 @@ class BasicMoonMorphology(Morphology):
 
     @parameter
     def deg_kd1(self) -> float:
-        r"""Small-crater degradation coefficient $K_{d,1}$ (Minton et al. 2019 Eq. 11 & Eq. 32).
+        r"""Small-crater degradation coefficient $K_{d,1}$ (Minton et al. 2019 [#bmm_m19]_ Eq. 11 & Eq. 32).
 
         If not explicitly set (or reset to ``None``), computed dynamically from
         ``(deg_kv1, fe, deg_neq1, deg_eta, deg_gamma, deg_beta)`` via Minton et al. (2019) Eq. 32.
@@ -1807,7 +1804,13 @@ class BasicMoonMorphology(Morphology):
 
     @parameter
     def ray_nmax(self) -> int:
-        """Base ray count offset for the CTEM / Blevins et al. (2025) layered ray pattern model."""
+        """
+        Base ray count offset for the CTEM / Blevins et al. (2025a) [#]_ layered ray pattern model.
+
+        References
+        ----------
+        .. [#] Blevins, A.M., Minton, D.A., Huang, Y.H., Du, J., Tremblay, M.M., Fassett, C.I., 2025. Apollo Impact Melts Record a Rapidly Declining Impact Rate in the Late Imbrian. Journal of Geophysical Research: Planets 130, e2024JE008722. `doi:10.1029/2024JE008722 <https://doi.org/10.1029/2024JE008722>`_
+        """
         return self._ray_nmax
 
     @ray_nmax.setter
@@ -1863,7 +1866,7 @@ class BasicMoonMorphology(Morphology):
 
     @parameter
     def ray_q(self) -> int:
-        """Distal degradation radial rise exponent $q$ in Minton et al. (2019) Eq. 42."""
+        """Distal degradation radial rise exponent $q$ in Minton et al. (2019) [#bmm_m19]_ Eq. 42."""
         return self._ray_q
 
     @ray_q.setter

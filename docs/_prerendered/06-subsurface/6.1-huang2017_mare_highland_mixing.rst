@@ -25,17 +25,21 @@ Mare/Highlands Impact Mixing Animation (Huang et al., 2017)
 
 This example uses Cratermaker's |Subsurface| component to model lateral and vertical impact mixing across a lunar mare/highlands contact over 3.5 Ga, inspired by Huang et al. (2017) [#]_.
 
-We initialize a |HiResLocalSurface| centered on a sharp N–S mare/highlands contact with a semi-infinite bright highland anorthosite basement everywhere and a 3 km thick, Grimaldi-scale (~200 km across) mare basalt deposit extending westward into the superdomain. Craters are emplaced with the CTEM/Blevins ray model enabled (``do_rays=True``), native lateral transport from diffusive degradation and slope collapse, and stochastic Gault (1974) / Costello et al. (2018) + Minton et al. (2019) vertical gardening.
+We initialize a |HiResLocalSurface| centered on a sharp N–S mare/highlands contact with a semi-infinite bright highland anorthosite basement everywhere and a 3 km thick, Grimaldi-scale (~200 km across) mare basalt deposit extending westward into the superdomain. Craters are emplaced with the CTEM ray model of Blevins et al. (2025a) [#]_ enabled (``do_rays=True``), native lateral transport from diffusive degradation and slope collapse, and stochastic Gault (1974) [#]_ / Costello et al. (2018) [#]_ + Minton et al. (2019) [#]_ vertical gardening.
 
 A ``save_action`` captures each interval's hillshaded basalt-fraction map alongside its mean compositional gradient profile (compared with the Clementine UV/VIS Grimaldi profile of Li & Mustard, 2000 [#]_), assembling the frames directly into a looping Matplotlib animation.
 
 References
 ----------
 
-.. [#] Huang, Y.-H., Minton, D. A., Hirabayashi, M., Elliott, J. R., Richardson, J. E., Fassett, C. I., & Zellner, N. E. B. (2017). Heterogeneous impact transport on the Moon. *Journal of Geophysical Research: Planets*, 122, 1158–1180. `doi:10.1002/2016JE005160 <https://doi.org/10.1002/2016JE005160>`_
-.. [#] Li, L., & Mustard, J. F. (2000). Compositional gradients across mare-highland contacts: Importance and geological implication of lateral transport. *Journal of Geophysical Research: Planets*, 105(E8), 20431–20450. `doi:10.1029/1999JE001168 <https://doi.org/10.1029/1999JE001168>`_
+.. [#] Huang, Y.-H., Minton, D.A., Hirabayashi, M., Elliott, J.R., Richardson, J.E., Fassett, C.I., Zellner, N.E.B., 2017. Heterogeneous impact transport on the Moon. Journal of Geophysical Research: Planets 122, 1158-1180. `doi:10.1002/2016JE005160 <https://doi.org/10.1002/2016JE005160>`_
+.. [#] Blevins, A.M., Minton, D.A., Huang, Y.H., Du, J., Tremblay, M.M., Fassett, C.I., 2025. Apollo Impact Melts Record a Rapidly Declining Impact Rate in the Late Imbrian. Journal of Geophysical Research: Planets 130, e2024JE008722. `doi:10.1029/2024JE008722 <https://doi.org/10.1029/2024JE008722>`_
+.. [#] Gault, D.E., Hörz, F., Brownlee, D.E., Hartung, J.B., 1974. Mixing of the lunar regolith, in: Proceedings of the 5th Lunar Science Conference. pp. 2365-2386. `ADS <https://ui.adsabs.harvard.edu/abs/1974LPSC....5.2365G/abstract>`__
+.. [#] Costello, E.S., Ghent, R.R., Lucey, P.G., 2018. The mixing of lunar regolith: Vital updates to a canonical model. Icarus 314, 327-344. `doi:10.1016/j.icarus.2018.05.023 <https://doi.org/10.1016/j.icarus.2018.05.023>`_
+.. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
+.. [#] Li, L., Mustard, J.F., 2000. Compositional gradients across mare-highland contacts: Importance and geological implication of lateral transport. Journal of Geophysical Research: Planets 105, 20431-20450. `doi:10.1029/1999JE001168 <https://doi.org/10.1029/1999JE001168>`_
 
-.. GENERATED FROM PYTHON SOURCE LINES 19-247
+.. GENERATED FROM PYTHON SOURCE LINES 23-251
 
 
 
@@ -48,23 +52,8 @@ References
 
 
 
-.. rst-class:: sphx-glr-script-out
-
- .. code-block:: none
-
-    Creating a new grid
-    Center of local region: (0.0, 0.0)
-    Radius of local region: 20.00 km
-    Local region pixel size: 100.0 m
-    Generated 125629 points in the local region.
-    Generated 45036 points in the superdomain region.
 
 
-
-
-
-
-|
 
 .. code-block:: Python
 
@@ -300,7 +289,7 @@ References
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (4 minutes 49.619 seconds)
+   **Total running time of the script:** (4 minutes 54.018 seconds)
 
 
 .. _sphx_glr_download_auto_examples_06-subsurface_6.1-huang2017_mare_highland_mixing.py:

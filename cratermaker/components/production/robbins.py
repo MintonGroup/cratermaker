@@ -15,7 +15,7 @@ class RobbinsProduction(NeukumProduction):
     Uses the lunar Neukum Production Function (NPF) size-frequency distribution shape
     coupled to the Robbins (2014) [#rob_r14]_ lunar chronology function, which exhibits a steeper
     decline in impactor flux during the Late Imbrian (~3.0-3.9 Ga) than Neukum et al. (2001) [#rob_n01]_
-    (see also Blevins et al., 2025 [#rob_b25]_).
+    (see also Blevins et al., 2025a [#rob_b25]_).
 
     Notes
     -----
@@ -96,7 +96,7 @@ class RobbinsProduction(NeukumProduction):
 
     @property
     def valid_fits(self) -> list[str]:
-        """The valid chronology fit forms from Robbins (2014) Table 2."""
+        """The valid chronology fit forms from Robbins (2014) [#rob_r14]_ Table 2."""
         return list(production_bindings.robbins_fits())
 
     @parameter
@@ -120,20 +120,20 @@ class RobbinsProduction(NeukumProduction):
 
     @property
     def Cexp(self) -> float:
-        """Exponential coefficient (alpha) of the Robbins (2014) chronology function."""
+        """Exponential coefficient (alpha) of the Robbins (2014) [#rob_r14]_ chronology function."""
         return self._model.parameters["Cexp"]
 
     @property
     def tau(self) -> float:
-        """Exponential decay time constant (1 / beta, in Gyr) of the Robbins (2014) chronology function."""
+        """Exponential decay time constant (1 / beta, in Gyr) of the Robbins (2014) [#rob_r14]_ chronology function."""
         return self._model.parameters["tau"]
 
     @property
     def Clin(self) -> float:
-        """Linear coefficient (gamma) of the Robbins (2014) chronology function."""
+        """Linear coefficient (gamma) of the Robbins (2014) [#rob_r14]_ chronology function."""
         return self._model.parameters["Clin"]
 
     @property
     def Cquad(self) -> float:
-        """Quadratic coefficient (delta) of the Robbins (2014) chronology function."""
+        """Quadratic coefficient (delta) of the Robbins (2014) [#rob_r14]_ chronology function."""
         return self._model.parameters["Cquad"]

@@ -86,6 +86,9 @@ docs/_images/local_surface_hillshade_ejecta_thickness000000.png
 !buildscripts/
 !buildscripts/*.py
 !buildscripts/*.sh
+!benchmarks/
+!benchmarks/README.md
+!benchmarks/*.py
 !.githooks/
 !.githooks/*
 !.github/

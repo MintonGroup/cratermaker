@@ -47,10 +47,18 @@ and a chronology. We give each term its own power law in diameter through its va
 ``_function`` directly. Since the power laws only join the two calibrations, the model is meant for craters of about 1 to
 20 km.
 
+Below, we compare our production function with the two built-in lunar chronologies, Neukum et al. (2001) [#]_ and
+Robbins (2014) [#]_, and with the crater densities measured at the Chang'e-5 landing site (Che et al., 2021 [#]_) and on
+the Fra Mauro and Imbrium highlands (Orgel et al., 2018 [#]_). Then we use it in a simulation.
+
 References
 ----------
 
-.. [#] Nesvorný, D., Roig, F.V., Vokrouhlický, D., Bottke, W.F., Marchi, S., Morbidelli, A., Deienno, R., 2023. Early bombardment of the moon: Connecting the lunar crater record to the terrestrial planet formation. Icarus 399, 115545. `doi: 10.1016/j.icarus.2023.115545 <https://doi.org/10.1016/j.icarus.2023.115545>`_
+.. [#] Nesvorný, D., Roig, F.V., Vokrouhlický, D., Bottke, W.F., Marchi, S., Morbidelli, A., Deienno, R., 2023. Early bombardment of the moon: Connecting the lunar crater record to the terrestrial planet formation. Icarus 399, 115545. `doi:10.1016/j.icarus.2023.115545 <https://doi.org/10.1016/j.icarus.2023.115545>`_
+.. [#] Neukum, G., Ivanov, B.A., Hartmann, W.K., 2001. Cratering Records in the Inner Solar System in Relation to the Lunar Reference System. Space Science Reviews 96, 55-86. `doi:10.1023/A:1011989004263 <https://doi.org/10.1023/A:1011989004263>`_
+.. [#] Robbins, S.J., 2014. New crater calibrations for the lunar crater-age chronology. Earth and Planetary Science Letters 403, 188-198. `doi:10.1016/j.epsl.2014.06.038 <https://doi.org/10.1016/j.epsl.2014.06.038>`_
+.. [#] Che, X., Nemchin, A., Liu, D., Long, T., Wang, C., Norman, M.D., Joy, K.H., Tartese, R., Head, J., Jolliff, B., Snape, J.F., Neal, C.R., Whitehouse, M.J., Crow, C., Benedix, G., Jourdan, F., Yang, Z., Yang, C., Liu, J., Xie, S., Bao, Z., Fan, R., Li, D., Li, Z., Webb, S.G., 2021. Age and composition of young basalts on the Moon, measured from samples returned by Chang'e-5. Science 374, 887-890. `doi:10.1126/science.abl7957 <https://doi.org/10.1126/science.abl7957>`_
+.. [#] Orgel, C., Michael, G., Fassett, C.I., van der Bogert, C.H., Riedel, C., Kneissl, T., Hiesinger, H., 2018. Ancient Bombardment of the Inner Solar System: Reinvestigation of the "Fingerprints" of Different Impactor Populations on the Lunar Surface. Journal of Geophysical Research: Planets 123, 748-762. `doi:10.1002/2017JE005451 <https://doi.org/10.1002/2017JE005451>`_
 """
 
 import numpy as np
