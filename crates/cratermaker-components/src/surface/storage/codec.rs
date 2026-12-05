@@ -188,7 +188,9 @@ impl VarData {
                     Ok(VarData::I32(bytemuck::pod_collect_to_vec(bytes)))
                 }
                 "bool" => Ok(VarData::Bool(bytes.to_vec())),
-                other => Err(CratermakerError::InvalidInput(format!("Unsupported dtype: {other}"))),
+                other => Err(CratermakerError::InvalidInput(format!(
+                    "Unsupported dtype: {other}"
+                ))),
             }
         }
         #[cfg(not(target_endian = "little"))]
@@ -231,7 +233,9 @@ impl VarData {
                         .collect(),
                 )),
                 "bool" => Ok(VarData::Bool(bytes.to_vec())),
-                other => Err(CratermakerError::InvalidInput(format!("Unsupported dtype: {other}"))),
+                other => Err(CratermakerError::InvalidInput(format!(
+                    "Unsupported dtype: {other}"
+                ))),
             }
         }
     }
@@ -403,7 +407,13 @@ pub(super) fn compute_delta(
 
     let nnz = changed_indices.len();
     if nnz == 0 {
-        return Ok((DeltaEncoding::Unchanged, 0, effective_new, Vec::new(), Vec::new()));
+        return Ok((
+            DeltaEncoding::Unchanged,
+            0,
+            effective_new,
+            Vec::new(),
+            Vec::new(),
+        ));
     }
 
     if n > 0 && (nnz as f64 / n as f64) <= SPARSE_THRESHOLD {
@@ -424,19 +434,26 @@ pub(super) fn compute_delta(
         ))
     } else {
         let shuffled = byte_shuffle(&xor_bytes, itemsize);
-        Ok((DeltaEncoding::DenseXor, nnz, effective_new, Vec::new(), shuffled))
+        Ok((
+            DeltaEncoding::DenseXor,
+            nnz,
+            effective_new,
+            Vec::new(),
+            shuffled,
+        ))
     }
 }
-
 
 /// Create (or overwrite the metadata of) a Zarr v3 group at `path`.
 pub(crate) fn ensure_group(store: &ReadableWritableListableStorage, path: &str) -> Result<()> {
     let group = GroupBuilder::new()
         .build(store.clone(), path)
-        .map_err(|e| CratermakerError::Storage(format!("Failed to build Zarr group {path}: {e}")))?;
-    group
-        .store_metadata()
-        .map_err(|e| CratermakerError::Storage(format!("Failed to write Zarr group metadata {path}: {e}")))?;
+        .map_err(|e| {
+            CratermakerError::Storage(format!("Failed to build Zarr group {path}: {e}"))
+        })?;
+    group.store_metadata().map_err(|e| {
+        CratermakerError::Storage(format!("Failed to write Zarr group metadata {path}: {e}"))
+    })?;
     Ok(())
 }
 
@@ -467,12 +484,12 @@ pub(crate) fn write_typed_array(
     );
     builder.attributes(attrs);
 
-    let array = builder
-        .build(store.clone(), path)
-        .map_err(|e| CratermakerError::Storage(format!("Failed to build Zarr array {path}: {e}")))?;
-    array
-        .store_metadata()
-        .map_err(|e| CratermakerError::Storage(format!("Failed to store metadata for {path}: {e}")))?;
+    let array = builder.build(store.clone(), path).map_err(|e| {
+        CratermakerError::Storage(format!("Failed to build Zarr array {path}: {e}"))
+    })?;
+    array.store_metadata().map_err(|e| {
+        CratermakerError::Storage(format!("Failed to store metadata for {path}: {e}"))
+    })?;
 
     if !payload.data.is_empty() {
         let chunk_idx = vec![0u64; payload.shape.len()];
@@ -554,7 +571,8 @@ pub(crate) fn read_typed_array(
                 .map_err(|e| CratermakerError::Storage(format!("Failed to read {path}: {e}")))?;
             Ok(VarData::Bool(v.into_iter().map(u8::from).collect()))
         }
-        other => Err(CratermakerError::Storage(format!("Unsupported dtype {other} at {path}"))),
+        other => Err(CratermakerError::Storage(format!(
+            "Unsupported dtype {other} at {path}"
+        ))),
     }
 }
-

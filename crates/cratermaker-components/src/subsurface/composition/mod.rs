@@ -124,17 +124,27 @@ mod tests {
         // Exact per-material volume conservation across ejecta faces:
         let dep_anorth = distal_f[0] * 10.0 * 100.0 + prox_f[0] * 15.0 * 100.0;
         let dep_basalt = distal_f[1] * 10.0 * 100.0 + prox_f[1] * 15.0 * 100.0;
-        assert!((dep_anorth - 1000.0).abs() < 1e-9, "anorthosite vol={dep_anorth}");
-        assert!((dep_basalt - 1500.0).abs() < 1e-9, "basalt vol={dep_basalt}");
+        assert!(
+            (dep_anorth - 1000.0).abs() < 1e-9,
+            "anorthosite vol={dep_anorth}"
+        );
+        assert!(
+            (dep_basalt - 1500.0).abs() < 1e-9,
+            "basalt vol={dep_basalt}"
+        );
     }
 
     #[test]
     fn test_ragged_roundtrip() {
         let mut stack = CompositionStack::new(4);
-        stack.add_material(MaterialSpec::new("anorthosite")).unwrap();
+        stack
+            .add_material(MaterialSpec::new("anorthosite"))
+            .unwrap();
         stack.add_material(MaterialSpec::new("basalt")).unwrap();
         stack.set_basement_uniform("anorthosite", 0.0).unwrap();
-        stack.add_initial_layer("basalt", &[0.0, 10.0, 20.0, 0.0], 0.0).unwrap();
+        stack
+            .add_initial_layer("basalt", &[0.0, 10.0, 20.0, 0.0], 0.0)
+            .unwrap();
 
         let rdata = stack.to_ragged_face_data().unwrap();
         let restored = CompositionStack::from_ragged_face_data(&rdata).unwrap();
@@ -158,8 +168,12 @@ mod tests {
         stack.set_basement_uniform("anorthosite", 0.0).unwrap();
         // Face 0: 100 m competent basalt with a 0.1 m fragmented anorthosite ray veneer on top
         // Face 1: bare competent anorthosite basement (mixing converts top 1.0 m into fragmented regolith)
-        stack.add_initial_layer("basalt", &[100.0, 0.0], 0.0).unwrap();
-        stack.add_initial_layer("anorthosite", &[0.1, 0.0], 1.0).unwrap();
+        stack
+            .add_initial_layer("basalt", &[100.0, 0.0], 0.0)
+            .unwrap();
+        stack
+            .add_initial_layer("anorthosite", &[0.1, 0.0], 1.0)
+            .unwrap();
 
         // Before mixing: top layer (depth=0) on face 0 is 100% anorthosite veneer; regolith is 0.1 m on face 0, 0 m on face 1
         assert!((stack.surface_fraction("anorthosite", 0.0, None).unwrap()[0] - 1.0).abs() < 1e-12);
@@ -186,13 +200,19 @@ mod tests {
     #[test]
     fn test_lateral_transport_conserves_volume_exactly() {
         let mut stack = CompositionStack::new(4);
-        stack.add_material(MaterialSpec::new("anorthosite")).unwrap();
+        stack
+            .add_material(MaterialSpec::new("anorthosite"))
+            .unwrap();
         stack.add_material(MaterialSpec::new("basalt")).unwrap();
         stack.set_basement_uniform("anorthosite", 0.0).unwrap();
         // Thick explicit layers on all 4 faces so pops never hit basement:
         // Face 0,1: 50 m basalt; Face 2,3: 50 m anorthosite
-        stack.add_initial_layer("basalt", &[50.0, 50.0, 0.0, 0.0], 0.0).unwrap();
-        stack.add_initial_layer("anorthosite", &[0.0, 0.0, 50.0, 50.0], 0.0).unwrap();
+        stack
+            .add_initial_layer("basalt", &[50.0, 50.0, 0.0, 0.0], 0.0)
+            .unwrap();
+        stack
+            .add_initial_layer("anorthosite", &[0.0, 0.0, 50.0, 50.0], 0.0)
+            .unwrap();
 
         let areas = array![100.0, 150.0, 120.0, 80.0];
         let mut elev = array![100.0, 100.0, 100.0, 100.0];
@@ -201,10 +221,26 @@ mod tests {
 
         // Directed edge transfers including erosion, through-flow (face 1), and multi-donor deposition (face 2)
         let transfers = vec![
-            crate::surface::EdgeTransfer { src: 0, dst: 1, volume: 300.0 },
-            crate::surface::EdgeTransfer { src: 1, dst: 2, volume: 450.0 },
-            crate::surface::EdgeTransfer { src: 3, dst: 2, volume: 200.0 },
-            crate::surface::EdgeTransfer { src: 0, dst: 2, volume: 100.0 },
+            crate::surface::EdgeTransfer {
+                src: 0,
+                dst: 1,
+                volume: 300.0,
+            },
+            crate::surface::EdgeTransfer {
+                src: 1,
+                dst: 2,
+                volume: 450.0,
+            },
+            crate::surface::EdgeTransfer {
+                src: 3,
+                dst: 2,
+                volume: 200.0,
+            },
+            crate::surface::EdgeTransfer {
+                src: 0,
+                dst: 2,
+                volume: 100.0,
+            },
         ];
         stack.apply_lateral_transport_subset(None, areas.view(), &transfers);
         for t in &transfers {
@@ -224,7 +260,11 @@ mod tests {
         }
         // Face 2 (originally 100% anorthosite) must now have basalt transported onto its surface
         let bf = stack.surface_fraction("basalt", 1.0, None).unwrap();
-        assert!(bf[2] > 0.5, "expected basalt deposited onto face 2, got {}", bf[2]);
+        assert!(
+            bf[2] > 0.5,
+            "expected basalt deposited onto face 2, got {}",
+            bf[2]
+        );
     }
 
     #[test]
@@ -238,7 +278,18 @@ mod tests {
         stack.set_age_bins(3000.0, 0.0, 50.0).unwrap();
         // Onset distance = 10 R; crater radius = 500 m -> onset = 5000 m
         stack
-            .set_glass_production("impact glass", 0.1, 10.0, 1.5, 3.4e6, None, None, None, None, false)
+            .set_glass_production(
+                "impact glass",
+                0.1,
+                10.0,
+                1.5,
+                3.4e6,
+                None,
+                None,
+                None,
+                None,
+                false,
+            )
             .unwrap();
 
         // Seed preexisting old glass (age bin 40 -> ~2025 Ma) on BOTH inner (Zone I/III) and outer (Zone II) cavity faces
@@ -296,20 +347,37 @@ mod tests {
         let dist_hist = stack.columns[3].surface_age_histogram(1, 10.0, n_bins);
 
         // Proximal face (3 R < 10 R): NO newly formed young glass, HAS surviving old glass from Zone II
-        assert_eq!(prox_hist[young_bin], 0.0, "proximal ejecta inside onset should have no new glass");
-        assert!(prox_hist[old_bin as usize] > 0.15, "proximal ejecta should retain surviving old glass from Zone II");
+        assert_eq!(
+            prox_hist[young_bin], 0.0,
+            "proximal ejecta inside onset should have no new glass"
+        );
+        assert!(
+            prox_hist[old_bin as usize] > 0.15,
+            "proximal ejecta should retain surviving old glass from Zone II"
+        );
 
         // Distal face (16 R >= 10 R): HAS newly formed young glass, and old glass from Zone I was destroyed
-        assert!(dist_hist[young_bin] > 0.0, "distal ejecta beyond onset must receive newly formed young glass");
-        assert!(dist_hist[old_bin as usize] < 1e-12, "old glass in Zone I/III must be destroyed");
+        assert!(
+            dist_hist[young_bin] > 0.0,
+            "distal ejecta beyond onset must receive newly formed young glass"
+        );
+        assert!(
+            dist_hist[old_bin as usize] < 1e-12,
+            "old glass in Zone I/III must be destroyed"
+        );
 
         // Ragged roundtrip must preserve age histograms identically
         let rdata = stack.to_ragged_face_data().unwrap();
         let restored = CompositionStack::from_ragged_face_data(&rdata).unwrap();
         let (_, h_orig) = stack.age_distribution("impact glass", 10.0, None).unwrap();
-        let (_, h_rest) = restored.age_distribution("impact glass", 10.0, None).unwrap();
+        let (_, h_rest) = restored
+            .age_distribution("impact glass", 10.0, None)
+            .unwrap();
         for (a, b) in h_orig.iter().zip(h_rest.iter()) {
-            assert!((a - b).abs() < 1e-6, "age histogram mismatch after ragged roundtrip: {a} vs {b}");
+            assert!(
+                (a - b).abs() < 1e-6,
+                "age histogram mismatch after ragged roundtrip: {a} vs {b}"
+            );
         }
     }
 
@@ -319,12 +387,18 @@ mod tests {
         //          Face 2 (ejecta, +37 m), Face 3 (untouched) => V_cut = 10000, V_uplift = 4300, V_dep = 5700.
         // Shallow crater in 1000 m basalt over anorthosite basement, capped by 1 m inert surface tracer.
         let mut stack = CompositionStack::new(4);
-        stack.add_material(MaterialSpec::new("anorthosite")).unwrap();
+        stack
+            .add_material(MaterialSpec::new("anorthosite"))
+            .unwrap();
         stack.add_material(MaterialSpec::new("basalt")).unwrap();
         stack.add_material(MaterialSpec::new("tracer")).unwrap();
         stack.set_basement_uniform("anorthosite", 0.0).unwrap();
-        stack.add_initial_layer("basalt", &[1000.0, 1000.0, 1000.0, 1000.0], 0.0).unwrap();
-        stack.add_initial_layer("tracer", &[1.0, 1.0, 1.0, 1.0], 1.0).unwrap();
+        stack
+            .add_initial_layer("basalt", &[1000.0, 1000.0, 1000.0, 1000.0], 0.0)
+            .unwrap();
+        stack
+            .add_initial_layer("tracer", &[1.0, 1.0, 1.0, 1.0], 1.0)
+            .unwrap();
 
         let dist = array![200.0, 1100.0, 2500.0, 5000.0];
         let area = array![100.0, 100.0, 100.0, 100.0];
@@ -333,7 +407,8 @@ mod tests {
         let ejecta = array![0.0, 20.0, 37.0, 0.0];
         let datum = -3000.0;
 
-        let before_datum = stack.material_volumes_above_datum(area.view(), elev.view(), datum, None);
+        let before_datum =
+            stack.material_volumes_above_datum(area.view(), elev.view(), datum, None);
         let before_explicit = stack.explicit_material_volumes(area.view(), None);
 
         let cfg = CraterTransportConfig {
@@ -393,20 +468,57 @@ mod tests {
         // mare_glass rule (source="basalt") must produce ZERO mare_glass on Face 3, highland_glass rule
         // (source="anorthosite") must convert only from anorthosite, and old_glass must remain 0.10 intact!
         let mut stack = CompositionStack::new(4);
-        stack.add_material(MaterialSpec::new("anorthosite")).unwrap(); // 0
+        stack
+            .add_material(MaterialSpec::new("anorthosite"))
+            .unwrap(); // 0
         stack.add_material(MaterialSpec::new("basalt")).unwrap(); // 1
         stack.add_material(MaterialSpec::new("mare_glass")).unwrap(); // 2
-        stack.add_material(MaterialSpec::new("highland_glass")).unwrap(); // 3
+        stack
+            .add_material(MaterialSpec::new("highland_glass"))
+            .unwrap(); // 3
         stack.add_material(MaterialSpec::new("old_glass")).unwrap(); // 4
         stack.set_basement_uniform("anorthosite", 0.0).unwrap();
         stack
-            .set_glass_production("mare_glass", 0.10, 10.0, 1.5, 3.4e6, Some("basalt"), None, None, None, false)
+            .set_glass_production(
+                "mare_glass",
+                0.10,
+                10.0,
+                1.5,
+                3.4e6,
+                Some("basalt"),
+                None,
+                None,
+                None,
+                false,
+            )
             .unwrap();
         stack
-            .set_glass_production("highland_glass", 0.10, 10.0, 1.5, 3.4e6, Some("anorthosite"), None, None, None, false)
+            .set_glass_production(
+                "highland_glass",
+                0.10,
+                10.0,
+                1.5,
+                3.4e6,
+                Some("anorthosite"),
+                None,
+                None,
+                None,
+                false,
+            )
             .unwrap();
         stack
-            .set_glass_production("old_glass", 0.0, 10.0, 1.5, 3.4e6, None, None, None, None, false)
+            .set_glass_production(
+                "old_glass",
+                0.0,
+                10.0,
+                1.5,
+                3.4e6,
+                None,
+                None,
+                None,
+                None,
+                false,
+            )
             .unwrap();
 
         // Face 0: 90% anorthosite + 10% old_glass (at r=200 > r_shock ~ 163, so Zone II survives!)
@@ -452,16 +564,29 @@ mod tests {
         );
 
         let distal = stack.columns[3].surface_fractions(10.0, 5);
-        assert_eq!(distal[2], 0.0, "mare_glass must not form from pure anorthosite streamtube");
-        assert!(distal[3] > 0.0 && distal[3] < 0.01, "highland_glass must form at realistic streamtube rate: {}", distal[3]);
-        assert!((distal[4] - 0.1).abs() < 1e-12, "surviving Zone II old_glass must not be overwritten: {}", distal[4]);
+        assert_eq!(
+            distal[2], 0.0,
+            "mare_glass must not form from pure anorthosite streamtube"
+        );
+        assert!(
+            distal[3] > 0.0 && distal[3] < 0.01,
+            "highland_glass must form at realistic streamtube rate: {}",
+            distal[3]
+        );
+        assert!(
+            (distal[4] - 0.1).abs() < 1e-12,
+            "surviving Zone II old_glass must not be overwritten: {}",
+            distal[4]
+        );
         assert!((distal.iter().sum::<f64>() - 1.0).abs() < 1e-14);
     }
 
     #[test]
     fn test_poisson_mixing_gardens_bare_unfragmented_basement() {
         let mut stack = CompositionStack::new(2);
-        stack.add_material(MaterialSpec::new("anorthosite")).unwrap();
+        stack
+            .add_material(MaterialSpec::new("anorthosite"))
+            .unwrap();
         stack.set_basement_uniform("anorthosite", 0.0).unwrap();
         assert!(stack.columns[0].layers.is_empty());
 
@@ -513,8 +638,12 @@ mod tests {
         //   Face 3 (r=850 m, z=-50  m): crater wall (above melt pool!)
         //   Face 4 (r=1500m, z=-250 m): outside crater rim (must NOT receive interior melt!)
         let mut stack = CompositionStack::new(5);
-        stack.add_material(MaterialSpec::new("anorthosite")).unwrap(); // 0
-        stack.add_material(MaterialSpec::new("impact melt")).unwrap(); // 1
+        stack
+            .add_material(MaterialSpec::new("anorthosite"))
+            .unwrap(); // 0
+        stack
+            .add_material(MaterialSpec::new("impact melt"))
+            .unwrap(); // 1
         stack.set_basement_uniform("anorthosite", 0.0).unwrap();
         // Seed 50 m of fragmented floor breccia on all faces so we verify melt sits coherently on top
         stack
@@ -596,9 +725,15 @@ mod tests {
         // Face 0 (deepest) has thicker melt sheet than Face 1 (2 m higher)
         let h0 = stack.columns[0].layers.last().unwrap().thickness;
         let h1 = stack.columns[1].layers.last().unwrap().thickness;
-        assert!((h0 - h1 - 2.0).abs() < 1e-9, "expected h0 - h1 == 2 m, got {h0} vs {h1}");
+        assert!(
+            (h0 - h1 - 2.0).abs() < 1e-9,
+            "expected h0 - h1 == 2 m, got {h0} vs {h1}"
+        );
         // Melt sheet is coherent (fragmented_fraction == 0.0) on top of fragmented breccia (1.0)
-        assert_eq!(stack.columns[0].layers.last().unwrap().fragmented_fraction, 0.0);
+        assert_eq!(
+            stack.columns[0].layers.last().unwrap().fragmented_fraction,
+            0.0
+        );
         assert_eq!(stack.columns[0].regolith_thickness(0.5), 0.0);
         assert_eq!(stack.columns[1].regolith_thickness(0.5), 0.0);
         // Central peak, wall, and exterior keep their original 50 m regolith and 0% melt
@@ -627,7 +762,10 @@ mod tests {
             let mut total_integ = 0.0_f64;
             for w in edges.windows(2) {
                 let f_avg = maxwell_z_streamtube_melt_fraction(w[0], w[1], u_m);
-                assert!(f_avg <= prev_f + 1e-14, "melt fraction must decrease monotonically with u");
+                assert!(
+                    f_avg <= prev_f + 1e-14,
+                    "melt fraction must decrease monotonically with u"
+                );
                 prev_f = f_avg;
                 total_integ += f_avg * (w[1] - w[0]);
             }
@@ -639,11 +777,26 @@ mod tests {
 
         // 2. End-to-end apply_crater_transport with 1 cavity face and 4 radial ejecta rings
         let mut stack = CompositionStack::new(5);
-        stack.add_material(MaterialSpec::new("anorthosite")).unwrap(); // 0
-        stack.add_material(MaterialSpec::new("impact melt")).unwrap(); // 1
+        stack
+            .add_material(MaterialSpec::new("anorthosite"))
+            .unwrap(); // 0
+        stack
+            .add_material(MaterialSpec::new("impact melt"))
+            .unwrap(); // 1
         stack.set_basement_uniform("anorthosite", 0.0).unwrap();
         stack
-            .set_glass_production("impact melt", 1.0, 0.0, 1.0, 3.4e6, None, None, None, None, true)
+            .set_glass_production(
+                "impact melt",
+                1.0,
+                0.0,
+                1.0,
+                3.4e6,
+                None,
+                None,
+                None,
+                None,
+                true,
+            )
             .unwrap();
 
         // Face 0: cavity (r=200 m, dz=-40 m)
@@ -698,8 +851,14 @@ mod tests {
             "expected strictly increasing radial melt enrichment: prox={f_prox}, mid1={f_mid1}, mid2={f_mid2}, dist={f_dist}"
         );
         // Distal ejecta should be strongly melt-enriched compared to average fm_ej, and proximal depleted
-        assert!(f_dist > 5.0 * fm_ej, "distal melt fraction {f_dist} should greatly exceed average {fm_ej}");
-        assert!(f_prox < 0.5 * fm_ej, "proximal melt fraction {f_prox} should be well below average {fm_ej}");
+        assert!(
+            f_dist > 5.0 * fm_ej,
+            "distal melt fraction {f_dist} should greatly exceed average {fm_ej}"
+        );
+        assert!(
+            f_prox < 0.5 * fm_ej,
+            "proximal melt fraction {f_prox} should be well below average {fm_ej}"
+        );
 
         // Total ejected melt volume must equal fm_ej * V_dep to machine precision
         let total_melt_vol = stack.explicit_material_volumes(area.view(), None)[1];

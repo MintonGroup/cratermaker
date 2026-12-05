@@ -166,8 +166,26 @@ mod tests {
     fn endpoint_roots_and_sign_errors() {
         let r = brentq(Ok, 0.0, 1.0, BRENTQ_XTOL, BRENTQ_RTOL, BRENTQ_MAXITER).unwrap();
         assert_eq!(r, BrentqResult::Converged(0.0));
-        let r = brentq(|x| Ok(x + 5.0), 0.0, 1.0, BRENTQ_XTOL, BRENTQ_RTOL, BRENTQ_MAXITER).unwrap();
+        let r = brentq(
+            |x| Ok(x + 5.0),
+            0.0,
+            1.0,
+            BRENTQ_XTOL,
+            BRENTQ_RTOL,
+            BRENTQ_MAXITER,
+        )
+        .unwrap();
         assert_eq!(r, BrentqResult::SignError);
-        assert!(brentq(|_| Ok(f64::NAN), 0.0, 1.0, BRENTQ_XTOL, BRENTQ_RTOL, BRENTQ_MAXITER).is_err());
+        assert!(
+            brentq(
+                |_| Ok(f64::NAN),
+                0.0,
+                1.0,
+                BRENTQ_XTOL,
+                BRENTQ_RTOL,
+                BRENTQ_MAXITER
+            )
+            .is_err()
+        );
     }
 }

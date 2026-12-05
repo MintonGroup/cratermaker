@@ -244,7 +244,9 @@ pub fn extract_opt_usize_indices(
 }
 
 /// Convert an optional Python `dict` of JSON-compatible attributes into a [`serde_json::Map`].
-pub fn attrs_from_py(attrs: Option<&Bound<'_, PyDict>>) -> serde_json::Map<String, serde_json::Value> {
+pub fn attrs_from_py(
+    attrs: Option<&Bound<'_, PyDict>>,
+) -> serde_json::Map<String, serde_json::Value> {
     let mut m = serde_json::Map::new();
     if let Some(d) = attrs {
         for (k, v) in d.iter() {

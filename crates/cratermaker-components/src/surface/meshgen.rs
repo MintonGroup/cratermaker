@@ -218,29 +218,27 @@ pub fn build_icosphere_voronoi(gridlevel: usize, fill_value: i64) -> IcosphereVo
 
     // 5. Sort each face's 5 or 6 Voronoi vertices in CCW order around the outward normal `v` in parallel
     let mut conn: Vec<i64> = vec![fill_value; n_face * 6];
-    conn.par_chunks_mut(6)
-        .enumerate()
-        .for_each(|(fi, row)| {
-            let v = verts[fi];
-            let k = inc_cnt[fi] as usize;
-            let (e1, e2) = tangent_basis_ccw(v);
+    conn.par_chunks_mut(6).enumerate().for_each(|(fi, row)| {
+        let v = verts[fi];
+        let k = inc_cnt[fi] as usize;
+        let (e1, e2) = tangent_basis_ccw(v);
 
-            let mut pairs: [(f64, u32); 6] = [(0.0, 0); 6];
-            for j in 0..k {
-                let tid = inc_tris[fi][j];
-                let c = node_xyz[tid as usize];
-                let dx = c[0] - v[0];
-                let dy = c[1] - v[1];
-                let dz = c[2] - v[2];
-                let x1 = dx * e1[0] + dy * e1[1] + dz * e1[2];
-                let x2 = dx * e2[0] + dy * e2[1] + dz * e2[2];
-                pairs[j] = (x2.atan2(x1), tid);
-            }
-            pairs[..k].sort_by(|a, b| a.0.total_cmp(&b.0));
-            for j in 0..k {
-                row[j] = pairs[j].1 as i64;
-            }
-        });
+        let mut pairs: [(f64, u32); 6] = [(0.0, 0); 6];
+        for j in 0..k {
+            let tid = inc_tris[fi][j];
+            let c = node_xyz[tid as usize];
+            let dx = c[0] - v[0];
+            let dy = c[1] - v[1];
+            let dz = c[2] - v[2];
+            let x1 = dx * e1[0] + dy * e1[1] + dz * e1[2];
+            let x2 = dx * e2[0] + dy * e2[1] + dz * e2[2];
+            pairs[j] = (x2.atan2(x1), tid);
+        }
+        pairs[..k].sort_by(|a, b| a.0.total_cmp(&b.0));
+        for j in 0..k {
+            row[j] = pairs[j].1 as i64;
+        }
+    });
 
     IcosphereVoronoiMesh {
         node_lon,
@@ -665,11 +663,7 @@ pub fn merge_coincident_nodes(
                 }
                 prev = m;
             }
-            if out.len() < 3 {
-                Vec::new()
-            } else {
-                out
-            }
+            if out.len() < 3 { Vec::new() } else { out }
         })
         .collect();
 
@@ -721,7 +715,9 @@ fn fit_power_law_lm(xs: &[f64], ys: &[f64]) -> Option<(f64, f64)> {
     };
 
     let grad_b = |b: f64| -> Result<f64> {
-        let a = optimal_a(b).ok_or_else(|| CratermakerError::ConvergenceFailure("overflow in power-law fit".into()))?;
+        let a = optimal_a(b).ok_or_else(|| {
+            CratermakerError::ConvergenceFailure("overflow in power-law fit".into())
+        })?;
         let mut g = 0.0_f64;
         for ((&lx, &y), _) in ln_xs.iter().zip(ys).zip(xs) {
             let xb = (b * lx).exp();
@@ -759,7 +755,8 @@ fn fit_power_law_lm(xs: &[f64], ys: &[f64]) -> Option<(f64, f64)> {
         let hi = (b_init + half).min(15.0);
         if let (Ok(glo), Ok(ghi)) = (grad_b(lo), grad_b(hi))
             && (glo == 0.0 || ghi == 0.0 || glo.is_sign_negative() != ghi.is_sign_negative())
-            && let Ok(BrentqResult::Converged(b_opt)) = brentq(grad_b, lo, hi, BRENTQ_XTOL, BRENTQ_RTOL, BRENTQ_MAXITER)
+            && let Ok(BrentqResult::Converged(b_opt)) =
+                brentq(grad_b, lo, hi, BRENTQ_XTOL, BRENTQ_RTOL, BRENTQ_MAXITER)
         {
             best_b = b_opt;
             break;
@@ -810,15 +807,16 @@ pub fn fit_superdomain_parameters(
         for k in 0..1000 {
             let diameter = 10.0_f64.powf(log_lo + (log_hi - log_lo) * (k as f64 / 999.0));
             let radius = 0.5 * diameter;
-            let (transient_radius, mtype_str) = if let (Some(sc), Some(nom)) = (scaling, nom_factors.as_ref()) {
-                let mt = sc.morphology_type(diameter, &mut dummy_rng, false);
-                let dt = nom.final_to_transient(diameter, mt);
-                (Some(0.5 * dt), mt.as_str())
-            } else if diameter < transition_nominal {
-                (Some(radius / 1.19), "simple")
-            } else {
-                (Some(radius / 1.3), "complex")
-            };
+            let (transient_radius, mtype_str) =
+                if let (Some(sc), Some(nom)) = (scaling, nom_factors.as_ref()) {
+                    let mt = sc.morphology_type(diameter, &mut dummy_rng, false);
+                    let dt = nom.final_to_transient(diameter, mt);
+                    (Some(0.5 * dt), mt.as_str())
+                } else if diameter < transition_nominal {
+                    (Some(radius / 1.19), "simple")
+                } else {
+                    (Some(radius / 1.3), "complex")
+                };
             let m = sample_basicmoon_morphometry(diameter, mtype_str, &settings, &overrides, 0);
             let crater = BasicMoonCrater {
                 diameter,
@@ -849,8 +847,8 @@ pub fn fit_superdomain_parameters(
             };
             let lower_limit = radius * 1.0001;
             let upper_limit = antipode_distance;
-            let mut r_ext = basicmoon_rmax(&crater, 1e-3, true, lower_limit, upper_limit)
-                .unwrap_or(radius);
+            let mut r_ext =
+                basicmoon_rmax(&crater, 1e-3, true, lower_limit, upper_limit).unwrap_or(radius);
             let kd = degradation_function_with_params(diameter, deg_params);
             if kd >= 5e-6 * min_face_area {
                 let r_deg = (fe * radius).min(upper_limit);

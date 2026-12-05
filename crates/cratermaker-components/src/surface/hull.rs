@@ -187,7 +187,8 @@ fn find_seed_tetrahedron(pts: &[[f64; 3]]) -> Result<([usize; 4], Option<[f64; 3
         if i == i0 || i == i1 || i == i2 {
             continue;
         }
-        let vol = ((p[0] - pts[i0][0]) * nx + (p[1] - pts[i0][1]) * ny + (p[2] - pts[i0][2]) * nz).abs();
+        let vol =
+            ((p[0] - pts[i0][0]) * nx + (p[1] - pts[i0][1]) * ny + (p[2] - pts[i0][2]) * nz).abs();
         if vol > best_vol {
             best_vol = vol;
             i3_best = Some(i);
@@ -319,8 +320,18 @@ fn lawson_flip_stack(
             pts[b as usize],
             pts[c_v as usize],
             pts[d_v as usize],
-        ) && orient_ray_sign(ray_origin, pts[a as usize], pts[d_v as usize], pts[c_v as usize]) > 0
-            && orient_ray_sign(ray_origin, pts[d_v as usize], pts[b as usize], pts[c_v as usize]) > 0
+        ) && orient_ray_sign(
+            ray_origin,
+            pts[a as usize],
+            pts[d_v as usize],
+            pts[c_v as usize],
+        ) > 0
+            && orient_ray_sign(
+                ray_origin,
+                pts[d_v as usize],
+                pts[b as usize],
+                pts[c_v as usize],
+            ) > 0
         {
             let opp_bc = opp[he_bc];
             let opp_ca = opp[he_ca];
@@ -391,17 +402,10 @@ pub fn spherical_convex_hull(points: &[[f64; 3]]) -> Result<Vec<[i32; 3]>> {
     // T2: (v, d, w)   he 6: v->d, 7: d->w, 8: w->v
     // T3: (w, d, u)   he 9: w->d, 10: d->u, 11: u->w
     tris.extend_from_slice(&[
-        u as u32, v as u32, w as u32,
-        u as u32, d as u32, v as u32,
-        v as u32, d as u32, w as u32,
+        u as u32, v as u32, w as u32, u as u32, d as u32, v as u32, v as u32, d as u32, w as u32,
         w as u32, d as u32, u as u32,
     ]);
-    opp.extend_from_slice(&[
-        5, 8, 11,
-        10, 6, 0,
-        4, 9, 1,
-        7, 3, 2,
-    ]);
+    opp.extend_from_slice(&[5, 8, 11, 10, 6, 0, 4, 9, 1, 7, 3, 2]);
 
     let order = build_brio_morton_order(&pts, [u, v, w, d]);
     let mut cur_tri = 0usize;
@@ -628,7 +632,14 @@ pub fn spherical_convex_hull(points: &[[f64; 3]]) -> Result<Vec<[i32; 3]>> {
         }
 
         // 2. General Lawson edge-flip stack
-        lawson_flip_stack(&pts, ray_origin, &mut tris, &mut opp, &mut stack, Some(&mut cur_tri));
+        lawson_flip_stack(
+            &pts,
+            ray_origin,
+            &mut tris,
+            &mut opp,
+            &mut stack,
+            Some(&mut cur_tri),
+        );
     }
 
     // Final global verification sweep over all half-edges to guarantee 100% global convexity

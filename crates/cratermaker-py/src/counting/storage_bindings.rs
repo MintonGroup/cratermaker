@@ -45,9 +45,9 @@ fn extract_col_data(obj: &Bound<'_, PyAny>, expected_len: usize) -> PyResult<Col
     }
 
     // Fallback: string / object sequence (e.g. numpy <U..., dtype=object, or Python list)
-    let iter = obj.try_iter().map_err(|_| {
-        PyErr::new::<PyTypeError, _>("Column must be a 1D numpy array or iterable")
-    })?;
+    let iter = obj
+        .try_iter()
+        .map_err(|_| PyErr::new::<PyTypeError, _>("Column must be a 1D numpy array or iterable"))?;
     let mut vals: Vec<Option<String>> = Vec::with_capacity(expected_len);
     for item_res in iter {
         let item = item_res?;
@@ -110,7 +110,11 @@ fn col_data_to_py<'py>(py: Python<'py>, col: ColData) -> PyResult<Bound<'py, PyA
             if v.iter().all(|x| x.is_some()) {
                 let out: Vec<i64> = v.into_iter().map(|x| x.unwrap()).collect();
                 Ok(PyArray1::from_vec(py, out).into_any())
-            } else if v.iter().flatten().all(|&n| n.unsigned_abs() <= (1u64 << 53)) {
+            } else if v
+                .iter()
+                .flatten()
+                .all(|&n| n.unsigned_abs() <= (1u64 << 53))
+            {
                 let out: Vec<f64> = v
                     .into_iter()
                     .map(|x| x.map(|n| n as f64).unwrap_or(f64::NAN))
@@ -159,10 +163,7 @@ fn col_data_to_py<'py>(py: Python<'py>, col: ColData) -> PyResult<Bound<'py, PyA
     }
 }
 
-fn crater_table_to_py<'py>(
-    py: Python<'py>,
-    table: CraterTable,
-) -> PyResult<Bound<'py, PyTuple>> {
+fn crater_table_to_py<'py>(py: Python<'py>, table: CraterTable) -> PyResult<Bound<'py, PyTuple>> {
     let ids = PyArray1::from_vec(py, table.ids);
     let dict = PyDict::new(py);
     for (k, col) in table.columns {
@@ -172,7 +173,10 @@ fn crater_table_to_py<'py>(
 }
 
 /// Pure-Rust Apache Parquet sharded store for Cratermaker `Counting` data.
-#[pyclass(name = "CountingStore", module = "cratermaker.bindings.counting_bindings")]
+#[pyclass(
+    name = "CountingStore",
+    module = "cratermaker.bindings.counting_bindings"
+)]
 pub struct PyCountingStore {
     inner: CountingStore,
 }
@@ -208,8 +212,10 @@ impl PyCountingStore {
         };
         let tv_map = extract_time_variables(time_variables)?;
         let inner = &mut self.inner;
-        py.detach(|| inner.save_interval(interval, obs_tbl.as_ref(), emp_tbl.as_ref(), &tv_map, flush))
-            .map_err(to_py_err)
+        py.detach(|| {
+            inner.save_interval(interval, obs_tbl.as_ref(), emp_tbl.as_ref(), &tv_map, flush)
+        })
+        .map_err(to_py_err)
     }
 
     pub fn flush(&mut self, py: Python<'_>) -> PyResult<()> {

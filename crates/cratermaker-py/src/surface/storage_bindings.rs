@@ -51,7 +51,10 @@ fn extract_var_data(obj: &Bound<'_, PyAny>) -> PyResult<(Vec<usize>, VarData)> {
         let a = arr.as_array();
         let shape = a.shape().to_vec();
         let std = a.as_standard_layout();
-        return Ok((shape, VarData::Bool(std.iter().map(|&b| u8::from(b)).collect())));
+        return Ok((
+            shape,
+            VarData::Bool(std.iter().map(|&b| u8::from(b)).collect()),
+        ));
     }
     Err(PyErr::new::<PyTypeError, _>(
         "Unsupported numpy array dtype for SurfaceStore (supported: float64, float32, uint64, int64, uint32, int32, bool)",
@@ -148,7 +151,10 @@ fn payloads_to_py_dict<'py>(
 }
 
 /// Pure-Rust Zarr v3 keyframe-sharded surface store with adaptive bidirectional XOR deltas.
-#[pyclass(name = "SurfaceStore", module = "cratermaker.bindings.surface_bindings")]
+#[pyclass(
+    name = "SurfaceStore",
+    module = "cratermaker.bindings.surface_bindings"
+)]
 pub struct PySurfaceStore {
     inner: SurfaceStore,
 }

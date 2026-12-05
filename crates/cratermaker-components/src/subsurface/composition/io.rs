@@ -38,7 +38,10 @@ impl CompositionStack {
             "transport_mode".to_string(),
             serde_json::to_value(self.transport_mode)?,
         );
-        attrs.insert("merge_tolerance".to_string(), Value::from(self.merge_tolerance));
+        attrs.insert(
+            "merge_tolerance".to_string(),
+            Value::from(self.merge_tolerance),
+        );
         attrs.insert(
             "min_layer_thickness".to_string(),
             Value::from(self.min_layer_thickness),
@@ -56,10 +59,7 @@ impl CompositionStack {
             serde_json::to_value(self.secondary_mixing_params)?,
         );
         if let Some(ab) = self.age_bin_config {
-            attrs.insert(
-                "age_bin_config".to_string(),
-                serde_json::to_value(ab)?,
-            );
+            attrs.insert("age_bin_config".to_string(), serde_json::to_value(ab)?);
         }
         if !self.glass_productions.is_empty() {
             attrs.insert(
@@ -76,7 +76,10 @@ impl CompositionStack {
         // Store per-face basement IDs compactly (uniform scalar if all identical, else array)
         let first_base = self.columns.first().map(|c| c.basement_id).unwrap_or(0);
         if self.columns.iter().all(|c| c.basement_id == first_base) {
-            attrs.insert("basement_uniform".to_string(), Value::from(first_base as u64));
+            attrs.insert(
+                "basement_uniform".to_string(),
+                Value::from(first_base as u64),
+            );
         } else {
             let bases: Vec<u64> = self.columns.iter().map(|c| c.basement_id as u64).collect();
             attrs.insert(
@@ -126,7 +129,8 @@ impl CompositionStack {
                 let mut outer_map = BTreeMap::new();
                 let mut thicks = Vec::with_capacity(n_l);
                 let mut frags = Vec::with_capacity(n_l);
-                let mut mat_vecs: Vec<Vec<f32>> = (0..nm).map(|_| Vec::with_capacity(n_l)).collect();
+                let mut mat_vecs: Vec<Vec<f32>> =
+                    (0..nm).map(|_| Vec::with_capacity(n_l)).collect();
                 let mut inner_offsets = Vec::with_capacity(n_l + 1);
                 inner_offsets.push(0u64);
                 let total_entries: usize = col.layers.iter().map(|l| l.age_bins.len()).sum();
@@ -180,7 +184,10 @@ impl CompositionStack {
             map.insert("thickness".to_string(), RaggedCol::F64(thicks));
             map.insert("fragmented".to_string(), RaggedCol::F32(frags));
             for (m, mat) in self.materials.iter().enumerate() {
-                map.insert(mat.name.clone(), RaggedCol::F32(std::mem::take(&mut mat_vecs[m])));
+                map.insert(
+                    mat.name.clone(),
+                    RaggedCol::F32(std::mem::take(&mut mat_vecs[m])),
+                );
             }
             rdata.set_face_record(f, map)?;
         }
@@ -395,4 +402,3 @@ impl CompositionStack {
         Ok(stack)
     }
 }
-

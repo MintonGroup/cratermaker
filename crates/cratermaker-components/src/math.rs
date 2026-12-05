@@ -66,7 +66,10 @@ pub fn interp_clamped(x: f64, xp: &[f64], fp: &[f64]) -> f64 {
     } else if x >= xp[last] {
         fp[last]
     } else {
-        let j = xp.partition_point(|&v| v <= x).saturating_sub(1).min(last - 1);
+        let j = xp
+            .partition_point(|&v| v <= x)
+            .saturating_sub(1)
+            .min(last - 1);
         let dx = xp[j + 1] - xp[j];
         if dx <= 0.0 {
             fp[j]
@@ -118,7 +121,9 @@ pub fn geomspace(start: f64, stop: f64, num: usize) -> Vec<f64> {
             let log_start = start.ln();
             let log_stop = stop.ln();
             let step = (log_stop - log_start) / (num - 1) as f64;
-            let mut out: Vec<f64> = (0..num).map(|i| (log_start + i as f64 * step).exp()).collect();
+            let mut out: Vec<f64> = (0..num)
+                .map(|i| (log_start + i as f64 * step).exp())
+                .collect();
             out[0] = start;
             out[num - 1] = stop;
             out
@@ -150,6 +155,9 @@ mod tests {
         let l = linspace(2.0, 6.0, 5);
         assert_eq!(l, vec![2.0, 3.0, 4.0, 5.0, 6.0]);
         assert_eq!(interp_clamped(3.5, &[2.0, 4.0], &[10.0, 20.0]), 17.5);
-        assert_eq!(interp_clamped_bounds(1.0, &[2.0, 4.0], &[10.0, 20.0], -1.0, 99.0), -1.0);
+        assert_eq!(
+            interp_clamped_bounds(1.0, &[2.0, 4.0], &[10.0, 20.0], -1.0, 99.0),
+            -1.0
+        );
     }
 }

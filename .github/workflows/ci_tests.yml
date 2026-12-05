@@ -24,11 +24,13 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: rustfmt, clippy
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - uses: Swatinem/rust-cache@v2
+      - name: Check Rust formatting with rustfmt
+        run: cargo fmt --all --check
       - name: Check workspace targets with Clippy
         env:
           PYO3_PYTHON: python3

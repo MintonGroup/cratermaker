@@ -24,13 +24,21 @@ impl Size {
             Size::Shape(s) => s.clone(),
         };
         dims.into_iter()
-            .map(|d| usize::try_from(d).map_err(|_| PyValueError::new_err(format!("size must not be negative, got {d}"))))
+            .map(|d| {
+                usize::try_from(d).map_err(|_| {
+                    PyValueError::new_err(format!("size must not be negative, got {d}"))
+                })
+            })
             .collect()
     }
 }
 
 /// One value (a Python scalar) when `size` is None, otherwise an array of the given shape, filled in C order with GIL detached.
-fn draw_into<'py, T, F>(py: Python<'py>, size: Option<Size>, mut draw: F) -> PyResult<Bound<'py, PyAny>>
+fn draw_into<'py, T, F>(
+    py: Python<'py>,
+    size: Option<Size>,
+    mut draw: F,
+) -> PyResult<Bound<'py, PyAny>>
 where
     T: numpy::Element + IntoPyObject<'py> + Send,
     F: FnMut() -> cratermaker_components::Result<T> + Send,
@@ -38,15 +46,24 @@ where
     match size {
         None => {
             let val = draw().map_err(to_py_err)?;
-            Ok(val.into_pyobject(py).map_err(Into::into)?.into_any().into_bound())
+            Ok(val
+                .into_pyobject(py)
+                .map_err(Into::into)?
+                .into_any()
+                .into_bound())
         }
         Some(size) => {
             let shape = size.shape()?;
             let n: usize = shape.iter().product();
             let values = py
-                .detach(|| (0..n).map(|_| draw()).collect::<cratermaker_components::Result<Vec<T>>>())
+                .detach(|| {
+                    (0..n)
+                        .map(|_| draw())
+                        .collect::<cratermaker_components::Result<Vec<T>>>()
+                })
                 .map_err(to_py_err)?;
-            let arr = ArrayD::from_shape_vec(IxDyn(&shape), values).map_err(|e| PyValueError::new_err(e.to_string()))?;
+            let arr = ArrayD::from_shape_vec(IxDyn(&shape), values)
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
             Ok(arr.into_pyarray(py).into_any())
         }
     }
@@ -108,7 +125,11 @@ impl PyRng {
 
     /// Standard normal deviates.
     #[pyo3(signature = (size=None))]
-    fn standard_normal<'py>(&mut self, py: Python<'py>, size: Option<Size>) -> PyResult<Bound<'py, PyAny>> {
+    fn standard_normal<'py>(
+        &mut self,
+        py: Python<'py>,
+        size: Option<Size>,
+    ) -> PyResult<Bound<'py, PyAny>> {
         let r = &mut self.inner;
         draw_into(py, size, || Ok(rng::standard_normal(r)))
     }
@@ -132,7 +153,12 @@ impl PyRng {
 
     /// Poisson deviates with mean `lam`.
     #[pyo3(signature = (lam=1.0, size=None))]
-    fn poisson<'py>(&mut self, py: Python<'py>, lam: f64, size: Option<Size>) -> PyResult<Bound<'py, PyAny>> {
+    fn poisson<'py>(
+        &mut self,
+        py: Python<'py>,
+        lam: f64,
+        size: Option<Size>,
+    ) -> PyResult<Bound<'py, PyAny>> {
         let r = &mut self.inner;
         draw_into(py, size, || rng::poisson(r, lam).map(|k| k as i64))
     }
@@ -168,7 +194,10 @@ impl PyRng {
 
     fn __repr__(&self) -> String {
         let s = rng::get_state(&self.inner);
-        format!("Rng({GENERATOR_NAME}, stream={}, word_pos={})", s.stream, s.word_pos)
+        format!(
+            "Rng({GENERATOR_NAME}, stream={}, word_pos={})",
+            s.stream, s.word_pos
+        )
     }
 }
 
@@ -180,7 +209,10 @@ pub fn crater_id(values: Vec<Option<f64>>) -> u64 {
 
 /// The ids of many craters from a `(n, len(CRATER_ID_FIELDS))` array of their identifying fields (`NaN` for a field that is not set).
 #[pyfunction]
-pub fn crater_ids<'py>(py: Python<'py>, values: PyReadonlyArray2<'py, f64>) -> PyResult<Bound<'py, numpy::PyArray1<u64>>> {
+pub fn crater_ids<'py>(
+    py: Python<'py>,
+    values: PyReadonlyArray2<'py, f64>,
+) -> PyResult<Bound<'py, numpy::PyArray1<u64>>> {
     let view = values.as_array();
     let ids = py.detach(|| crater_ids_batch(view)).map_err(to_py_err)?;
     Ok(ids.into_pyarray(py))

@@ -1,9 +1,9 @@
 //! Overlaid CTEM ray-system intensity and target-alignment solver.
 
 use super::params::RayParams;
-use crate::{ArrayResult, CratermakerError, Result};
 use crate::morphology::morphometry::{GL8_NODES, GL8_WEIGHTS};
 use crate::morphology::smootherstep;
+use crate::{ArrayResult, CratermakerError, Result};
 use libm::erf;
 use ndarray::prelude::*;
 use rand::SeedableRng;
@@ -370,8 +370,14 @@ pub fn resolve_ray_rotation_rad(
         (0..N_COARSE).map(|i| std::f64::consts::TAU * (i as f64) / (N_COARSE as f64)),
     );
     let coarse_r = Array1::from_elem(N_COARSE, r_eval);
-    let coarse_int =
-        ray_intensity_with_params(coarse_r.view(), coarse_phi.view(), crater_diameter, seed, fe, ray)?;
+    let coarse_int = ray_intensity_with_params(
+        coarse_r.view(),
+        coarse_phi.view(),
+        crater_diameter,
+        seed,
+        fe,
+        ray,
+    )?;
     let mut best_idx = 0usize;
     let mut best_val = f64::NEG_INFINITY;
     for (i, &v) in coarse_int.iter().enumerate() {
@@ -388,8 +394,14 @@ pub fn resolve_ray_rotation_rad(
         (phi0 + offset).rem_euclid(std::f64::consts::TAU)
     }));
     let fine_r = Array1::from_elem(N_FINE, r_eval);
-    let fine_int =
-        ray_intensity_with_params(fine_r.view(), fine_phi.view(), crater_diameter, seed, fe, ray)?;
+    let fine_int = ray_intensity_with_params(
+        fine_r.view(),
+        fine_phi.view(),
+        crater_diameter,
+        seed,
+        fe,
+        ray,
+    )?;
     let mut fine_best_idx = 0usize;
     let mut fine_best_val = f64::NEG_INFINITY;
     for (i, &v) in fine_int.iter().enumerate() {
@@ -401,4 +413,3 @@ pub fn resolve_ray_rotation_rad(
     let phi_peak = fine_phi[fine_best_idx];
     Ok((target_bearing_rad - phi_peak).rem_euclid(std::f64::consts::TAU))
 }
-

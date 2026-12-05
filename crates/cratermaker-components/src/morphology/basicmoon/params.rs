@@ -234,9 +234,7 @@ impl Default for RayParams {
 
 impl RayParams {
     /// Parse optional ray parameter overrides and validate the resulting configuration.
-    pub fn from_map(
-        params: Option<&std::collections::HashMap<String, f64>>,
-    ) -> Result<Self> {
+    pub fn from_map(params: Option<&std::collections::HashMap<String, f64>>) -> Result<Self> {
         let mut out = Self::default();
         if let Some(map) = params {
             for (key, &val) in map {
@@ -281,10 +279,14 @@ impl RayParams {
 
     pub fn validate(&self) -> Result<()> {
         if self.nmax == 0 {
-            return Err(CratermakerError::InvalidInput("ray_nmax must be >= 1".into()));
+            return Err(CratermakerError::InvalidInput(
+                "ray_nmax must be >= 1".into(),
+            ));
         }
         if self.npatt == 0 {
-            return Err(CratermakerError::InvalidInput("ray_npatt must be >= 1".into()));
+            return Err(CratermakerError::InvalidInput(
+                "ray_npatt must be >= 1".into(),
+            ));
         }
         if !(self.reduction.is_finite() && self.reduction > 0.0 && self.reduction <= 1.0) {
             return Err(CratermakerError::InvalidInput(
@@ -302,4 +304,3 @@ impl RayParams {
         Ok(())
     }
 }
-

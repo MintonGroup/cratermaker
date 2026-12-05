@@ -153,8 +153,16 @@ pub fn quasimc_merge_order(
     }
 
     merged.sort_by(|&(q_a, idx_a), &(q_b, idx_b)| {
-        let t_a = if q_a { qmc_times[idx_a] } else { rng_times[idx_a] };
-        let t_b = if q_b { qmc_times[idx_b] } else { rng_times[idx_b] };
+        let t_a = if q_a {
+            qmc_times[idx_a]
+        } else {
+            rng_times[idx_a]
+        };
+        let t_b = if q_b {
+            qmc_times[idx_b]
+        } else {
+            rng_times[idx_b]
+        };
         t_b.total_cmp(&t_a)
     });
     Ok(merged)
@@ -370,7 +378,9 @@ where
             blocks.push(vec![k_idx]);
             block_means.push(nm);
             block_weights.push(w);
-            while blocks.len() >= 2 && block_means[block_means.len() - 2] < block_means[block_means.len() - 1] {
+            while blocks.len() >= 2
+                && block_means[block_means.len() - 2] < block_means[block_means.len() - 1]
+            {
                 let last = blocks.len() - 1;
                 let w_tot = block_weights[last - 1] + block_weights[last];
                 let m_pool = (block_weights[last - 1] * block_means[last - 1]
@@ -459,8 +469,16 @@ where
     for (&s, &(raw_nlo, raw_nhi)) in &anchored_extents {
         let seq_nlo = raw_nlo.clamp(0.0, max_valid_n1);
         let seq_nhi = raw_nhi.max(seq_nlo).clamp(0.0, max_valid_n1);
-        let tlo = if seq_nlo > 0.0 { age_from_n1(seq_nlo)? } else { 0.0 };
-        let thi = if seq_nhi > 0.0 { age_from_n1(seq_nhi)? } else { 0.0 };
+        let tlo = if seq_nlo > 0.0 {
+            age_from_n1(seq_nlo)?
+        } else {
+            0.0
+        };
+        let thi = if seq_nhi > 0.0 {
+            age_from_n1(seq_nhi)?
+        } else {
+            0.0
+        };
         anchored_time_extents.insert(s, (tlo, thi));
     }
 
@@ -482,7 +500,9 @@ where
                 if seq_tmean <= 0.0 || seq_tsig / seq_tmean < 1e-12 {
                     seq_tsig = 0.0;
                 }
-                Some((s, seq_nlo, seq_nhi, seq_nmean, seq_nsig, seq_tlo, seq_thi, seq_tsig))
+                Some((
+                    s, seq_nlo, seq_nhi, seq_nmean, seq_nsig, seq_tlo, seq_thi, seq_tsig,
+                ))
             } else {
                 None
             }
@@ -508,7 +528,11 @@ where
                     c_mean.clamp(seq_nlo, seq_nhi)
                 };
                 nval = nval.clamp(0.0, max_valid_n1);
-                if nval > 0.0 { age_from_n1(nval) } else { Ok(0.0) }
+                if nval > 0.0 {
+                    age_from_n1(nval)
+                } else {
+                    Ok(0.0)
+                }
             }
             ResolvedAnchor::N1 { nmean, nsig } => {
                 let mut nval = if let Some((_, seq_nlo, seq_nhi, _, seq_nsig, _, _, _)) = seq_info {
@@ -523,7 +547,11 @@ where
                     nmean
                 };
                 nval = nval.clamp(0.0, max_valid_n1);
-                if nval > 0.0 { age_from_n1(nval) } else { Ok(0.0) }
+                if nval > 0.0 {
+                    age_from_n1(nval)
+                } else {
+                    Ok(0.0)
+                }
             }
             ResolvedAnchor::Time { tmean, tsig } => {
                 let t = if let Some((_, _, _, _, _, seq_tlo, seq_thi, seq_tsig)) = seq_info {

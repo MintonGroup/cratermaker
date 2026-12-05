@@ -298,7 +298,12 @@ pub fn compute_distances_and_bearings(
     bearing_origin: Option<(f64, f64)>,
     radius: f64,
     with_projection: bool,
-) -> Result<(Option<Array1<f64>>, Option<Array1<f64>>, Option<Array1<f64>>, Option<Array1<f64>>)> {
+) -> Result<(
+    Option<Array1<f64>>,
+    Option<Array1<f64>>,
+    Option<Array1<f64>>,
+    Option<Array1<f64>>,
+)> {
     if with_projection && (distance_origin.is_none() || bearing_origin.is_none()) {
         return Err(CratermakerError::InvalidInput(
             "with_projection requires both a distance origin and a bearing origin".into(),
@@ -344,7 +349,8 @@ pub fn compute_distances_and_bearings(
     };
     let d_origin = distance_origin.map(origin);
     let b_origin = bearing_origin.map(origin);
-    let shared_dlon = matches!((d_origin, b_origin), (Some(d), Some(b)) if d.0.to_bits() == b.0.to_bits());
+    let shared_dlon =
+        matches!((d_origin, b_origin), (Some(d), Some(b)) if d.0.to_bits() == b.0.to_bits());
 
     let values: Vec<[f64; 4]> = (0..n)
         .into_par_iter()
@@ -358,7 +364,8 @@ pub fn compute_distances_and_bearings(
                     // Haversine distance, as in compute_one_distance
                     dlon_d = positive_mod(lon2 - lon1 + PI, TAU) - PI;
                     let dlat = lat2 - lat1;
-                    let a = (dlat / 2.0).sin().powi(2) + cos_lat1 * cos_lat2 * (dlon_d / 2.0).sin().powi(2);
+                    let a = (dlat / 2.0).sin().powi(2)
+                        + cos_lat1 * cos_lat2 * (dlon_d / 2.0).sin().powi(2);
                     radius * (2.0 * a.clamp(0.0, 1.0).sqrt().asin())
                 }
                 None => f64::NAN,
@@ -366,7 +373,11 @@ pub fn compute_distances_and_bearings(
             let bearing_rad = match b_origin {
                 Some((lon1, _, cos_lat1, sin_lat1)) => {
                     // Initial bearing, as in compute_one_bearing, normalized to [0, 2π)
-                    let dlon = if shared_dlon { dlon_d } else { positive_mod(lon2 - lon1 + PI, TAU) - PI };
+                    let dlon = if shared_dlon {
+                        dlon_d
+                    } else {
+                        positive_mod(lon2 - lon1 + PI, TAU) - PI
+                    };
                     let (sin_dlon, cos_dlon) = dlon.sin_cos();
                     let x = sin_dlon * cos_lat2;
                     let y = cos_lat1 * sin_lat2 - sin_lat1 * cos_lat2 * cos_dlon;
@@ -381,7 +392,11 @@ pub fn compute_distances_and_bearings(
                 (f64::NAN, f64::NAN)
             };
             let bearing_deg = rad_to_deg(bearing_rad);
-            let bearing_deg = if bearing_deg >= 360.0 { 0.0 } else { bearing_deg };
+            let bearing_deg = if bearing_deg >= 360.0 {
+                0.0
+            } else {
+                bearing_deg
+            };
             [distance, bearing_deg, proj_x, proj_y]
         })
         .collect();
@@ -465,7 +480,10 @@ fn positive_mod(x: f64, m: f64) -> f64 {
 /// # Returns
 /// A single f64 value giving the maximum stable timestep for the diffusion operation.
 ///
-pub(crate) fn compute_dt_max(face_kappa: ArrayView1<'_, f64>, region: &LocalSurfaceView<'_>) -> f64 {
+pub(crate) fn compute_dt_max(
+    face_kappa: ArrayView1<'_, f64>,
+    region: &LocalSurfaceView<'_>,
+) -> f64 {
     let mut inverse_dt_sum = Array1::<f64>::zeros(region.n_face);
 
     for (e, faces) in region.edge_face_connectivity.outer_iter().enumerate() {
@@ -502,7 +520,10 @@ pub(crate) fn compute_dt_max(face_kappa: ArrayView1<'_, f64>, region: &LocalSurf
 ///
 /// Boundary/one-sided edges (negative fill values) and out-of-range rows return `None` silently.
 #[inline]
-pub(crate) fn extract_edge_faces(row: ArrayView1<'_, i64>, n_face: usize) -> Option<(usize, usize)> {
+pub(crate) fn extract_edge_faces(
+    row: ArrayView1<'_, i64>,
+    n_face: usize,
+) -> Option<(usize, usize)> {
     if row.len() != 2 {
         return None;
     }
@@ -597,9 +618,7 @@ pub fn location_extents_deg(
 /// Partition mesh faces into dyadic area bins (`floor(log2(max(area / min_area, 1)))`) in a single O(N) pass.
 ///
 /// Returns `(bin_indices, bin_total_area, bin_argmin, bin_argmax)` ordered by ascending bin index.
-pub fn compute_face_bins(
-    face_area: &[f64],
-) -> (Vec<Vec<i64>>, Vec<f64>, Vec<usize>, Vec<usize>) {
+pub fn compute_face_bins(face_area: &[f64]) -> (Vec<Vec<i64>>, Vec<f64>, Vec<usize>, Vec<usize>) {
     if face_area.is_empty() {
         return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     }
@@ -729,26 +748,30 @@ mod tests {
         assert!(px[2].abs() < 1e-6 && (py[2] - d[2]).abs() < 1e-9);
 
         // Out-of-bounds index and missing origin with_projection return typed errors
-        assert!(compute_distances_and_bearings(
-            lon.view(),
-            lat.view(),
-            Some(array![5_i64].view()),
-            Some((0.0, 0.0)),
-            None,
-            radius,
-            false,
-        )
-        .is_err());
-        assert!(compute_distances_and_bearings(
-            lon.view(),
-            lat.view(),
-            None,
-            Some((0.0, 0.0)),
-            None,
-            radius,
-            true,
-        )
-        .is_err());
+        assert!(
+            compute_distances_and_bearings(
+                lon.view(),
+                lat.view(),
+                Some(array![5_i64].view()),
+                Some((0.0, 0.0)),
+                None,
+                radius,
+                false,
+            )
+            .is_err()
+        );
+        assert!(
+            compute_distances_and_bearings(
+                lon.view(),
+                lat.view(),
+                None,
+                Some((0.0, 0.0)),
+                None,
+                radius,
+                true,
+            )
+            .is_err()
+        );
 
         // Radial rescaling preserves direction and sets magnitudes
         let (rx, ry, rz) = reset_radial_distances(
@@ -788,4 +811,3 @@ mod tests {
         assert!((elon[0] - elon[64]).abs() < 1e-12 && (elat[0] - elat[64]).abs() < 1e-12);
     }
 }
-

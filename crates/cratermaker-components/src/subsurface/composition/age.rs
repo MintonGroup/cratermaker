@@ -38,7 +38,12 @@ impl AgeEntry {
 }
 
 /// Linear-time sorted merge of two flat `AgeEntry` slices: `w_a * a + w_b * b`, pruning `<= AGE_ENTRY_EPS`.
-pub(super) fn merge_age_entries(a: &[AgeEntry], w_a: f64, b: &[AgeEntry], w_b: f64) -> Box<[AgeEntry]> {
+pub(super) fn merge_age_entries(
+    a: &[AgeEntry],
+    w_a: f64,
+    b: &[AgeEntry],
+    w_b: f64,
+) -> Box<[AgeEntry]> {
     let mut out = Vec::with_capacity(a.len() + b.len());
     let (mut i, mut j) = (0, 0);
     while i < a.len() && j < b.len() {
@@ -47,20 +52,29 @@ pub(super) fn merge_age_entries(a: &[AgeEntry], w_a: f64, b: &[AgeEntry], w_b: f
         if ea.key == eb.key {
             let v = (ea.val as f64 * w_a + eb.val as f64 * w_b) as f32;
             if v > AGE_ENTRY_EPS {
-                out.push(AgeEntry { key: ea.key, val: v });
+                out.push(AgeEntry {
+                    key: ea.key,
+                    val: v,
+                });
             }
             i += 1;
             j += 1;
         } else if ea.key < eb.key {
             let v = (ea.val as f64 * w_a) as f32;
             if v > AGE_ENTRY_EPS {
-                out.push(AgeEntry { key: ea.key, val: v });
+                out.push(AgeEntry {
+                    key: ea.key,
+                    val: v,
+                });
             }
             i += 1;
         } else {
             let v = (eb.val as f64 * w_b) as f32;
             if v > AGE_ENTRY_EPS {
-                out.push(AgeEntry { key: eb.key, val: v });
+                out.push(AgeEntry {
+                    key: eb.key,
+                    val: v,
+                });
             }
             j += 1;
         }
@@ -69,7 +83,10 @@ pub(super) fn merge_age_entries(a: &[AgeEntry], w_a: f64, b: &[AgeEntry], w_b: f
         let ea = a[i];
         let v = (ea.val as f64 * w_a) as f32;
         if v > AGE_ENTRY_EPS {
-            out.push(AgeEntry { key: ea.key, val: v });
+            out.push(AgeEntry {
+                key: ea.key,
+                val: v,
+            });
         }
         i += 1;
     }
@@ -77,7 +94,10 @@ pub(super) fn merge_age_entries(a: &[AgeEntry], w_a: f64, b: &[AgeEntry], w_b: f
         let eb = b[j];
         let v = (eb.val as f64 * w_b) as f32;
         if v > AGE_ENTRY_EPS {
-            out.push(AgeEntry { key: eb.key, val: v });
+            out.push(AgeEntry {
+                key: eb.key,
+                val: v,
+            });
         }
         j += 1;
     }
@@ -263,4 +283,3 @@ pub(super) fn normalize_age_vols(vols: &[(u32, f64)], total: f64) -> Vec<AgeEntr
         })
         .collect()
 }
-

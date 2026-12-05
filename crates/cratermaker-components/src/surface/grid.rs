@@ -14,7 +14,9 @@
 //!   high-resolution local surface), with the region's attributes on its group.
 
 use crate::surface::kdtree::lonlat_deg_to_unit_xyz;
-use crate::surface::storage::{VarData, VarPayload, ensure_group, read_typed_array, write_typed_array};
+use crate::surface::storage::{
+    VarData, VarPayload, ensure_group, read_typed_array, write_typed_array,
+};
 use crate::{CratermakerError, Result};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rayon::prelude::*;
@@ -105,7 +107,10 @@ pub(crate) fn unit_xyz_to_lonlat_deg_ugrid(x: f64, y: f64, z: f64) -> (f64, f64)
     } else {
         (y.atan2(x).rem_euclid(2.0 * PI), z.asin())
     };
-    ((lon_rad.to_degrees() + 180.0).rem_euclid(360.0) - 180.0, lat_rad.to_degrees())
+    (
+        (lon_rad.to_degrees() + 180.0).rem_euclid(360.0) - 180.0,
+        lat_rad.to_degrees(),
+    )
 }
 
 #[inline]
@@ -115,7 +120,9 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 #[inline]
 fn triple(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
-    a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0])
+    a[0] * (b[1] * c[2] - b[2] * c[1])
+        + a[1] * (b[2] * c[0] - b[0] * c[2])
+        + a[2] * (b[0] * c[1] - b[1] * c[0])
 }
 
 /// Exact area of the spherical triangle `(a, b, c)` on the unit sphere (Van Oosterom & Strackee 1983), signed by orientation.
@@ -204,7 +211,11 @@ impl SurfaceGrid {
                 let p0 = node_xyz[row[0] as usize];
                 let mut area = 0.0;
                 for k in 1..n - 1 {
-                    area += spherical_triangle_area(p0, node_xyz[row[k] as usize], node_xyz[row[k + 1] as usize]);
+                    area += spherical_triangle_area(
+                        p0,
+                        node_xyz[row[k] as usize],
+                        node_xyz[row[k + 1] as usize],
+                    );
                 }
                 (c, lon, lat, area.abs())
             })
@@ -226,7 +237,11 @@ impl SurfaceGrid {
         let n_half_edge = bucket_offset[n_node];
         let mut cursor = bucket_offset.clone();
         let mut half_edges = vec![(0i64, 0usize); n_half_edge]; // (higher node, flat slot in face_edge_connectivity)
-        for (f, (row, &n)) in fnc.chunks(n_max_face_nodes).zip(&n_nodes_per_face).enumerate() {
+        for (f, (row, &n)) in fnc
+            .chunks(n_max_face_nodes)
+            .zip(&n_nodes_per_face)
+            .enumerate()
+        {
             let n = n as usize;
             for j in 0..n {
                 let (a, b) = (row[j], row[(j + 1) % n]);
@@ -255,7 +270,11 @@ impl SurfaceGrid {
 
         // Edge-face connectivity: faces in order, each face's edges in slot order
         let mut edge_face = vec![[INT_FILL_VALUE; 2]; n_edge];
-        for (f, (row, &n)) in face_edge.chunks(n_max_face_nodes).zip(&n_nodes_per_face).enumerate() {
+        for (f, (row, &n)) in face_edge
+            .chunks(n_max_face_nodes)
+            .zip(&n_nodes_per_face)
+            .enumerate()
+        {
             for &e in &row[..n as usize] {
                 let slot = &mut edge_face[e as usize];
                 if slot[0] == INT_FILL_VALUE {
@@ -318,8 +337,11 @@ impl SurfaceGrid {
             face_area: face_geom.iter().map(|g| g.3).collect(),
             n_nodes_per_face: Array1::from(n_nodes_per_face),
             face_node_connectivity,
-            edge_node_connectivity: Array2::from_shape_vec((n_edge, 2), edge_nodes.into_flattened())
-                .map_err(shape_err)?,
+            edge_node_connectivity: Array2::from_shape_vec(
+                (n_edge, 2),
+                edge_nodes.into_flattened(),
+            )
+            .map_err(shape_err)?,
             face_edge_connectivity: Array2::from_shape_vec((n_face, n_max_face_nodes), face_edge)
                 .map_err(shape_err)?,
             edge_face_connectivity: Array2::from_shape_vec((n_edge, 2), edge_face.into_flattened())
@@ -333,7 +355,11 @@ impl SurfaceGrid {
 
     /// Build the grid from a persisted topology.
     pub fn from_store_topology(topology: GridTopology) -> Result<Self> {
-        Self::from_topology(topology.node_lon, topology.node_lat, topology.face_node_connectivity)
+        Self::from_topology(
+            topology.node_lon,
+            topology.node_lat,
+            topology.face_node_connectivity,
+        )
     }
 }
 
@@ -342,8 +368,9 @@ impl SurfaceGrid {
 // ------------------------------------------------------------------------------------------------
 
 fn open_store(dir: &Path) -> Result<ReadableWritableListableStorage> {
-    let fs_store = FilesystemStore::new(dir)
-        .map_err(|e| CratermakerError::Storage(format!("Failed to open grid store {}: {e}", dir.display())))?;
+    let fs_store = FilesystemStore::new(dir).map_err(|e| {
+        CratermakerError::Storage(format!("Failed to open grid store {}: {e}", dir.display()))
+    })?;
     Ok(Arc::new(fs_store))
 }
 
@@ -366,11 +393,13 @@ fn write_group_attrs(
 ) -> Result<()> {
     let mut group = zarrs::group::GroupBuilder::new()
         .build(store.clone(), path)
-        .map_err(|e| CratermakerError::Storage(format!("Failed to build Zarr group {path}: {e}")))?;
+        .map_err(|e| {
+            CratermakerError::Storage(format!("Failed to build Zarr group {path}: {e}"))
+        })?;
     *group.attributes_mut() = attrs.clone();
-    group
-        .store_metadata()
-        .map_err(|e| CratermakerError::Storage(format!("Failed to write Zarr group metadata {path}: {e}")))
+    group.store_metadata().map_err(|e| {
+        CratermakerError::Storage(format!("Failed to write Zarr group metadata {path}: {e}"))
+    })
 }
 
 fn array_shape(store: &ReadableWritableListableStorage, path: &str) -> Result<Vec<usize>> {
@@ -396,7 +425,10 @@ fn read_f64_1d(store: &ReadableWritableListableStorage, path: &str) -> Result<Ar
 }
 
 fn sibling_temp_dir(path: &Path, tag: &str) -> PathBuf {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     path.with_file_name(format!(".{name}.{tag}-{}", std::process::id()))
 }
 
@@ -420,11 +452,13 @@ pub fn write_grid_store(
     let (n_face, n_max) = face_node_connectivity.dim();
     let tmp = sibling_temp_dir(path, "tmp");
     if tmp.exists() {
-        fs::remove_dir_all(&tmp)
-            .map_err(|e| CratermakerError::Storage(format!("Failed to clear {}: {e}", tmp.display())))?;
+        fs::remove_dir_all(&tmp).map_err(|e| {
+            CratermakerError::Storage(format!("Failed to clear {}: {e}", tmp.display()))
+        })?;
     }
-    fs::create_dir_all(&tmp)
-        .map_err(|e| CratermakerError::Storage(format!("Failed to create {}: {e}", tmp.display())))?;
+    fs::create_dir_all(&tmp).map_err(|e| {
+        CratermakerError::Storage(format!("Failed to create {}: {e}", tmp.display()))
+    })?;
     let store = open_store(&tmp)?;
 
     let mut root_attrs = attrs.clone();
@@ -435,8 +469,18 @@ pub fn write_grid_store(
 
     let fnc: Vec<i64> = face_node_connectivity.iter().copied().collect();
     for (name, p) in [
-        payload("node_lon", &["n_node"], &[n_node], VarData::F64(node_lon.to_vec())),
-        payload("node_lat", &["n_node"], &[n_node], VarData::F64(node_lat.to_vec())),
+        payload(
+            "node_lon",
+            &["n_node"],
+            &[n_node],
+            VarData::F64(node_lon.to_vec()),
+        ),
+        payload(
+            "node_lat",
+            &["n_node"],
+            &[n_node],
+            VarData::F64(node_lat.to_vec()),
+        ),
         payload(
             "face_node_connectivity",
             &["n_face", "n_max_face_nodes"],
@@ -449,22 +493,32 @@ pub fn write_grid_store(
     drop(store);
 
     if path.exists() {
-        fs::remove_dir_all(path)
-            .map_err(|e| CratermakerError::Storage(format!("Failed to remove old grid store {}: {e}", path.display())))?;
+        fs::remove_dir_all(path).map_err(|e| {
+            CratermakerError::Storage(format!(
+                "Failed to remove old grid store {}: {e}",
+                path.display()
+            ))
+        })?;
     }
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| CratermakerError::Storage(format!("Failed to create {}: {e}", parent.display())))?;
+        fs::create_dir_all(parent).map_err(|e| {
+            CratermakerError::Storage(format!("Failed to create {}: {e}", parent.display()))
+        })?;
     }
-    fs::rename(&tmp, path)
-        .map_err(|e| CratermakerError::Storage(format!("Failed to move grid store into place at {}: {e}", path.display())))
+    fs::rename(&tmp, path).map_err(|e| {
+        CratermakerError::Storage(format!(
+            "Failed to move grid store into place at {}: {e}",
+            path.display()
+        ))
+    })
 }
 
 /// Read the root attributes of `grid.zarr` without loading any arrays.
 pub fn read_grid_attrs(path: &Path) -> Result<serde_json::Map<String, serde_json::Value>> {
     let store = open_store(path)?;
-    let group = Group::open(store, "/")
-        .map_err(|e| CratermakerError::Storage(format!("Failed to open grid store {}: {e}", path.display())))?;
+    let group = Group::open(store, "/").map_err(|e| {
+        CratermakerError::Storage(format!("Failed to open grid store {}: {e}", path.display()))
+    })?;
     let attrs = group.attributes().clone();
     match attrs.get("cratermaker_format").and_then(|v| v.as_str()) {
         Some(GRID_FORMAT) => Ok(attrs),
@@ -483,12 +537,18 @@ pub fn read_grid_store(path: &Path) -> Result<GridTopology> {
     let node_lat = read_f64_1d(&store, "/node_lat")?;
     let shape = array_shape(&store, "/face_node_connectivity")?;
     if shape.len() != 2 {
-        return Err(CratermakerError::Storage("face_node_connectivity must be 2-D".into()));
+        return Err(CratermakerError::Storage(
+            "face_node_connectivity must be 2-D".into(),
+        ));
     }
     let fnc = match read_typed_array(&store, "/face_node_connectivity", "int64", &shape)? {
         VarData::I64(v) => Array2::from_shape_vec((shape[0], shape[1]), v)
             .map_err(|e| CratermakerError::Storage(e.to_string()))?,
-        _ => return Err(CratermakerError::Storage("face_node_connectivity is not int64".into())),
+        _ => {
+            return Err(CratermakerError::Storage(
+                "face_node_connectivity is not int64".into(),
+            ));
+        }
     };
     Ok(GridTopology {
         node_lon,
@@ -501,13 +561,16 @@ pub fn read_grid_store(path: &Path) -> Result<GridTopology> {
 /// Write (or replace) the region `name` of an existing `grid.zarr`.
 pub fn write_grid_region(path: &Path, name: &str, region: &GridRegion) -> Result<()> {
     if name.is_empty() || name.contains('/') {
-        return Err(CratermakerError::Storage(format!("Invalid region name {name:?}")));
+        return Err(CratermakerError::Storage(format!(
+            "Invalid region name {name:?}"
+        )));
     }
     read_grid_attrs(path)?;
     let region_dir = path.join("regions").join(name);
     if region_dir.exists() {
-        fs::remove_dir_all(&region_dir)
-            .map_err(|e| CratermakerError::Storage(format!("Failed to remove {}: {e}", region_dir.display())))?;
+        fs::remove_dir_all(&region_dir).map_err(|e| {
+            CratermakerError::Storage(format!("Failed to remove {}: {e}", region_dir.display()))
+        })?;
     }
     let store = open_store(path)?;
     ensure_group(&store, "/regions")?;
@@ -588,7 +651,11 @@ mod tests {
         assert_eq!(g.n_nodes_per_face.to_vec(), vec![4; 6]);
         assert_eq!(g.n_max_node_faces, 3);
         // Lexicographic edge numbering
-        let edges: Vec<[i64; 2]> = g.edge_node_connectivity.outer_iter().map(|r| [r[0], r[1]]).collect();
+        let edges: Vec<[i64; 2]> = g
+            .edge_node_connectivity
+            .outer_iter()
+            .map(|r| [r[0], r[1]])
+            .collect();
         let mut sorted = edges.clone();
         sorted.sort();
         assert_eq!(edges, sorted);
@@ -596,22 +663,41 @@ mod tests {
         // Every edge has two faces, every face four neighbours, and the padding column stays empty
         assert!(g.edge_face_connectivity.iter().all(|&f| f != F));
         for f in 0..6 {
-            assert!(g.face_face_connectivity.row(f).iter().take(4).all(|&n| n != F));
+            assert!(
+                g.face_face_connectivity
+                    .row(f)
+                    .iter()
+                    .take(4)
+                    .all(|&n| n != F)
+            );
             assert_eq!(g.face_face_connectivity[[f, 4]], F);
             assert_eq!(g.face_edge_connectivity[[f, 4]], F);
         }
         // Face edges join consecutive nodes
         for f in 0..6 {
             for j in 0..4 {
-                let (a, b) = (g.face_node_connectivity[[f, j]], g.face_node_connectivity[[f, (j + 1) % 4]]);
+                let (a, b) = (
+                    g.face_node_connectivity[[f, j]],
+                    g.face_node_connectivity[[f, (j + 1) % 4]],
+                );
                 let e = g.face_edge_connectivity[[f, j]] as usize;
-                assert_eq!([a.min(b), a.max(b)], [g.edge_node_connectivity[[e, 0]], g.edge_node_connectivity[[e, 1]]]);
+                assert_eq!(
+                    [a.min(b), a.max(b)],
+                    [
+                        g.edge_node_connectivity[[e, 0]],
+                        g.edge_node_connectivity[[e, 1]]
+                    ]
+                );
             }
         }
         // Six equal faces tile the sphere; the top face's centroid is the north pole
         let total: f64 = g.face_area.sum();
         assert!((total - 4.0 * PI).abs() < 1e-12, "total area {total}");
-        assert!(g.face_area.iter().all(|&a| (a - 4.0 * PI / 6.0).abs() < 1e-12));
+        assert!(
+            g.face_area
+                .iter()
+                .all(|&a| (a - 4.0 * PI / 6.0).abs() < 1e-12)
+        );
         assert_eq!((g.face_lon[1], g.face_lat[1]), (0.0, 90.0));
         assert_eq!(g.face_lat[0], -90.0);
     }
@@ -621,15 +707,29 @@ mod tests {
         for level in 0..4 {
             let m = build_icosphere_voronoi(level, F);
             let fnc = Array2::from_shape_vec((m.n_face, 6), m.face_node_connectivity).unwrap();
-            let g = SurfaceGrid::from_topology(Array1::from(m.node_lon), Array1::from(m.node_lat), fnc).unwrap();
-            assert_eq!(g.n_node as i64 - g.n_edge as i64 + g.n_face as i64, 2, "level {level}");
-            assert!((g.face_area.sum() - 4.0 * PI).abs() < 1e-10, "level {level}");
+            let g =
+                SurfaceGrid::from_topology(Array1::from(m.node_lon), Array1::from(m.node_lat), fnc)
+                    .unwrap();
+            assert_eq!(
+                g.n_node as i64 - g.n_edge as i64 + g.n_face as i64,
+                2,
+                "level {level}"
+            );
+            assert!(
+                (g.face_area.sum() - 4.0 * PI).abs() < 1e-10,
+                "level {level}"
+            );
             assert_eq!(g.n_max_node_faces, 3);
             // Each edge is shared by exactly two faces, and face_face is symmetric
             assert!(g.edge_face_connectivity.iter().all(|&f| f != F));
             for f in 0..g.n_face {
                 for &n in g.face_face_connectivity.row(f).iter().filter(|&&n| n != F) {
-                    assert!(g.face_face_connectivity.row(n as usize).iter().any(|&m| m == f as i64));
+                    assert!(
+                        g.face_face_connectivity
+                            .row(n as usize)
+                            .iter()
+                            .any(|&m| m == f as i64)
+                    );
                 }
             }
         }

@@ -6,7 +6,10 @@ use crate::{ArrayResult, Result};
 use ndarray::prelude::*;
 use rayon::prelude::*;
 
-pub(super) fn edge_volumes_to_transfers(edge_faces: &[[usize; 2]], net_edge_vol: &[f64]) -> Vec<EdgeTransfer> {
+pub(super) fn edge_volumes_to_transfers(
+    edge_faces: &[[usize; 2]],
+    net_edge_vol: &[f64],
+) -> Vec<EdgeTransfer> {
     let mut out = Vec::new();
     for (&[f1, f2], &v) in edge_faces.iter().zip(net_edge_vol.iter()) {
         if v > 0.0 {
@@ -31,7 +34,8 @@ pub fn apply_diffusion(
     face_variable: ArrayView1<'_, f64>,
     region: &LocalSurfaceView<'_>,
 ) -> ArrayResult {
-    let (delta, _) = apply_diffusion_with_topology(face_kappa, face_variable, region, &mut None, false)?;
+    let (delta, _) =
+        apply_diffusion_with_topology(face_kappa, face_variable, region, &mut None, false)?;
     Ok(delta)
 }
 
@@ -54,10 +58,12 @@ pub fn apply_diffusion_step(
     composition: Option<&mut crate::subsurface::CompositionStack>,
 ) -> ArrayResult {
     if let Some(comp) = composition {
-        let (delta, transfers) =
-            apply_diffusion_with_transfers(face_kappa, face_variable, region)?;
+        let (delta, transfers) = apply_diffusion_with_transfers(face_kappa, face_variable, region)?;
         if comp.n_materials() > 0 && !transfers.is_empty() {
-            let indices = region.face_indices.map(extract_usize_face_indices).transpose()?;
+            let indices = region
+                .face_indices
+                .map(extract_usize_face_indices)
+                .transpose()?;
             comp.apply_lateral_transport_subset(indices.as_deref(), region.face_area, &transfers);
         }
         Ok(delta)
@@ -65,7 +71,6 @@ pub fn apply_diffusion_step(
         apply_diffusion(face_kappa, face_variable, region)
     }
 }
-
 
 /// Minimum number of items per rayon task in the diffusion loops. Small regions are processed on fewer threads, which avoids
 /// fork/join overhead dominating the run time. This only affects scheduling, not results.
@@ -98,7 +103,8 @@ impl DiffusionTopology {
         let mut counts = vec![0usize; n_faces + 1];
         let mut valid_edges = 0usize;
         for (e, slot) in edge_faces.iter_mut().enumerate() {
-            let Some((f1, f2)) = extract_edge_faces(region.edge_face_connectivity.row(e), n_faces) else {
+            let Some((f1, f2)) = extract_edge_faces(region.edge_face_connectivity.row(e), n_faces)
+            else {
                 continue;
             };
             if region.edge_face_distance[e] <= 0.0 {
@@ -227,7 +233,6 @@ pub(crate) fn apply_diffusion_with_topology(
     };
     Ok((face_delta, transfers))
 }
-
 
 /// Reusable work arrays for [`diffuse_active_edges`], kept all-zero (or unset) between calls.
 pub(super) struct ActiveDiffusionScratch {
@@ -398,4 +403,3 @@ pub(super) fn diffuse_active_edges(
         scratch.edge_position[e] = usize::MAX;
     }
 }
-

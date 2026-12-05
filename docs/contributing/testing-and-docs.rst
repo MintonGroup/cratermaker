@@ -14,6 +14,18 @@ Run the Rust workspace test suite and Clippy linter from the repository root:
     cargo test --workspace
     cargo clippy --workspace --all-targets -- -D warnings
 
+Rust Formatting (``cargo fmt``)
+-------------------------------
+
+All Rust code follows the standard ``rustfmt`` style (2024 style edition, configured in ``rustfmt.toml``), just as Ruff formats the Python side. Format the whole workspace, or check it without changing files as CI does:
+
+.. code-block:: console
+
+    cargo fmt --all
+    cargo fmt --all --check
+
+With the rust-analyzer VS Code extension, set it as the default ``[rust]`` formatter and enable ``editor.formatOnSave`` to format on every save.
+
 .. note::
 
     If ``cargo clippy`` or ``cargo test`` needs to link ``cratermaker-py`` against a non-default virtual environment, set ``PYO3_PYTHON=$(which python)`` so PyO3 locates the active interpreter.

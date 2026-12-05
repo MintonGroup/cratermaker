@@ -103,10 +103,7 @@ pub fn projectile_to_transient(projectile_diameter: f64, s: &TransientScaling) -
 /// # Returns
 ///
 /// The projectile diameter (m), or an error if the crater cannot be made by a projectile in the search range.
-pub fn transient_to_projectile(
-    transient_diameter: f64,
-    s: &TransientScaling,
-) -> Result<f64> {
+pub fn transient_to_projectile(transient_diameter: f64, s: &TransientScaling) -> Result<f64> {
     if !(transient_diameter > 0.0 && transient_diameter.is_finite()) {
         return Err(CratermakerError::InvalidInput(format!(
             "transient_diameter must be positive and finite, got {transient_diameter}"
@@ -250,7 +247,8 @@ impl FinalScaling {
             TransitionScaleType::Ice => 0.103_378_900_915_265_12,
             TransitionScaleType::Silicate => 0.069_989_882_289_072_5,
         };
-        let multiring = multiring_transition.unwrap_or(MULTIRING_TRANSITION_RATIO * transition_nominal);
+        let multiring =
+            multiring_transition.unwrap_or(MULTIRING_TRANSITION_RATIO * transition_nominal);
         Ok(Self {
             transition_nominal,
             transition_log10_sigma: sigma,
@@ -325,9 +323,14 @@ impl FinalScaling {
     /// The factors of a crater, drawn from their distributions (a factor whose standard deviation is 0 is nominal).
     pub fn draw<R: Rng + ?Sized>(&self, rng: &mut R) -> Result<ScalingFactors> {
         let bounded = |rng: &mut R, mean: f64, sigma: f64| {
-            if sigma > 0.0 { truncated_normal(rng, mean, sigma, mean - sigma, mean + sigma) } else { Ok(mean) }
+            if sigma > 0.0 {
+                truncated_normal(rng, mean, sigma, mean - sigma, mean + sigma)
+            } else {
+                Ok(mean)
+            }
         };
-        let simple_enlargement = bounded(rng, self.simple_enlargement, self.simple_enlargement_sigma)?;
+        let simple_enlargement =
+            bounded(rng, self.simple_enlargement, self.simple_enlargement_sigma)?;
         let final_exp = bounded(rng, self.final_exp, self.final_exp_sigma)?;
         let transition_diameter = if self.transition_log10_sigma > 0.0 {
             self.transition_nominal * 10f64.powf(normal(rng, 0.0, self.transition_log10_sigma))
@@ -350,7 +353,12 @@ impl FinalScaling {
     /// widths fitted to the morphology types of the curated fresh lunar craters (50% not simple at 14.4 km, 50% complex at
     /// 25.8 km), and one uniform deviate picks the type; otherwise the steps are sharp. Craters at least as wide as the
     /// multiring transition are multiring basins.
-    pub fn morphology_type<R: Rng + ?Sized>(&self, diameter: f64, rng: &mut R, monte_carlo: bool) -> MorphologyType {
+    pub fn morphology_type<R: Rng + ?Sized>(
+        &self,
+        diameter: f64,
+        rng: &mut R,
+        monte_carlo: bool,
+    ) -> MorphologyType {
         if self.multiring_transition.is_some_and(|d| diameter >= d) {
             return MorphologyType::Multiring;
         }
@@ -358,7 +366,8 @@ impl FinalScaling {
         let ln_ratio = COMPLEX_TRANSITION_RATIO.ln();
         if monte_carlo {
             let p_not_simple = 1.0 / (1.0 + (-x / SIMPLE_TRANSITION_WIDTH).exp());
-            let p_complex = (1.0 / (1.0 + (-(x - ln_ratio) / COMPLEX_TRANSITION_WIDTH).exp())).min(p_not_simple);
+            let p_complex = (1.0 / (1.0 + (-(x - ln_ratio) / COMPLEX_TRANSITION_WIDTH).exp()))
+                .min(p_not_simple);
             let u = random(rng);
             if u < p_complex {
                 MorphologyType::Complex
@@ -395,16 +404,29 @@ impl FinalScaling {
         let simple_type = self.morphology_type(simple, rng, monte_carlo);
         let complex_type = self.morphology_type(complex, rng, monte_carlo);
         if simple_type == complex_type {
-            let d = if simple_type == MorphologyType::Simple { simple } else { complex };
+            let d = if simple_type == MorphologyType::Simple {
+                simple
+            } else {
+                complex
+            };
             return (d, simple_type);
         }
         if simple_type == MorphologyType::Simple || complex_type == MorphologyType::Simple {
             let p = if monte_carlo { random(rng) } else { 0.5 };
             let denom = (simple - complex).abs();
-            let is_simple = denom == 0.0 || p < (complex - factors.transition_diameter).abs() / denom;
-            return if is_simple { (simple, simple_type) } else { (complex, complex_type) };
+            let is_simple =
+                denom == 0.0 || p < (complex - factors.transition_diameter).abs() / denom;
+            return if is_simple {
+                (simple, simple_type)
+            } else {
+                (complex, complex_type)
+            };
         }
-        let t = if monte_carlo && random(rng) < 0.5 { simple_type } else { complex_type };
+        let t = if monte_carlo && random(rng) < 0.5 {
+            simple_type
+        } else {
+            complex_type
+        };
         (complex, t)
     }
 }

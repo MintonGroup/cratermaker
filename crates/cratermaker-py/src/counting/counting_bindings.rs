@@ -3,10 +3,8 @@ use cratermaker_components::counting::rim::RimMeasurement;
 use cratermaker_components::counting::sfd::{
     KdeBandwidth, Presentation, SashConfig, SfdData,
     completeness_diameter as completeness_diameter_rs,
-    compute_count_errors as compute_count_errors_rs,
-    compute_cumulative as compute_cumulative_rs,
-    compute_differential as compute_differential_rs,
-    compute_hartmann as compute_hartmann_rs,
+    compute_count_errors as compute_count_errors_rs, compute_cumulative as compute_cumulative_rs,
+    compute_differential as compute_differential_rs, compute_hartmann as compute_hartmann_rs,
     compute_relative as compute_relative_rs,
     cumulative_stencil_to_presentation as cumulative_stencil_to_presentation_rs,
     equilibrium_models as equilibrium_models_rs,
@@ -71,7 +69,11 @@ impl<'py> PyCountingRegion<'py> {
 /// The rim crest and floor of a crater measured on a region (see `cratermaker_components::counting::rim::measure_rim`), from the
 /// faces tagged with it. Returns (radius, rim_height, floor_elevation), NaN if the crater could not be measured.
 #[pyfunction]
-pub fn measure_crater(py: Python<'_>, region: &Bound<'_, PyAny>, crater: PyCrater) -> PyResult<(f64, f64, f64)> {
+pub fn measure_crater(
+    py: Python<'_>,
+    region: &Bound<'_, PyAny>,
+    crater: PyCrater,
+) -> PyResult<(f64, f64, f64)> {
     let crater: Crater = crater.into();
     let region_py = PyCountingRegion::from_py(region)?;
     let view = region_py.as_view();
@@ -80,7 +82,9 @@ pub fn measure_crater(py: Python<'_>, region: &Bound<'_, PyAny>, crater: PyCrate
 }
 
 fn rim_tuple(rim: Option<RimMeasurement>) -> (f64, f64, f64) {
-    rim.map_or((f64::NAN, f64::NAN, f64::NAN), |m| (m.radius, m.rim_height, m.floor_elevation))
+    rim.map_or((f64::NAN, f64::NAN, f64::NAN), |m| {
+        (m.radius, m.rim_height, m.floor_elevation)
+    })
 }
 
 /// Measure the observed craters (see `cratermaker_components::counting::tally_craters`) from the global surface arrays and the
@@ -126,18 +130,38 @@ pub fn tally_craters<'py>(
     active_faces: Option<PyReadonlyArray1<'py, i64>>,
     tags_complete_in_active: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let (ids, lons, lats, radii, multiring) =
-        (ids.as_slice()?, lons.as_slice()?, lats.as_slice()?, radii.as_slice()?, multiring.as_slice()?);
+    let (ids, lons, lats, radii, multiring) = (
+        ids.as_slice()?,
+        lons.as_slice()?,
+        lats.as_slice()?,
+        radii.as_slice()?,
+        multiring.as_slice()?,
+    );
     let n = ids.len();
-    if [lons.len(), lats.len(), radii.len(), multiring.len()].iter().any(|&l| l != n) {
-        return Err(PyValueError::new_err("ids, lons, lats, radii and multiring must all have the same length"));
+    if [lons.len(), lats.len(), radii.len(), multiring.len()]
+        .iter()
+        .any(|&l| l != n)
+    {
+        return Err(PyValueError::new_err(
+            "ids, lons, lats, radii and multiring must all have the same length",
+        ));
     }
     let craters: Vec<TallyCraterInput> = (0..n)
-        .map(|k| TallyCraterInput { id: ids[k], lon_deg: lons[k], lat_deg: lats[k], radius: radii[k], multiring: multiring[k] })
+        .map(|k| TallyCraterInput {
+            id: ids[k],
+            lon_deg: lons[k],
+            lat_deg: lats[k],
+            radius: radii[k],
+            multiring: multiring[k],
+        })
         .collect();
     let (offsets, values) = (crater_id_offsets.as_slice()?, crater_id_values.as_slice()?);
-    let (elevation, area, lon, lat) =
-        (face_elevation.as_array(), face_area.as_array(), face_lon.as_array(), face_lat.as_array());
+    let (elevation, area, lon, lat) = (
+        face_elevation.as_array(),
+        face_area.as_array(),
+        face_lon.as_array(),
+        face_lat.as_array(),
+    );
     let face_face = face_face_connectivity.as_array();
     let active = active_faces.as_ref().map(|a| a.as_array());
     let (measurements, orphans) = py
@@ -161,16 +185,32 @@ pub fn tally_craters<'py>(
     let rims: Vec<(f64, f64, f64)> = measurements.iter().map(|m| rim_tuple(m.rim)).collect();
     let d = PyDict::new(py);
     d.set_item("radius", PyArray1::from_iter(py, rims.iter().map(|r| r.0)))?;
-    d.set_item("rim_height", PyArray1::from_iter(py, rims.iter().map(|r| r.1)))?;
-    d.set_item("floor_elevation", PyArray1::from_iter(py, rims.iter().map(|r| r.2)))?;
-    d.set_item("evaluated", PyArray1::from_iter(py, measurements.iter().map(|m| m.evaluated)))?;
-    d.set_item("has_tags", PyArray1::from_iter(py, measurements.iter().map(|m| m.has_tags)))?;
+    d.set_item(
+        "rim_height",
+        PyArray1::from_iter(py, rims.iter().map(|r| r.1)),
+    )?;
+    d.set_item(
+        "floor_elevation",
+        PyArray1::from_iter(py, rims.iter().map(|r| r.2)),
+    )?;
+    d.set_item(
+        "evaluated",
+        PyArray1::from_iter(py, measurements.iter().map(|m| m.evaluated)),
+    )?;
+    d.set_item(
+        "has_tags",
+        PyArray1::from_iter(py, measurements.iter().map(|m| m.has_tags)),
+    )?;
     d.set_item("orphan_ids", PyArray1::from_vec(py, orphans))?;
     Ok(d)
 }
 
 /// The depth-to-diameter counting model (see `cratermaker_components::counting::depthcount`).
-#[pyclass(name = "DepthCountModel", module = "cratermaker.bindings.counting_bindings", frozen)]
+#[pyclass(
+    name = "DepthCountModel",
+    module = "cratermaker.bindings.counting_bindings",
+    frozen
+)]
 pub struct PyDepthCountModel {
     inner: cratermaker_components::counting::depthcount::DepthCountModel,
 }
@@ -211,7 +251,9 @@ impl PyDepthCountModel {
         );
         let n = d.len();
         if [m.len(), i.len(), t.len()].iter().any(|&l| l != n) {
-            return Err(PyValueError::new_err("all arrays must have the same length"));
+            return Err(PyValueError::new_err(
+                "all arrays must have the same length",
+            ));
         }
         let model = self.inner;
         let (kd, kv) = py.detach(|| {

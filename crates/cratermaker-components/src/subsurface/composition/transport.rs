@@ -1280,7 +1280,7 @@ mod tests {
         let dep: Vec<(f64, f64)> = (0..360).map(|i| (i as f64 + 0.5, 3.0)).collect();
         let (pieces, dep_sec) = azimuth_sectors(&exc, &dep, 8);
         let mut frac_sum = vec![0.0_f64; exc.len()];
-        let mut sector_vol = vec![0.0_f64; 8];
+        let mut sector_vol = [0.0_f64; 8];
         for &(i, s, frac) in &pieces {
             let b = exc[i].0;
             let expected = ((b / 45.0) as usize).min(7);
@@ -1295,7 +1295,7 @@ mod tests {
             assert!((f - 1.0).abs() < 1e-12, "item {i} fractions sum to {f}");
         }
         // Cavity sector volume shares equal deposit sector volume shares exactly
-        let mut dep_vol = vec![0.0_f64; 8];
+        let mut dep_vol = [0.0_f64; 8];
         for (i, &s) in dep_sec.iter().enumerate() {
             dep_vol[s] += dep[i].1;
         }

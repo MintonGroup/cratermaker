@@ -98,9 +98,17 @@ impl PolarGrid {
 
     /// Average the elevations of faces on the grid. Cells without a face are filled along their ring (periodically) where the
     /// ring has faces, then along their bearing.
-    fn new(elevation: &[f64], distance: &[f64], bearing: &[f64], pix: f64, reference_radius: f64) -> Option<Self> {
-        let n_theta = ((TAU * reference_radius / pix).round() as usize).clamp(MIN_BEARINGS, MAX_BEARINGS);
-        let radial_spacing = (FACES_PER_RADIAL_BIN * pix / reference_radius).max(MIN_RADIAL_SPACING);
+    fn new(
+        elevation: &[f64],
+        distance: &[f64],
+        bearing: &[f64],
+        pix: f64,
+        reference_radius: f64,
+    ) -> Option<Self> {
+        let n_theta =
+            ((TAU * reference_radius / pix).round() as usize).clamp(MIN_BEARINGS, MAX_BEARINGS);
+        let radial_spacing =
+            (FACES_PER_RADIAL_BIN * pix / reference_radius).max(MIN_RADIAL_SPACING);
         let n_r = (TAG_EXTENT / radial_spacing).floor() as usize + 1;
         let total = n_theta * n_r;
         let mut sum = vec![0.0; total];
@@ -335,7 +343,11 @@ fn robust_fourier_fit(theta: &[f64], y: &[f64], kmax: usize, min_sigma: f64) -> 
         0 => 1.0,
         _ => {
             let k = c.div_ceil(2);
-            if c % 2 == 1 { (k as f64 * theta[i]).cos() } else { (k as f64 * theta[i]).sin() }
+            if c % 2 == 1 {
+                (k as f64 * theta[i]).cos()
+            } else {
+                (k as f64 * theta[i]).sin()
+            }
         }
     });
     let mut keep = vec![true; theta.len()];
@@ -372,7 +384,10 @@ fn robust_fourier_fit(theta: &[f64], y: &[f64], kmax: usize, min_sigma: f64) -> 
             .collect();
         let mut kept_abs: Vec<f64> = rows.iter().map(|&i| residual[i].abs()).collect();
         let sigma = (1.4826 * median(&mut kept_abs)).max(min_sigma);
-        let new_keep: Vec<bool> = residual.iter().map(|r| r.abs() <= OUTLINE_CLIP * sigma).collect();
+        let new_keep: Vec<bool> = residual
+            .iter()
+            .map(|r| r.abs() <= OUTLINE_CLIP * sigma)
+            .collect();
         coef = Some(c);
         if new_keep == keep {
             break;
@@ -410,18 +425,29 @@ pub fn measure_rim(
             "elevation, distance and bearing must have the same length".into(),
         ));
     }
-    let grid = PolarGrid::new(elevation, distance, bearing, pix, reference_radius)
-        .ok_or_else(|| CratermakerError::InvalidInput("no faces with data around the crater".into()))?;
-    let valid: Vec<usize> = (0..grid.n_theta).filter(|&i| grid.has_rim_data[i]).collect();
+    let grid =
+        PolarGrid::new(elevation, distance, bearing, pix, reference_radius).ok_or_else(|| {
+            CratermakerError::InvalidInput("no faces with data around the crater".into())
+        })?;
+    let valid: Vec<usize> = (0..grid.n_theta)
+        .filter(|&i| grid.has_rim_data[i])
+        .collect();
     if valid.is_empty() {
-        return Err(CratermakerError::InvalidInput("no faces around the rim".into()));
+        return Err(CratermakerError::InvalidInput(
+            "no faces around the rim".into(),
+        ));
     }
     let smooth = grid.smoothed();
     let n_r = grid.n_r();
     let smooth_row = |i: usize| &smooth[i * n_r..(i + 1) * n_r];
-    let j_search = (grid.bin(RIM_SEARCH.0), (grid.bin(RIM_SEARCH.1)).min(n_r - 1));
+    let j_search = (
+        grid.bin(RIM_SEARCH.0),
+        (grid.bin(RIM_SEARCH.1)).min(n_r - 1),
+    );
     if j_search.0 > j_search.1 {
-        return Err(CratermakerError::InvalidInput("the grid does not reach the rim".into()));
+        return Err(CratermakerError::InvalidInput(
+            "the grid does not reach the rim".into(),
+        ));
     }
 
     // The typical crest radius and height, and the floor
@@ -453,10 +479,17 @@ pub fn measure_rim(
 
     // The crest at each bearing: the first point above the level that is the highest over the next RIM_AHEAD, at the vertex of
     // the parabola through it and its neighbors
-    let start = if multiring { RIM_START_MULTIRING } else { RIM_START };
+    let start = if multiring {
+        RIM_START_MULTIRING
+    } else {
+        RIM_START
+    };
     let j0 = grid.bin(start * r_typ);
     let ahead = ((RIM_AHEAD * r_typ / grid.radial_spacing).round() as usize).max(1);
-    let theta: Vec<f64> = valid.iter().map(|&i| (i as f64 + 0.5) * TAU / grid.n_theta as f64).collect();
+    let theta: Vec<f64> = valid
+        .iter()
+        .map(|&i| (i as f64 + 0.5) * TAU / grid.n_theta as f64)
+        .collect();
     let log_crest: Vec<f64> = valid
         .iter()
         .zip(&j_max)
@@ -474,7 +507,8 @@ pub fn measure_rim(
             if j > 0 && j + 1 < n_r {
                 let curvature = z[j - 1] - 2.0 * z[j] + z[j + 1];
                 if curvature < 0.0 {
-                    s += (0.5 * (z[j - 1] - z[j + 1]) / curvature).clamp(-0.5, 0.5) * grid.radial_spacing;
+                    s += (0.5 * (z[j - 1] - z[j + 1]) / curvature).clamp(-0.5, 0.5)
+                        * grid.radial_spacing;
                 }
             }
             s.max(0.5 * grid.radial_spacing).ln()
@@ -483,8 +517,15 @@ pub fn measure_rim(
 
     // The outline of the crest: at least four bearings per coefficient
     let kmax = KMAX_RIM.min(valid.len().saturating_sub(1) / 8);
-    let coef = robust_fourier_fit(&theta, &log_crest, kmax, (0.5 * grid.radial_spacing).max(1e-9))
-        .ok_or_else(|| CratermakerError::ConvergenceFailure("the outline of the rim could not be fitted".into()))?;
+    let coef = robust_fourier_fit(
+        &theta,
+        &log_crest,
+        kmax,
+        (0.5 * grid.radial_spacing).max(1e-9),
+    )
+    .ok_or_else(|| {
+        CratermakerError::ConvergenceFailure("the outline of the rim could not be fitted".into())
+    })?;
     let outline = |t: f64| -> f64 {
         let mut v = coef[0];
         for k in 1..=kmax {
@@ -507,10 +548,17 @@ pub fn measure_rim(
         }
     }
     let n = valid.len() as f64;
-    let floor_elevation = floor_profile.iter().map(|v| v / n).fold(f64::INFINITY, f64::min);
+    let floor_elevation = floor_profile
+        .iter()
+        .map(|v| v / n)
+        .fold(f64::INFINITY, f64::min);
     let radius = reference_radius * coef[0].exp();
     let rim_height = rim_height / n;
-    if !(radius > 0.0 && radius.is_finite() && rim_height.is_finite() && floor_elevation.is_finite()) {
+    if !(radius > 0.0
+        && radius.is_finite()
+        && rim_height.is_finite()
+        && floor_elevation.is_finite())
+    {
         return Err(CratermakerError::ConvergenceFailure(
             "non-finite or non-positive rim measurement".into(),
         ));
@@ -526,7 +574,8 @@ pub fn measure_rim(
 mod tests {
     use super::*;
     use crate::morphology::basicmoon::{
-        BasicMoonCrater, MorphometryOverrides, MorphometrySettings, basicmoon_profile_one, sample_basicmoon_morphometry,
+        BasicMoonCrater, MorphometryOverrides, MorphometrySettings, basicmoon_profile_one,
+        sample_basicmoon_morphometry,
     };
 
     /// The nominal basic crater of the given diameter (m) and type.
@@ -540,22 +589,43 @@ mod tests {
             ejecta_truncation: 20.0,
             transition_diameter: crate::scaling::LUNAR_TRANSITION_DIAMETER,
         };
-        sample_basicmoon_morphometry(diameter, morphology_type, &settings, &MorphometryOverrides::default(), 0)
-            .crater(diameter, morphology_type)
+        sample_basicmoon_morphometry(
+            diameter,
+            morphology_type,
+            &settings,
+            &MorphometryOverrides::default(),
+            0,
+        )
+        .crater(diameter, morphology_type)
     }
 
     /// The radius of the highest point of a crater's profile, its height there, and its lowest point within half that radius.
     fn profile_crest(crater: &BasicMoonCrater) -> (f64, f64, f64) {
         let z = |r: f64| basicmoon_profile_one(r, 0.0, crater, true, true);
-        let rs: Vec<f64> = (0..30000).map(|i| i as f64 * 1.5e-4 * crater.radius).collect();
-        let crest = rs.iter().copied().max_by(|&a, &b| z(a).total_cmp(&z(b))).unwrap();
-        let floor = rs.iter().filter(|&&r| r <= 0.5 * crest).map(|&r| z(r)).fold(f64::INFINITY, f64::min);
+        let rs: Vec<f64> = (0..30000)
+            .map(|i| i as f64 * 1.5e-4 * crater.radius)
+            .collect();
+        let crest = rs
+            .iter()
+            .copied()
+            .max_by(|&a, &b| z(a).total_cmp(&z(b)))
+            .unwrap();
+        let floor = rs
+            .iter()
+            .filter(|&&r| r <= 0.5 * crest)
+            .map(|&r| z(r))
+            .fold(f64::INFINITY, f64::min);
         (crest, z(crest), floor)
     }
 
     /// The elevations, distances and bearings of faces on a square lattice of spacing `pix` out to [`TAG_EXTENT`] reference radii, with
     /// the elevation of the crater's profile plus `extra(r, bearing)`.
-    fn faces(crater: &BasicMoonCrater, reference_radius: f64, pix: f64, extra: impl Fn(f64, f64) -> f64) -> [Vec<f64>; 3] {
+    fn faces(
+        crater: &BasicMoonCrater,
+        reference_radius: f64,
+        pix: f64,
+        extra: impl Fn(f64, f64) -> f64,
+    ) -> [Vec<f64>; 3] {
         let n = (TAG_EXTENT * reference_radius / pix).ceil() as i64;
         let [mut z, mut d, mut b] = [Vec::new(), Vec::new(), Vec::new()];
         for ix in -n..=n {
@@ -584,9 +654,21 @@ mod tests {
                 let [z, d, b] = faces(&crater, crater.radius, pix, |_, _| 0.0);
                 let m = measure_rim(&z, &d, &b, pix, crater.radius, false).unwrap();
                 let label = format!("{morphology_type} D={diameter} pix={pix}");
-                assert!((m.radius - crest).abs() < (0.01 * crest).max(0.25 * pix), "{label}: radius {} vs {crest}", m.radius);
-                assert!((m.rim_height - height).abs() < 0.05 * relief, "{label}: rim {} vs {height}", m.rim_height);
-                assert!((m.floor_elevation - floor).abs() < 0.05 * relief, "{label}: floor {} vs {floor}", m.floor_elevation);
+                assert!(
+                    (m.radius - crest).abs() < (0.01 * crest).max(0.25 * pix),
+                    "{label}: radius {} vs {crest}",
+                    m.radius
+                );
+                assert!(
+                    (m.rim_height - height).abs() < 0.05 * relief,
+                    "{label}: rim {} vs {height}",
+                    m.rim_height
+                );
+                assert!(
+                    (m.floor_elevation - floor).abs() < 0.05 * relief,
+                    "{label}: floor {} vs {floor}",
+                    m.floor_elevation
+                );
             }
         }
     }
@@ -599,7 +681,11 @@ mod tests {
         let (crest, _, _) = profile_crest(&crater);
         let [z, d, b] = faces(&crater, original, 10.0, |_, _| 0.0);
         let m = measure_rim(&z, &d, &b, 10.0, original, false).unwrap();
-        assert!((m.radius / crest - 1.0).abs() < 0.01, "radius {} vs {crest}", m.radius);
+        assert!(
+            (m.radius / crest - 1.0).abs() < 0.01,
+            "radius {} vs {crest}",
+            m.radius
+        );
     }
 
     #[test]
@@ -616,7 +702,11 @@ mod tests {
         };
         let [z, d, b] = faces(&crater, crater.radius, 10.0, on_rim);
         let m = measure_rim(&z, &d, &b, 10.0, crater.radius, false).unwrap();
-        assert!((m.radius / crest - 1.0).abs() < 0.01, "radius {} vs {crest}", m.radius);
+        assert!(
+            (m.radius / crest - 1.0).abs() < 0.01,
+            "radius {} vs {crest}",
+            m.radius
+        );
     }
 
     #[test]
@@ -653,8 +743,21 @@ mod tests {
             }
         }
         let m = measure_rim(&z, &d, &b, pix, crater.radius, false).unwrap();
-        assert!((m.radius - crest).abs() < 0.02 * crest, "radius {} vs {crest}", m.radius);
-        assert!((m.rim_height - height).abs() < 0.05 * relief, "{}: rim {} vs {height}", m.radius, m.rim_height);
-        assert!((m.floor_elevation - floor).abs() < 0.05 * relief, "floor {} vs {floor}", m.floor_elevation);
+        assert!(
+            (m.radius - crest).abs() < 0.02 * crest,
+            "radius {} vs {crest}",
+            m.radius
+        );
+        assert!(
+            (m.rim_height - height).abs() < 0.05 * relief,
+            "{}: rim {} vs {height}",
+            m.radius,
+            m.rim_height
+        );
+        assert!(
+            (m.floor_elevation - floor).abs() < 0.05 * relief,
+            "floor {} vs {floor}",
+            m.floor_elevation
+        );
     }
 }

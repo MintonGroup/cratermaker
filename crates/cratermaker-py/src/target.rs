@@ -21,7 +21,10 @@ pub fn target_catalogue<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         row.set_item("radius", entry.radius)?;
         row.set_item("mass", entry.mass)?;
         row.set_item("material", entry.material)?;
-        row.set_item("transition_scale_type", entry.transition_scale_type.as_str())?;
+        row.set_item(
+            "transition_scale_type",
+            entry.transition_scale_type.as_str(),
+        )?;
         d.set_item(entry.name, row)?;
     }
     Ok(d)

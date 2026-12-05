@@ -5,11 +5,9 @@ use crate::rng::PyRng;
 use cratermaker_components::CratermakerError;
 use cratermaker_components::production::{self as prod, ProductionModel, ZahnleCase};
 use cratermaker_components::quasimc::{
-    ProtectedZone, QuasiMcRecord, RawQuasiMcAnchor,
-    protected_zone_mask as protected_zone_mask_rs,
+    ProtectedZone, QuasiMcRecord, RawQuasiMcAnchor, protected_zone_mask as protected_zone_mask_rs,
     quasimc_merge_order as quasimc_merge_order_rs,
-    solve_quasimc_times_model as solve_quasimc_times_model_rs,
-    solve_quasimc_times_with,
+    solve_quasimc_times_model as solve_quasimc_times_model_rs, solve_quasimc_times_with,
 };
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -23,7 +21,11 @@ type Population<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
 ///
 /// Make one with a model constructor (`neukum`, `robbins`, `power_law`, `zahnle`, `kuiper_belt`). Diameters are in m,
 /// times in My before present, and numbers per m².
-#[pyclass(name = "ProductionModel", module = "cratermaker.bindings.production_bindings", frozen)]
+#[pyclass(
+    name = "ProductionModel",
+    module = "cratermaker.bindings.production_bindings",
+    frozen
+)]
 pub struct PyProductionModel {
     pub inner: ProductionModel,
 }
@@ -35,7 +37,8 @@ impl PyProductionModel {
     #[pyo3(signature = (version, flux_multiplier=1.0))]
     fn neukum(version: &str, flux_multiplier: f64) -> PyResult<Self> {
         Ok(Self {
-            inner: ProductionModel::neukum_with_flux(version, flux_multiplier).map_err(to_py_err)?,
+            inner: ProductionModel::neukum_with_flux(version, flux_multiplier)
+                .map_err(to_py_err)?,
         })
     }
 
@@ -58,10 +61,17 @@ impl PyProductionModel {
 
     /// The Zahnle et al. (2003) ecliptic comets on an outer Solar System body of radius `target_radius` (m).
     #[staticmethod]
-    fn zahnle(version: &str, case: &str, decay: bool, nj_15: f64, target_radius: f64) -> PyResult<Self> {
+    fn zahnle(
+        version: &str,
+        case: &str,
+        decay: bool,
+        nj_15: f64,
+        target_radius: f64,
+    ) -> PyResult<Self> {
         let case = ZahnleCase::parse(case).map_err(to_py_err)?;
         Ok(Self {
-            inner: ProductionModel::zahnle(version, case, decay, nj_15, target_radius).map_err(to_py_err)?,
+            inner: ProductionModel::zahnle(version, case, decay, nj_15, target_radius)
+                .map_err(to_py_err)?,
         })
     }
 
@@ -115,13 +125,23 @@ impl PyProductionModel {
                 d.set_item("Clin", coef[2])?;
                 d.set_item("Cquad", coef[3])?;
             }
-            ProductionModel::PowerLaw { n1_coef, slope, projectile } => {
+            ProductionModel::PowerLaw {
+                n1_coef,
+                slope,
+                projectile,
+            } => {
                 d.set_item("model", "powerlaw")?;
                 d.set_item("N1_coef", *n1_coef)?;
                 d.set_item("slope", *slope)?;
                 d.set_item("projectile", *projectile)?;
             }
-            ProductionModel::Zahnle { decay, nj_15, p_ec, target_radius, .. } => {
+            ProductionModel::Zahnle {
+                decay,
+                nj_15,
+                p_ec,
+                target_radius,
+                ..
+            } => {
                 d.set_item("model", "zahnle")?;
                 d.set_item("decay", *decay)?;
                 d.set_item("nj_15", *nj_15)?;
@@ -138,7 +158,11 @@ impl PyProductionModel {
     }
 
     /// The cumulative number larger than each diameter (m) per m² formed in the last 1 My.
-    fn csfd<'py>(&self, py: Python<'py>, diameter: PyReadonlyArray1<'py, f64>) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    fn csfd<'py>(
+        &self,
+        py: Python<'py>,
+        diameter: PyReadonlyArray1<'py, f64>,
+    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
         let d = diameter.as_slice()?;
         let inner = &self.inner;
         let out = py.detach(|| inner.csfd_slice(d));
@@ -345,7 +369,11 @@ pub fn protected_zone_mask<'py>(
     body_radius: f64,
 ) -> PyResult<Bound<'py, PyArray1<bool>>> {
     let zones: Vec<ProtectedZone> = protected_zones.into_iter().map(Into::into).collect();
-    let (d, lons, lats) = (diameters.as_slice()?, lons_deg.as_slice()?, lats_deg.as_slice()?);
+    let (d, lons, lats) = (
+        diameters.as_slice()?,
+        lons_deg.as_slice()?,
+        lats_deg.as_slice()?,
+    );
     let t_slice = times.as_ref().map(|a| a.as_slice()).transpose()?;
     let mask = py
         .detach(|| protected_zone_mask_rs(d, lons, lats, t_slice, &zones, body_radius))
@@ -486,7 +514,9 @@ pub fn solve_quasimc_times_custom<'py>(
             Ok(val) => Ok(val),
             Err(e) => {
                 py_err_n1 = Some(e);
-                Err(CratermakerError::InvalidInput("Python n1_from_age callback failed".into()))
+                Err(CratermakerError::InvalidInput(
+                    "Python n1_from_age callback failed".into(),
+                ))
             }
         }
     };
@@ -495,11 +525,19 @@ pub fn solve_quasimc_times_custom<'py>(
             Ok(val) => Ok(val),
             Err(e) => {
                 py_err_age = Some(e);
-                Err(CratermakerError::InvalidInput("Python age_from_n1 callback failed".into()))
+                Err(CratermakerError::InvalidInput(
+                    "Python age_from_n1 callback failed".into(),
+                ))
             }
         }
     };
-    let res = solve_quasimc_times_with(&mut rng.inner, &records, valid_time_max, &mut n1_cb, &mut age_cb);
+    let res = solve_quasimc_times_with(
+        &mut rng.inner,
+        &records,
+        valid_time_max,
+        &mut n1_cb,
+        &mut age_cb,
+    );
     if let Some(e) = py_err_n1.or(py_err_age) {
         return Err(e);
     }

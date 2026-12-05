@@ -117,4 +117,3 @@ pub fn expand_bin_kdiff(
     }
     kdiff
 }
-

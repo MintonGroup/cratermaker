@@ -158,7 +158,11 @@ fn ragged_col_to_py<'py>(py: Python<'py>, col: RaggedCol) -> Bound<'py, PyAny> {
 }
 
 /// General-purpose Rust-backed ragged per-face data structure attached to a Cratermaker `Surface`.
-#[pyclass(name = "RaggedFaceData", module = "cratermaker.bindings.surface_bindings", from_py_object)]
+#[pyclass(
+    name = "RaggedFaceData",
+    module = "cratermaker.bindings.surface_bindings",
+    from_py_object
+)]
 #[derive(Clone)]
 pub struct PyRaggedFaceData {
     pub(crate) inner: RaggedFaceData,
@@ -168,11 +172,7 @@ pub struct PyRaggedFaceData {
 impl PyRaggedFaceData {
     #[staticmethod]
     #[pyo3(signature = (n_face, dtype="uint64", attrs=None))]
-    pub fn scalar(
-        n_face: usize,
-        dtype: &str,
-        attrs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<Self> {
+    pub fn scalar(n_face: usize, dtype: &str, attrs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         let dt = RaggedDtype::parse(dtype).map_err(to_py_err)?;
         Ok(Self {
             inner: RaggedFaceData::new_scalar(n_face, dt, attrs_from_py(attrs)),
@@ -303,19 +303,13 @@ impl PyRaggedFaceData {
             .map_err(to_py_err)
     }
 
-    pub fn set_face_record(
-        &mut self,
-        face_idx: usize,
-        cols: &Bound<'_, PyDict>,
-    ) -> PyResult<()> {
+    pub fn set_face_record(&mut self, face_idx: usize, cols: &Bound<'_, PyDict>) -> PyResult<()> {
         let mut map = BTreeMap::new();
         for (k, v) in cols.iter() {
             let name: String = k.extract()?;
             map.insert(name, extract_ragged_col(&v)?);
         }
-        self.inner
-            .set_face_record(face_idx, map)
-            .map_err(to_py_err)
+        self.inner.set_face_record(face_idx, map).map_err(to_py_err)
     }
 
     pub fn set_face_nested(
@@ -349,7 +343,9 @@ impl PyRaggedFaceData {
     ) -> PyResult<Bound<'py, PyTuple>> {
         let fi = extract_opt_usize_indices(&face_indices)?;
         let inner = &self.inner;
-        let csr = py.detach(|| inner.to_csr(fi.as_deref())).map_err(to_py_err)?;
+        let csr = py
+            .detach(|| inner.to_csr(fi.as_deref()))
+            .map_err(to_py_err)?;
         let form_json = awkward_form_json(&csr.schema).to_string();
 
         let outer_off = PyArray1::from_vec(py, csr.outer_offsets).into_any();
@@ -389,9 +385,13 @@ impl PyRaggedFaceData {
         let ak = py.import("awkward")?;
         let fi = extract_opt_usize_indices(&face_indices)?;
         let inner = &self.inner;
-        let csr = py.detach(|| inner.to_csr(fi.as_deref())).map_err(to_py_err)?;
+        let csr = py
+            .detach(|| inner.to_csr(fi.as_deref()))
+            .map_err(to_py_err)?;
         let form_str = awkward_form_json(&csr.schema).to_string();
-        let form = ak.getattr("forms")?.call_method1("from_json", (form_str,))?;
+        let form = ak
+            .getattr("forms")?
+            .call_method1("from_json", (form_str,))?;
 
         let buffers = PyDict::new(py);
         let outer_i64: Vec<i64> = csr.outer_offsets.iter().map(|&x| x as i64).collect();

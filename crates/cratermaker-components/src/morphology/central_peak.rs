@@ -158,7 +158,11 @@ impl CentralPeak {
 /// # Returns
 ///
 /// The face elevation change: the peak, less a layer of the same volume over the floor that thins to zero at its edge.
-pub fn central_peak(region: &CraterRegionView<'_>, peak: &CentralPeak, model: &PeakModel) -> ArrayResult {
+pub fn central_peak(
+    region: &CraterRegionView<'_>,
+    peak: &CentralPeak,
+    model: &PeakModel,
+) -> ArrayResult {
     let nf = region.n_face();
     let mut change = Array1::<f64>::zeros(nf);
     if !peak.is_present() {
@@ -180,7 +184,10 @@ pub fn central_peak(region: &CraterRegionView<'_>, peak: &CentralPeak, model: &P
             let (sb, cb) = bearing.to_radians().sin_cos();
             (distance * sb, distance * cb)
         }
-        None => (model.offset_sigma * peak.width * standard_normal(&mut rng), model.offset_sigma * peak.width * standard_normal(&mut rng)),
+        None => (
+            model.offset_sigma * peak.width * standard_normal(&mut rng),
+            model.offset_sigma * peak.width * standard_normal(&mut rng),
+        ),
     };
     // Peak rings stay circular: the elongation fades out as the peak opens into a ring (its offset moves the ring's center)
     let round = smootherstep(peak.ring_radius / (2.0 * peak.width));
@@ -228,7 +235,9 @@ pub fn central_peak(region: &CraterRegionView<'_>, peak: &CentralPeak, model: &P
     };
     let distance: Vec<f64> = frame.iter().map(|&(u, v)| u.hypot(v)).collect();
     // The unstretched coordinates of each face, for the noise
-    let plain: Vec<(f64, f64)> = (0..nf).map(|f| (region.face_proj_x[f], region.face_proj_y[f])).collect();
+    let plain: Vec<(f64, f64)> = (0..nf)
+        .map(|f| (region.face_proj_x[f], region.face_proj_y[f]))
+        .collect();
 
     // The faces the columns can occupy
     let support: Vec<usize> = (0..nf)
@@ -240,10 +249,24 @@ pub fn central_peak(region: &CraterRegionView<'_>, peak: &CentralPeak, model: &P
 
     // Two independent noise fields in the plane about the crater center, normalized over the support: one for the columns, and
     // one for the critical angle of their flanks
-    let Some(noise) = normalized_noise(&plain, &support, model.noise_wavelength * peak.width, model, &mut rng)? else {
+    let Some(noise) = normalized_noise(
+        &plain,
+        &support,
+        model.noise_wavelength * peak.width,
+        model,
+        &mut rng,
+    )?
+    else {
         return Ok(change);
     };
-    let Some(angle_noise) = normalized_noise(&plain, &support, model.angle_noise_wavelength * peak.width, model, &mut rng)? else {
+    let Some(angle_noise) = normalized_noise(
+        &plain,
+        &support,
+        model.angle_noise_wavelength * peak.width,
+        model,
+        &mut rng,
+    )?
+    else {
         return Ok(change);
     };
 
@@ -252,7 +275,9 @@ pub fn central_peak(region: &CraterRegionView<'_>, peak: &CentralPeak, model: &P
     for (i, &f) in support.iter().enumerate() {
         if noise[i] > model.threshold {
             let u = (distance[f] - peak.ring_radius) / peak.width;
-            shape[f] = modulation[f] * (-0.5 * u * u).exp() * (noise[i] - model.threshold).powf(model.ramp_exponent);
+            shape[f] = modulation[f]
+                * (-0.5 * u * u).exp()
+                * (noise[i] - model.threshold).powf(model.ramp_exponent);
         }
     }
     let top = shape.fold(0.0f64, |m, &v| m.max(v));
@@ -264,7 +289,9 @@ pub fn central_peak(region: &CraterRegionView<'_>, peak: &CentralPeak, model: &P
     let mut critical_slope = Array1::<f64>::from_elem(nf, model.critical_angle.to_radians().tan());
     for (i, &f) in support.iter().enumerate() {
         let z = angle_noise[i].clamp(-PEAK_ANGLE_CLIP, PEAK_ANGLE_CLIP);
-        critical_slope[f] = (model.critical_angle + model.angle_spread * z).to_radians().tan();
+        critical_slope[f] = (model.critical_angle + model.angle_spread * z)
+            .to_radians()
+            .tan();
     }
 
     // The columns, scaled so that the highest is the peak's height, with flanks at the critical slope
@@ -281,7 +308,12 @@ pub fn central_peak(region: &CraterRegionView<'_>, peak: &CentralPeak, model: &P
     let floor_share = 1.0 - round;
     change.assign(&peak_relief);
     if floor_share > 0.0 && peak.floor_radius > 0.0 {
-        let volume: f64 = floor_share * peak_relief.iter().zip(region.face_area.iter()).map(|(&h, &a)| h * a).sum::<f64>();
+        let volume: f64 = floor_share
+            * peak_relief
+                .iter()
+                .zip(region.face_area.iter())
+                .map(|(&h, &a)| h * a)
+                .sum::<f64>();
         let support_radius = peak.floor_radius.max(peak.ring_radius + 2.0 * peak.width);
         let taper: Vec<(usize, f64)> = (0..nf)
             .filter_map(|f| {
@@ -322,13 +354,20 @@ impl AxisFunction {
         let norm = (0..3).map(|j| 0.25f64.powi(j) / 2.0).sum::<f64>().sqrt();
         let terms = std::array::from_fn(|j| {
             let wavenumber = std::f64::consts::TAU * 2f64.powi(j as i32) / wavelength;
-            (wavenumber, rng.random_range(0.0..std::f64::consts::TAU), 0.5f64.powi(j as i32) / norm)
+            (
+                wavenumber,
+                rng.random_range(0.0..std::f64::consts::TAU),
+                0.5f64.powi(j as i32) / norm,
+            )
         });
         Self { terms }
     }
 
     fn at(&self, x: f64) -> f64 {
-        self.terms.iter().map(|&(k, phase, a)| a * (k * x + phase).cos()).sum()
+        self.terms
+            .iter()
+            .map(|&(k, phase, a)| a * (k * x + phase).cos())
+            .sum()
     }
 }
 
@@ -341,7 +380,9 @@ fn normalized_noise(
     model: &PeakModel,
     rng: &mut ChaCha8Rng,
 ) -> crate::Result<Option<Array1<f64>>> {
-    let anchor = Array2::from_shape_fn((model.octaves, 3), |_| rng.random_range(0.0..std::f64::consts::TAU));
+    let anchor = Array2::from_shape_fn((model.octaves, 3), |_| {
+        rng.random_range(0.0..std::f64::consts::TAU)
+    });
     let x = Array1::from_iter(faces.iter().map(|&f| frame[f].0));
     let y = Array1::from_iter(faces.iter().map(|&f| frame[f].1));
     let z = Array1::<f64>::zeros(faces.len());

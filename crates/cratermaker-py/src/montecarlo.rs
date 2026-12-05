@@ -78,7 +78,9 @@ pub fn sample_population<'py>(
 ) -> PyResult<Population<'py>> {
     let tbl = table(times, diameters, cumulative)?;
     let rng_inner = &mut rng.inner;
-    let (d, t) = py.detach(|| tbl.sample(rng_inner, area)).map_err(to_py_err)?;
+    let (d, t) = py
+        .detach(|| tbl.sample(rng_inner, area))
+        .map_err(to_py_err)?;
     Ok((d.into_pyarray(py), t.into_pyarray(py)))
 }
 
@@ -96,7 +98,9 @@ pub fn sample_population_times<'py>(
     let tbl = table(times, diameters, cumulative)?;
     let q_slice = query.as_slice()?;
     let rng_inner = &mut rng.inner;
-    let t = py.detach(|| tbl.sample_times(rng_inner, q_slice)).map_err(to_py_err)?;
+    let t = py
+        .detach(|| tbl.sample_times(rng_inner, q_slice))
+        .map_err(to_py_err)?;
     Ok(t.into_pyarray(py))
 }
 
@@ -114,7 +118,10 @@ pub fn random_locations_on_faces<'py>(
     let faces: Vec<usize> = faces
         .as_array()
         .iter()
-        .map(|&f| usize::try_from(f).map_err(|_| PyValueError::new_err(format!("face index {f} is negative"))))
+        .map(|&f| {
+            usize::try_from(f)
+                .map_err(|_| PyValueError::new_err(format!("face index {f} is negative")))
+        })
         .collect::<PyResult<_>>()?;
     let fnc = face_node_connectivity.as_array();
     let nx = node_x.as_slice()?;
@@ -145,7 +152,11 @@ pub fn impact_velocities<'py>(
 
 /// `n` impact angles from the horizontal (degrees), from the distribution of Shoemaker (1962).
 #[pyfunction]
-pub fn impact_angles<'py>(py: Python<'py>, mut rng: PyRefMut<'py, PyRng>, n: usize) -> Bound<'py, PyArray1<f64>> {
+pub fn impact_angles<'py>(
+    py: Python<'py>,
+    mut rng: PyRefMut<'py, PyRng>,
+    n: usize,
+) -> Bound<'py, PyArray1<f64>> {
     let r = &mut rng.inner;
     let out = py.detach(|| impact::impact_angles(r, n));
     out.into_pyarray(py)
@@ -153,7 +164,11 @@ pub fn impact_angles<'py>(py: Python<'py>, mut rng: PyRefMut<'py, PyRng>, n: usi
 
 /// `n` impact directions (degrees clockwise from north), uniform in [0, 360).
 #[pyfunction]
-pub fn impact_directions<'py>(py: Python<'py>, mut rng: PyRefMut<'py, PyRng>, n: usize) -> Bound<'py, PyArray1<f64>> {
+pub fn impact_directions<'py>(
+    py: Python<'py>,
+    mut rng: PyRefMut<'py, PyRng>,
+    n: usize,
+) -> Bound<'py, PyArray1<f64>> {
     let r = &mut rng.inner;
     let out = py.detach(|| impact::impact_directions(r, n));
     out.into_pyarray(py)
@@ -161,7 +176,11 @@ pub fn impact_directions<'py>(py: Python<'py>, mut rng: PyRefMut<'py, PyRng>, n:
 
 /// `n` locations uniform on the sphere. Returns (lon, lat) arrays in degrees, with longitude in [-180, 180).
 #[pyfunction]
-pub fn random_locations<'py>(py: Python<'py>, mut rng: PyRefMut<'py, PyRng>, n: usize) -> LonLat<'py> {
+pub fn random_locations<'py>(
+    py: Python<'py>,
+    mut rng: PyRefMut<'py, PyRng>,
+    n: usize,
+) -> LonLat<'py> {
     let r = &mut rng.inner;
     let (lon, lat) = py.detach(|| impact::random_locations(r, n));
     (lon.into_pyarray(py), lat.into_pyarray(py))
@@ -182,7 +201,11 @@ pub fn truncated_normal<'py>(
     let out = py
         .detach(|| {
             (0..n)
-                .map(|_| cratermaker_components::rng::truncated_normal(rng_inner, loc, scale, lower, upper))
+                .map(|_| {
+                    cratermaker_components::rng::truncated_normal(
+                        rng_inner, loc, scale, lower, upper,
+                    )
+                })
                 .collect::<cratermaker_components::Result<Vec<f64>>>()
         })
         .map_err(to_py_err)?;

@@ -34,7 +34,7 @@ Developer Guides
         :link: testing-and-docs
         :link-type: doc
 
-        Running ``cargo test``, ``cargo clippy``, ``pytest``, and ``ruff``, building Sphinx docs, and managing pre-rendered 3D gallery caches with Git LFS.
+        Running ``cargo fmt``, ``cargo test``, ``cargo clippy``, ``pytest``, and ``ruff``, building Sphinx docs, and managing pre-rendered 3D gallery caches with Git LFS.
 
     .. grid-item-card:: Benchmarking & Profiling
         :link: benchmarking
@@ -79,10 +79,11 @@ Pull Request Checklist
 
 Before opening a pull request against ``main``:
 
-1. **Rust lints & unit tests pass** with zero warnings:
+1. **Rust code is formatted, and lints & unit tests pass** with zero warnings:
 
    .. code-block:: console
 
+       cargo fmt --all --check
        cargo clippy --workspace --all-targets -- -D warnings
        cargo test --workspace
 

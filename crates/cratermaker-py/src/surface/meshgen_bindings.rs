@@ -7,12 +7,9 @@ use cratermaker_components::surface::meshgen::{
     build_hireslocal_face_distribution as build_hireslocal_rs,
     build_icosphere_voronoi as build_ico_rs,
     build_spherical_voronoi_from_hull as build_voronoi_hull_rs,
-    build_superdomain_rings as build_rings_rs,
-    distribute_points_deserno as distribute_rs,
-    fit_superdomain_parameters as fit_superdomain_rs,
-    merge_coincident_nodes as merge_nodes_rs,
-    rotate_point_cloud_from_north_pole as rotate_pts_rs,
-    superdomain_pix as superdomain_pix_rs,
+    build_superdomain_rings as build_rings_rs, distribute_points_deserno as distribute_rs,
+    fit_superdomain_parameters as fit_superdomain_rs, merge_coincident_nodes as merge_nodes_rs,
+    rotate_point_cloud_from_north_pole as rotate_pts_rs, superdomain_pix as superdomain_pix_rs,
 };
 use numpy::ndarray::Array2;
 use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
@@ -46,7 +43,9 @@ pub fn build_spherical_voronoi_from_hull<'py>(
         return Err(PyValueError::new_err("points must have shape (n_face, 3)"));
     }
     if simp_arr.ncols() != 3 {
-        return Err(PyValueError::new_err("simplices must have shape (n_tri, 3)"));
+        return Err(PyValueError::new_err(
+            "simplices must have shape (n_tri, 3)",
+        ));
     }
     let pts_cow = pts_arr.as_standard_layout();
     let simp_cow = simp_arr.as_standard_layout();
@@ -61,9 +60,13 @@ pub fn build_spherical_voronoi_from_hull<'py>(
             .ok_or_else(|| PyValueError::new_err("simplices must be contiguous"))?,
     );
 
-    let mesh = py.detach(|| build_voronoi_hull_rs(pts_slice, simp_slice, merge_tolerance, fill_value));
-    let conn = Array2::from_shape_vec((mesh.n_face, mesh.n_max_corners), mesh.face_node_connectivity)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let mesh =
+        py.detach(|| build_voronoi_hull_rs(pts_slice, simp_slice, merge_tolerance, fill_value));
+    let conn = Array2::from_shape_vec(
+        (mesh.n_face, mesh.n_max_corners),
+        mesh.face_node_connectivity,
+    )
+    .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok((
         PyArray1::from_vec(py, mesh.node_lon),
         PyArray1::from_vec(py, mesh.node_lat),
@@ -107,8 +110,8 @@ pub fn distribute_points_deserno<'py>(
     flat.extend_from_slice(&xs);
     flat.extend_from_slice(&ys);
     flat.extend_from_slice(&zs);
-    let arr = Array2::from_shape_vec((3, n), flat)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let arr =
+        Array2::from_shape_vec((3, n), flat).map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok(PyArray2::from_owned_array(py, arr))
 }
 
@@ -150,7 +153,10 @@ pub fn merge_coincident_nodes<'py>(
 }
 
 /// Fast Rust 3D unit-sphere KD-tree for nearest-neighbor and spherical-cap radius queries.
-#[pyclass(name = "SphericalKDTree", module = "cratermaker.bindings.surface_bindings")]
+#[pyclass(
+    name = "SphericalKDTree",
+    module = "cratermaker.bindings.surface_bindings"
+)]
 pub struct PySphericalKDTree {
     inner: SphericalKDTree,
 }
@@ -200,7 +206,9 @@ impl PySphericalKDTree {
         let lo = lons_deg.as_slice()?;
         let la = lats_deg.as_slice()?;
         if lo.len() != la.len() {
-            return Err(PyValueError::new_err("lons and lats must have equal length"));
+            return Err(PyValueError::new_err(
+                "lons and lats must have equal length",
+            ));
         }
         let out = py.detach(|| self.inner.query_nearest_many(lo, la));
         Ok(PyArray1::from_vec(py, out))
@@ -229,8 +237,11 @@ pub fn build_spherical_voronoi<'py>(
     let mesh = py
         .detach(|| build_voronoi_rs(pts_slice, merge_tolerance, fill_value))
         .map_err(to_py_err)?;
-    let conn = Array2::from_shape_vec((mesh.n_face, mesh.n_max_corners), mesh.face_node_connectivity)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let conn = Array2::from_shape_vec(
+        (mesh.n_face, mesh.n_max_corners),
+        mesh.face_node_connectivity,
+    )
+    .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok((
         PyArray1::from_vec(py, mesh.node_lon),
         PyArray1::from_vec(py, mesh.node_lat),
@@ -256,10 +267,13 @@ pub fn fit_superdomain_parameters(
     fe: Option<f64>,
     degradation_params: Option<HashMap<String, f64>>,
 ) -> PyResult<(f64, f64)> {
-    let fe_val = fe.unwrap_or(cratermaker_components::morphology::basicmoon::DEFAULT_DEGRADATION_FE);
+    let fe_val =
+        fe.unwrap_or(cratermaker_components::morphology::basicmoon::DEFAULT_DEGRADATION_FE);
     let deg = parse_degradation_params(Some(fe_val), degradation_params.as_ref())?;
     let sc_ref = scaling.map(|s| &s.inner);
-    Ok(py.detach(|| fit_superdomain_rs(target_radius, pix, transition_nominal, sc_ref, fe_val, &deg)))
+    Ok(py.detach(|| {
+        fit_superdomain_rs(target_radius, pix, transition_nominal, sc_ref, fe_val, &deg)
+    }))
 }
 
 /// Rotate an `(N, 3)` point cloud from `[0, 0, 1]` to `(lon_deg, lat_deg)` in Rust.
@@ -320,8 +334,8 @@ pub fn build_hireslocal_face_distribution<'py>(
         flat[n + i] = p[1];
         flat[2 * n + i] = p[2];
     }
-    let arr = Array2::from_shape_vec((3, n), flat)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let arr =
+        Array2::from_shape_vec((3, n), flat).map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok((n_int, n_ext, PyArray2::from_owned_array(py, arr)))
 }
 
@@ -348,7 +362,7 @@ pub fn build_superdomain_rings<'py>(
     });
     let n = rings.len();
     let flat: Vec<f64> = bytemuck::cast_vec(rings);
-    let arr = Array2::from_shape_vec((n, 3), flat)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let arr =
+        Array2::from_shape_vec((n, 3), flat).map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok(PyArray2::from_owned_array(py, arr))
 }

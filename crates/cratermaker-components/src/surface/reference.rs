@@ -70,7 +70,9 @@ pub fn fit_reference_plane(
     distance: ArrayView1<'_, f64>,
     reference_radius: f64,
 ) -> Option<(f64, f64, f64)> {
-    let idx: Vec<usize> = (0..elevation.len()).filter(|&i| distance[i] <= reference_radius).collect();
+    let idx: Vec<usize> = (0..elevation.len())
+        .filter(|&i| distance[i] <= reference_radius)
+        .collect();
     if idx.len() < 5 {
         return None;
     }
@@ -100,11 +102,19 @@ pub fn fit_reference_plane(
         let cut = REFERENCE_BIWEIGHT_C * s;
         for i in 0..zs.len() {
             let u = (res[i] - med) / cut;
-            w[i] = if u.abs() < 1.0 { (1.0 - u * u).powi(2) } else { 0.0 };
+            w[i] = if u.abs() < 1.0 {
+                (1.0 - u * u).powi(2)
+            } else {
+                0.0
+            };
         }
-        let Some(new) = weighted_plane(&xs, &ys, &zs, &w) else { break };
+        let Some(new) = weighted_plane(&xs, &ys, &zs, &w) else {
+            break;
+        };
         // Converged when the plane moves by less than 1e-6 of the scatter anywhere within the radius
-        let change = (new.0 - a).abs() * reference_radius + (new.1 - b).abs() * reference_radius + (new.2 - c).abs();
+        let change = (new.0 - a).abs() * reference_radius
+            + (new.1 - b).abs() * reference_radius
+            + (new.2 - c).abs();
         plane = new;
         if change <= 1e-6 * s {
             break;

@@ -73,7 +73,9 @@ fn extract_optional_index_array<'py>(
         indices_obj
             .extract::<PyReadonlyArray1<'py, i64>>()
             .map(Some)
-            .map_err(|e| PyErr::new::<PyValueError, _>(format!("Failed to extract index array: {e}")))
+            .map_err(|e| {
+                PyErr::new::<PyValueError, _>(format!("Failed to extract index array: {e}"))
+            })
     }
 }
 
@@ -233,7 +235,11 @@ pub fn slope_collapse<'py>(
     let comp_ref = comp_guard.as_deref_mut().map(|c| &mut c.inner);
     let result = py
         .detach(|| {
-            cratermaker_components::surface::slope_collapse_step(critical_slope, &region_v, comp_ref)
+            cratermaker_components::surface::slope_collapse_step(
+                critical_slope,
+                &region_v,
+                comp_ref,
+            )
         })
         .map_err(to_py_err)?;
     Ok(PyArray1::from_owned_array(py, result))
@@ -270,7 +276,9 @@ pub fn interpolate_node_elevation_from_faces<'py>(
     let area_v = face_area.as_array();
     let result = py
         .detach(|| {
-            cratermaker_components::surface::interpolate_node_elevation(n_node, nfc_v, elev_v, area_v)
+            cratermaker_components::surface::interpolate_node_elevation(
+                n_node, nfc_v, elev_v, area_v,
+            )
         })
         .map_err(to_py_err)?;
     Ok(PyArray1::from_owned_array(py, result))
@@ -529,7 +537,11 @@ pub fn build_region_indices<'py>(
     let (faces, nodes, edges) = py
         .detach(|| cratermaker_components::surface::build_region_indices(seed_v, &global))
         .map_err(to_py_err)?;
-    Ok((PyArray1::from_vec(py, faces), PyArray1::from_vec(py, nodes), PyArray1::from_vec(py, edges)))
+    Ok((
+        PyArray1::from_vec(py, faces),
+        PyArray1::from_vec(py, nodes),
+        PyArray1::from_vec(py, edges),
+    ))
 }
 
 /// Builds all six local connectivity arrays of a region in one call.
@@ -645,7 +657,12 @@ pub fn compute_distances_and_bearings<'py>(
         })
         .map_err(to_py_err)?;
     let to_py = |a: Option<Array1<f64>>| a.map(|a| PyArray1::from_owned_array(py, a));
-    Ok((to_py(distances), to_py(bearings), to_py(proj_x), to_py(proj_y)))
+    Ok((
+        to_py(distances),
+        to_py(bearings),
+        to_py(proj_x),
+        to_py(proj_y),
+    ))
 }
 
 /// Computes the elevation of a mean reference plane fitted to the points within a reference radius of a region's center.
@@ -712,7 +729,13 @@ pub fn build_region_indices_batch<'py>(
     n_node: usize,
     n_edge: usize,
     fill_value: i64,
-) -> PyResult<Vec<(Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>)>> {
+) -> PyResult<
+    Vec<(
+        Bound<'py, PyArray1<i64>>,
+        Bound<'py, PyArray1<i64>>,
+        Bound<'py, PyArray1<i64>>,
+    )>,
+> {
     let global = global_connectivity(
         &face_edge_connectivity,
         &face_node_connectivity,
@@ -727,12 +750,20 @@ pub fn build_region_indices_batch<'py>(
     );
     let seed_views: Vec<_> = seed_faces_list.iter().map(|a| a.as_array()).collect();
     let results = py
-        .detach(|| cratermaker_components::surface::build_region_indices_batch(&seed_views, &global))
+        .detach(|| {
+            cratermaker_components::surface::build_region_indices_batch(&seed_views, &global)
+        })
         .map_err(to_py_err)?;
 
     Ok(results
         .into_iter()
-        .map(|(f, n, e)| (PyArray1::from_vec(py, f), PyArray1::from_vec(py, n), PyArray1::from_vec(py, e)))
+        .map(|(f, n, e)| {
+            (
+                PyArray1::from_vec(py, f),
+                PyArray1::from_vec(py, n),
+                PyArray1::from_vec(py, e),
+            )
+        })
         .collect())
 }
 
@@ -813,16 +844,7 @@ pub fn prepare_regions_batch<'py>(
     let results = py
         .detach(|| {
             cratermaker_components::surface::prepare_regions_batch(
-                &fi_views,
-                &ni_views,
-                &ei_views,
-                &origins,
-                flon,
-                flat,
-                nlon,
-                nlat,
-                radius,
-                &global,
+                &fi_views, &ni_views, &ei_views, &origins, flon, flat, nlon, nlat, radius, &global,
             )
         })
         .map_err(to_py_err)?;

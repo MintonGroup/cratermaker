@@ -243,7 +243,11 @@ pub fn gamma_ppf(p: f64, a: f64) -> f64 {
 
     for _ in 0..32 {
         let (p_cur, q_cur) = regularized_gamma_pq(a, x);
-        let err = if p <= 0.5 { p_cur - p } else { q_target - q_cur };
+        let err = if p <= 0.5 {
+            p_cur - p
+        } else {
+            q_target - q_cur
+        };
         if err.abs() <= 1e-15 * p.min(q_target) {
             break;
         }
@@ -418,7 +422,9 @@ fn histogram_counts(diameters: &[f64], bins: &[f64]) -> Vec<usize> {
             n_bins - 1
         } else {
             let p = bins.partition_point(|&edge| edge <= d);
-            if p == 0 { continue; }
+            if p == 0 {
+                continue;
+            }
             (p - 1).min(n_bins - 1)
         };
         counts[idx] += 1;
@@ -719,11 +725,20 @@ pub fn compute_sash_differential(
         .collect();
     let counts_list: Vec<Vec<f64>> = bins_list
         .iter()
-        .map(|b| histogram_counts(&ds, b).into_iter().map(|c| c as f64).collect())
+        .map(|b| {
+            histogram_counts(&ds, b)
+                .into_iter()
+                .map(|c| c as f64)
+                .collect()
+        })
         .collect();
     let idx_list: Vec<Vec<usize>> = bins_list
         .iter()
-        .map(|b| b.iter().map(|&edge| x_grid.partition_point(|&xg| xg < edge)).collect())
+        .map(|b| {
+            b.iter()
+                .map(|&edge| x_grid.partition_point(|&xg| xg < edge))
+                .collect()
+        })
         .collect();
     let mut alphas_list: Vec<Vec<f64>> = bins_list
         .iter()
@@ -743,7 +758,11 @@ pub fn compute_sash_differential(
                     continue;
                 }
                 let i0 = idx[j];
-                let i1 = if j == n_bins - 1 { n_points } else { idx[j + 1] };
+                let i1 = if j == n_bins - 1 {
+                    n_points
+                } else {
+                    idx[j + 1]
+                };
                 let scale = cnt[j] / area;
                 let (d_lo, d_hi, alpha) = (b[j], b[j + 1], alp[j]);
                 for i in i0..i1 {
@@ -924,14 +943,8 @@ pub fn compute_differential(
             })
         }
         "kde" => {
-            let (x, y) = compute_kde_differential(
-                &d,
-                area,
-                d_min,
-                d_max,
-                kde_bandwidth,
-                sash_cfg.n_points,
-            )?;
+            let (x, y) =
+                compute_kde_differential(&d, area, d_min, d_max, kde_bandwidth, sash_cfg.n_points)?;
             Ok(SfdData {
                 presentation: "differential",
                 method: "kde".to_string(),
@@ -979,8 +992,18 @@ pub fn compute_differential(
             let (y_lo, y_hi) = if let Some(em) = error_method {
                 let (lo_n, hi_n) = compute_count_errors(&n_use, em)?;
                 (
-                    Some(lo_n.into_iter().zip(&scales).map(|(v, &sc)| v * sc).collect()),
-                    Some(hi_n.into_iter().zip(&scales).map(|(v, &sc)| v * sc).collect()),
+                    Some(
+                        lo_n.into_iter()
+                            .zip(&scales)
+                            .map(|(v, &sc)| v * sc)
+                            .collect(),
+                    ),
+                    Some(
+                        hi_n.into_iter()
+                            .zip(&scales)
+                            .map(|(v, &sc)| v * sc)
+                            .collect(),
+                    ),
                 )
             } else {
                 (None, None)
@@ -1184,7 +1207,14 @@ mod tests {
 
     #[test]
     fn bins_and_saturation_identities() {
-        for binning in ["root-2", "4th-root-2", "pseudo-log", "x2", "10/decade", "20/decade"] {
+        for binning in [
+            "root-2",
+            "4th-root-2",
+            "pseudo-log",
+            "x2",
+            "10/decade",
+            "20/decade",
+        ] {
             let bins = make_diameter_bins(100.0, 2000.0, binning).unwrap();
             assert!(bins[0] <= 100.0);
             assert!(*bins.last().unwrap() >= 2000.0);
@@ -1225,8 +1255,17 @@ mod tests {
         .unwrap();
         assert_eq!(cum_pts.n_craters, 200);
         assert_eq!(cum_pts.x.len(), 200);
-        let (lo, hi) = (cum_pts.y_lo.as_ref().unwrap(), cum_pts.y_hi.as_ref().unwrap());
-        assert!(cum_pts.y.iter().enumerate().all(|(i, &y)| lo[i] < y && y < hi[i]));
+        let (lo, hi) = (
+            cum_pts.y_lo.as_ref().unwrap(),
+            cum_pts.y_hi.as_ref().unwrap(),
+        );
+        assert!(
+            cum_pts
+                .y
+                .iter()
+                .enumerate()
+                .all(|(i, &y)| lo[i] < y && y < hi[i])
+        );
 
         let cum_bin = compute_cumulative(
             &diameters,
@@ -1288,7 +1327,8 @@ mod tests {
         .unwrap();
         assert_eq!(rel.x.len(), diff_std.x.len());
 
-        let hart = compute_hartmann(&diameters, area, "root-2", Some("gamma_log"), None, None).unwrap();
+        let hart =
+            compute_hartmann(&diameters, area, "root-2", Some("gamma_log"), None, None).unwrap();
         assert!(!hart.x.is_empty());
 
         let (mids, widths) = r_to_csfd_quadrature_nodes(100.0, 1000.0);

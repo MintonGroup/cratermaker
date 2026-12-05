@@ -3,7 +3,8 @@
 use crate::convert::{attrs_from_py, attrs_to_py, to_py_err};
 use cratermaker_components::surface::grid::{
     GridRegion, SurfaceGrid, read_grid_attrs as read_attrs_rs, read_grid_region as read_region_rs,
-    read_grid_store as read_store_rs, write_grid_region as write_region_rs, write_grid_store as write_store_rs,
+    read_grid_store as read_store_rs, write_grid_region as write_region_rs,
+    write_grid_store as write_store_rs,
 };
 use numpy::{IntoPyArray, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
@@ -28,12 +29,30 @@ fn grid_to_dict<'py>(py: Python<'py>, g: SurfaceGrid) -> PyResult<Bound<'py, PyD
     d.set_item("face_z", g.face_z.into_pyarray(py))?;
     d.set_item("face_areas", g.face_area.into_pyarray(py))?;
     d.set_item("n_nodes_per_face", g.n_nodes_per_face.into_pyarray(py))?;
-    d.set_item("face_node_connectivity", g.face_node_connectivity.into_pyarray(py))?;
-    d.set_item("edge_node_connectivity", g.edge_node_connectivity.into_pyarray(py))?;
-    d.set_item("face_edge_connectivity", g.face_edge_connectivity.into_pyarray(py))?;
-    d.set_item("edge_face_connectivity", g.edge_face_connectivity.into_pyarray(py))?;
-    d.set_item("face_face_connectivity", g.face_face_connectivity.into_pyarray(py))?;
-    d.set_item("node_face_connectivity", g.node_face_connectivity.into_pyarray(py))?;
+    d.set_item(
+        "face_node_connectivity",
+        g.face_node_connectivity.into_pyarray(py),
+    )?;
+    d.set_item(
+        "edge_node_connectivity",
+        g.edge_node_connectivity.into_pyarray(py),
+    )?;
+    d.set_item(
+        "face_edge_connectivity",
+        g.face_edge_connectivity.into_pyarray(py),
+    )?;
+    d.set_item(
+        "edge_face_connectivity",
+        g.edge_face_connectivity.into_pyarray(py),
+    )?;
+    d.set_item(
+        "face_face_connectivity",
+        g.face_face_connectivity.into_pyarray(py),
+    )?;
+    d.set_item(
+        "node_face_connectivity",
+        g.node_face_connectivity.into_pyarray(py),
+    )?;
     Ok(d)
 }
 
@@ -64,7 +83,10 @@ pub fn build_surface_grid<'py>(
 ///
 /// Returns `(grid, attrs)`: the dict described in `build_surface_grid` and the store's root attributes.
 #[pyfunction]
-pub fn load_surface_grid<'py>(py: Python<'py>, path: PathBuf) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+pub fn load_surface_grid<'py>(
+    py: Python<'py>,
+    path: PathBuf,
+) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
     let (grid, attrs) = py
         .detach(|| {
             let topo = read_store_rs(&path)?;
@@ -87,8 +109,13 @@ pub fn save_grid_store<'py>(
     attrs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<()> {
     let attrs = attrs_from_py(attrs);
-    let (lon, lat, fnc) = (node_lon.as_array(), node_lat.as_array(), face_node_connectivity.as_array());
-    py.detach(|| write_store_rs(&path, lon, lat, fnc, &attrs)).map_err(to_py_err)
+    let (lon, lat, fnc) = (
+        node_lon.as_array(),
+        node_lat.as_array(),
+        face_node_connectivity.as_array(),
+    );
+    py.detach(|| write_store_rs(&path, lon, lat, fnc, &attrs))
+        .map_err(to_py_err)
 }
 
 /// Read the root attributes of `grid.zarr` without loading its arrays.
@@ -116,13 +143,21 @@ pub fn save_grid_region<'py>(
         edge_indices: edge_indices.as_array().to_owned(),
         attrs: attrs_from_py(attrs),
     };
-    py.detach(|| write_region_rs(&path, name, &region)).map_err(to_py_err)
+    py.detach(|| write_region_rs(&path, name, &region))
+        .map_err(to_py_err)
 }
 
 /// Read a named region of `grid.zarr` as a dict (`face_indices`, `node_indices`, `edge_indices`, `attrs`), or None.
 #[pyfunction]
-pub fn load_grid_region<'py>(py: Python<'py>, path: PathBuf, name: &str) -> PyResult<Option<Bound<'py, PyDict>>> {
-    let Some(region) = py.detach(|| read_region_rs(&path, name)).map_err(to_py_err)? else {
+pub fn load_grid_region<'py>(
+    py: Python<'py>,
+    path: PathBuf,
+    name: &str,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
+    let Some(region) = py
+        .detach(|| read_region_rs(&path, name))
+        .map_err(to_py_err)?
+    else {
         return Ok(None);
     };
     let d = PyDict::new(py);

@@ -13,10 +13,10 @@ pub mod region;
 pub mod slope;
 pub mod storage;
 
+pub(crate) use diffusion::apply_diffusion_with_topology;
 pub use diffusion::{
     DiffusionTopology, apply_diffusion, apply_diffusion_step, apply_diffusion_with_transfers,
 };
-pub(crate) use diffusion::apply_diffusion_with_topology;
 pub use geodesy::*;
 pub use noise::{
     interpolate_node_elevation, interpolate_node_elevation_from_faces, turbulence_noise,
@@ -24,12 +24,12 @@ pub use noise::{
 };
 pub use reference::{fit_reference_plane, reference_surface};
 pub use region::*;
+pub(crate) use slope::slope_collapse_with_topology;
 pub use slope::{
     compute_azimuthal_gradient, compute_radial_gradient, compute_slope, slope_collapse,
     slope_collapse_field, slope_collapse_field_with_transfers, slope_collapse_step,
     slope_collapse_with_transfers, slope_limited_envelope,
 };
-pub(crate) use slope::slope_collapse_with_topology;
 
 use crate::{CratermakerError, Result};
 use ndarray::prelude::*;
@@ -69,7 +69,6 @@ pub struct EdgeTransfer {
     pub volume: f64,
 }
 
-
 pub(super) fn extract_usize_face_indices(face_indices: ArrayView1<'_, i64>) -> Result<Vec<usize>> {
     face_indices
         .iter()
@@ -80,20 +79,24 @@ pub(super) fn extract_usize_face_indices(face_indices: ArrayView1<'_, i64>) -> R
         .collect()
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::{Array1, Array2};
     use crate::surface::grid::{INT_FILL_VALUE, SurfaceGrid};
     use crate::surface::meshgen::build_icosphere_voronoi;
+    use ndarray::{Array1, Array2};
 
     #[test]
     fn gradients_diffusion_and_slope_collapse_conserve_volume() {
         let radius = 1000.0;
         let mesh = build_icosphere_voronoi(2, INT_FILL_VALUE);
         let fnc = Array2::from_shape_vec((mesh.n_face, 6), mesh.face_node_connectivity).unwrap();
-        let g = SurfaceGrid::from_topology(Array1::from(mesh.node_lon), Array1::from(mesh.node_lat), fnc).unwrap();
+        let g = SurfaceGrid::from_topology(
+            Array1::from(mesh.node_lon),
+            Array1::from(mesh.node_lat),
+            fnc,
+        )
+        .unwrap();
 
         let face_area = &g.face_area * (radius * radius);
 
@@ -153,16 +156,32 @@ mod tests {
         // Flanks of the axisymmetric hill slope downward radially and have near-zero azimuthal slope
         for f in 0..g.n_face {
             if dists[f] > 100.0 && dists[f] < 400.0 {
-                assert!(rad_grad[f] < -0.05, "expected negative radial gradient, got {}", rad_grad[f]);
-                assert!(az_grad[f].abs() < 0.08, "expected small azimuthal gradient, got {}", az_grad[f]);
+                assert!(
+                    rad_grad[f] < -0.05,
+                    "expected negative radial gradient, got {}",
+                    rad_grad[f]
+                );
+                assert!(
+                    az_grad[f].abs() < 0.08,
+                    "expected small azimuthal gradient, got {}",
+                    az_grad[f]
+                );
             }
         }
 
         // Diffusion conserves volume to floating-point precision and lowers peak height
         let kappa = Array1::from_elem(g.n_face, 500.0);
         let delta_diff = apply_diffusion_step(kappa.view(), hill.view(), &view, None).unwrap();
-        let net_vol_diff: f64 = delta_diff.iter().zip(face_area.iter()).map(|(dh, a)| dh * a).sum();
-        let gross_vol_diff: f64 = delta_diff.iter().zip(face_area.iter()).map(|(dh, a)| dh.abs() * a).sum();
+        let net_vol_diff: f64 = delta_diff
+            .iter()
+            .zip(face_area.iter())
+            .map(|(dh, a)| dh * a)
+            .sum();
+        let gross_vol_diff: f64 = delta_diff
+            .iter()
+            .zip(face_area.iter())
+            .map(|(dh, a)| dh.abs() * a)
+            .sum();
         assert!(gross_vol_diff > 0.0);
         assert!(net_vol_diff.abs() / gross_vol_diff < 1e-12);
 
@@ -171,8 +190,16 @@ mod tests {
         let max_before = slopes_before.iter().copied().fold(0.0_f64, f64::max);
         let critical = 0.5 * max_before;
         let delta_sc = slope_collapse_step(critical, &view, None).unwrap();
-        let net_vol_sc: f64 = delta_sc.iter().zip(face_area.iter()).map(|(dh, a)| dh * a).sum();
-        let gross_vol_sc: f64 = delta_sc.iter().zip(face_area.iter()).map(|(dh, a)| dh.abs() * a).sum();
+        let net_vol_sc: f64 = delta_sc
+            .iter()
+            .zip(face_area.iter())
+            .map(|(dh, a)| dh * a)
+            .sum();
+        let gross_vol_sc: f64 = delta_sc
+            .iter()
+            .zip(face_area.iter())
+            .map(|(dh, a)| dh.abs() * a)
+            .sum();
         assert!(gross_vol_sc > 0.0);
         assert!(net_vol_sc.abs() / gross_vol_sc < 1e-12);
 
@@ -181,7 +208,9 @@ mod tests {
         view_after.face_elevation = collapsed.view();
         let slopes_after = compute_slope(&view_after).unwrap();
         let max_after = slopes_after.iter().copied().fold(0.0_f64, f64::max);
-        assert!(max_after <= critical * 1.001, "max slope after {max_after} > {critical}");
+        assert!(
+            max_after <= critical * 1.001,
+            "max slope after {max_after} > {critical}"
+        );
     }
 }
-

@@ -90,14 +90,19 @@ pub struct AgeBinConfig {
 
 impl AgeBinConfig {
     pub fn new(time_start: f64, time_end: f64, bin_width: f64) -> Result<Self> {
-        if !time_start.is_finite() || !time_end.is_finite() || !bin_width.is_finite() || bin_width <= 0.0 {
+        if !time_start.is_finite()
+            || !time_end.is_finite()
+            || !bin_width.is_finite()
+            || bin_width <= 0.0
+        {
             return Err(CratermakerError::InvalidInput(
                 "time_start, time_end must be finite and bin_width must be positive".into(),
             ));
         }
         if time_start <= time_end {
             return Err(CratermakerError::InvalidInput(
-                "time_start (oldest age, Ma) must be greater than time_end (youngest age, Ma)".into(),
+                "time_start (oldest age, Ma) must be greater than time_end (youngest age, Ma)"
+                    .into(),
             ));
         }
         Ok(Self {
@@ -259,4 +264,3 @@ pub type SampledCoreArrays = (Vec<f64>, ndarray::Array2<f64>, Vec<f64>);
 pub(super) fn non_positive_or_nan(x: f64) -> bool {
     x.is_nan() || x <= 0.0
 }
-

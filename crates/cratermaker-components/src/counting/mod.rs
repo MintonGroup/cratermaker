@@ -59,18 +59,28 @@ pub struct TallyCraterMeasurement {
 /// Measure the rim crest and floor of a crater (see `rim::measure_rim`) on a `CountingRegionView`, from the faces tagged with it.
 /// If `desloped_face_elevation` is not given and `(face_proj_x, face_proj_y)` are, the robust reference plane is fitted within
 /// `REFERENCE_RADIUS_RATIO` of the crater's radius.
-pub fn measure_crater_region(region: &CountingRegionView<'_>, crater: &Crater) -> Result<RimMeasurement> {
+pub fn measure_crater_region(
+    region: &CountingRegionView<'_>,
+    crater: &Crater,
+) -> Result<RimMeasurement> {
     let ids = region
         .crater_id
         .as_ref()
         .ok_or_else(|| CratermakerError::InvalidInput("crater_id required".into()))?;
     let n_face = region.face_elevation.len();
-    if ids.nrows() != n_face || region.face_distance.len() != n_face || region.face_bearing.len() != n_face {
+    if ids.nrows() != n_face
+        || region.face_distance.len() != n_face
+        || region.face_bearing.len() != n_face
+    {
         return Err(CratermakerError::DimensionMismatch(
             "inconsistent region array lengths".into(),
         ));
     }
-    let computed_desloped: Option<Vec<f64>> = match (region.desloped_face_elevation, region.face_proj_x, region.face_proj_y) {
+    let computed_desloped: Option<Vec<f64>> = match (
+        region.desloped_face_elevation,
+        region.face_proj_x,
+        region.face_proj_y,
+    ) {
         (None, Some(px), Some(py)) => fit_reference_plane(
             px,
             py,
@@ -78,7 +88,11 @@ pub fn measure_crater_region(region: &CountingRegionView<'_>, crater: &Crater) -
             region.face_distance,
             REFERENCE_RADIUS_RATIO * crater.radius,
         )
-        .map(|(a, b, c)| (0..n_face).map(|i| region.face_elevation[i] - (a * px[i] + b * py[i] + c)).collect()),
+        .map(|(a, b, c)| {
+            (0..n_face)
+                .map(|i| region.face_elevation[i] - (a * px[i] + b * py[i] + c))
+                .collect()
+        }),
         _ => None,
     };
 
@@ -106,8 +120,19 @@ pub fn measure_crater_region(region: &CountingRegionView<'_>, crater: &Crater) -
             area_cnt += 1;
         }
     }
-    let pix = if area_cnt > 0 { (area_sum / area_cnt as f64).sqrt() } else { region.pix };
-    measure_rim(&z_tagged, &d_tagged, &b_tagged, pix, crater.radius, crater.morphology_type == "multiring")
+    let pix = if area_cnt > 0 {
+        (area_sum / area_cnt as f64).sqrt()
+    } else {
+        region.pix
+    };
+    measure_rim(
+        &z_tagged,
+        &d_tagged,
+        &b_tagged,
+        pix,
+        crater.radius,
+        crater.morphology_type == "multiring",
+    )
 }
 
 thread_local! {
@@ -261,7 +286,14 @@ fn measure_single_crater_global(
         None => tagged_faces.iter().map(|&f| face_elevation[f]).collect(),
     };
 
-    measure_rim(&desloped_tagged, &tagged_dist, &tagged_bearing, local_pix, crater.radius, crater.multiring)
+    measure_rim(
+        &desloped_tagged,
+        &tagged_dist,
+        &tagged_bearing,
+        local_pix,
+        crater.radius,
+        crater.multiring,
+    )
 }
 
 /// Measure the observed craters in parallel (see `rim::measure_rim`) from the global surface arrays and the `crater_id` tags of
@@ -322,9 +354,9 @@ pub fn tally_craters(
     let lat_slice = lat_cow
         .as_slice()
         .ok_or_else(|| CratermakerError::InvalidInput("non-contiguous face_lat".into()))?;
-    let ff_slice = ff_cow
-        .as_slice()
-        .ok_or_else(|| CratermakerError::InvalidInput("non-contiguous face_face_connectivity".into()))?;
+    let ff_slice = ff_cow.as_slice().ok_or_else(|| {
+        CratermakerError::InvalidInput("non-contiguous face_face_connectivity".into())
+    })?;
     let ff_ncols = ff_cow.ncols();
 
     let n_craters = craters.len();
@@ -336,7 +368,8 @@ pub fn tally_craters(
 
     let mut tagged_faces: Vec<Vec<usize>> = vec![Vec::new(); n_craters];
     let mut orphan_set: FxHashSet<u64> = FxHashSet::default();
-    let mut evaluated: Vec<bool> = vec![active_faces.is_none() || tags_complete_in_active; n_craters];
+    let mut evaluated: Vec<bool> =
+        vec![active_faces.is_none() || tags_complete_in_active; n_craters];
 
     if let Some(sub_faces) = active_faces {
         let mut any_evaluated = false;
@@ -405,7 +438,11 @@ pub fn tally_craters(
         .map(|k| {
             let has_tags = !tagged_faces[k].is_empty();
             if !evaluated[k] || !has_tags {
-                return TallyCraterMeasurement { evaluated: evaluated[k], has_tags, rim: None };
+                return TallyCraterMeasurement {
+                    evaluated: evaluated[k],
+                    has_tags,
+                    rim: None,
+                };
             }
             let rim = measure_single_crater_global(
                 &craters[k],
@@ -419,7 +456,11 @@ pub fn tally_craters(
                 n_face,
                 surface_radius,
             );
-            TallyCraterMeasurement { evaluated: true, has_tags: true, rim: rim.ok() }
+            TallyCraterMeasurement {
+                evaluated: true,
+                has_tags: true,
+                rim: rim.ok(),
+            }
         })
         .collect();
 
@@ -434,7 +475,13 @@ mod tests {
 
     #[test]
     fn tally_marks_overwritten_craters_evaluated_when_tags_complete() {
-        let crater = |id| TallyCraterInput { id, lon_deg: 0.0, lat_deg: 0.0, radius: 100.0, multiring: false };
+        let crater = |id| TallyCraterInput {
+            id,
+            lon_deg: 0.0,
+            lat_deg: 0.0,
+            radius: 100.0,
+            multiring: false,
+        };
         let craters = vec![crater(101), crater(202)];
         let elev = array![0.0, 0.0, 0.0];
         let area = array![100.0, 100.0, 100.0];

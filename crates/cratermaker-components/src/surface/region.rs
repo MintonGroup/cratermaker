@@ -82,14 +82,30 @@ pub fn prepare_regions_batch(
             )?;
             Ok(PreparedRegion {
                 connectivity,
-                face_distance: fd.ok_or_else(|| CratermakerError::InvalidInput("missing face distances".to_string()))?,
-                face_bearing: fb.ok_or_else(|| CratermakerError::InvalidInput("missing face bearings".to_string()))?,
-                face_proj_x: fx.ok_or_else(|| CratermakerError::InvalidInput("missing face proj_x".to_string()))?,
-                face_proj_y: fy.ok_or_else(|| CratermakerError::InvalidInput("missing face proj_y".to_string()))?,
-                node_distance: nd.ok_or_else(|| CratermakerError::InvalidInput("missing node distances".to_string()))?,
-                node_bearing: nb.ok_or_else(|| CratermakerError::InvalidInput("missing node bearings".to_string()))?,
-                node_proj_x: nx.ok_or_else(|| CratermakerError::InvalidInput("missing node proj_x".to_string()))?,
-                node_proj_y: ny.ok_or_else(|| CratermakerError::InvalidInput("missing node proj_y".to_string()))?,
+                face_distance: fd.ok_or_else(|| {
+                    CratermakerError::InvalidInput("missing face distances".to_string())
+                })?,
+                face_bearing: fb.ok_or_else(|| {
+                    CratermakerError::InvalidInput("missing face bearings".to_string())
+                })?,
+                face_proj_x: fx.ok_or_else(|| {
+                    CratermakerError::InvalidInput("missing face proj_x".to_string())
+                })?,
+                face_proj_y: fy.ok_or_else(|| {
+                    CratermakerError::InvalidInput("missing face proj_y".to_string())
+                })?,
+                node_distance: nd.ok_or_else(|| {
+                    CratermakerError::InvalidInput("missing node distances".to_string())
+                })?,
+                node_bearing: nb.ok_or_else(|| {
+                    CratermakerError::InvalidInput("missing node bearings".to_string())
+                })?,
+                node_proj_x: nx.ok_or_else(|| {
+                    CratermakerError::InvalidInput("missing node proj_x".to_string())
+                })?,
+                node_proj_y: ny.ok_or_else(|| {
+                    CratermakerError::InvalidInput("missing node proj_y".to_string())
+                })?,
             })
         })
         .collect()
@@ -170,9 +186,12 @@ pub fn remap_connectivity_to_local(
 ) -> Result<Array2<i64>> {
     let rows = to_row_indices(row_indices, connectivity.nrows())?;
     let mut map = ScratchVecGuard::take(&REMAP_SCRATCH);
-    Ok(with_value_map(&mut map, value_indices, total_value_size, |map| {
-        remap_rows(connectivity, &rows, map, total_value_size, fill_value)
-    }))
+    Ok(with_value_map(
+        &mut map,
+        value_indices,
+        total_value_size,
+        |map| remap_rows(connectivity, &rows, map, total_value_size, fill_value),
+    ))
 }
 
 /// Converts non-negative row indices in `[0, n_rows)` to `usize`.
@@ -311,13 +330,14 @@ pub fn build_local_connectivity(
 
     let mut map = ScratchVecGuard::take(&REMAP_SCRATCH);
     // Values that are faces
-    let (face_face, node_face, edge_face) = with_value_map(&mut map, face_indices, global.n_face, |map| {
-        (
-            remap_rows(global.face_face, &face_rows, map, global.n_face, fill),
-            remap_rows(global.node_face, &node_rows, map, global.n_face, fill),
-            remap_rows(global.edge_face, &edge_rows, map, global.n_face, fill),
-        )
-    });
+    let (face_face, node_face, edge_face) =
+        with_value_map(&mut map, face_indices, global.n_face, |map| {
+            (
+                remap_rows(global.face_face, &face_rows, map, global.n_face, fill),
+                remap_rows(global.node_face, &node_rows, map, global.n_face, fill),
+                remap_rows(global.edge_face, &edge_rows, map, global.n_face, fill),
+            )
+        });
     // Values that are nodes
     let (face_node, edge_node) = with_value_map(&mut map, node_indices, global.n_node, |map| {
         (
@@ -384,7 +404,10 @@ impl<'m> UniqueCollector<'m> {
         }
         if v < 0 || v as usize >= self.n_total {
             if self.error.is_none() {
-                self.error = Some(format!("{} index {v} is out of range [0, {})", self.what, self.n_total));
+                self.error = Some(format!(
+                    "{} index {v} is out of range [0, {})",
+                    self.what, self.n_total
+                ));
             }
             return;
         }
@@ -447,7 +470,10 @@ pub fn build_region_indices(
 ) -> Result<(Vec<i64>, Vec<i64>, Vec<i64>)> {
     let fill = global.fill_value;
     let seeds: Vec<i64> = seed_faces.iter().copied().collect();
-    if let Some(&bad) = seeds.iter().find(|&&f| f < 0 || f as usize >= global.n_face) {
+    if let Some(&bad) = seeds
+        .iter()
+        .find(|&&f| f < 0 || f as usize >= global.n_face)
+    {
         return Err(CratermakerError::IndexOutOfBounds(format!(
             "seed face index {bad} is out of range [0, {})",
             global.n_face
@@ -546,14 +572,15 @@ mod tests {
 
         // Negative indices must NOT wrap Python-style
         assert!(build_region_indices(array![-1_i64].view(), &global).is_err());
-        assert!(remap_connectivity_to_local(
-            grid.face_node_connectivity.view(),
-            array![-1_i64].view(),
-            array![0_i64].view(),
-            grid.n_node,
-            INT_FILL_VALUE,
-        )
-        .is_err());
+        assert!(
+            remap_connectivity_to_local(
+                grid.face_node_connectivity.view(),
+                array![-1_i64].view(),
+                array![0_i64].view(),
+                grid.n_node,
+                INT_FILL_VALUE,
+            )
+            .is_err()
+        );
     }
 }
-

@@ -133,8 +133,7 @@ pub fn run_form_craters<'py, P: CraterProfile>(
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
     let deg = parse_degradation_params(fe, degradation_params.as_ref())?;
     let ray = parse_ray_params(ray_params.as_ref())?;
-    let regolith_sources =
-        parse_regolith_sources(regolith_sources.as_ref()).map_err(to_py_err)?;
+    let regolith_sources = parse_regolith_sources(regolith_sources.as_ref()).map_err(to_py_err)?;
     let regions_py: Vec<PyCraterRegion> = regions
         .iter()
         .map(PyCraterRegion::from_py)

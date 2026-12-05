@@ -73,7 +73,9 @@ impl CountedCrater {
         let a = if self.is_simple(transition_diameter) {
             S0 + S1 * d_eq.clamp(D_SIMPLE_MIN, LUNAR_TRANSITION_DIAMETER).ln()
         } else {
-            let lx = (d_eq.clamp(LUNAR_TRANSITION_DIAMETER, D_BASIN_MAX) / LUNAR_TRANSITION_DIAMETER).ln();
+            let lx = (d_eq.clamp(LUNAR_TRANSITION_DIAMETER, D_BASIN_MAX)
+                / LUNAR_TRANSITION_DIAMETER)
+                .ln();
             S0 + S1 * LUNAR_TRANSITION_DIAMETER.ln() + C1 * lx + C2 * lx * lx
         };
         (a, P0)
@@ -165,7 +167,10 @@ impl DepthCountModel {
     }
 
     /// Evaluate `(degradation_state, visibility)` across a batch of craters (parallelized when large).
-    pub fn degradation_and_visibility_batch(&self, craters: &[CountedCrater]) -> (Vec<f64>, Vec<f64>) {
+    pub fn degradation_and_visibility_batch(
+        &self,
+        craters: &[CountedCrater],
+    ) -> (Vec<f64>, Vec<f64>) {
         let n = craters.len();
         let mut kd = vec![0.0_f64; n];
         let mut kv = vec![0.0_f64; n];
@@ -206,7 +211,10 @@ mod tests {
         let d = 1e3;
         let fresh = crater(d, Some(nominal_simple_relief(d) / d), CountedType::Simple);
         assert_eq!(m.degradation_state(&fresh), 0.0);
-        assert_eq!(m.degradation_state(&crater(d, None, CountedType::Simple)), 0.0);
+        assert_eq!(
+            m.degradation_state(&crater(d, None, CountedType::Simple)),
+            0.0
+        );
     }
 
     #[test]
@@ -222,7 +230,10 @@ mod tests {
     fn unknown_types_follow_the_transition() {
         let small = crater(5e3, None, CountedType::Unknown);
         let large = crater(50e3, None, CountedType::Unknown);
-        assert!(small.is_simple(LUNAR_TRANSITION_DIAMETER) && !large.is_simple(LUNAR_TRANSITION_DIAMETER));
+        assert!(
+            small.is_simple(LUNAR_TRANSITION_DIAMETER)
+                && !large.is_simple(LUNAR_TRANSITION_DIAMETER)
+        );
         // On a high-gravity or icy body with transition_diameter = 4 km, a 5 km crater is non-simple
         assert!(!small.is_simple(4e3));
     }

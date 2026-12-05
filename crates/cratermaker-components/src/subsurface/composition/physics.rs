@@ -129,11 +129,7 @@ pub fn oberbeck_mixing_ratio(distance_m: f64, gravity: f64) -> f64 {
     };
     let r_km_eq = (g_eff / g_moon) * (distance_m * 1e-3);
     let mu = 0.0183 * r_km_eq.powf(0.87);
-    if mu <= 5.0 {
-        mu
-    } else {
-        0.5 * mu + 2.5
-    }
+    if mu <= 5.0 { mu } else { 0.5 * mu + 2.5 }
 }
 
 /// Default constants for the Minton et al. (2019) -> Costello et al. (2018, 2020) equivalent
@@ -288,8 +284,7 @@ pub fn sample_secondary_poisson_depth_with_params(
         return 0.0;
     }
 
-    let face_seed = seed
-        .wrapping_add(0xD1B5_4A32_D192_ED03)
+    let face_seed = seed.wrapping_add(0xD1B5_4A32_D192_ED03)
         ^ (face_id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let u: f64 = splitmix64_unit_f64(face_seed);
     if !(u > 0.0 && u < 1.0) {
@@ -311,14 +306,14 @@ pub fn sample_secondary_poisson_depth_with_params(
     // Exact closed-form root of `pref * (delta_k / z^2) * (1 - 3 q^2 + 2 q^3) = target_lam` on `q = z / z_max in (0, 1)`
     // via depressed cubic `u^3 - (3 + c) u + 2 = 0` in `u = 1 / q > 1`, where `c = target_lam * z_max^2 / (pref * delta_k)`.
     let ln_span = (ds_max / params.d_min).ln().max(1.0);
-    let pref = scale_factor * (2.0 * params.h_ratio * params.h_ratio) / (3.0 * params.kp1 * ln_span);
+    let pref =
+        scale_factor * (2.0 * params.h_ratio * params.h_ratio) / (3.0 * params.kp1 * ln_span);
     let c = target_lam * z_max * z_max / (pref * delta_k);
     let p_over_3 = 1.0 + c / 3.0;
     let cos_3theta = (-p_over_3.powf(-1.5)).clamp(-1.0, 0.0);
     let u = 2.0 * p_over_3.sqrt() * (cos_3theta.acos() / 3.0).cos();
     (z_max / u).clamp(z_lo, z_max)
 }
-
 
 /// Single quadrature matrix term in a [`PoissonMixingBin`].
 #[derive(Clone, Debug)]
@@ -487,19 +482,19 @@ impl PoissonMixingPlan {
                     let mut sec_mat = Array2::<f64>::zeros((n_grid, n_sec));
                     for j in 0..n_sec {
                         let dm = d_mid_sec[j];
-                        let f_unres = if is_local_bin
-                            && let Some((bin_d_min, bin_r_max)) = radial_profile
-                        {
-                            if dm <= dc_max_f {
-                                1.0
+                        let f_unres =
+                            if is_local_bin && let Some((bin_d_min, bin_r_max)) = radial_profile {
+                                if dm <= dc_max_f {
+                                    1.0
+                                } else {
+                                    let r_res =
+                                        interp_clamped(dm, bin_d_min, bin_r_max, 0.0, max_globe_r);
+                                    let r_deg = (0.5 * fe * dm).max(1e-9);
+                                    (1.0 - (r_res / r_deg).powi(2)).clamp(0.0, 1.0)
+                                }
                             } else {
-                                let r_res = interp_clamped(dm, bin_d_min, bin_r_max, 0.0, max_globe_r);
-                                let r_deg = (0.5 * fe * dm).max(1e-9);
-                                (1.0 - (r_res / r_deg).powi(2)).clamp(0.0, 1.0)
-                            }
-                        } else {
-                            1.0
-                        };
+                                1.0
+                            };
                         let kd = match custom_kd {
                             Some(slice) if j < slice.len() => slice[j],
                             _ => crate::morphology::basicmoon::degradation_function_with_params(
@@ -614,4 +609,3 @@ impl PoissonMixingPlan {
         }
     }
 }
-

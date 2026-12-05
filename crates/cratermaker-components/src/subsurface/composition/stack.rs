@@ -76,17 +76,15 @@ impl CompositionStack {
         breccia: Option<&str>,
     ) -> Result<()> {
         let eid = match ejecta {
-            Some(name) => Some(
-                self.material_index(name)
-                    .ok_or_else(|| CratermakerError::InvalidInput(format!("Unknown ejecta material '{name}'")))?,
-            ),
+            Some(name) => Some(self.material_index(name).ok_or_else(|| {
+                CratermakerError::InvalidInput(format!("Unknown ejecta material '{name}'"))
+            })?),
             None => None,
         };
         let bid = match breccia {
-            Some(name) => Some(
-                self.material_index(name)
-                    .ok_or_else(|| CratermakerError::InvalidInput(format!("Unknown breccia material '{name}'")))?,
-            ),
+            Some(name) => Some(self.material_index(name).ok_or_else(|| {
+                CratermakerError::InvalidInput(format!("Unknown breccia material '{name}'"))
+            })?),
             None => None,
         };
         self.ejecta_material_id = eid;
@@ -94,12 +92,7 @@ impl CompositionStack {
         Ok(())
     }
 
-    pub fn set_age_bins(
-        &mut self,
-        time_start: f64,
-        time_end: f64,
-        bin_width: f64,
-    ) -> Result<()> {
+    pub fn set_age_bins(&mut self, time_start: f64, time_end: f64, bin_width: f64) -> Result<()> {
         self.age_bin_config = Some(AgeBinConfig::new(time_start, time_end, bin_width)?);
         Ok(())
     }
@@ -118,14 +111,13 @@ impl CompositionStack {
         crater_name: Option<&str>,
         emplace_interior_melt: bool,
     ) -> Result<()> {
-        let idx = self
-            .material_index(material_name)
-            .ok_or_else(|| CratermakerError::InvalidInput(format!("Unknown material {material_name:?}")))?;
+        let idx = self.material_index(material_name).ok_or_else(|| {
+            CratermakerError::InvalidInput(format!("Unknown material {material_name:?}"))
+        })?;
         let source_material_id = match source_material {
-            Some(name) => Some(
-                self.material_index(name)
-                    .ok_or_else(|| CratermakerError::InvalidInput(format!("Unknown source material {name:?}")))?,
-            ),
+            Some(name) => Some(self.material_index(name).ok_or_else(|| {
+                CratermakerError::InvalidInput(format!("Unknown source material {name:?}"))
+            })?),
             None => None,
         };
         if !glass_fraction.is_finite() || !(0.0..=1.0).contains(&glass_fraction) {
@@ -207,7 +199,8 @@ impl CompositionStack {
         max_crater_distance: Option<f64>,
         crater_name: Option<&str>,
     ) -> Result<()> {
-        let (emplace_interior_melt, eff_frac, eff_onset) = match model.to_ascii_lowercase().as_str() {
+        let (emplace_interior_melt, eff_frac, eff_onset) = match model.to_ascii_lowercase().as_str()
+        {
             "impact_melt" => (
                 true,
                 glass_fraction.unwrap_or(1.0),
@@ -252,9 +245,9 @@ impl CompositionStack {
         face_indices: Option<&[usize]>,
     ) -> Result<(Vec<f64>, Vec<f64>)> {
         self.check_face_indices(face_indices)?;
-        let idx = self
-            .material_index(material_name)
-            .ok_or_else(|| CratermakerError::InvalidInput(format!("Unknown material {material_name:?}")))?;
+        let idx = self.material_index(material_name).ok_or_else(|| {
+            CratermakerError::InvalidInput(format!("Unknown material {material_name:?}"))
+        })?;
         let cfg = self.age_bin_config.ok_or_else(|| {
             CratermakerError::InvalidInput(
                 "Age bins are not configured; call set_age_bins() first".to_string(),
@@ -396,14 +389,10 @@ impl CompositionStack {
     }
 
     /// Set the semi-infinite basement material uniformly across all faces.
-    pub fn set_basement_uniform(
-        &mut self,
-        material_name: &str,
-        fragmented: f64,
-    ) -> Result<()> {
-        let idx = self
-            .material_index(material_name)
-            .ok_or_else(|| CratermakerError::InvalidInput(format!("Unknown material {material_name:?}")))?;
+    pub fn set_basement_uniform(&mut self, material_name: &str, fragmented: f64) -> Result<()> {
+        let idx = self.material_index(material_name).ok_or_else(|| {
+            CratermakerError::InvalidInput(format!("Unknown material {material_name:?}"))
+        })?;
         let frag = fragmented.clamp(0.0, 1.0);
         for col in &mut self.columns {
             col.basement_id = idx;
@@ -413,11 +402,7 @@ impl CompositionStack {
     }
 
     /// Set the semi-infinite basement material per face from an array of material indices.
-    pub fn set_basement_per_face(
-        &mut self,
-        basement_ids: &[usize],
-        fragmented: f64,
-    ) -> Result<()> {
+    pub fn set_basement_per_face(&mut self, basement_ids: &[usize], fragmented: f64) -> Result<()> {
         if basement_ids.len() != self.n_face {
             return Err(CratermakerError::DimensionMismatch(format!(
                 "basement_ids length ({}) does not match n_face ({})",
@@ -454,9 +439,9 @@ impl CompositionStack {
                 self.n_face
             )));
         }
-        let idx = self
-            .material_index(material_name)
-            .ok_or_else(|| CratermakerError::InvalidInput(format!("Unknown material {material_name:?}")))?;
+        let idx = self.material_index(material_name).ok_or_else(|| {
+            CratermakerError::InvalidInput(format!("Unknown material {material_name:?}"))
+        })?;
         let mut fracs = vec![0.0_f64; self.n_materials()];
         fracs[idx] = 1.0;
 
@@ -521,9 +506,9 @@ impl CompositionStack {
         face_indices: Option<&[usize]>,
     ) -> Result<Array1<f64>> {
         self.check_face_indices(face_indices)?;
-        let mid = self
-            .material_index(material)
-            .ok_or_else(|| CratermakerError::InvalidInput(format!("Unknown material '{material}'")))?;
+        let mid = self.material_index(material).ok_or_else(|| {
+            CratermakerError::InvalidInput(format!("Unknown material '{material}'"))
+        })?;
         let col_thick = |col: &FaceColumn| -> f64 {
             col.layers
                 .iter()
@@ -570,9 +555,9 @@ impl CompositionStack {
         face_indices: Option<&[usize]>,
     ) -> Result<Array1<f64>> {
         self.check_face_indices(face_indices)?;
-        let idx = self
-            .material_index(material_name)
-            .ok_or_else(|| CratermakerError::InvalidInput(format!("Unknown material {material_name:?}")))?;
+        let idx = self.material_index(material_name).ok_or_else(|| {
+            CratermakerError::InvalidInput(format!("Unknown material {material_name:?}"))
+        })?;
         let nm = self.n_materials();
 
         let out: Vec<f64> = match face_indices {
@@ -793,9 +778,15 @@ impl CompositionStack {
         };
 
         let sampled: Vec<(usize, f64)> = if face_indices.len() >= 1024 {
-            face_indices.par_iter().filter_map(|&fi| sample_face(fi)).collect()
+            face_indices
+                .par_iter()
+                .filter_map(|&fi| sample_face(fi))
+                .collect()
         } else {
-            face_indices.iter().filter_map(|&fi| sample_face(fi)).collect()
+            face_indices
+                .iter()
+                .filter_map(|&fi| sample_face(fi))
+                .collect()
         };
 
         let n_mixed = sampled.len();
@@ -907,9 +898,13 @@ impl CompositionStack {
             };
 
             let sampled: Vec<(usize, f64)> = if fi.len() >= 1024 {
-                fi.par_iter().filter_map(|&face_i| sample_face(face_i)).collect()
+                fi.par_iter()
+                    .filter_map(|&face_i| sample_face(face_i))
+                    .collect()
             } else {
-                fi.iter().filter_map(|&face_i| sample_face(face_i)).collect()
+                fi.iter()
+                    .filter_map(|&face_i| sample_face(face_i))
+                    .collect()
             };
             total_sampled += sampled.len();
             for (f, z) in sampled {
@@ -945,7 +940,11 @@ impl CompositionStack {
         let Some(probs_owned) = plan.evaluate_probs(n_formed)? else {
             return Ok(0);
         };
-        let bin_fi: Vec<&[usize]> = plan.bins.iter().map(|b| b.face_indices.as_slice()).collect();
+        let bin_fi: Vec<&[usize]> = plan
+            .bins
+            .iter()
+            .map(|b| b.face_indices.as_slice())
+            .collect();
         let bin_depths: Vec<&[f64]> = plan.bins.iter().map(|b| b.depths.as_slice()).collect();
         let bin_probs: Vec<&[f64]> = probs_owned.iter().map(|p| p.as_slice()).collect();
         self.apply_poisson_mixing_binned(&bin_fi, &bin_depths, &bin_probs, seed)
@@ -1118,5 +1117,4 @@ impl CompositionStack {
             }
         }
     }
-
 }

@@ -13,7 +13,11 @@ use std::f64::consts::{PI, TAU};
 
 /// Local outward radial azimuth (radians clockwise from north) at face `f` relative to the region center.
 #[inline]
-fn local_radial_azimuth_rad(f: usize, region: &LocalSurfaceView<'_>, fallback_bearing_deg: f64) -> f64 {
+fn local_radial_azimuth_rad(
+    f: usize,
+    region: &LocalSurfaceView<'_>,
+    fallback_bearing_deg: f64,
+) -> f64 {
     if let Some((orig_lon_deg, orig_lat_deg)) = region.location {
         let lon_f = region.face_lon[f];
         let lat_f = region.face_lat[f];
@@ -141,7 +145,9 @@ fn compute_one_face_gradient(
             continue;
         }
         let e = edge_id as usize;
-        let Some((f1, f2)) = extract_edge_faces(region.edge_face_connectivity.row(e), region.n_face) else {
+        let Some((f1, f2)) =
+            extract_edge_faces(region.edge_face_connectivity.row(e), region.n_face)
+        else {
             continue;
         };
         let other = if f == f1 {
@@ -261,7 +267,10 @@ pub fn slope_collapse_step(
     if let Some(comp) = composition {
         let (delta, transfers) = slope_collapse_with_transfers(critical_slope, region)?;
         if comp.n_materials() > 0 && !transfers.is_empty() {
-            let indices = region.face_indices.map(extract_usize_face_indices).transpose()?;
+            let indices = region
+                .face_indices
+                .map(extract_usize_face_indices)
+                .transpose()?;
             comp.apply_lateral_transport_subset(indices.as_deref(), region.face_area, &transfers);
         }
         Ok(delta)
@@ -331,7 +340,10 @@ pub fn slope_limited_envelope(
     let topology = DiffusionTopology::new(region);
     let mut h = heights.to_owned();
     let lowest = h.iter().cloned().fold(f64::INFINITY, f64::min);
-    let mut heap: BinaryHeap<Item> = (0..region.n_face).filter(|&f| h[f] > lowest).map(|f| Item(h[f], f)).collect();
+    let mut heap: BinaryHeap<Item> = (0..region.n_face)
+        .filter(|&f| h[f] > lowest)
+        .map(|f| Item(h[f], f))
+        .collect();
     while let Some(Item(value, f)) = heap.pop() {
         if value < h[f] {
             continue; // a stale entry
@@ -358,7 +370,10 @@ pub fn slope_limited_envelope(
 /// # Returns
 ///
 /// The change in elevation of each face.
-pub fn slope_collapse_field(critical_slope: ArrayView1<'_, f64>, region: &LocalSurfaceView<'_>) -> ArrayResult {
+pub fn slope_collapse_field(
+    critical_slope: ArrayView1<'_, f64>,
+    region: &LocalSurfaceView<'_>,
+) -> ArrayResult {
     let (delta, _) = slope_collapse_field_inner(critical_slope, region, &mut None, false)?;
     Ok(delta)
 }
@@ -498,7 +513,8 @@ mod tests {
     fn slope_and_slope_collapse_conserve_volume() {
         let body_r = 10.0e3;
         let ico = build_icosphere_voronoi(2, INT_FILL_VALUE);
-        let fnc = ndarray::Array2::from_shape_vec((ico.n_face, 6), ico.face_node_connectivity).unwrap();
+        let fnc =
+            ndarray::Array2::from_shape_vec((ico.n_face, 6), ico.face_node_connectivity).unwrap();
         let grid = SurfaceGrid::from_topology(
             Array1::from_vec(ico.node_lon),
             Array1::from_vec(ico.node_lat),
@@ -573,4 +589,3 @@ mod tests {
         assert!(post_max <= crit * 1.001);
     }
 }
-

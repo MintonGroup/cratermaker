@@ -87,7 +87,18 @@ pub fn turbulence_noise(
     anchor: ArrayView2<'_, f64>,
     seed: u32,
 ) -> ArrayResult {
-    turbulence_noise_conserved(x, y, z, noise_height, noise_width, freq, pers, anchor, seed, None)
+    turbulence_noise_conserved(
+        x,
+        y,
+        z,
+        noise_height,
+        noise_width,
+        freq,
+        pers,
+        anchor,
+        seed,
+        None,
+    )
 }
 
 /// Computes 3D multi-octave rotated simplex turbulence noise in a single parallel pass over points,
@@ -245,18 +256,19 @@ mod tests {
         assert!(prefix_mean.abs() < 1e-12);
 
         // Zero or negative noise_width is rejected
-        assert!(turbulence_noise(
-            x.view(),
-            y.view(),
-            z.view(),
-            100.0,
-            0.0,
-            2.0,
-            0.5,
-            anchor.view(),
-            42,
-        )
-        .is_err());
+        assert!(
+            turbulence_noise(
+                x.view(),
+                y.view(),
+                z.view(),
+                100.0,
+                0.0,
+                2.0,
+                0.5,
+                anchor.view(),
+                42,
+            )
+            .is_err()
+        );
     }
 }
-

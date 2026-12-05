@@ -110,9 +110,8 @@ impl SphericalKDTree {
         };
 
         let mid = start + (end - start) / 2;
-        points[start..end].select_nth_unstable_by(mid - start, |a, b| {
-            a.xyz[axis].total_cmp(&b.xyz[axis])
-        });
+        points[start..end]
+            .select_nth_unstable_by(mid - start, |a, b| a.xyz[axis].total_cmp(&b.xyz[axis]));
         let split = points[mid].xyz[axis];
 
         // Reserve placeholder slot so parent index stays `node_idx`
@@ -265,7 +264,10 @@ mod tests {
         let tree = SphericalKDTree::from_xyz(&xs, &ys, &zs, 1.0);
         // Query every node itself -> must return exact index
         for i in 0..mesh.n_node {
-            assert_eq!(tree.query_nearest(mesh.node_lon[i], mesh.node_lat[i]), i as i64);
+            assert_eq!(
+                tree.query_nearest(mesh.node_lon[i], mesh.node_lat[i]),
+                i as i64
+            );
         }
         // Radius query matches brute-force
         let angle: f64 = 0.4;

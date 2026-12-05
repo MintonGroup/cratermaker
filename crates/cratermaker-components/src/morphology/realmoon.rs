@@ -27,13 +27,15 @@
 //! continuous, nearly round curve with lobes of its own, whose scarps merge where they collide. For these craters the field holds
 //! only the fine texture, and the rim outline is the outermost level.
 
-use crate::{ArrayResult, CratermakerError, Result};
 use crate::fft::{irfft_unnormalized, lowpass_periodic};
-use crate::morphology::basicmoon::{BasicMoonCrater, basicmoon_parts, basicmoon_profile, combine_profile, scarp_function};
+use crate::morphology::basicmoon::{
+    BasicMoonCrater, basicmoon_parts, basicmoon_profile, combine_profile, scarp_function,
+};
 use crate::morphology::{smootherstep, standard_normal};
 use crate::rng::SimRng;
-use noise::{NoiseFn, SuperSimplex};
+use crate::{ArrayResult, CratermakerError, Result};
 use ndarray::prelude::*;
+use noise::{NoiseFn, SuperSimplex};
 use rayon::prelude::*;
 use rustfft::num_complex::Complex;
 use std::sync::OnceLock;
@@ -142,7 +144,8 @@ pub fn periodic_turbulence(rng: &mut SimRng, n: usize, rms: f64, k0: usize) -> V
         }
         irfft_unnormalized(&mut spec, &mut oct_buf);
         let oct_mean = oct_buf.iter().sum::<f64>() / n as f64;
-        let oct_sd = (oct_buf.iter().map(|&v| (v - oct_mean).powi(2)).sum::<f64>() / n as f64).sqrt();
+        let oct_sd =
+            (oct_buf.iter().map(|&v| (v - oct_mean).powi(2)).sum::<f64>() / n as f64).sqrt();
         if oct_sd > 0.0 {
             let w = WALL_TURBULENCE_PERSISTENCE.powi(oct as i32) / oct_sd;
             for (v, &o) in values.iter_mut().zip(oct_buf.iter()) {
@@ -180,7 +183,8 @@ pub fn draw_wall_levels(
     }
     let mut levels = vec![1.0_f64];
     loop {
-        let nxt = levels[levels.len() - 1] - spacing * (WALL_SPACING_SIGMA * standard_normal(rng)).exp();
+        let nxt =
+            levels[levels.len() - 1] - spacing * (WALL_SPACING_SIGMA * standard_normal(rng)).exp();
         if nxt < base {
             break;
         }
@@ -201,14 +205,16 @@ pub fn draw_wall_levels(
 
     let mut data = Array3::<f64>::zeros((3, n_levels, n_theta));
     for (j, &rho) in levels.iter().enumerate() {
-        let mut r_row: Vec<f64> = periodic_noise(rng, n_theta, lobes, WALL_WOBBLE_KMAX, WALL_WOBBLE_SLOPE)
-            .into_iter()
-            .map(|v| rho * v.exp())
-            .collect();
-        let s_row: Vec<f64> = periodic_noise(rng, n_theta, WALL_STRENGTH_SD, WALL_STRENGTH_KMAX, 0.0)
-            .into_iter()
-            .map(|v| (WALL_STRENGTH_MEAN + v).clamp(0.0, 1.0))
-            .collect();
+        let mut r_row: Vec<f64> =
+            periodic_noise(rng, n_theta, lobes, WALL_WOBBLE_KMAX, WALL_WOBBLE_SLOPE)
+                .into_iter()
+                .map(|v| rho * v.exp())
+                .collect();
+        let s_row: Vec<f64> =
+            periodic_noise(rng, n_theta, WALL_STRENGTH_SD, WALL_STRENGTH_KMAX, 0.0)
+                .into_iter()
+                .map(|v| (WALL_STRENGTH_MEAN + v).clamp(0.0, 1.0))
+                .collect();
         let mut off_row = periodic_turbulence(rng, n_theta, WALL_OFFSET_SD * drop, WALL_OFFSET_K0);
         lowpass_periodic(&mut r_row, WALL_FIELD_KMIN);
         lowpass_periodic(&mut off_row, WALL_FIELD_KMIN);
@@ -255,11 +261,16 @@ pub struct WallLevels<'a> {
 pub(crate) fn turbulence_moments() -> (f64, f64) {
     static MOMENTS: OnceLock<(f64, f64)> = OnceLock::new();
     *MOMENTS.get_or_init(|| {
-        let gens: Vec<SuperSimplex> = (0..WALL_TURBULENCE_OCTAVES).map(SuperSimplex::new).collect();
+        let gens: Vec<SuperSimplex> = (0..WALL_TURBULENCE_OCTAVES)
+            .map(SuperSimplex::new)
+            .collect();
         let n = 256;
-        let values: Vec<f64> = (0..n * n).map(|i| raw_turbulence(&gens, (i % n) as f64 * 0.137, (i / n) as f64 * 0.137)).collect();
+        let values: Vec<f64> = (0..n * n)
+            .map(|i| raw_turbulence(&gens, (i % n) as f64 * 0.137, (i / n) as f64 * 0.137))
+            .collect();
         let mean = values.iter().sum::<f64>() / values.len() as f64;
-        let sd = (values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64).sqrt();
+        let sd =
+            (values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64).sqrt();
         (mean, sd)
     })
 }
@@ -349,7 +360,13 @@ fn periodic_at(values: ArrayView1<'_, f64>, bearing: f64) -> f64 {
 /// the scarp itself) follows the outline of the scarp, so inside the scarp's crest the warped radius is divided by the scarp's
 /// radius factor too, a factor that fades out (a smootherstep in the warped radius) between the crest and the main rim.
 #[inline]
-fn scarp_warp_to(rho: f64, bearing: f64, scarp_rho: f64, fade_end: f64, scarp_radius: ArrayView1<'_, f64>) -> f64 {
+fn scarp_warp_to(
+    rho: f64,
+    bearing: f64,
+    scarp_rho: f64,
+    fade_end: f64,
+    scarp_radius: ArrayView1<'_, f64>,
+) -> f64 {
     let span = (fade_end - scarp_rho).max(1e-6);
     let weight = 1.0 - smootherstep((rho - scarp_rho) / span);
     rho / periodic_at(scarp_radius, bearing).powf(weight)
@@ -458,14 +475,20 @@ pub fn realmoon_profile(
     let radius = crater.radius;
     // The warped radius of each point, and the distance at which the basic profile is evaluated (for a multiring basin, with
     // the warp of its ring scarp, see `scarp_warp`)
-    let varying_scarp = crater.has_scarp() && !data.scarp_radius.is_empty() && data.scarp_radius.len() == data.scarp_height.len();
+    let varying_scarp = crater.has_scarp()
+        && !data.scarp_radius.is_empty()
+        && data.scarp_radius.len() == data.scarp_height.len();
     let scarp_rho = crater.scarp_radius / radius;
     let rho: Vec<f64> = radial_distances
         .iter()
         .zip(bearings.iter())
         .map(|(&r, &b)| {
             let rho0 = r / (radius * data.rim_at(b));
-            if varying_scarp { scarp_warp(rho0, b, scarp_rho, data.scarp_radius) } else { rho0 }
+            if varying_scarp {
+                scarp_warp(rho0, b, scarp_rho, data.scarp_radius)
+            } else {
+                rho0
+            }
         })
         .collect();
     let warped = Array1::from_iter(rho.iter().map(|&x| x * radius));
@@ -479,7 +502,13 @@ pub fn realmoon_profile(
     // The parts of the basic profile at the warped radii, evaluated once and combined as needed
     let parts = basicmoon_parts(warped.view(), &basic);
     let zeros = Array1::<f64>::zeros(warped.len());
-    let mut h = combine_profile(warped.view(), reference_elevations, &parts, include_crater, include_ejecta)?;
+    let mut h = combine_profile(
+        warped.view(),
+        reference_elevations,
+        &parts,
+        include_crater,
+        include_ejecta,
+    )?;
     // The basic profile's height and its ejecta part, which set the ejecta's share of the field
     let (total, ejecta) = if include_crater && include_ejecta {
         (Array1::<f64>::zeros(0), Array1::<f64>::zeros(0)) // the whole field is included, so its split does not matter
@@ -502,7 +531,9 @@ pub fn realmoon_profile(
     let base_seed: u32 = data
         .wall
         .as_ref()
-        .map_or((crater.peak_seed as u32).wrapping_add(1337), |w| w.seed.wrapping_add(1337));
+        .map_or((crater.peak_seed as u32).wrapping_add(1337), |w| {
+            w.seed.wrapping_add(1337)
+        });
     let n_warp_oct = if do_subgrid {
         (((0.8 * hfield_wl) / min_wl.max(1e-4)).log2().ceil() as usize).clamp(1, 5)
     } else {
@@ -513,9 +544,15 @@ pub fn realmoon_profile(
     } else {
         0
     };
-    let warp_gens_x: Vec<SuperSimplex> = (0..n_warp_oct).map(|o| SuperSimplex::new(base_seed.wrapping_add(101 + o as u32))).collect();
-    let warp_gens_y: Vec<SuperSimplex> = (0..n_warp_oct).map(|o| SuperSimplex::new(base_seed.wrapping_add(211 + o as u32))).collect();
-    let detail_gens: Vec<SuperSimplex> = (0..n_detail_oct).map(|o| SuperSimplex::new(base_seed.wrapping_add(313 + o as u32))).collect();
+    let warp_gens_x: Vec<SuperSimplex> = (0..n_warp_oct)
+        .map(|o| SuperSimplex::new(base_seed.wrapping_add(101 + o as u32)))
+        .collect();
+    let warp_gens_y: Vec<SuperSimplex> = (0..n_warp_oct)
+        .map(|o| SuperSimplex::new(base_seed.wrapping_add(211 + o as u32)))
+        .collect();
+    let detail_gens: Vec<SuperSimplex> = (0..n_detail_oct)
+        .map(|o| SuperSimplex::new(base_seed.wrapping_add(313 + o as u32)))
+        .collect();
     let warp_wl0 = 0.8 * hfield_wl;
     let detail_wl0 = 0.6 * hfield_wl;
     // Domain warp amplitude (~0.45 of one H-field grid wavelength) and height detail amplitude (~0.0025 * relief)
@@ -537,9 +574,16 @@ pub fn realmoon_profile(
                 let cy = r_i * cb;
                 // Smooth taper at center (r_i -> 0) and outer edge (r_i -> rho_max)
                 let edge_fade = smootherstep(r_i / (2.0 * hfield_wl))
-                    * (1.0 - smootherstep((r_i - (data.rho_max - 2.0 * hfield_wl)) / (2.0 * hfield_wl)));
-                let dx = warp_amp * edge_fade * signed_fbm(&warp_gens_x, cx / warp_wl0, cy / warp_wl0, 0.55);
-                let dy = warp_amp * edge_fade * signed_fbm(&warp_gens_y, cx / warp_wl0, cy / warp_wl0, 0.55);
+                    * (1.0
+                        - smootherstep(
+                            (r_i - (data.rho_max - 2.0 * hfield_wl)) / (2.0 * hfield_wl),
+                        ));
+                let dx = warp_amp
+                    * edge_fade
+                    * signed_fbm(&warp_gens_x, cx / warp_wl0, cy / warp_wl0, 0.55);
+                let dy = warp_amp
+                    * edge_fade
+                    * signed_fbm(&warp_gens_y, cx / warp_wl0, cy / warp_wl0, 0.55);
                 let wx = cx + dx;
                 let wy = cy + dy;
                 let wrho = wx.hypot(wy).clamp(0.0, data.rho_max);
@@ -552,7 +596,10 @@ pub fn realmoon_profile(
                 } else {
                     0.0
                 };
-                let fine = detail_amp * activity * edge_fade * signed_fbm(&detail_gens, cx / detail_wl0, cy / detail_wl0, 0.5);
+                let fine = detail_amp
+                    * activity
+                    * edge_fade
+                    * signed_fbm(&detail_gens, cx / detail_wl0, cy / detail_wl0, 0.5);
                 f_base + fine
             } else {
                 data.field_at(b_i, r_i)
@@ -571,7 +618,11 @@ pub fn realmoon_profile(
             } else {
                 0.0
             };
-            if include_ejecta { ejecta_change } else { field - ejecta_change }
+            if include_ejecta {
+                ejecta_change
+            } else {
+                field - ejecta_change
+            }
         })
         .collect();
     h.iter_mut().zip(add.iter()).for_each(|(v, a)| *v += a);
@@ -580,12 +631,17 @@ pub fn realmoon_profile(
     if varying_scarp && include_crater {
         h.iter_mut().enumerate().for_each(|(i, v)| {
             let mut local = *crater;
-            local.scarp_height = crater.scarp_height * periodic_at(data.scarp_height, bearings[i]).max(0.0);
+            local.scarp_height =
+                crater.scarp_height * periodic_at(data.scarp_height, bearings[i]).max(0.0);
             *v += scarp_function(warped[i], &local);
         });
     }
     if include_crater && let Some(wall) = &data.wall {
-        let scarp = if varying_scarp { Some(data.scarp_radius) } else { None };
+        let scarp = if varying_scarp {
+            Some(data.scarp_radius)
+        } else {
+            None
+        };
         let base = combine_profile(warped.view(), zeros.view(), &parts, true, false)?;
         let delta = wall_delta(
             radial_distances,
@@ -629,15 +685,26 @@ fn wall_delta(
     let zeros = Array1::<f64>::zeros(n);
     // The basic crater part at the nominal radii of the levels (at the warped radius it is `base`)
     let knots_r = Array1::from_iter(wall.nominal.iter().map(|&x| x * radius));
-    let knots = basicmoon_profile(knots_r.view(), Array1::<f64>::zeros(n_levels).view(), basic, true, false)?;
+    let knots = basicmoon_profile(
+        knots_r.view(),
+        Array1::<f64>::zeros(n_levels).view(),
+        basic,
+        true,
+        false,
+    )?;
     // At each point: the zone, the terrace parameters and the radius at which the basic profile is needed
     let scarp_rho = basic.scarp_radius / radius;
-    let gens: Vec<SuperSimplex> = (0..WALL_TURBULENCE_OCTAVES).map(|o| SuperSimplex::new(wall.seed.wrapping_add(o))).collect();
+    let gens: Vec<SuperSimplex> = (0..WALL_TURBULENCE_OCTAVES)
+        .map(|o| SuperSimplex::new(wall.seed.wrapping_add(o)))
+        .collect();
     let (t_mean, t_sd) = turbulence_moments();
     // Extend wall turbulence and terrace-outline wobble down to `min_wavelength_rho` when the mesh is much finer
     // than the fixed 4-octave turbulence (wavelength/8) and k <= 30 Fourier wobble (2*pi/30 ~ 0.21 R).
     let turb_min_base = wall.wavelength / (1u32 << (WALL_TURBULENCE_OCTAVES - 1)) as f64;
-    let n_extra_turb = if wall.turbulence > 0.0 && min_wavelength_rho > 0.0 && min_wavelength_rho < turb_min_base {
+    let n_extra_turb = if wall.turbulence > 0.0
+        && min_wavelength_rho > 0.0
+        && min_wavelength_rho < turb_min_base
+    {
         ((turb_min_base / min_wavelength_rho).log2().ceil() as usize).clamp(1, 6)
     } else {
         0
@@ -650,7 +717,10 @@ fn wall_delta(
 
     let wobble_wl0 = 0.09_f64; // overlaps smoothly below k <= 30 Fourier wall wobble (~0.21 R)
     let n_wobble_oct = if min_wavelength_rho > 0.0 && min_wavelength_rho < 0.5 * wobble_wl0 {
-        ((wobble_wl0 / (3.0 * min_wavelength_rho).max(0.003)).log2().ceil() as usize).clamp(1, 5)
+        ((wobble_wl0 / (3.0 * min_wavelength_rho).max(0.003))
+            .log2()
+            .ceil() as usize)
+            .clamp(1, 5)
     } else {
         0
     };
@@ -681,8 +751,16 @@ fn wall_delta(
             // than the k <= 30 Fourier wobble, breaking up long smooth arcs into natural crenulations
             // without inverting level ordering.
             let x = if !wobble_gens.is_empty() && x_raw > 0.2 && x_raw < 1.35 {
-                let fade = smootherstep((x_raw - 0.2) / 0.15) * (1.0 - smootherstep((x_raw - 1.15) / 0.20));
-                let dr = wobble_amp * fade * signed_fbm(&wobble_gens, x_raw * sb / wobble_wl0, x_raw * cb / wobble_wl0, 0.5);
+                let fade = smootherstep((x_raw - 0.2) / 0.15)
+                    * (1.0 - smootherstep((x_raw - 1.15) / 0.20));
+                let dr = wobble_amp
+                    * fade
+                    * signed_fbm(
+                        &wobble_gens,
+                        x_raw * sb / wobble_wl0,
+                        x_raw * cb / wobble_wl0,
+                        0.5,
+                    );
                 (x_raw + dr).max(0.0)
             } else {
                 x_raw
@@ -702,7 +780,18 @@ fn wall_delta(
             let lowest = lv[n_levels - 1].0;
             // The smooth rim outline (the basic profile `base` follows it)
             let smooth = apply_stencil(rim, &stencil);
-            let mut p = Point { query: 0.0, value: 0.0, kind: 0, hi: 0.0, lo: 0.0, k_hi: 0.0, k_lo: 0.0, f_terrace: 0.0, strength: 0.0, turb: 0.0 };
+            let mut p = Point {
+                query: 0.0,
+                value: 0.0,
+                kind: 0,
+                hi: 0.0,
+                lo: 0.0,
+                k_hi: 0.0,
+                k_lo: 0.0,
+                f_terrace: 0.0,
+                strength: 0.0,
+                turb: 0.0,
+            };
             if x >= crest {
                 // Outside the crest the profile follows the crest at the crest and blends to the smooth outline (see
                 // OUTLINE_FADE), with the crest's elevation offset fading out (see WALL_FADE)
@@ -720,11 +809,17 @@ fn wall_delta(
             if wall.turbulence > 0.0 {
                 let w = ((crest - x).min(x - lowest) / WALL_TURBULENCE_TAPER + 0.5).clamp(0.0, 1.0);
                 if w > 0.0 {
-                    let raw = raw_turbulence(&gens, x * sb / wall.wavelength, x * cb / wall.wavelength);
+                    let raw =
+                        raw_turbulence(&gens, x * sb / wall.wavelength, x * cb / wall.wavelength);
                     let mut turb = (raw - t_mean) / t_sd;
                     if !extra_turb_gens.is_empty() {
                         turb += extra_turb_amp
-                            * signed_fbm(&extra_turb_gens, x * sb / extra_turb_wl0, x * cb / extra_turb_wl0, WALL_TURBULENCE_PERSISTENCE);
+                            * signed_fbm(
+                                &extra_turb_gens,
+                                x * sb / extra_turb_wl0,
+                                x * cb / extra_turb_wl0,
+                                WALL_TURBULENCE_PERSISTENCE,
+                            );
                     }
                     p.turb = wall.turbulence * w * turb;
                 }
@@ -734,7 +829,8 @@ fn wall_delta(
                 // (see OUTLINE_FADE), and, in a multiring basin, the scarp's (fading smoothly to 1.0 at `nominal_lowest`
                 // so there is no step seam across `x = lowest`).
                 let nominal_lowest = wall.nominal[n_levels - 1];
-                let outline = nominal_lowest * smooth + (lowest - nominal_lowest * smooth) * (-(lowest - x) / OUTLINE_FADE).exp();
+                let outline = nominal_lowest * smooth
+                    + (lowest - nominal_lowest * smooth) * (-(lowest - x) / OUTLINE_FADE).exp();
                 let mut rho_in = x * nominal_lowest / outline;
                 if let Some(scarp) = scarp_radius {
                     let fade_end = nominal_lowest.max(scarp_rho + 1e-4);
@@ -744,13 +840,20 @@ fn wall_delta(
                 p.query = rho_in * radius;
                 return p;
             }
-            let j = (0..n_levels - 1).find(|&j| x < lv[j].0 && x >= lv[j + 1].0).unwrap_or(n_levels - 2);
+            let j = (0..n_levels - 1)
+                .find(|&j| x < lv[j].0 && x >= lv[j + 1].0)
+                .unwrap_or(n_levels - 2);
             let t = (x - lv[j + 1].0) / (lv[j].0 - lv[j + 1].0).max(1e-12);
             p.kind = 1;
             p.k_hi = knots[j];
             p.k_lo = knots[j + 1];
             p.hi = knots[j] + lv[j].2;
-            p.lo = knots[j + 1] + if j + 1 == n_levels - 1 { 0.0 } else { lv[j + 1].2 };
+            p.lo = knots[j + 1]
+                + if j + 1 == n_levels - 1 {
+                    0.0
+                } else {
+                    lv[j + 1].2
+                };
             p.f_terrace = terrace(t);
             p.strength = lv[j].1;
             p.query = (wall.nominal[j + 1] + t * (wall.nominal[j] - wall.nominal[j + 1])) * radius;
@@ -759,17 +862,23 @@ fn wall_delta(
         .collect();
     let queries = Array1::from_iter(points.iter().map(|p| p.query));
     let at_query = basicmoon_profile(queries.view(), zeros.view(), basic, true, false)?;
-    Ok(Array1::from_iter(points.iter().enumerate().map(|(i, p)| match p.kind {
-        1 => {
-            let span = p.k_hi - p.k_lo;
-            let smooth = if span.abs() > 0.0 { (at_query[i] - p.k_lo) / span } else { p.f_terrace };
-            let f = p.strength * p.f_terrace + (1.0 - p.strength) * smooth;
-            p.lo + (p.hi - p.lo) * f - base[i] + p.turb
-        }
-        2 => at_query[i] - base[i] + p.turb,
-        3 => at_query[i] - base[i] + p.value,
-        _ => 0.0,
-    })))
+    Ok(Array1::from_iter(points.iter().enumerate().map(
+        |(i, p)| match p.kind {
+            1 => {
+                let span = p.k_hi - p.k_lo;
+                let smooth = if span.abs() > 0.0 {
+                    (at_query[i] - p.k_lo) / span
+                } else {
+                    p.f_terrace
+                };
+                let f = p.strength * p.f_terrace + (1.0 - p.strength) * smooth;
+                p.lo + (p.hi - p.lo) * f - base[i] + p.turb
+            }
+            2 => at_query[i] - base[i] + p.turb,
+            3 => at_query[i] - base[i] + p.value,
+            _ => 0.0,
+        },
+    )))
 }
 
 #[cfg(test)]
@@ -777,7 +886,13 @@ mod tests {
     use super::*;
 
     /// A crater without peak or scarp, with the given radius, floor elevation, floor radius, rim width and rim height.
-    fn test_crater(radius: f64, floor_elevation: f64, floor_radius: f64, rim_width: f64, rim_height: f64) -> BasicMoonCrater {
+    fn test_crater(
+        radius: f64,
+        floor_elevation: f64,
+        floor_radius: f64,
+        rim_width: f64,
+        rim_height: f64,
+    ) -> BasicMoonCrater {
         BasicMoonCrater {
             diameter: 2.0 * radius,
             radius,
@@ -832,13 +947,28 @@ mod tests {
             rho_max: 2.0,
             scarp_radius: ArrayView1::from(&empty[..]),
             scarp_height: ArrayView1::from(&empty[..]),
-            wall: Some(WallLevels { nominal: nominal.view(), levels: levels.view(), turbulence: 0.0, wavelength: 0.25, seed: 1 }),
+            wall: Some(WallLevels {
+                nominal: nominal.view(),
+                levels: levels.view(),
+                turbulence: 0.0,
+                wavelength: 0.25,
+                seed: 1,
+            }),
             min_wavelength_rho: 0.0,
         };
         let r = Array1::linspace(0.0, 80e3, 161);
         let b = Array1::linspace(0.0, 6.0, 161);
         let z = Array1::zeros(161);
-        let a = realmoon_profile(r.view(), b.view(), z.view(), &crater, &with_wall, true, true).unwrap();
+        let a = realmoon_profile(
+            r.view(),
+            b.view(),
+            z.view(),
+            &crater,
+            &with_wall,
+            true,
+            true,
+        )
+        .unwrap();
         let e = basicmoon_profile(r.view(), z.view(), &crater, true, true).unwrap();
         for (x, y) in a.iter().zip(e.iter()) {
             assert!((x - y).abs() < 1e-6, "{x} != {y}");
@@ -882,8 +1012,7 @@ mod tests {
         let r = Array1::linspace(0.0, 20e3, 101);
         let b = Array1::linspace(0.0, 6.0, 101);
         let z = Array1::zeros(101);
-        let a =
-            realmoon_profile(r.view(), b.view(), z.view(), &crater, &d, true, true).unwrap();
+        let a = realmoon_profile(r.view(), b.view(), z.view(), &crater, &d, true, true).unwrap();
         let e = basicmoon_profile(r.view(), z.view(), &crater, true, true).unwrap();
         for (x, y) in a.iter().zip(e.iter()) {
             assert!((x - y).abs() < 1e-9);

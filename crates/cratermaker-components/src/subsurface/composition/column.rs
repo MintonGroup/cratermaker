@@ -206,7 +206,10 @@ impl FaceColumn {
                 .filter_map(|e| {
                     let nv = (e.val as f64 * inv) as f32;
                     if nv > AGE_ENTRY_EPS {
-                        Some(AgeEntry { key: e.key, val: nv })
+                        Some(AgeEntry {
+                            key: e.key,
+                            val: nv,
+                        })
                     } else {
                         None
                     }
@@ -321,7 +324,10 @@ impl FaceColumn {
                 .filter_map(|e| {
                     let nv = (e.val as f64 * inv) as f32;
                     if nv > AGE_ENTRY_EPS {
-                        Some(AgeEntry { key: e.key, val: nv })
+                        Some(AgeEntry {
+                            key: e.key,
+                            val: nv,
+                        })
                     } else {
                         None
                     }
@@ -424,8 +430,9 @@ impl FaceColumn {
             for (fa, fb) in lower.fractions.iter_mut().zip(upper.fractions.iter()) {
                 *fa = *fa * w_lo + *fb * w_hi;
             }
-            lower.fragmented_fraction =
-                (lower.fragmented_fraction * w_lo + upper.fragmented_fraction * w_hi).clamp(0.0, 1.0);
+            lower.fragmented_fraction = (lower.fragmented_fraction * w_lo
+                + upper.fragmented_fraction * w_hi)
+                .clamp(0.0, 1.0);
             if !lower.age_bins.is_empty() || !upper.age_bins.is_empty() {
                 lower.age_bins = merge_age_entries(&lower.age_bins, w_lo, &upper.age_bins, w_hi);
             }
@@ -442,11 +449,7 @@ impl FaceColumn {
 
     /// Excavate `depth` meters from the top of the column, returning both per-material thicknesses
     /// and flat sorted sparse age-bin thicknesses (`(key, thickness_m)`).
-    pub fn pop_with_ages(
-        &mut self,
-        depth: f64,
-        n_materials: usize,
-    ) -> (Vec<f64>, Vec<(u32, f64)>) {
+    pub fn pop_with_ages(&mut self, depth: f64, n_materials: usize) -> (Vec<f64>, Vec<(u32, f64)>) {
         let mut out = vec![0.0_f64; n_materials];
         let mut out_ages: Vec<(u32, f64)> = Vec::new();
         if !depth.is_finite() || depth <= 0.0 || n_materials == 0 {
@@ -528,12 +531,7 @@ impl FaceColumn {
 
     /// Thickness-weighted age histogram for `material_id` averaged over the top `depth` meters
     /// (returns a dense vector of length `n_bins` with fractional abundance in each age bin).
-    pub fn surface_age_histogram(
-        &self,
-        material_id: usize,
-        depth: f64,
-        n_bins: usize,
-    ) -> Vec<f64> {
+    pub fn surface_age_histogram(&self, material_id: usize, depth: f64, n_bins: usize) -> Vec<f64> {
         let mut hist = vec![0.0_f64; n_bins];
         if n_bins == 0 {
             return hist;
@@ -634,4 +632,3 @@ impl FaceColumn {
         core
     }
 }
-

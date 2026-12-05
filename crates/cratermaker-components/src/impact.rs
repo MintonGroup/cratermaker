@@ -3,7 +3,8 @@
 
 use crate::rng::{random, standard_normal, uniform};
 use crate::scaling::{
-    FinalScaling, MorphologyType, ScalingFactors, TransientScaling, projectile_to_transient, transient_to_projectile,
+    FinalScaling, MorphologyType, ScalingFactors, TransientScaling, projectile_to_transient,
+    transient_to_projectile,
 };
 use crate::{CratermakerError, Result};
 use rand::Rng;
@@ -131,7 +132,11 @@ pub fn maxwellian_speed<R: Rng + ?Sized>(rng: &mut R, mean: f64) -> f64 {
         return 0.0;
     }
     let sigma = mean / (8.0 / PI).sqrt();
-    let (x, y, z) = (standard_normal(rng), standard_normal(rng), standard_normal(rng));
+    let (x, y, z) = (
+        standard_normal(rng),
+        standard_normal(rng),
+        standard_normal(rng),
+    );
     sigma * (x * x + y * y + z * z).sqrt()
 }
 
@@ -145,7 +150,11 @@ pub fn impact_velocity<R: Rng + ?Sized>(rng: &mut R, mean: f64, escape: f64) -> 
     if !(mean > 0.0 && mean.is_finite()) {
         return 0.0;
     }
-    let esc = if escape.is_finite() && escape > 0.0 { escape } else { 0.0 };
+    let esc = if escape.is_finite() && escape > 0.0 {
+        escape
+    } else {
+        0.0
+    };
     if esc == 0.0 {
         return maxwellian_speed(rng, mean);
     }
@@ -182,7 +191,12 @@ pub fn random_location<R: Rng + ?Sized>(rng: &mut R) -> (f64, f64) {
 }
 
 /// Draw `n` impact velocities (m/s) for mean velocity `mean` and optional body `escape` velocity (Maxwellian if `None`).
-pub fn impact_velocities<R: Rng + ?Sized>(rng: &mut R, mean: f64, n: usize, escape: Option<f64>) -> Vec<f64> {
+pub fn impact_velocities<R: Rng + ?Sized>(
+    rng: &mut R,
+    mean: f64,
+    n: usize,
+    escape: Option<f64>,
+) -> Vec<f64> {
     match escape {
         Some(e) => (0..n).map(|_| impact_velocity(rng, mean, e)).collect(),
         None => (0..n).map(|_| maxwellian_speed(rng, mean)).collect(),
@@ -310,13 +324,20 @@ impl ImpactModel {
 
     /// An impact of the given size (m): the projectile's velocity, angle and direction (unless given), then the crater's
     /// scaling factors, then the sizes and the morphology type (unless given) that follow.
-    pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R, kind: SizeKind, size: f64, given: &Given) -> Result<Impact> {
+    pub fn sample<R: Rng + ?Sized>(
+        &self,
+        rng: &mut R,
+        kind: SizeKind,
+        size: f64,
+        given: &Given,
+    ) -> Result<Impact> {
         if !(size > 0.0 && size.is_finite()) {
             return Err(CratermakerError::InvalidInput(format!(
                 "impact size must be positive and finite, not {size}"
             )));
         }
-        if given.velocity.is_none() && !(self.mean_velocity > 0.0 && self.mean_velocity.is_finite()) {
+        if given.velocity.is_none() && !(self.mean_velocity > 0.0 && self.mean_velocity.is_finite())
+        {
             return Err(CratermakerError::InvalidInput(format!(
                 "mean_velocity must be positive and finite, not {}",
                 self.mean_velocity
@@ -330,22 +351,51 @@ impl ImpactModel {
         }
         let mc = self.monte_carlo;
         let velocity = given.velocity.unwrap_or_else(|| {
-            if mc { impact_velocity(rng, self.mean_velocity, self.escape_velocity) } else { self.mean_velocity }
+            if mc {
+                impact_velocity(rng, self.mean_velocity, self.escape_velocity)
+            } else {
+                self.mean_velocity
+            }
         });
-        let angle = given.angle.unwrap_or_else(|| if mc { impact_angle(rng) } else { self.nominal_angle });
-        let direction = given.direction.unwrap_or_else(|| if mc { impact_direction(rng) } else { self.nominal_direction });
-        let factors = if mc { self.final_scaling.draw(rng)? } else { self.final_scaling.nominal() };
+        let angle = given.angle.unwrap_or_else(|| {
+            if mc {
+                impact_angle(rng)
+            } else {
+                self.nominal_angle
+            }
+        });
+        let direction = given.direction.unwrap_or_else(|| {
+            if mc {
+                impact_direction(rng)
+            } else {
+                self.nominal_direction
+            }
+        });
+        let factors = if mc {
+            self.final_scaling.draw(rng)?
+        } else {
+            self.final_scaling.nominal()
+        };
         let ts = self.transient_scaling(velocity * angle.to_radians().sin());
 
         let (diameter, transient_diameter, projectile_diameter, morphology_type) = match kind {
             SizeKind::Final => {
-                let t = given.morphology_type.unwrap_or_else(|| self.final_scaling.morphology_type(size, rng, mc));
+                let t = given
+                    .morphology_type
+                    .unwrap_or_else(|| self.final_scaling.morphology_type(size, rng, mc));
                 let td = factors.final_to_transient(size, t);
                 (size, td, transient_to_projectile(td, &ts)?, t)
             }
             SizeKind::Transient => {
-                let (d, t) = self.final_scaling.transient_to_final(&factors, size, rng, mc);
-                (d, size, transient_to_projectile(size, &ts)?, given.morphology_type.unwrap_or(t))
+                let (d, t) = self
+                    .final_scaling
+                    .transient_to_final(&factors, size, rng, mc);
+                (
+                    d,
+                    size,
+                    transient_to_projectile(size, &ts)?,
+                    given.morphology_type.unwrap_or(t),
+                )
             }
             SizeKind::Projectile => {
                 let td = projectile_to_transient(size, &ts);
@@ -353,7 +403,8 @@ impl ImpactModel {
                 (d, td, size, given.morphology_type.unwrap_or(t))
             }
         };
-        let projectile_mass = (4.0 / 3.0) * PI * (0.5 * projectile_diameter).powi(3) * self.projectile_density;
+        let projectile_mass =
+            (4.0 / 3.0) * PI * (0.5 * projectile_diameter).powi(3) * self.projectile_density;
         Ok(Impact {
             diameter,
             transient_diameter,
@@ -368,9 +419,17 @@ impl ImpactModel {
     }
 
     /// Impacts of the given sizes (m), one after the other from the same generator.
-    pub fn sample_many<R: Rng + ?Sized>(&self, rng: &mut R, kind: SizeKind, sizes: &[f64]) -> Result<Vec<Impact>> {
+    pub fn sample_many<R: Rng + ?Sized>(
+        &self,
+        rng: &mut R,
+        kind: SizeKind,
+        sizes: &[f64],
+    ) -> Result<Vec<Impact>> {
         let given = Given::default();
-        sizes.iter().map(|&s| self.sample(rng, kind, s, &given)).collect()
+        sizes
+            .iter()
+            .map(|&s| self.sample(rng, kind, s, &given))
+            .collect()
     }
 }
 
@@ -410,9 +469,14 @@ mod tests {
     fn velocities_have_the_requested_mean_and_respect_escape() {
         let mut rng = new_rng(Some(3), 0);
         let n = 200_000;
-        let fast: f64 = (0..n).map(|_| impact_velocity(&mut rng, 20e3, 2.4e3)).sum::<f64>() / n as f64;
+        let fast: f64 = (0..n)
+            .map(|_| impact_velocity(&mut rng, 20e3, 2.4e3))
+            .sum::<f64>()
+            / n as f64;
         assert!((fast / 20e3 - 1.0).abs() < 0.01, "mean {fast}");
-        let slow: Vec<f64> = (0..10_000).map(|_| impact_velocity(&mut rng, 2e3, 2.4e3)).collect();
+        let slow: Vec<f64> = (0..10_000)
+            .map(|_| impact_velocity(&mut rng, 2e3, 2.4e3))
+            .collect();
         assert!(slow.iter().all(|&v| v < 2.4e3));
     }
 
@@ -432,10 +496,16 @@ mod tests {
         let g = Given::default();
         for &d in &[100.0, 5e3, 40e3, 200e3] {
             let a = model.sample(&mut rng, SizeKind::Final, d, &g).unwrap();
-            let b = model.sample(&mut rng, SizeKind::Projectile, a.projectile_diameter, &g).unwrap();
+            let b = model
+                .sample(&mut rng, SizeKind::Projectile, a.projectile_diameter, &g)
+                .unwrap();
             assert!((b.transient_diameter / a.transient_diameter - 1.0).abs() < 1e-9);
             if a.morphology_type == b.morphology_type {
-                assert!((b.diameter / d - 1.0).abs() < 1e-9, "d={d} back={}", b.diameter);
+                assert!(
+                    (b.diameter / d - 1.0).abs() < 1e-9,
+                    "d={d} back={}",
+                    b.diameter
+                );
             }
         }
     }
@@ -444,8 +514,12 @@ mod tests {
     fn monte_carlo_impacts_are_reproducible() {
         let model = moon(true);
         let sizes = [1e3, 10e3, 30e3, 100e3];
-        let a = model.sample_many(&mut new_rng(Some(9), 0), SizeKind::Final, &sizes).unwrap();
-        let b = model.sample_many(&mut new_rng(Some(9), 0), SizeKind::Final, &sizes).unwrap();
+        let a = model
+            .sample_many(&mut new_rng(Some(9), 0), SizeKind::Final, &sizes)
+            .unwrap();
+        let b = model
+            .sample_many(&mut new_rng(Some(9), 0), SizeKind::Final, &sizes)
+            .unwrap();
         assert_eq!(a, b);
     }
 }

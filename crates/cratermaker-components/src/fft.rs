@@ -86,12 +86,20 @@ pub fn lowpass_periodic(values: &mut [f64], kmax: usize) {
             if scratch.len() < need {
                 scratch.resize(need, Complex::new(0.0, 0.0));
             }
-            r2c.process_with_scratch(values, &mut spec[..n_spec], &mut scratch[.. r2c.get_scratch_len()])
-                .expect("r2c buffer lengths validated");
+            r2c.process_with_scratch(
+                values,
+                &mut spec[..n_spec],
+                &mut scratch[..r2c.get_scratch_len()],
+            )
+            .expect("r2c buffer lengths validated");
             spec[kmax + 1..n_spec].fill(Complex::new(0.0, 0.0));
             spec[0].im = 0.0;
-            c2r.process_with_scratch(&mut spec[..n_spec], values, &mut scratch[.. c2r.get_scratch_len()])
-                .expect("c2r buffer lengths validated");
+            c2r.process_with_scratch(
+                &mut spec[..n_spec],
+                values,
+                &mut scratch[..c2r.get_scratch_len()],
+            )
+            .expect("c2r buffer lengths validated");
         });
     });
     let scale = 1.0 / n as f64;
@@ -113,7 +121,11 @@ mod tests {
                 .iter()
                 .map(|&x| 1.0 + 0.5 * (3.0 * x).cos() + 0.2 * (5.0 * x).sin())
                 .collect();
-            let mut v: Vec<f64> = low.iter().zip(&t).map(|(&l, &x)| l + 0.3 * (20.0 * x).cos()).collect();
+            let mut v: Vec<f64> = low
+                .iter()
+                .zip(&t)
+                .map(|(&l, &x)| l + 0.3 * (20.0 * x).cos())
+                .collect();
             lowpass_periodic(&mut v, 8);
             for (a, b) in v.iter().zip(&low) {
                 assert!((a - b).abs() < 1e-12, "n={n}: {a} vs {b}");

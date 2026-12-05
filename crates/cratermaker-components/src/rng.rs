@@ -35,7 +35,12 @@ impl RngState {
     }
 
     /// Reconstruct an [`RngState`] from a 64-character hexadecimal seed, stream index, and word position.
-    pub fn from_parts(generator: &str, seed_hex: &str, stream: u64, word_pos: u128) -> Result<Self> {
+    pub fn from_parts(
+        generator: &str,
+        seed_hex: &str,
+        stream: u64,
+        word_pos: u128,
+    ) -> Result<Self> {
         if generator != GENERATOR_NAME {
             return Err(CratermakerError::InvalidInput(format!(
                 "unsupported generator {generator:?} (expected {GENERATOR_NAME:?})"
@@ -138,13 +143,15 @@ pub fn standard_normal_inv_cdf(p: f64) -> f64 {
     let mut x = if tail_p >= 0.02425 {
         let q = tail_p - 0.5;
         let r = q * q;
-        let num = ((((-3.969683028665376e1 * r + 2.209460984245205e2) * r - 2.759285104469687e2) * r
+        let num = ((((-3.969683028665376e1 * r + 2.209460984245205e2) * r - 2.759285104469687e2)
+            * r
             + 1.383577518672690e2)
             * r
             - 3.066479806614716e1)
             * r
             + 2.506628277459239;
-        let den = ((((-5.447609879822406e1 * r + 1.615858368580409e2) * r - 1.556989798598866e2) * r
+        let den = ((((-5.447609879822406e1 * r + 1.615858368580409e2) * r - 1.556989798598866e2)
+            * r
             + 6.680131188771972e1)
             * r
             - 1.328068155288572e1)
@@ -153,7 +160,8 @@ pub fn standard_normal_inv_cdf(p: f64) -> f64 {
         q * num / den
     } else {
         let q = (-2.0 * tail_p.ln()).sqrt();
-        let num = ((((-7.784894002430293e-3 * q - 3.223964580411365e-1) * q - 2.400758277161838) * q
+        let num = ((((-7.784894002430293e-3 * q - 3.223964580411365e-1) * q - 2.400758277161838)
+            * q
             - 2.549732539343734)
             * q
             + 4.374664141464968)
@@ -187,7 +195,13 @@ pub fn standard_normal_inv_cdf(p: f64) -> f64 {
 /// A deviate of the normal distribution of mean `loc` and standard deviation `scale` truncated to `[lower, upper]`,
 /// drawn by inverting the cumulative distribution. Bounds that lie entirely above the mean are mirrored below it,
 /// where the normal cumulative distribution does not lose precision to rounding near 1.
-pub fn truncated_normal<R: Rng + ?Sized>(rng: &mut R, loc: f64, scale: f64, lower: f64, upper: f64) -> Result<f64> {
+pub fn truncated_normal<R: Rng + ?Sized>(
+    rng: &mut R,
+    loc: f64,
+    scale: f64,
+    lower: f64,
+    upper: f64,
+) -> Result<f64> {
     let a = (lower - loc) / scale;
     let b = (upper - loc) / scale;
     if !(scale > 0.0 && scale.is_finite() && lower.is_finite() && upper.is_finite() && a < b) {
@@ -201,7 +215,9 @@ pub fn truncated_normal<R: Rng + ?Sized>(rng: &mut R, loc: f64, scale: f64, lowe
     let cdf_lo = standard_normal_cdf(lo);
     let cdf_hi = standard_normal_cdf(hi);
     let raw = if cdf_hi > cdf_lo {
-        let x = standard_normal_inv_cdf((cdf_lo + p * (cdf_hi - cdf_lo)).clamp(f64::MIN_POSITIVE, 1.0 - f64::EPSILON));
+        let x = standard_normal_inv_cdf(
+            (cdf_lo + p * (cdf_hi - cdf_lo)).clamp(f64::MIN_POSITIVE, 1.0 - f64::EPSILON),
+        );
         (if flip { -x } else { x }) * scale + loc
     } else {
         lower + q * (upper - lower)
@@ -237,7 +253,9 @@ pub fn poisson<R: Rng + ?Sized>(rng: &mut R, lam: f64) -> Result<u64> {
 /// Build a discrete weighted index distribution (`rand_distr::weighted::WeightedIndex`) from non-negative finite weights.
 pub fn weighted_sampler(weights: &[f64]) -> Result<WeightedIndex<f64>> {
     if weights.is_empty() {
-        return Err(CratermakerError::InvalidInput("weights must not be empty".into()));
+        return Err(CratermakerError::InvalidInput(
+            "weights must not be empty".into(),
+        ));
     }
     if weights.iter().any(|w| !(w.is_finite() && *w >= 0.0)) {
         return Err(CratermakerError::InvalidInput(
@@ -276,7 +294,9 @@ pub fn choice_indices<R: Rng + ?Sized>(
                 )));
             }
             let sampler = weighted_sampler(w)?;
-            Ok((0..count).map(|_| sample_weighted(rng, &sampler) as i64).collect())
+            Ok((0..count)
+                .map(|_| sample_weighted(rng, &sampler) as i64)
+                .collect())
         }
     }
 }
@@ -323,7 +343,10 @@ mod tests {
     fn poisson_mean() {
         let mut rng = new_rng(Some(9), 0);
         let n = 20_000;
-        let mean = (0..n).map(|_| poisson(&mut rng, 4.5).unwrap() as f64).sum::<f64>() / n as f64;
+        let mean = (0..n)
+            .map(|_| poisson(&mut rng, 4.5).unwrap() as f64)
+            .sum::<f64>()
+            / n as f64;
         assert!((mean - 4.5).abs() < 0.05, "{mean}");
         assert_eq!(poisson(&mut rng, 0.0).unwrap(), 0);
     }

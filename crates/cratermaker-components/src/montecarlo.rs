@@ -26,7 +26,12 @@ use rand_distr::weighted::WeightedIndex;
 /// * `diameters` - The tabulated diameters (positive, at least two).
 /// * `cumulative` - The cumulative number larger than each diameter (positive).
 /// * `n` - The number of diameters to draw.
-pub fn sample_diameters<R: Rng + ?Sized>(rng: &mut R, diameters: &[f64], cumulative: &[f64], n: usize) -> Result<Vec<f64>> {
+pub fn sample_diameters<R: Rng + ?Sized>(
+    rng: &mut R,
+    diameters: &[f64],
+    cumulative: &[f64],
+    n: usize,
+) -> Result<Vec<f64>> {
     if diameters.len() != cumulative.len() {
         return Err(CratermakerError::DimensionMismatch(
             "diameters and cumulative must have the same length".into(),
@@ -52,7 +57,10 @@ pub fn sample_diameters<R: Rng + ?Sized>(rng: &mut R, diameters: &[f64], cumulat
     order.sort_by(|&a, &b| diameters[b].total_cmp(&diameters[a]));
     let log_d: Vec<f64> = order.iter().map(|&i| diameters[i].ln()).collect();
     let total = cumulative[order[order.len() - 1]];
-    let log_c: Vec<f64> = order.iter().map(|&i| (cumulative[i] / total).ln()).collect();
+    let log_c: Vec<f64> = order
+        .iter()
+        .map(|&i| (cumulative[i] / total).ln())
+        .collect();
     if log_c.windows(2).any(|w| w[1] < w[0]) {
         return Err(CratermakerError::InvalidInput(
             "The CDF must be monotonically increasing with decreasing diameter.".into(),
@@ -66,7 +74,11 @@ pub fn sample_diameters<R: Rng + ?Sized>(rng: &mut R, diameters: &[f64], cumulat
             // The table interval that holds lu: log_c[k - 1] <= lu < log_c[k]
             let k = log_c.partition_point(|&c| c <= lu).clamp(1, last);
             let span = log_c[k] - log_c[k - 1];
-            let f = if span > 0.0 { (lu - log_c[k - 1]) / span } else { 0.0 };
+            let f = if span > 0.0 {
+                (lu - log_c[k - 1]) / span
+            } else {
+                0.0
+            };
             (log_d[k - 1] + f * (log_d[k] - log_d[k - 1])).exp()
         })
         .collect())
@@ -81,7 +93,12 @@ pub const POPULATION_DIAMETERS: usize = 50;
 /// The grids on which a production function is tabulated for sampling a population formed between `time_start` and
 /// `time_end` (My before present) with diameters between `dmin` and `dmax`: [`POPULATION_TIME_STEPS`] equal steps of time
 /// from `time_end` to `time_start`, and [`POPULATION_DIAMETERS`] diameters evenly spaced in log(D) from `dmin` to `dmax`.
-pub fn population_grids(time_start: f64, time_end: f64, dmin: f64, dmax: f64) -> Result<(Vec<f64>, Vec<f64>)> {
+pub fn population_grids(
+    time_start: f64,
+    time_end: f64,
+    dmin: f64,
+    dmax: f64,
+) -> Result<(Vec<f64>, Vec<f64>)> {
     if !time_start.is_finite() || !time_end.is_finite() || time_start <= time_end {
         return Err(CratermakerError::InvalidInput(format!(
             "time_start ({time_start}) must be finite and greater than time_end ({time_end})"
@@ -145,7 +162,9 @@ impl ProductionTable {
                 "times must be strictly increasing".into(),
             ));
         }
-        if diameters.iter().any(|&d| !(d > 0.0 && d.is_finite())) || diameters.windows(2).any(|w| w[1] <= w[0]) {
+        if diameters.iter().any(|&d| !(d > 0.0 && d.is_finite()))
+            || diameters.windows(2).any(|w| w[1] <= w[0])
+        {
             return Err(CratermakerError::InvalidInput(
                 "diameters must be positive and strictly increasing".into(),
             ));
@@ -155,13 +174,22 @@ impl ProductionTable {
                 "the cumulative numbers must be finite and non-negative".into(),
             ));
         }
-        if cumulative.rows().into_iter().any(|row| row.iter().zip(row.iter().skip(1)).any(|(a, b)| b > a)) {
+        if cumulative
+            .rows()
+            .into_iter()
+            .any(|row| row.iter().zip(row.iter().skip(1)).any(|(a, b)| b > a))
+        {
             return Err(CratermakerError::InvalidInput(
                 "the cumulative number must not increase with diameter".into(),
             ));
         }
         let log_cumulative = cumulative.mapv(f64::ln);
-        Ok(Self { times, log_d: diameters.iter().map(|d| d.ln()).collect(), cumulative, log_cumulative })
+        Ok(Self {
+            times,
+            log_d: diameters.iter().map(|d| d.ln()).collect(),
+            cumulative,
+            log_cumulative,
+        })
     }
 
     /// A random population formed on `area`: the number of craters with diameters within the grid is drawn from a Poisson
@@ -175,7 +203,12 @@ impl ProductionTable {
             )));
         }
         let last = self.log_d.len() - 1;
-        let weights: Vec<f64> = self.cumulative.rows().into_iter().map(|row| row[0] - row[last]).collect();
+        let weights: Vec<f64> = self
+            .cumulative
+            .rows()
+            .into_iter()
+            .map(|row| row[0] - row[last])
+            .collect();
         let n = rng::poisson(rng, weights.iter().sum::<f64>() * area)? as usize;
         if n == 0 {
             return Ok((Vec::new(), Vec::new()));
@@ -198,7 +231,11 @@ impl ProductionTable {
     /// probability proportional to the number of craters of that diameter formed in it (the difference of the cumulative
     /// numbers across the diameter interval that holds it), and a time uniformly within the step (two uniform deviates
     /// per crater). The times are in the order of the diameters.
-    pub fn sample_times<R: Rng + ?Sized>(&self, rng: &mut R, diameters: &[f64]) -> Result<Vec<f64>> {
+    pub fn sample_times<R: Rng + ?Sized>(
+        &self,
+        rng: &mut R,
+        diameters: &[f64],
+    ) -> Result<Vec<f64>> {
         let last = self.log_d.len() - 1;
         let (lo, hi) = (self.log_d[0].exp(), self.log_d[last].exp());
         let mut samplers: Vec<Option<WeightedIndex<f64>>> = vec![None; last];
@@ -210,11 +247,22 @@ impl ProductionTable {
                         "diameter {d} is outside the table ({lo}, {hi})"
                     )));
                 }
-                let j = self.log_d.partition_point(|&x| x <= d.ln()).saturating_sub(1).min(last - 1);
+                let j = self
+                    .log_d
+                    .partition_point(|&x| x <= d.ln())
+                    .saturating_sub(1)
+                    .min(last - 1);
                 if samplers[j].is_none() {
-                    let w: Vec<f64> = self.cumulative.rows().into_iter().map(|row| row[j] - row[j + 1]).collect();
+                    let w: Vec<f64> = self
+                        .cumulative
+                        .rows()
+                        .into_iter()
+                        .map(|row| row[j] - row[j + 1])
+                        .collect();
                     let sampler = weighted_sampler(&w).map_err(|_| {
-                        CratermakerError::InvalidInput(format!("no craters of diameter {d} form between the times"))
+                        CratermakerError::InvalidInput(format!(
+                            "no craters of diameter {d} form between the times"
+                        ))
                     })?;
                     samplers[j] = Some(sampler);
                 }
@@ -313,7 +361,9 @@ pub fn random_locations_on_faces<R: Rng + ?Sized>(
             cum_area.push(total);
         }
         let target = u[0] * total;
-        let t = cum_area.partition_point(|&c| c < target).min(cum_area.len() - 1);
+        let t = cum_area
+            .partition_point(|&c| c < target)
+            .min(cum_area.len() - 1);
         let (v0, v1, v2) = (vertices[0], vertices[t + 1], vertices[t + 2]);
         let (mut r1, mut r2) = (u[1], u[2]);
         if r1 + r2 > 1.0 {
@@ -331,8 +381,15 @@ pub fn random_locations_on_faces<R: Rng + ?Sized>(
 
 #[inline]
 fn triangle_area(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
-    let (u, v) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
-    let cross = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    let (u, v) = (
+        [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+        [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+    );
+    let cross = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
     0.5 * (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt()
 }
 
@@ -385,12 +442,19 @@ mod tests {
         let area = 2e3;
         let (d, t) = table.sample(&mut rng, area).unwrap();
         let expected = 100.0 * area * (1.0 - 1e-4);
-        assert!(((d.len() as f64) - expected).abs() < 5.0 * expected.sqrt(), "{} vs {expected}", d.len());
+        assert!(
+            ((d.len() as f64) - expected).abs() < 5.0 * expected.sqrt(),
+            "{} vs {expected}",
+            d.len()
+        );
         assert!(t.windows(2).all(|w| w[0] >= w[1]));
         let young = t.iter().filter(|&&x| x < 20.0).count() as f64 / t.len() as f64;
         assert!((young - 0.2).abs() < 0.005, "{young}");
         let frac = d.iter().filter(|&&x| x > 10.0).count() as f64 / d.len() as f64;
-        assert!((frac - (1e-2 - 1e-4) / (1.0 - 1e-4)).abs() < 1.5e-3, "{frac}");
+        assert!(
+            (frac - (1e-2 - 1e-4) / (1.0 - 1e-4)).abs() < 1.5e-3,
+            "{frac}"
+        );
         // A rate that rises with age (cumulative t^2): the fraction younger than 50 is 1/4
         let (_, t) = power_law_table(|t| t, 0.0).sample(&mut rng, 40.0).unwrap();
         let young = t.iter().filter(|&&x| x < 50.0).count() as f64 / t.len() as f64;
@@ -404,7 +468,12 @@ mod tests {
         let mut rng = new_rng(Some(9), 0);
         let (d, t) = table.sample(&mut rng, 3e3).unwrap();
         let mean_age = |keep: &dyn Fn(f64) -> bool| {
-            let v: Vec<f64> = d.iter().zip(&t).filter(|(d, _)| keep(**d)).map(|(_, t)| *t).collect();
+            let v: Vec<f64> = d
+                .iter()
+                .zip(&t)
+                .filter(|(d, _)| keep(**d))
+                .map(|(_, t)| *t)
+                .collect();
             v.iter().sum::<f64>() / v.len() as f64
         };
         let (small, large) = (mean_age(&|d| d < 1.5), mean_age(&|d| d > 10.0));
@@ -413,7 +482,11 @@ mod tests {
         let small_t = table.sample_times(&mut rng, &[1.2; 20_000]).unwrap();
         let large_t = table.sample_times(&mut rng, &[30.0; 20_000]).unwrap();
         let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
-        assert!((mean(&small_t) - small).abs() < 2.0, "{} vs {small}", mean(&small_t));
+        assert!(
+            (mean(&small_t) - small).abs() < 2.0,
+            "{} vs {small}",
+            mean(&small_t)
+        );
         assert!(mean(&large_t) < mean(&small_t) - 10.0);
     }
 
@@ -427,17 +500,25 @@ mod tests {
         assert!(population_grids(0.0, 1.0, 1.0, 10.0).is_err());
         // A population with no craters in the grid is empty
         let empty = ProductionTable::new(t, &d, zeros).unwrap();
-        assert_eq!(empty.sample(&mut new_rng(Some(1), 0), 1.0).unwrap().0.len(), 0);
+        assert_eq!(
+            empty.sample(&mut new_rng(Some(1), 0), 1.0).unwrap().0.len(),
+            0
+        );
     }
 
     #[test]
     fn locations_lie_within_their_face() {
         // A square face around the +x axis (lon 0, lat 0), spanning about +-10 degrees
         let h = 10f64.to_radians().tan();
-        let (x, y, z) = (vec![1.0, 1.0, 1.0, 1.0], vec![-h, h, h, -h], vec![-h, -h, h, h]);
+        let (x, y, z) = (
+            vec![1.0, 1.0, 1.0, 1.0],
+            vec![-h, h, h, -h],
+            vec![-h, -h, h, h],
+        );
         let conn = array![[0i64, 1, 2, 3, i64::MIN]];
         let mut rng = new_rng(Some(8), 0);
-        let (lon, lat) = random_locations_on_faces(&mut rng, conn.view(), &x, &y, &z, &[0; 5000]).unwrap();
+        let (lon, lat) =
+            random_locations_on_faces(&mut rng, conn.view(), &x, &y, &z, &[0; 5000]).unwrap();
         assert!(lon.iter().chain(&lat).all(|v| v.abs() < 10.0 + 1e-9));
         let mean_lon = lon.iter().sum::<f64>() / lon.len() as f64;
         assert!(mean_lon.abs() < 0.3, "{mean_lon}");

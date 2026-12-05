@@ -1,12 +1,12 @@
 //! Lunar crater morphometry sampling and ejecta volume-balance solver.
 
+use crate::Result;
 use crate::impact::{Given, Impact, ImpactModel, SizeKind};
 use crate::morphology::basicmoon::{
     BasicMoonCrater, ejecta_rim_function, scarp_function, upliftfunc, volume_integrand,
 };
 use crate::morphology::{smootherstep, standard_normal};
 use crate::scaling::LUNAR_TRANSITION_DIAMETER;
-use crate::Result;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use std::f64::consts::TAU;
@@ -50,12 +50,20 @@ const MULTIRING_EJPROFILE: f64 = -2.8211551267661767;
 /// Beyond `radius + rim_width` the integrand of the crater alone is its Gaussian rim, so it is truncated at 12 rim widths (or 2
 /// radii); with the ejecta, the power-law tail is covered by logarithmically spaced subintervals out to `rmax`. Each
 /// subinterval is then split in two.
-fn volume_quadrature_edges(crater: &BasicMoonCrater, include_crater: bool, include_ejecta: bool, rmax: f64) -> Option<Vec<f64>> {
+fn volume_quadrature_edges(
+    crater: &BasicMoonCrater,
+    include_crater: bool,
+    include_ejecta: bool,
+    rmax: f64,
+) -> Option<Vec<f64>> {
     let radius = crater.radius;
     let floor_radius = crater.floor_radius;
     let rim_width = crater.rim_width;
-    let floor_blend_width =
-        (if floor_radius < 0.5 * radius { floor_radius } else { radius - floor_radius }) * crater.floor_blend;
+    let floor_blend_width = (if floor_radius < 0.5 * radius {
+        floor_radius
+    } else {
+        radius - floor_radius
+    }) * crater.floor_blend;
     let rim_outer = radius + rim_width;
 
     let mut pts = vec![
@@ -107,11 +115,21 @@ fn volume_quadrature_edges(crater: &BasicMoonCrater, include_crater: bool, inclu
 /// `ejecta_truncation` radii: of the crater part (`include_crater`), of the ejecta (`include_ejecta`) or of both. The integral
 /// is a composite 8-point Gauss-Legendre rule over the subintervals of [`volume_quadrature_edges`]; it is 0 if the crater's
 /// parameters do not give a valid set of them.
-pub fn estimate_volume(crater: &BasicMoonCrater, include_crater: bool, include_ejecta: bool, ejecta_truncation: f64) -> f64 {
+pub fn estimate_volume(
+    crater: &BasicMoonCrater,
+    include_crater: bool,
+    include_ejecta: bool,
+    ejecta_truncation: f64,
+) -> f64 {
     if !(include_crater || include_ejecta) {
         return 0.0;
     }
-    let Some(edges) = volume_quadrature_edges(crater, include_crater, include_ejecta, ejecta_truncation * crater.radius) else {
+    let Some(edges) = volume_quadrature_edges(
+        crater,
+        include_crater,
+        include_ejecta,
+        ejecta_truncation * crater.radius,
+    ) else {
         return 0.0;
     };
     let n = (edges.len() - 1) * GL8_NODES.len();
@@ -125,7 +143,12 @@ pub fn estimate_volume(crater: &BasicMoonCrater, include_crater: bool, include_e
             w.push(half * wt);
         }
     }
-    let integrand = volume_integrand(ndarray::ArrayView1::from(&r), crater, include_crater, include_ejecta);
+    let integrand = volume_integrand(
+        ndarray::ArrayView1::from(&r),
+        crater,
+        include_crater,
+        include_ejecta,
+    );
     TAU * integrand.iter().zip(&w).map(|(f, wt)| f * wt).sum::<f64>()
 }
 
@@ -198,8 +221,13 @@ const SIMPLE_FLOOR_COEFFS: [f64; 3] = [-3.979752385199293, 1.54381759221194, -0.
 const SIMPLE_RIM_COEFFS: [f64; 3] = [-3.5542617608388096, 1.0093247782469095, 0.00444650891791272];
 const NON_SIMPLE_X_MIN: f64 = 12060.776126394443;
 const NON_SIMPLE_X_MAX: f64 = 136569.08247240804;
-const NON_SIMPLE_FLOOR_COEFFS: [f64; 3] = [6.228704419081566, 0.043398512731655174, 0.009068374449593998];
-const NON_SIMPLE_RIM_COEFFS: [f64; 3] = [5.20361715198334, -0.11453436847617142, 0.025105808138771373];
+const NON_SIMPLE_FLOOR_COEFFS: [f64; 3] = [
+    6.228704419081566,
+    0.043398512731655174,
+    0.009068374449593998,
+];
+const NON_SIMPLE_RIM_COEFFS: [f64; 3] =
+    [5.20361715198334, -0.11453436847617142, 0.025105808138771373];
 const RING_DATA_MAX_D: f64 = 988.6e3;
 
 /// The power-law slope of the non-simple floor depth relation at its largest diameter, with which the floor depth and rim height
@@ -218,8 +246,12 @@ fn loglog_quadratic(c: &[f64; 3], x: f64, x_min: f64, x_max: f64) -> f64 {
 /// The nominal rim-to-floor relief (m) of a fresh simple crater of the given diameter (m), from the fits of its floor depth and
 /// rim height (scaled by geometric similarity beyond the diameters of the data).
 pub fn nominal_simple_relief(diameter: f64) -> f64 {
-    loglog_quadratic(&SIMPLE_FLOOR_COEFFS, diameter, SIMPLE_X_MIN, SIMPLE_FLOOR_X_MAX)
-        + loglog_quadratic(&SIMPLE_RIM_COEFFS, diameter, SIMPLE_X_MIN, SIMPLE_RIM_X_MAX)
+    loglog_quadratic(
+        &SIMPLE_FLOOR_COEFFS,
+        diameter,
+        SIMPLE_X_MIN,
+        SIMPLE_FLOOR_X_MAX,
+    ) + loglog_quadratic(&SIMPLE_RIM_COEFFS, diameter, SIMPLE_X_MIN, SIMPLE_RIM_X_MAX)
 }
 
 /// The nominal post-relaxation rim-to-floor relief (m) of a non-simple lunar crater or basin of the given diameter (m): the fits
@@ -227,7 +259,8 @@ pub fn nominal_simple_relief(diameter: f64) -> f64 {
 /// slope above them.
 pub fn nominal_nonsimple_relief(diameter: f64) -> f64 {
     let dc = diameter.clamp(NON_SIMPLE_X_MIN, NON_SIMPLE_X_MAX);
-    let relief = loglog_quadratic(&NON_SIMPLE_FLOOR_COEFFS, dc, dc, dc) + loglog_quadratic(&NON_SIMPLE_RIM_COEFFS, dc, dc, dc);
+    let relief = loglog_quadratic(&NON_SIMPLE_FLOOR_COEFFS, dc, dc, dc)
+        + loglog_quadratic(&NON_SIMPLE_RIM_COEFFS, dc, dc, dc);
     if diameter < NON_SIMPLE_X_MIN {
         relief * diameter / NON_SIMPLE_X_MIN
     } else if diameter > NON_SIMPLE_X_MAX {
@@ -258,7 +291,8 @@ pub fn solve_ejecta_volume_balance(
     let radius = crater.radius;
     let floor_radius = crater.floor_radius;
     let rim_width = crater.rim_width;
-    let Some(edges) = volume_quadrature_edges(crater, true, false, ejecta_truncation * radius) else {
+    let Some(edges) = volume_quadrature_edges(crater, true, false, ejecta_truncation * radius)
+    else {
         return (frac_out, ejp_out);
     };
 
@@ -365,8 +399,7 @@ pub fn solve_ejecta_volume_balance(
                 let replace = match best {
                     None => true,
                     Some((b0, b1, b2, _, _, _)) => {
-                        key.0 < b0
-                            || (key.0 == b0 && (key.1 < b1 || (key.1 == b1 && key.2 < b2)))
+                        key.0 < b0 || (key.0 == b0 && (key.1 < b1 || (key.1 == b1 && key.2 < b2)))
                     }
                 };
                 if replace {
@@ -439,8 +472,8 @@ pub fn solve_ejecta_volume_balance(
             + rebound * (MULTIRING_FRAC_EJRIM / (1.0 - MULTIRING_FRAC_EJRIM)).ln();
         frac_out = 1.0 / (1.0 + (-logit_blend).exp());
         let ejp_bal = ejp_out.clamp(EJPROFILE_LIMIT, EJPROFILE_MAX);
-        let ln_p_blend = (1.0 - rebound) * (-ejp_bal - 2.0).ln()
-            + rebound * (-MULTIRING_EJPROFILE - 2.0).ln();
+        let ln_p_blend =
+            (1.0 - rebound) * (-ejp_bal - 2.0).ln() + rebound * (-MULTIRING_EJPROFILE - 2.0).ln();
         ejp_out = -2.0 - ln_p_blend.exp();
     }
 
@@ -494,7 +527,13 @@ struct MorphFit {
 }
 
 #[inline]
-fn eval_morph_fit(fit: &MorphFit, x: f64, compute_nominal: bool, deviate: Option<f64>, rng: &mut ChaCha8Rng) -> f64 {
+fn eval_morph_fit(
+    fit: &MorphFit,
+    x: f64,
+    compute_nominal: bool,
+    deviate: Option<f64>,
+    rng: &mut ChaCha8Rng,
+) -> f64 {
     let xc = x.clamp(fit.x_min, fit.x_max);
     let xval = xc.ln();
     let poly = fit.coeffs[0] + fit.coeffs[1] * xval + fit.coeffs[2] * xval * xval;
@@ -701,7 +740,11 @@ pub fn sample_basicmoon_morphometry(
         }
     } else {
         MorphFit {
-            coeffs: [-3.1580381994811417, 1.4800170697740265, -0.03936837662995788],
+            coeffs: [
+                -3.1580381994811417,
+                1.4800170697740265,
+                -0.03936837662995788,
+            ],
             c: -3.1229375645622865,
             alpha: 1.9553060602140493,
             fit_scale: FitScale::LogLog,
@@ -751,7 +794,11 @@ pub fn sample_basicmoon_morphometry(
         }
     } else {
         MorphFit {
-            coeffs: [0.04276154426076039, 0.08274120819561653, -0.008220292162235484],
+            coeffs: [
+                0.04276154426076039,
+                0.08274120819561653,
+                -0.008220292162235484,
+            ],
             c: -4.9704008369860535,
             alpha: 0.0,
             fit_scale: FitScale::LogX,
@@ -776,7 +823,11 @@ pub fn sample_basicmoon_morphometry(
         }
     } else {
         MorphFit {
-            coeffs: [1.0970431931049336, -0.12376285402087304, 0.007579980711761793],
+            coeffs: [
+                1.0970431931049336,
+                -0.12376285402087304,
+                0.007579980711761793,
+            ],
             c: -3.3198599210894835,
             alpha: 0.0,
             fit_scale: FitScale::LogX,
@@ -829,19 +880,28 @@ pub fn sample_basicmoon_morphometry(
     let min_rim_frac = if non_simple { 0.0041 } else { 0.0291 };
     let (min_rim, rim_fcorr) = if non_simple && d_eq > NON_SIMPLE_X_MAX {
         (
-            dtr_scale * min_rim_frac * 0.5 * NON_SIMPLE_X_MAX * (d_eq / NON_SIMPLE_X_MAX).powf(non_simple_vslope),
+            dtr_scale
+                * min_rim_frac
+                * 0.5
+                * NON_SIMPLE_X_MAX
+                * (d_eq / NON_SIMPLE_X_MAX).powf(non_simple_vslope),
             fcorrection.powf(non_simple_vslope),
         )
     } else {
         (min_rim_frac * radius, fcorrection)
     };
     let rim_height = given.rim_height.unwrap_or_else(|| {
-        (eval_morph_fit(&rim_h_fit, d_eq_m, compute_nominal, rim_dev, &mut rng) * dtr_scale * rim_fcorr).max(min_rim)
+        (eval_morph_fit(&rim_h_fit, d_eq_m, compute_nominal, rim_dev, &mut rng)
+            * dtr_scale
+            * rim_fcorr)
+            .max(min_rim)
     });
 
     let min_rw_frac = if non_simple { 0.0520 } else { 0.1489 };
     let rim_width = given.rim_width.unwrap_or_else(|| {
-        (eval_morph_fit(&rim_w_fit, d_eq_m, compute_nominal, None, &mut rng) * dtr_scale * fcorrection)
+        (eval_morph_fit(&rim_w_fit, d_eq_m, compute_nominal, None, &mut rng)
+            * dtr_scale
+            * fcorrection)
             .max(min_rw_frac * radius)
     });
 
@@ -850,7 +910,10 @@ pub fn sample_basicmoon_morphometry(
     } else {
         (if rim_height > 0.0 { 0.3 } else { 0.0 }, -3.0)
     };
-    let frac_ejrim = given.frac_ejrim.unwrap_or(default_frac_ejrim).clamp(0.0, 1.0);
+    let frac_ejrim = given
+        .frac_ejrim
+        .unwrap_or(default_frac_ejrim)
+        .clamp(0.0, 1.0);
     let ejprofile = given.ejprofile.unwrap_or(default_ejprofile);
 
     let floor_fcorr = if non_simple && d_eq > NON_SIMPLE_X_MAX {
@@ -859,14 +922,19 @@ pub fn sample_basicmoon_morphometry(
         fcorrection
     };
     let floor_elevation = given.floor_elevation.unwrap_or_else(|| {
-        (-eval_morph_fit(&floor_fit, d_eq_m, compute_nominal, floor_dev, &mut rng) * dtr_scale * floor_fcorr).min(0.0)
+        (-eval_morph_fit(&floor_fit, d_eq_m, compute_nominal, floor_dev, &mut rng)
+            * dtr_scale
+            * floor_fcorr)
+            .min(0.0)
     });
 
     let min_fr_frac = if non_simple { 0.2850 } else { 0.0119 };
     let floor_radius = given
         .floor_radius
         .unwrap_or_else(|| {
-            (eval_morph_fit(&floor_r_fit, d_eq_m, compute_nominal, None, &mut rng) * dtr_scale * fcorrection)
+            (eval_morph_fit(&floor_r_fit, d_eq_m, compute_nominal, None, &mut rng)
+                * dtr_scale
+                * fcorrection)
                 .max(min_fr_frac * radius)
         })
         .min(0.8 * radius);
@@ -876,7 +944,9 @@ pub fn sample_basicmoon_morphometry(
     let peak_height = if let Some(h) = given.peak_height {
         h
     } else if peaked {
-        let central_h = (eval_morph_fit(&peak_h_fit, d_eq_m, compute_nominal, None, &mut rng) * dtr_scale).max(0.0);
+        let central_h = (eval_morph_fit(&peak_h_fit, d_eq_m, compute_nominal, None, &mut rng)
+            * dtr_scale)
+            .max(0.0);
         if ring_fraction > 0.0 {
             let mut ring_h = 0.22 * (rim_height - floor_elevation).max(0.0);
             if !compute_nominal {
@@ -892,7 +962,9 @@ pub fn sample_basicmoon_morphometry(
     let peak_width = if let Some(w) = given.peak_width {
         w
     } else if peaked {
-        let central_w = (eval_morph_fit(&peak_w_fit, d_eq_m, compute_nominal, None, &mut rng) * dtr_scale).max(0.0);
+        let central_w = (eval_morph_fit(&peak_w_fit, d_eq_m, compute_nominal, None, &mut rng)
+            * dtr_scale)
+            .max(0.0);
         (1.0 - ring_fraction) * central_w + ring_fraction * 0.084 * radius
     } else {
         0.0
@@ -916,7 +988,10 @@ pub fn sample_basicmoon_morphometry(
                 (0.0, 0.0)
             } else {
                 let sigma = 0.366 * (d_eq / 50e3).powf(-0.380);
-                (sigma * standard_normal(&mut rng), sigma * standard_normal(&mut rng))
+                (
+                    sigma * standard_normal(&mut rng),
+                    sigma * standard_normal(&mut rng),
+                )
             };
             (
                 t.unwrap_or_else(|| east.hypot(north)),
@@ -925,29 +1000,38 @@ pub fn sample_basicmoon_morphometry(
         }
     };
 
-    let wall_curvature = given
-        .wall_curvature
-        .unwrap_or_else(|| eval_morph_fit(&wall_c_fit, d_eq_m, compute_nominal, None, &mut rng).clamp(0.0, 1.0));
-    let floor_blend = given
-        .floor_blend
-        .unwrap_or_else(|| eval_morph_fit(&floor_b_fit, d_eq_m, compute_nominal, None, &mut rng).clamp(0.0, 1.0));
+    let wall_curvature = given.wall_curvature.unwrap_or_else(|| {
+        eval_morph_fit(&wall_c_fit, d_eq_m, compute_nominal, None, &mut rng).clamp(0.0, 1.0)
+    });
+    let floor_blend = given.floor_blend.unwrap_or_else(|| {
+        eval_morph_fit(&floor_b_fit, d_eq_m, compute_nominal, None, &mut rng).clamp(0.0, 1.0)
+    });
 
-    let (scarp_radius, scarp_height, scarp_width) = match (given.scarp_radius, given.scarp_height, given.scarp_width) {
-        (Some(r), Some(h), Some(w)) => (r, h, w),
-        (r, h, w) => {
-            let layout = if morphology_type == "multiring" {
-                let mut ratio = 0.682;
-                if !compute_nominal {
-                    ratio *= (0.04 * (RING_DATA_MAX_D / d_eq).min(1.0) * standard_normal(&mut rng)).exp();
-                }
-                let h = 0.30 * (rim_height - floor_elevation).max(0.0) * log_step(d_eq, 500e3, 650e3);
-                (ratio * radius, h, 0.074 * radius)
-            } else {
-                (0.0, 0.0, 0.0)
-            };
-            (r.unwrap_or(layout.0), h.unwrap_or(layout.1), w.unwrap_or(layout.2))
-        }
-    };
+    let (scarp_radius, scarp_height, scarp_width) =
+        match (given.scarp_radius, given.scarp_height, given.scarp_width) {
+            (Some(r), Some(h), Some(w)) => (r, h, w),
+            (r, h, w) => {
+                let layout = if morphology_type == "multiring" {
+                    let mut ratio = 0.682;
+                    if !compute_nominal {
+                        ratio *=
+                            (0.04 * (RING_DATA_MAX_D / d_eq).min(1.0) * standard_normal(&mut rng))
+                                .exp();
+                    }
+                    let h = 0.30
+                        * (rim_height - floor_elevation).max(0.0)
+                        * log_step(d_eq, 500e3, 650e3);
+                    (ratio * radius, h, 0.074 * radius)
+                } else {
+                    (0.0, 0.0, 0.0)
+                };
+                (
+                    r.unwrap_or(layout.0),
+                    h.unwrap_or(layout.1),
+                    w.unwrap_or(layout.2),
+                )
+            }
+        };
 
     let mut sampled = SampledBasicMoonMorphometry {
         rim_height,
@@ -967,13 +1051,18 @@ pub fn sample_basicmoon_morphometry(
         scarp_height,
         scarp_width,
     };
-    let rebound = if scarp_radius > 0.0 { 1.0 } else { log_step(d_eq, 250e3, 500e3) };
+    let rebound = if scarp_radius > 0.0 {
+        1.0
+    } else {
+        log_step(d_eq, 250e3, 500e3)
+    };
     if conserve_volume && rebound < 1.0 {
         let mut crater = sampled.crater(diameter, morphology_type);
         if !peak_in_profile {
             crater.peak_height = 0.0;
         }
-        (sampled.frac_ejrim, sampled.ejprofile) = solve_ejecta_volume_balance(&crater, ejecta_truncation, rebound);
+        (sampled.frac_ejrim, sampled.ejprofile) =
+            solve_ejecta_volume_balance(&crater, ejecta_truncation, rebound);
     }
     sampled
 }
@@ -1011,7 +1100,6 @@ impl SampledBasicMoonMorphometry {
     }
 }
 
-
 // The central peaks and peak rings of realmoon craters (built on the surface by the central peak model, see central_peak.rs).
 // The height of an isolated central peak above the floor, as a fraction of the crater's relief (rim height + floor depth),
 // follows the peaks of the fresh craters of 36-139 km measured at the native SLDEM2015 spacing: 0.259 (D / 60 km)^0.89 with
@@ -1048,10 +1136,12 @@ const REALMOON_PEAK_MAX_ELONGATION: f64 = 3.0;
 /// depth, m) above its floor, with the lognormal scatter of `deviate` (a standard normal deviate; None for the nominal height).
 pub fn realmoon_peak_height(diameter: f64, relief: f64, deviate: Option<f64>) -> f64 {
     let d = diameter.min(REALMOON_PEAK_HEIGHT_D_MAX);
-    let central = REALMOON_PEAK_HEIGHT_RELIEF * (d / REALMOON_PEAK_HEIGHT_D_REF).powf(REALMOON_PEAK_HEIGHT_EXPONENT);
+    let central = REALMOON_PEAK_HEIGHT_RELIEF
+        * (d / REALMOON_PEAK_HEIGHT_D_REF).powf(REALMOON_PEAK_HEIGHT_EXPONENT);
     let f = peak_ring_fraction(diameter);
     let ratio = (1.0 - f) * central + f * REALMOON_PEAK_RING_HEIGHT_RELIEF;
-    let sigma_ln = (1.0 - f) * REALMOON_PEAK_HEIGHT_SIGMA_LN + f * REALMOON_PEAK_RING_HEIGHT_SIGMA_LN;
+    let sigma_ln =
+        (1.0 - f) * REALMOON_PEAK_HEIGHT_SIGMA_LN + f * REALMOON_PEAK_RING_HEIGHT_SIGMA_LN;
     let height = ratio * relief * deviate.map_or(1.0, |z| (sigma_ln * z).exp());
     let max_ratio = (1.0 - f) * REALMOON_PEAK_MAX_RELIEF + f * REALMOON_PEAK_RING_MAX_RELIEF;
     height.max(0.0).min(max_ratio * relief.max(0.0))
@@ -1160,9 +1250,14 @@ pub fn sample_realmoon_peak_scaled<R: rand::Rng + ?Sized>(
     if peak_height > 0.0 {
         if given.peak_center_distance.is_none() || given.peak_center_bearing.is_none() {
             let sigma = REALMOON_PEAK_OFFSET_SIGMA * peak_width;
-            let (dx, dy) = (sigma * crate::rng::standard_normal(rng), sigma * crate::rng::standard_normal(rng));
+            let (dx, dy) = (
+                sigma * crate::rng::standard_normal(rng),
+                sigma * crate::rng::standard_normal(rng),
+            );
             peak.peak_center_distance = given.peak_center_distance.unwrap_or(dx.hypot(dy));
-            peak.peak_center_bearing = given.peak_center_bearing.unwrap_or(dx.atan2(dy).to_degrees().rem_euclid(360.0));
+            peak.peak_center_bearing = given
+                .peak_center_bearing
+                .unwrap_or(dx.atan2(dy).to_degrees().rem_euclid(360.0));
         }
         if given.peak_elongation.is_none() {
             let max_log = REALMOON_PEAK_MAX_ELONGATION.ln();
@@ -1224,10 +1319,19 @@ pub fn sample_new_craters<R: rand::Rng + ?Sized>(
         .iter()
         .map(|&size| {
             let impact = model.sample(rng, kind, size, &no_impact)?;
-            let seed = if mc { crate::rng::integer(rng, 0, 1 << 63)? as u64 } else { 0 };
+            let seed = if mc {
+                crate::rng::integer(rng, 0, 1 << 63)? as u64
+            } else {
+                0
+            };
             let morphology_type = impact.morphology_type.as_str();
-            let morphometry =
-                sample_basicmoon_morphometry(impact.diameter, morphology_type, &settings, &no_morphometry, seed);
+            let morphometry = sample_basicmoon_morphometry(
+                impact.diameter,
+                morphology_type,
+                &settings,
+                &no_morphometry,
+                seed,
+            );
             let peak = if realmoon {
                 Some(sample_realmoon_peak_scaled(
                     rng,
@@ -1286,8 +1390,12 @@ mod tests {
         assert!(complex.peak_height > 0.0);
         assert!(complex.peak_width > 0.0);
 
-        let multiring = sample_basicmoon_morphometry(700_000.0, "multiring", &nominal, &no_given, 42);
-        assert!(multiring.scarp_radius > multiring.peak_ring_radius && multiring.scarp_radius < 350_000.0);
+        let multiring =
+            sample_basicmoon_morphometry(700_000.0, "multiring", &nominal, &no_given, 42);
+        assert!(
+            multiring.scarp_radius > multiring.peak_ring_radius
+                && multiring.scarp_radius < 350_000.0
+        );
         assert!(multiring.scarp_height > 0.0);
         assert!(multiring.peak_ring_radius > 0.0);
 

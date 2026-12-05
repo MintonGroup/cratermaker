@@ -27,7 +27,10 @@ pub fn abramov_melt_fraction(
 }
 
 /// Cached quadrature plan for subpixel primary + Minton/Costello secondary Poisson overturning.
-#[pyclass(name = "PoissonMixingPlan", module = "cratermaker.bindings.subsurface_bindings")]
+#[pyclass(
+    name = "PoissonMixingPlan",
+    module = "cratermaker.bindings.subsurface_bindings"
+)]
 pub struct PyPoissonMixingPlan {
     pub inner: PoissonMixingPlan,
 }
@@ -162,7 +165,10 @@ type AgeDistributionPdf<'py> = (
     Bound<'py, PyArray1<f64>>,
 );
 
-#[pyclass(name = "CompositionStack", module = "cratermaker.bindings.subsurface_bindings")]
+#[pyclass(
+    name = "CompositionStack",
+    module = "cratermaker.bindings.subsurface_bindings"
+)]
 pub struct PyCompositionStack {
     pub inner: CompositionStack,
 }
@@ -204,7 +210,11 @@ impl PyCompositionStack {
 
     #[getter]
     pub fn material_names(&self) -> Vec<String> {
-        self.inner.materials.iter().map(|m| m.name.clone()).collect()
+        self.inner
+            .materials
+            .iter()
+            .map(|m| m.name.clone())
+            .collect()
     }
 
     #[pyo3(signature = (name, bulk_density=2800.0, conductivity=2.5, albedo=0.15, flow=false, track_age=false))]
@@ -538,10 +548,7 @@ impl PyCompositionStack {
     ) -> PyResult<Bound<'py, PyArray1<f64>>> {
         let idx_vec = extract_opt_usize_indices(&face_indices)?;
         let fa = face_area.as_array();
-        let vols = py.detach(|| {
-            self.inner
-                .explicit_material_volumes(fa, idx_vec.as_deref())
-        });
+        let vols = py.detach(|| self.inner.explicit_material_volumes(fa, idx_vec.as_deref()));
         Ok(PyArray1::from_vec(py, vols))
     }
 
@@ -626,7 +633,10 @@ impl PyCompositionStack {
         let (centers, hist) = py
             .detach(|| inner.age_distribution(material, depth, fi.as_deref()))
             .map_err(to_py_err)?;
-        Ok((PyArray1::from_vec(py, centers), PyArray1::from_vec(py, hist)))
+        Ok((
+            PyArray1::from_vec(py, centers),
+            PyArray1::from_vec(py, hist),
+        ))
     }
 
     #[pyo3(signature = (material, depth=0.10, sigma=50.0, n_points=601, face_indices=None))]

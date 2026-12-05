@@ -3,9 +3,9 @@
 use super::crater::BasicMoonCrater;
 use super::degradation::degradation_function_with_params;
 use super::params::DegradationParams;
-use crate::{ArrayResult, CratermakerError, Result};
 use crate::morphology::{blend_step, smooth_clamp, smooth_positive_part, smootherstep};
 use crate::rootfind::{BRENTQ_MAXITER, BRENTQ_RTOL, BRENTQ_XTOL, BrentqResult, brentq};
+use crate::{ArrayResult, CratermakerError, Result};
 use ndarray::prelude::*;
 use rayon::prelude::*;
 
@@ -23,7 +23,6 @@ const SPLIT_CLAMP_SMOOTHING: f64 = 0.25;
 /// Half-width of the blend across the rim from the inside to the outside form of the ejecta part, as a fraction of the rim
 /// width.
 const SPLIT_RIM_BLEND: f64 = 0.05;
-
 
 /// # Arguments
 ///
@@ -600,7 +599,6 @@ pub(crate) fn ejecta_rim_function(
     (1.0 - phi) * hg + phi * hp_safe
 }
 
-
 /// Computes the maximum extent of a crater or its ejecta blanket: the radius where the rim (`ejecta == false`) or ejecta
 /// (`ejecta == true`) profile falls to `minimum_thickness`.
 ///
@@ -706,4 +704,3 @@ pub fn rmax_with_degradation(
     }
     Ok(r_ext)
 }
-

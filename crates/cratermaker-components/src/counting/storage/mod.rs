@@ -7,17 +7,15 @@
 //!   (only writing rows when a crater appears, changes measured values, or is removed).
 //! - `cratermaker_counting_index.json`: Atomically written manifest for O(1) interval & time-variable queries.
 
-
 mod parquet_io;
 
 pub use parquet_io::{CellValue, ColData, ColKind, CraterTable};
 
 use crate::{CratermakerError, Result};
 use parquet_io::{
-    CatalogShardMeta, ColumnarCatalog, ColumnarObservedLog, CountingManifest,
-    ObservedEvolvingRows, ObservedShardMeta, is_dynamic_column, read_catalog_parquet,
-    read_observed_parquet, read_parquet_id_column, write_catalog_parquet,
-    write_observed_parquet,
+    CatalogShardMeta, ColumnarCatalog, ColumnarObservedLog, CountingManifest, ObservedEvolvingRows,
+    ObservedShardMeta, is_dynamic_column, read_catalog_parquet, read_observed_parquet,
+    read_parquet_id_column, write_catalog_parquet, write_observed_parquet,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, HashMap};
@@ -53,13 +51,11 @@ pub struct CountingStore {
 }
 
 impl CountingStore {
-    pub fn open_or_create(
-        root_dir: impl AsRef<Path>,
-        shard_size: Option<usize>,
-    ) -> Result<Self> {
+    pub fn open_or_create(root_dir: impl AsRef<Path>, shard_size: Option<usize>) -> Result<Self> {
         let root_dir = root_dir.as_ref().to_path_buf();
-        fs::create_dir_all(&root_dir)
-            .map_err(|e| CratermakerError::Storage(format!("Failed to create counting store dir: {e}")))?;
+        fs::create_dir_all(&root_dir).map_err(|e| {
+            CratermakerError::Storage(format!("Failed to create counting store dir: {e}"))
+        })?;
 
         let manifest = if let Some(m) = crate::storage_common::read_json_if_exists(
             &root_dir,
@@ -105,9 +101,10 @@ impl CountingStore {
     /// Flush any pending in-memory active shard buffers to disk.
     pub fn flush(&mut self) -> Result<()> {
         if self.active_catalog_dirty {
-            if let (Some(meta), Some(cat)) =
-                (self.manifest.catalog_shards.last_mut(), self.active_catalog.as_ref())
-            {
+            if let (Some(meta), Some(cat)) = (
+                self.manifest.catalog_shards.last_mut(),
+                self.active_catalog.as_ref(),
+            ) {
                 meta.schema = cat.schema_map();
                 meta.n_rows = cat.len();
                 let path = self.root_dir.join(&meta.file);
@@ -117,9 +114,10 @@ impl CountingStore {
             self.active_catalog_dirty = false;
         }
         if self.active_observed_dirty {
-            if let (Some(meta), Some(obs)) =
-                (self.manifest.observed_shards.last_mut(), self.active_observed.as_ref())
-            {
+            if let (Some(meta), Some(obs)) = (
+                self.manifest.observed_shards.last_mut(),
+                self.active_observed.as_ref(),
+            ) {
                 meta.schema = obs.schema_map();
                 meta.n_rows = obs.len();
                 let path = self.root_dir.join(&meta.file);
@@ -184,12 +182,16 @@ impl CountingStore {
         }
         let entry = Arc::new(CachedCatalogShard { data, id_to_row });
         self.read_catalog_cache
-            .lock().unwrap()
+            .lock()
+            .unwrap()
             .insert(meta.file.clone(), Arc::clone(&entry));
         Ok(entry)
     }
 
-    fn get_cached_observed_shard(&self, meta: &ObservedShardMeta) -> Result<Arc<ColumnarObservedLog>> {
+    fn get_cached_observed_shard(
+        &self,
+        meta: &ObservedShardMeta,
+    ) -> Result<Arc<ColumnarObservedLog>> {
         if let Some(cached) = self.read_observed_cache.lock().unwrap().get(&meta.file) {
             return Ok(Arc::clone(cached));
         }
@@ -198,7 +200,8 @@ impl CountingStore {
             &meta.schema,
         )?);
         self.read_observed_cache
-            .lock().unwrap()
+            .lock()
+            .unwrap()
             .insert(meta.file.clone(), Arc::clone(&data));
         Ok(data)
     }
@@ -217,14 +220,22 @@ impl CountingStore {
                 let _ = fs::remove_file(&path);
             } else if shard.max_interval >= interval {
                 let data = read_catalog_parquet(&path, &shard.schema)?;
-                let mask: Vec<bool> = data.interval_emplaced.iter().map(|&iv| iv < interval).collect();
+                let mask: Vec<bool> = data
+                    .interval_emplaced
+                    .iter()
+                    .map(|&iv| iv < interval)
+                    .collect();
                 let kept = data.filter_by_mask(&mask);
                 shard.intervals.retain(|&iv| iv < interval);
                 if kept.len() == 0 {
                     let _ = fs::remove_file(&path);
                 } else {
                     shard.n_rows = kept.len();
-                    shard.max_interval = shard.intervals.last().copied().unwrap_or(shard.start_interval);
+                    shard.max_interval = shard
+                        .intervals
+                        .last()
+                        .copied()
+                        .unwrap_or(shard.start_interval);
                     write_catalog_parquet(&path, &kept)?;
                     new_cat.push(shard);
                 }
@@ -312,9 +323,10 @@ impl CountingStore {
             if need_new_cat_shard {
                 // Flush previous active catalog shard before starting a new one
                 if self.active_catalog_dirty {
-                    if let (Some(meta), Some(cat)) =
-                        (self.manifest.catalog_shards.last_mut(), self.active_catalog.as_ref())
-                    {
+                    if let (Some(meta), Some(cat)) = (
+                        self.manifest.catalog_shards.last_mut(),
+                        self.active_catalog.as_ref(),
+                    ) {
                         meta.schema = cat.schema_map();
                         meta.n_rows = cat.len();
                         write_catalog_parquet(&self.root_dir.join(&meta.file), cat)?;
@@ -379,7 +391,8 @@ impl CountingStore {
                     .iter()
                     .filter(|(k, _)| is_dynamic_column(k))
                     .collect();
-                let mut dyn_col_names: Vec<String> = dyn_cols.iter().map(|(k, _)| (*k).clone()).collect();
+                let mut dyn_col_names: Vec<String> =
+                    dyn_cols.iter().map(|(k, _)| (*k).clone()).collect();
 
                 // Warm last_observed_rows if reopening an existing store
                 if self.last_observed_rows.is_none()
@@ -405,9 +418,10 @@ impl CountingStore {
 
                 if need_new_obs_shard {
                     if self.active_observed_dirty {
-                        if let (Some(meta), Some(olog)) =
-                            (self.manifest.observed_shards.last_mut(), self.active_observed.as_ref())
-                        {
+                        if let (Some(meta), Some(olog)) = (
+                            self.manifest.observed_shards.last_mut(),
+                            self.active_observed.as_ref(),
+                        ) {
                             meta.schema = olog.schema_map();
                             meta.n_rows = olog.len();
                             write_observed_parquet(&self.root_dir.join(&meta.file), olog)?;
@@ -416,7 +430,8 @@ impl CountingStore {
                         self.active_observed_dirty = false;
                     }
                     let mut olog = ColumnarObservedLog::default();
-                    let mut cur_map = FxHashMap::with_capacity_and_hasher(obs.ids.len(), Default::default());
+                    let mut cur_map =
+                        FxHashMap::with_capacity_and_hasher(obs.ids.len(), Default::default());
                     for (i, &id) in obs.ids.iter().enumerate() {
                         olog.append_active_row(interval, id, true, &dyn_cols, i)?;
                         let vals: Vec<CellValue> =
@@ -441,7 +456,8 @@ impl CountingStore {
                     self.ensure_active_observed()?;
                     let olog = self.active_observed.as_mut().unwrap();
                     let prev_map = self.last_observed_rows.as_ref();
-                    let mut cur_map = FxHashMap::with_capacity_and_hasher(obs.ids.len(), Default::default());
+                    let mut cur_map =
+                        FxHashMap::with_capacity_and_hasher(obs.ids.len(), Default::default());
 
                     for (i, &id) in obs.ids.iter().enumerate() {
                         let vals: Vec<CellValue> =
@@ -498,20 +514,22 @@ impl CountingStore {
         )
     }
 
-    pub fn get_time_variables(&self, interval: Option<i64>) -> BTreeMap<i64, BTreeMap<String, f64>> {
+    pub fn get_time_variables(
+        &self,
+        interval: Option<i64>,
+    ) -> BTreeMap<i64, BTreeMap<String, f64>> {
         crate::storage_common::query_time_variables(&self.manifest.time_variables, interval)
     }
 
-    fn reconstruct_observed_evolving_rows(
-        &self,
-        interval: i64,
-    ) -> Result<ObservedEvolvingRows> {
+    fn reconstruct_observed_evolving_rows(&self, interval: i64) -> Result<ObservedEvolvingRows> {
         let shard = self
             .manifest
             .observed_shards
             .iter()
             .find(|s| s.intervals.contains(&interval))
-            .ok_or_else(|| CratermakerError::NotFound(format!("Observed interval {interval} not found")))?;
+            .ok_or_else(|| {
+                CratermakerError::NotFound(format!("Observed interval {interval} not found"))
+            })?;
         let olog = self.get_cached_observed_shard(shard)?;
         let col_names: Vec<String> = olog.columns.keys().cloned().collect();
         let col_refs: Vec<&ColData> = col_names.iter().map(|k| &olog.columns[k]).collect();
@@ -615,7 +633,9 @@ impl CountingStore {
             .observed_shards
             .iter()
             .find(|s| s.intervals.contains(&interval))
-            .ok_or_else(|| CratermakerError::NotFound(format!("Observed interval {interval} not found")))?;
+            .ok_or_else(|| {
+                CratermakerError::NotFound(format!("Observed interval {interval} not found"))
+            })?;
         let olog = self.get_cached_observed_shard(shard)?;
 
         // Replay log up to `interval`, tracking last row index per surviving id
@@ -775,12 +795,16 @@ mod tests {
 
         let g_obs2 = reopened.load_observed(2).unwrap();
         assert_eq!(g_obs2.ids, vec![2, 3]);
-        assert!(g_obs2.columns["measured_rim_height"]
-            .get(0)
-            .bit_eq(&CellValue::F64(Some(11.25))));
-        assert!(g_obs2.columns["morphology_type"]
-            .get(0)
-            .bit_eq(&CellValue::Str(Some("complex".into()))));
+        assert!(
+            g_obs2.columns["measured_rim_height"]
+                .get(0)
+                .bit_eq(&CellValue::F64(Some(11.25)))
+        );
+        assert!(
+            g_obs2.columns["morphology_type"]
+                .get(0)
+                .bit_eq(&CellValue::Str(Some("complex".into())))
+        );
 
         let g_obs3 = reopened.load_observed(3).unwrap();
         assert_eq!(g_obs3.ids, vec![2, 3, 4]);

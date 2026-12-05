@@ -27,14 +27,29 @@ use std::f64::consts::PI;
 /// The lunar a0 is -3.0768, correcting a typo (-3.0876) in Table 1 of Neukum et al. (2001): the linear term of the
 /// chronology is 10^a0 = 8.38e-4. The projectile coefficients are those of an R-plot (Ivanov et al., 2001).
 pub const NEUKUM_MOON: [f64; 12] = [
-    -3.0768, -3.557528, 0.781027, 1.021521, -0.156012, -0.444058, 0.019977, 0.086850, -0.005874, -0.006809, 8.25e-4, 5.54e-5,
+    -3.0768, -3.557528, 0.781027, 1.021521, -0.156012, -0.444058, 0.019977, 0.086850, -0.005874,
+    -0.006809, 8.25e-4, 5.54e-5,
 ];
 pub const NEUKUM_MARS: [f64; 12] = [
-    -3.384, -3.197, 1.257, 0.7915, -0.4861, -0.3630, 0.1016, 6.756e-2, -1.181e-2, -4.753e-3, 6.233e-4, 5.805e-5,
+    -3.384, -3.197, 1.257, 0.7915, -0.4861, -0.3630, 0.1016, 6.756e-2, -1.181e-2, -4.753e-3,
+    6.233e-4, 5.805e-5,
 ];
 pub const NEUKUM_PROJECTILE: [f64; 15] = [
-    0.0, 1.375458, 1.272521e-1, -1.282166, -3.074558e-1, 4.149280e-1, 1.910668e-1, -4.260980e-2, -3.976305e-2,
-    -3.180179e-3, 2.799369e-3, 6.892223e-4, 2.614385e-6, -1.416178e-5, -1.191124e-6,
+    0.0,
+    1.375458,
+    1.272521e-1,
+    -1.282166,
+    -3.074558e-1,
+    4.149280e-1,
+    1.910668e-1,
+    -4.260980e-2,
+    -3.976305e-2,
+    -3.180179e-3,
+    2.799369e-3,
+    6.892223e-4,
+    2.614385e-6,
+    -1.416178e-5,
+    -1.191124e-6,
 ];
 
 /// The versions of the Neukum production function.
@@ -71,8 +86,10 @@ const LUNAR_VALID_TIME: (f64, f64) = (0.0, 4500.0);
 
 /// The (alpha, beta, gamma, delta) chronology coefficients of Robbins (2014), Table 2 ("Original Data"): the quadratic
 /// (recommended) and linear fits.
-pub const ROBBINS_FITS: [(&str, [f64; 4]); 2] =
-    [("quadratic", [7.26e-41, 22.6, 9.49e-4, 1.88e-4]), ("linear", [9.83e-31, 16.7, 1.19e-3, 0.0])];
+pub const ROBBINS_FITS: [(&str, [f64; 4]); 2] = [
+    ("quadratic", [7.26e-41, 22.6, 9.49e-4, 1.88e-4]),
+    ("linear", [9.83e-31, 16.7, 1.19e-3, 0.0]),
+];
 
 /// The ecliptic-comet impact probability of outer Solar System bodies relative to Jupiter (Table 1 of Zahnle et al.,
 /// 2003; Arrokoth from Greenstreet et al., 2019, about twice Pluto's flux per unit area).
@@ -135,7 +152,11 @@ pub const ZAHNLE_PEC: [(&str, f64); 50] = [
 pub fn kuiper_belt_elbow_fluxes() -> [(&'static str, f64); 3] {
     let arrokoth = 0.017e-3 / (4.0 * PI * (10.0e3f64).powi(2));
     let pluto = 0.5 * arrokoth;
-    [("Arrokoth", arrokoth), ("Pluto", pluto), ("Charon", 0.16 * (1188.3f64 / 606.0).powi(2) * pluto)]
+    [
+        ("Arrokoth", arrokoth),
+        ("Pluto", pluto),
+        ("Charon", 0.16 * (1188.3f64 / 606.0).powi(2) * pluto),
+    ]
 }
 
 /// Default `N(>1 m)` per m² per My for `PowerLaw` crater mode (fit to lunar NPF).
@@ -282,14 +303,20 @@ pub enum ProductionModel {
 }
 
 /// The entry of a named table, matched without regard to case.
-fn lookup<T: Copy>(table: &[(&'static str, T)], name: &str, what: &str) -> Result<(&'static str, T)> {
+fn lookup<T: Copy>(
+    table: &[(&'static str, T)],
+    name: &str,
+    what: &str,
+) -> Result<(&'static str, T)> {
     table
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(name))
         .copied()
         .ok_or_else(|| {
             let valid: Vec<&str> = table.iter().map(|(k, _)| *k).collect();
-            CratermakerError::InvalidInput(format!("Unknown {what} {name:?}. Valid options are {valid:?}"))
+            CratermakerError::InvalidInput(format!(
+                "Unknown {what} {name:?}. Valid options are {valid:?}"
+            ))
         })
 }
 
@@ -297,7 +324,10 @@ fn lookup<T: Copy>(table: &[(&'static str, T)], name: &str, what: &str) -> Resul
 #[inline]
 fn poly_log10(coef: &[f64], d_km: f64) -> f64 {
     let x = d_km.log10();
-    coef.iter().enumerate().map(|(i, c)| c * x.powi(i as i32)).sum()
+    coef.iter()
+        .enumerate()
+        .map(|(i, c)| c * x.powi(i as i32))
+        .sum()
 }
 
 /// Neukum's chronology N(D > 1 km) per km² at an age in My: Cexp (exp(t / tau) - 1) + Clin t, with t in Gy.
@@ -317,7 +347,11 @@ fn robbins_n1(c: &[f64; 4], age_my: f64) -> f64 {
 #[inline]
 fn poly_log10_slope(coef: &[f64], d_km: f64) -> f64 {
     let x = d_km.log10();
-    coef.iter().enumerate().skip(1).map(|(i, c)| i as f64 * c * x.powi(i as i32 - 1)).sum()
+    coef.iter()
+        .enumerate()
+        .skip(1)
+        .map(|(i, c)| i as f64 * c * x.powi(i as i32 - 1))
+        .sum()
 }
 
 /// The Neukum size distribution at 1 Gy (per km², D in km), extrapolated as power laws outside its valid range.
@@ -329,7 +363,10 @@ fn neukum_csfd_1gy(coef: &[f64], (lo, hi): (f64, f64), d_km: f64) -> f64 {
         let (a, p) = (10f64.powf(poly_log10(coef, lo)), poly_log10_slope(coef, lo));
         a * (d_km / lo).powf(p)
     } else if d_km > hi {
-        let (a, p) = (10f64.powf(poly_log10(coef, hi)), poly_log10_slope(coef, hi) - 5.0);
+        let (a, p) = (
+            10f64.powf(poly_log10(coef, hi)),
+            poly_log10_slope(coef, hi) - 5.0,
+        );
         a * (d_km / hi).powf(p)
     } else {
         10f64.powf(poly_log10(coef, d_km))
@@ -374,17 +411,18 @@ impl ProductionModel {
             )));
         }
         let clin_moon = 10f64.powf(NEUKUM_MOON[0]);
-        let (coef, d_range_m, projectile): (&[f64], (f64, f64), bool) = match version.to_ascii_lowercase().as_str() {
-            "moon" => (&NEUKUM_MOON, (10.0, 1000.0e3), false),
-            "mars" => (&NEUKUM_MARS, (15.0, 362.0e3), false),
-            // Estimated from Fig. 16 of Ivanov et al. (2001)
-            "projectile" => (&NEUKUM_PROJECTILE, (0.1, 200.0e3), true),
-            _ => {
-                return Err(CratermakerError::InvalidInput(format!(
-                    "Invalid version '{version}'. Valid options are {NEUKUM_VERSIONS:?}"
-                )));
-            }
-        };
+        let (coef, d_range_m, projectile): (&[f64], (f64, f64), bool) =
+            match version.to_ascii_lowercase().as_str() {
+                "moon" => (&NEUKUM_MOON, (10.0, 1000.0e3), false),
+                "mars" => (&NEUKUM_MARS, (15.0, 362.0e3), false),
+                // Estimated from Fig. 16 of Ivanov et al. (2001)
+                "projectile" => (&NEUKUM_PROJECTILE, (0.1, 200.0e3), true),
+                _ => {
+                    return Err(CratermakerError::InvalidInput(format!(
+                        "Invalid version '{version}'. Valid options are {NEUKUM_VERSIONS:?}"
+                    )));
+                }
+            };
         let clin = 10f64.powf(coef[0]);
         // The exponential term scales with the linear one from the lunar value
         let cexp = if version.eq_ignore_ascii_case("moon") {
@@ -420,7 +458,9 @@ impl ProductionModel {
     /// A power law N(>D) = n1_coef D^slope per m² per My (D in m), with a constant impact rate.
     pub fn power_law(n1_coef: f64, slope: f64, projectile: bool) -> Result<Self> {
         if !(n1_coef >= 0.0 && n1_coef.is_finite()) {
-            return Err(CratermakerError::InvalidInput("N1_coef must be positive".into()));
+            return Err(CratermakerError::InvalidInput(
+                "N1_coef must be positive".into(),
+            ));
         }
         Ok(ProductionModel::PowerLaw {
             n1_coef,
@@ -430,7 +470,13 @@ impl ProductionModel {
     }
 
     /// The Zahnle et al. (2003) ecliptic-comet projectiles on an outer Solar System body of radius `target_radius` (m).
-    pub fn zahnle(version: &str, case: ZahnleCase, decay: bool, nj_15: f64, target_radius: f64) -> Result<Self> {
+    pub fn zahnle(
+        version: &str,
+        case: ZahnleCase,
+        decay: bool,
+        nj_15: f64,
+        target_radius: f64,
+    ) -> Result<Self> {
         let (_, p_ec) = lookup(&ZAHNLE_PEC, version, "ZahnleProduction version")?;
         if !nj_15.is_finite() || nj_15 <= 0.0 {
             return Err(CratermakerError::InvalidInput(
@@ -453,15 +499,23 @@ impl ProductionModel {
 
     /// The Kuiper Belt projectiles on "Pluto", "Charon" or "Arrokoth".
     pub fn kuiper_belt(version: &str, decay: bool) -> Result<Self> {
-        let (_, elbow_flux) = lookup(&kuiper_belt_elbow_fluxes(), version, "KuiperBeltProduction version")?;
+        let (_, elbow_flux) = lookup(
+            &kuiper_belt_elbow_fluxes(),
+            version,
+            "KuiperBeltProduction version",
+        )?;
         Ok(ProductionModel::KuiperBelt { elbow_flux, decay })
     }
 
     /// Typed generator kind ([`GeneratorType::Crater`] or [`GeneratorType::Projectile`]).
     pub fn generator_kind(&self) -> GeneratorType {
         match self {
-            ProductionModel::Neukum { projectile: true, .. }
-            | ProductionModel::PowerLaw { projectile: true, .. }
+            ProductionModel::Neukum {
+                projectile: true, ..
+            }
+            | ProductionModel::PowerLaw {
+                projectile: true, ..
+            }
             | ProductionModel::Zahnle { .. }
             | ProductionModel::KuiperBelt { .. } => GeneratorType::Projectile,
             _ => GeneratorType::Crater,
@@ -486,8 +540,11 @@ impl ProductionModel {
     /// The number formed between `time_start` and `time_end` (My before present), relative to the number in the last 1 My.
     pub fn chronology(&self, time_start: f64, time_end: f64) -> f64 {
         match self {
-            ProductionModel::Neukum { cexp, clin, tau, .. } => {
-                (neukum_n1(*cexp, *clin, *tau, time_start) - neukum_n1(*cexp, *clin, *tau, time_end))
+            ProductionModel::Neukum {
+                cexp, clin, tau, ..
+            } => {
+                (neukum_n1(*cexp, *clin, *tau, time_start)
+                    - neukum_n1(*cexp, *clin, *tau, time_end))
                     / neukum_n1(*cexp, *clin, *tau, 1.0)
             }
             ProductionModel::Robbins { coef } => {
@@ -521,7 +578,8 @@ impl ProductionModel {
                 // Cratermaker's reference age is 1 My, not 1 Gy: this makes the value at 1 Gy exactly the Neukum value
                 let age_norm = 1000.0 / self.chronology(1000.0, 0.0);
                 let n = if *projectile {
-                    r_to_csfd(|d| neukum_csfd_1gy(coef, *d_range_km, d), d_km) * NEUKUM_PROJECTILE_RNORM
+                    r_to_csfd(|d| neukum_csfd_1gy(coef, *d_range_km, d), d_km)
+                        * NEUKUM_PROJECTILE_RNORM
                 } else {
                     neukum_csfd_1gy(coef, *d_range_km, d_km)
                 };
@@ -530,12 +588,19 @@ impl ProductionModel {
             ProductionModel::Robbins { coef } => {
                 // The lunar Neukum shape, normalized to Robbins' N(1 km) at 1 My
                 let range = (10.0e-3, 1000.0);
-                neukum_csfd_1gy(&NEUKUM_MOON, range, d_km) / neukum_csfd_1gy(&NEUKUM_MOON, range, 1.0)
+                neukum_csfd_1gy(&NEUKUM_MOON, range, d_km)
+                    / neukum_csfd_1gy(&NEUKUM_MOON, range, 1.0)
                     * robbins_n1(coef, 1.0)
                     * 1e-6
             }
             ProductionModel::PowerLaw { n1_coef, slope, .. } => n1_coef * diameter.powf(*slope),
-            ProductionModel::Zahnle { case, nj_15: nj, p_ec, target_radius, .. } => {
+            ProductionModel::Zahnle {
+                case,
+                nj_15: nj,
+                p_ec,
+                target_radius,
+                ..
+            } => {
                 let rate_j = match case {
                     // Eq. 14
                     ZahnleCase::A => {
@@ -568,7 +633,11 @@ impl ProductionModel {
                     ZahnleCase::C => {
                         let c30 = (1.5f64 / 5.0).powf(1.7) * (5.0f64 / 30.0).powf(2.5);
                         let c63 = c30 * (30.0f64 / 6.3).powf(3.2);
-                        if d_km < 6.3 { nj * c63 * (d_km / 6.3).powf(-2.5) } else { nj * c30 * (d_km / 30.0).powf(-3.2) }
+                        if d_km < 6.3 {
+                            nj * c63 * (d_km / 6.3).powf(-2.5)
+                        } else {
+                            nj * c30 * (d_km / 30.0).powf(-3.2)
+                        }
                     }
                 };
                 p_ec * rate_j * 1.0e6 / (4.0 * PI * target_radius * target_radius)
@@ -611,11 +680,23 @@ impl ProductionModel {
     }
 
     /// The diameter (m) larger than which `cumulative_number_density` objects per m² form between the two times (My).
-    pub fn d_from_n_age(&self, cumulative_number_density: f64, time_start: f64, time_end: f64) -> Result<f64> {
+    pub fn d_from_n_age(
+        &self,
+        cumulative_number_density: f64,
+        time_start: f64,
+        time_end: f64,
+    ) -> Result<f64> {
         let chron = self.chronology(time_start, time_end);
         let f = |d: f64| Ok(self.csfd(d) * chron - cumulative_number_density);
         root(
-            brentq(f, D_BRACKET.0, D_BRACKET.1, ROOT_XTOL, BRENTQ_RTOL, BRENTQ_MAXITER)?,
+            brentq(
+                f,
+                D_BRACKET.0,
+                D_BRACKET.1,
+                ROOT_XTOL,
+                BRENTQ_RTOL,
+                BRENTQ_MAXITER,
+            )?,
             "cumulative number and age",
         )
     }
@@ -680,11 +761,22 @@ impl ProductionModel {
 
     /// The model tabulated for sampling between `time_start` and `time_end` (My) with diameters (m) from `dmin` to `dmax`,
     /// on the grids of [`population_grids`]: the size distribution times the chronology of each time step.
-    pub fn table(&self, time_start: f64, time_end: f64, dmin: f64, dmax: f64) -> Result<ProductionTable> {
+    pub fn table(
+        &self,
+        time_start: f64,
+        time_end: f64,
+        dmin: f64,
+        dmax: f64,
+    ) -> Result<ProductionTable> {
         let (times, diameters) = population_grids(time_start, time_end, dmin, dmax)?;
         let csfd: Vec<f64> = diameters.iter().map(|&d| self.csfd(d)).collect();
-        let chronology: Vec<f64> = times.windows(2).map(|w| self.chronology(w[1], w[0])).collect();
-        let cumulative = Array2::from_shape_fn((chronology.len(), csfd.len()), |(k, j)| csfd[j] * chronology[k]);
+        let chronology: Vec<f64> = times
+            .windows(2)
+            .map(|w| self.chronology(w[1], w[0]))
+            .collect();
+        let cumulative = Array2::from_shape_fn((chronology.len(), csfd.len()), |(k, j)| {
+            csfd[j] * chronology[k]
+        });
         ProductionTable::new(times, &diameters, cumulative)
     }
 
@@ -701,7 +793,8 @@ impl ProductionModel {
             return Ok(Vec::new());
         }
         let (dmin, dmax) = spanning_diameter_range(diameters)?;
-        self.table(time_start, time_end, dmin, dmax)?.sample_times(rng, diameters)
+        self.table(time_start, time_end, dmin, dmax)?
+            .sample_times(rng, diameters)
     }
 
     /// A random population formed on `area` m² between `time_start` and `time_end` (My), with diameters (m) in
@@ -723,7 +816,8 @@ impl ProductionModel {
         if dmax == dmin || time_start <= time_end {
             return Ok((Vec::new(), Vec::new()));
         }
-        self.table(time_start, time_end, dmin, dmax)?.sample(rng, area)
+        self.table(time_start, time_end, dmin, dmax)?
+            .sample(rng, area)
     }
 }
 
@@ -760,13 +854,26 @@ mod tests {
         for coef in [&NEUKUM_MOON[..], &NEUKUM_MARS[..]] {
             let (lo, hi) = (0.01, 362.0);
             let slope = |d0: f64, d1: f64| {
-                (neukum_csfd_1gy(coef, (lo, hi), d1) / neukum_csfd_1gy(coef, (lo, hi), d0)).log10() / (d1 / d0).log10()
+                (neukum_csfd_1gy(coef, (lo, hi), d1) / neukum_csfd_1gy(coef, (lo, hi), d0)).log10()
+                    / (d1 / d0).log10()
             };
             let h = 1e-6;
-            assert!((slope(lo * (1.0 - 2.0 * h), lo * (1.0 - h)) - slope(lo * (1.0 + h), lo * (1.0 + 2.0 * h))).abs() < 1e-4);
-            assert!((slope(hi * (1.0 + h), hi * (1.0 + 2.0 * h)) - (slope(hi * (1.0 - 2.0 * h), hi * (1.0 - h)) - 5.0)).abs() < 1e-4);
+            assert!(
+                (slope(lo * (1.0 - 2.0 * h), lo * (1.0 - h))
+                    - slope(lo * (1.0 + h), lo * (1.0 + 2.0 * h)))
+                .abs()
+                    < 1e-4
+            );
+            assert!(
+                (slope(hi * (1.0 + h), hi * (1.0 + 2.0 * h))
+                    - (slope(hi * (1.0 - 2.0 * h), hi * (1.0 - h)) - 5.0))
+                    .abs()
+                    < 1e-4
+            );
             let edge = neukum_csfd_1gy(coef, (lo, hi), lo);
-            assert!((neukum_csfd_1gy(coef, (lo, hi), lo * (1.0 - 1e-12)) / edge - 1.0).abs() < 1e-9);
+            assert!(
+                (neukum_csfd_1gy(coef, (lo, hi), lo * (1.0 - 1e-12)) / edge - 1.0).abs() < 1e-9
+            );
         }
     }
 
@@ -792,7 +899,12 @@ mod tests {
         assert!(ProductionModel::zahnle("europa", ZahnleCase::A, true, 0.005, 1.56e6).is_ok());
         assert!(ProductionModel::zahnle("Vulcan", ZahnleCase::A, true, 0.005, 1.56e6).is_err());
         assert!(ProductionModel::neukum("Venus").is_err());
-        assert_eq!(ProductionModel::kuiper_belt("CHARON", false).unwrap().generator_type(), "projectile");
+        assert_eq!(
+            ProductionModel::kuiper_belt("CHARON", false)
+                .unwrap()
+                .generator_type(),
+            "projectile"
+        );
     }
 
     #[test]
@@ -800,7 +912,14 @@ mod tests {
         let m = ProductionModel::power_law(1e-2, -2.0, false).unwrap();
         // Expected number larger than 10 m on 1e6 m² over 2 My: 1e-2 * 10^-2 * 2 * 1e6 = 200
         let mut rng = new_rng(Some(4), 0);
-        let total: usize = (0..200).map(|_| m.sample(&mut rng, 2.0, 0.0, (10.0, 1000.0), 1e6).unwrap().0.len()).sum();
+        let total: usize = (0..200)
+            .map(|_| {
+                m.sample(&mut rng, 2.0, 0.0, (10.0, 1000.0), 1e6)
+                    .unwrap()
+                    .0
+                    .len()
+            })
+            .sum();
         let mean = total as f64 / 200.0;
         assert!((mean - 200.0).abs() < 3.0, "{mean}");
         let (d, t) = m.sample(&mut rng, 2.0, 0.0, (10.0, 1000.0), 1e6).unwrap();

@@ -1,7 +1,7 @@
 pub mod basicmoon;
-pub mod morphometry;
 pub mod central_peak;
 pub mod form_crater;
+pub mod morphometry;
 pub mod realmoon;
 pub mod realmoon_texture;
 
@@ -59,7 +59,8 @@ impl OverlapReservationTracker {
         {
             let needed = max_n as usize + 1;
             if needed > self.node_stamps.len() {
-                self.node_stamps.resize(needed.max(self.node_stamps.len() * 2), 0);
+                self.node_stamps
+                    .resize(needed.max(self.node_stamps.len() * 2), 0);
             }
         }
         if let Some(&max_f) = faces.iter().max()
@@ -67,7 +68,8 @@ impl OverlapReservationTracker {
         {
             let needed = max_f as usize + 1;
             if needed > self.face_stamps.len() {
-                self.face_stamps.resize(needed.max(self.face_stamps.len() * 2), 0);
+                self.face_stamps
+                    .resize(needed.max(self.face_stamps.len() * 2), 0);
             }
         }
         for &n in nodes {

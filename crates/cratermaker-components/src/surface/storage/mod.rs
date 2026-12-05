@@ -9,22 +9,21 @@
 //!   - `keyframe/<var>`: Full Zarr v3 typed arrays (directly readable by `xarray.open_zarr`).
 //!   - `deltas/<interval:06d>/`: Per-variable adaptive XOR deltas (`unchanged`, `sparse_xor`, or `dense_xor` with byte-shuffle).
 
-
 mod codec;
 
 pub use codec::{VarData, VarPayload};
 pub(crate) use codec::{ensure_group, read_typed_array, write_typed_array};
 
-use codec::{
-    DeltaEncoding, DeltaVarMeta, RaggedDatasetMeta, RaggedShardEntry, ShardEntry,
-    StoreManifest, VarSchema, ZSTD_LEVEL, compute_delta,
-};
 use crate::storage_common::{
-    apply_sparse_xor_inplace, byte_unshuffle_xor_inplace, dir_disk_bytes,
-    query_time_variables, read_json_if_exists, write_json_atomic,
+    apply_sparse_xor_inplace, byte_unshuffle_xor_inplace, dir_disk_bytes, query_time_variables,
+    read_json_if_exists, write_json_atomic,
 };
 use crate::surface::ragged::{RaggedCol, RaggedCsr, RaggedDtype, RaggedFaceData, RaggedSchema};
 use crate::{CratermakerError, Result};
+use codec::{
+    DeltaEncoding, DeltaVarMeta, RaggedDatasetMeta, RaggedShardEntry, ShardEntry, StoreManifest,
+    VarSchema, ZSTD_LEVEL, compute_delta,
+};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,7 +47,6 @@ pub struct SurfaceStore {
     last_ragged: BTreeMap<String, RaggedFaceData>,
 }
 
-
 impl SurfaceStore {
     /// Open an existing `surface.zarr` store or create a new one.
     pub fn open_or_create(
@@ -60,23 +58,25 @@ impl SurfaceStore {
         fs::create_dir_all(&root_dir)
             .map_err(|e| CratermakerError::Storage(format!("Failed to create store dir: {e}")))?;
 
-        let fs_store = FilesystemStore::new(&root_dir)
-            .map_err(|e| CratermakerError::Storage(format!("Failed to open FilesystemStore: {e}")))?;
+        let fs_store = FilesystemStore::new(&root_dir).map_err(|e| {
+            CratermakerError::Storage(format!("Failed to open FilesystemStore: {e}"))
+        })?;
         let store: ReadableWritableListableStorage = Arc::new(fs_store);
 
         let manifest = if let Some(m) = read_json_if_exists(&root_dir, "cratermaker_index.json")? {
             m
         } else {
             // Initialize Zarr v3 root group
-            let mut root_group = GroupBuilder::new()
-                .build(store.clone(), "/")
-                .map_err(|e| CratermakerError::Storage(format!("Failed to build root Zarr group: {e}")))?;
-            root_group
-                .attributes_mut()
-                .insert("cratermaker_format".into(), serde_json::json!("zarr-sharded-xor-v1"));
-            root_group
-                .store_metadata()
-                .map_err(|e| CratermakerError::Storage(format!("Failed to write root Zarr metadata: {e}")))?;
+            let mut root_group = GroupBuilder::new().build(store.clone(), "/").map_err(|e| {
+                CratermakerError::Storage(format!("Failed to build root Zarr group: {e}"))
+            })?;
+            root_group.attributes_mut().insert(
+                "cratermaker_format".into(),
+                serde_json::json!("zarr-sharded-xor-v1"),
+            );
+            root_group.store_metadata().map_err(|e| {
+                CratermakerError::Storage(format!("Failed to write root Zarr metadata: {e}"))
+            })?;
 
             let m = StoreManifest {
                 shard_size,
@@ -131,25 +131,26 @@ impl SurfaceStore {
             FillValue::from(0u8),
         );
         builder.bytes_to_bytes_codecs(vec![Arc::new(ZstdCodec::new(ZSTD_LEVEL, false))]);
-        let array = builder
-            .build(self.store.clone(), path)
-            .map_err(|e| CratermakerError::Storage(format!("Failed to build u8 array {path}: {e}")))?;
-        array
-            .store_metadata()
-            .map_err(|e| CratermakerError::Storage(format!("Failed to store u8 metadata {path}: {e}")))?;
+        let array = builder.build(self.store.clone(), path).map_err(|e| {
+            CratermakerError::Storage(format!("Failed to build u8 array {path}: {e}"))
+        })?;
+        array.store_metadata().map_err(|e| {
+            CratermakerError::Storage(format!("Failed to store u8 metadata {path}: {e}"))
+        })?;
         if !data.is_empty() {
             let chunk_idx = vec![0u64; shape.len()];
-            array
-                .store_chunk(&chunk_idx, data)
-                .map_err(|e| CratermakerError::Storage(format!("Failed to store u8 chunk {path}: {e}")))?;
+            array.store_chunk(&chunk_idx, data).map_err(|e| {
+                CratermakerError::Storage(format!("Failed to store u8 chunk {path}: {e}"))
+            })?;
         }
         let disk_dir = self.root_dir.join(path.trim_start_matches('/'));
         Ok(dir_disk_bytes(&disk_dir))
     }
 
     fn read_u8_array(&self, path: &str, ndim: usize) -> Result<Vec<u8>> {
-        let array = Array::open(self.store.clone(), path)
-            .map_err(|e| CratermakerError::Storage(format!("Failed to open u8 array {path}: {e}")))?;
+        let array = Array::open(self.store.clone(), path).map_err(|e| {
+            CratermakerError::Storage(format!("Failed to open u8 array {path}: {e}"))
+        })?;
         let chunk_idx = vec![0u64; ndim];
         array
             .retrieve_chunk(&chunk_idx)
@@ -166,24 +167,25 @@ impl SurfaceStore {
             FillValue::from(0u32),
         );
         builder.bytes_to_bytes_codecs(vec![Arc::new(ZstdCodec::new(ZSTD_LEVEL, false))]);
-        let array = builder
-            .build(self.store.clone(), path)
-            .map_err(|e| CratermakerError::Storage(format!("Failed to build u32 array {path}: {e}")))?;
-        array
-            .store_metadata()
-            .map_err(|e| CratermakerError::Storage(format!("Failed to store u32 metadata {path}: {e}")))?;
+        let array = builder.build(self.store.clone(), path).map_err(|e| {
+            CratermakerError::Storage(format!("Failed to build u32 array {path}: {e}"))
+        })?;
+        array.store_metadata().map_err(|e| {
+            CratermakerError::Storage(format!("Failed to store u32 metadata {path}: {e}"))
+        })?;
         if !data.is_empty() {
-            array
-                .store_chunk(&[0u64], data)
-                .map_err(|e| CratermakerError::Storage(format!("Failed to store u32 chunk {path}: {e}")))?;
+            array.store_chunk(&[0u64], data).map_err(|e| {
+                CratermakerError::Storage(format!("Failed to store u32 chunk {path}: {e}"))
+            })?;
         }
         let disk_dir = self.root_dir.join(path.trim_start_matches('/'));
         Ok(dir_disk_bytes(&disk_dir))
     }
 
     fn read_u32_array(&self, path: &str) -> Result<Vec<u32>> {
-        let array = Array::open(self.store.clone(), path)
-            .map_err(|e| CratermakerError::Storage(format!("Failed to open u32 array {path}: {e}")))?;
+        let array = Array::open(self.store.clone(), path).map_err(|e| {
+            CratermakerError::Storage(format!("Failed to open u32 array {path}: {e}"))
+        })?;
         array
             .retrieve_chunk(&[0u64])
             .map_err(|e| CratermakerError::Storage(format!("Failed to read u32 chunk {path}: {e}")))
@@ -434,10 +436,11 @@ impl SurfaceStore {
             let mut step_bytes = 0u64;
 
             for (name, payload) in vars {
-                let old_data = self
-                    .last_reconstructed
-                    .get(name)
-                    .ok_or_else(|| CratermakerError::DataCorruption(format!("Missing cached state for variable {name}")))?;
+                let old_data = self.last_reconstructed.get(name).ok_or_else(|| {
+                    CratermakerError::DataCorruption(format!(
+                        "Missing cached state for variable {name}"
+                    ))
+                })?;
                 let (enc, nnz, eff_new, indices, delta_bytes) =
                     compute_delta(old_data, &payload.data, precision)?;
                 let itemsize = payload.data.itemsize();
@@ -518,7 +521,10 @@ impl SurfaceStore {
     }
 
     /// Return time variables for a specific interval (or all intervals if `None`).
-    pub fn get_time_variables(&self, interval: Option<i64>) -> BTreeMap<i64, BTreeMap<String, f64>> {
+    pub fn get_time_variables(
+        &self,
+        interval: Option<i64>,
+    ) -> BTreeMap<i64, BTreeMap<String, f64>> {
         query_time_variables(&self.manifest.time_variables, interval)
     }
 
@@ -528,7 +534,9 @@ impl SurfaceStore {
                 return Ok((shard, pos));
             }
         }
-        Err(CratermakerError::NotFound(format!("Interval {interval} not found in SurfaceStore")))
+        Err(CratermakerError::NotFound(format!(
+            "Interval {interval} not found in SurfaceStore"
+        )))
     }
 
     fn load_interval_raw(
@@ -589,14 +597,17 @@ impl SurfaceStore {
         // Replay deltas 1..=pos only for the requested variables
         for &step_iv in &shard.intervals[1..=pos] {
             let delta_group = format!("/shards/{}/deltas/{step_iv:06}", shard.shard_name);
-            let dmap = shard
-                .deltas
-                .get(&step_iv)
-                .ok_or_else(|| CratermakerError::DataCorruption(format!("Missing delta metadata for interval {step_iv}")))?;
+            let dmap = shard.deltas.get(&step_iv).ok_or_else(|| {
+                CratermakerError::DataCorruption(format!(
+                    "Missing delta metadata for interval {step_iv}"
+                ))
+            })?;
             for (name, buf) in &mut byte_buffers {
-                let dmeta = dmap
-                    .get(name)
-                    .ok_or_else(|| CratermakerError::DataCorruption(format!("Missing delta var {name} at interval {step_iv}")))?;
+                let dmeta = dmap.get(name).ok_or_else(|| {
+                    CratermakerError::DataCorruption(format!(
+                        "Missing delta var {name} at interval {step_iv}"
+                    ))
+                })?;
                 self.apply_delta_to_bytes(&delta_group, name, dmeta, buf)?;
             }
         }
@@ -686,10 +697,11 @@ impl SurfaceStore {
                 from_interval
             };
             let delta_group = format!("/shards/{}/deltas/{delta_iv:06}", shard_from.shard_name);
-            let dmap = shard_from
-                .deltas
-                .get(&delta_iv)
-                .ok_or_else(|| CratermakerError::DataCorruption(format!("Missing delta metadata for interval {delta_iv}")))?;
+            let dmap = shard_from.deltas.get(&delta_iv).ok_or_else(|| {
+                CratermakerError::DataCorruption(format!(
+                    "Missing delta metadata for interval {delta_iv}"
+                ))
+            })?;
 
             let mut out = BTreeMap::new();
             for (name, schema) in &shard_to.schema {
@@ -700,9 +712,11 @@ impl SurfaceStore {
                 }
                 if let Some(cur_payload) = current_state.get(name) {
                     let mut buf = cur_payload.data.to_le_bytes();
-                    let dmeta = dmap
-                        .get(name)
-                        .ok_or_else(|| CratermakerError::DataCorruption(format!("Missing delta var {name} at interval {delta_iv}")))?;
+                    let dmeta = dmap.get(name).ok_or_else(|| {
+                        CratermakerError::DataCorruption(format!(
+                            "Missing delta var {name} at interval {delta_iv}"
+                        ))
+                    })?;
                     self.apply_delta_to_bytes(&delta_group, name, dmeta, &mut buf)?;
                     let data = VarData::from_le_bytes(&schema.dtype, &buf)?;
                     out.insert(
@@ -716,7 +730,11 @@ impl SurfaceStore {
                     );
                 } else {
                     // Variable wasn't in current_state -> fall back to loading it cleanly
-                    let loaded = self.load_interval_raw(to_interval, Some(std::slice::from_ref(name)), true)?;
+                    let loaded = self.load_interval_raw(
+                        to_interval,
+                        Some(std::slice::from_ref(name)),
+                        true,
+                    )?;
                     if let Some(p) = loaded.into_iter().next() {
                         out.insert(p.0, p.1);
                     }
@@ -751,8 +769,9 @@ impl SurfaceStore {
     }
 
     fn read_ragged_col(&self, path: &str, dtype: RaggedDtype) -> Result<RaggedCol> {
-        let array = Array::open(self.store.clone(), path)
-            .map_err(|e| CratermakerError::Storage(format!("Failed to open ragged Zarr array {path}: {e}")))?;
+        let array = Array::open(self.store.clone(), path).map_err(|e| {
+            CratermakerError::Storage(format!("Failed to open ragged Zarr array {path}: {e}"))
+        })?;
         let shape = array.shape();
         if shape.is_empty() || shape[0] == 0 {
             return Ok(RaggedCol::new_empty(dtype));
@@ -802,10 +821,11 @@ impl SurfaceStore {
         meta: &RaggedDatasetMeta,
         n_face: usize,
     ) -> Result<RaggedCsr> {
-        let outer_offsets = match self.read_ragged_col(&format!("{group_path}/outer_offsets"), RaggedDtype::U64)? {
-            RaggedCol::U64(v) => v,
-            _ => unreachable!(),
-        };
+        let outer_offsets =
+            match self.read_ragged_col(&format!("{group_path}/outer_offsets"), RaggedDtype::U64)? {
+                RaggedCol::U64(v) => v,
+                _ => unreachable!(),
+            };
         let mut outer_cols = BTreeMap::new();
         let mut inner_offsets = None;
         let mut inner_cols = BTreeMap::new();
@@ -830,7 +850,9 @@ impl SurfaceStore {
                     let c = self.read_ragged_col(&format!("{group_path}/outer__{k}"), dt)?;
                     outer_cols.insert(k.clone(), c);
                 }
-                let ioff = match self.read_ragged_col(&format!("{group_path}/inner_offsets"), RaggedDtype::U64)? {
+                let ioff = match self
+                    .read_ragged_col(&format!("{group_path}/inner_offsets"), RaggedDtype::U64)?
+                {
                     RaggedCol::U64(v) => v,
                     _ => unreachable!(),
                 };
@@ -950,16 +972,23 @@ impl SurfaceStore {
                 deltas: BTreeMap::new(),
             });
         } else {
-            let shard_name = self.manifest.ragged_shards.last().unwrap().shard_name.clone();
+            let shard_name = self
+                .manifest
+                .ragged_shards
+                .last()
+                .unwrap()
+                .shard_name
+                .clone();
             let delta_group = format!("/ragged_shards/{shard_name}/deltas/{interval:06}");
             let mut delta_counts = BTreeMap::new();
             let mut created_delta_group = false;
 
             for (name, rdata) in ragged_map {
-                let prev = self
-                    .last_ragged
-                    .get(name)
-                    .ok_or_else(|| CratermakerError::DataCorruption(format!("Missing cached ragged dataset '{name}'")))?;
+                let prev = self.last_ragged.get(name).ok_or_else(|| {
+                    CratermakerError::DataCorruption(format!(
+                        "Missing cached ragged dataset '{name}'"
+                    ))
+                })?;
                 let changed = rdata.diff_faces(prev)?;
                 delta_counts.insert(name.clone(), changed.len());
                 if !changed.is_empty() {
@@ -1014,7 +1043,11 @@ impl SurfaceStore {
         else {
             return Ok(BTreeMap::new());
         };
-        let pos = shard.intervals.iter().position(|&iv| iv == interval).unwrap();
+        let pos = shard
+            .intervals
+            .iter()
+            .position(|&iv| iv == interval)
+            .unwrap();
         let kf_prefix = format!("/ragged_shards/{}/keyframe", shard.shard_name);
 
         let mut out = BTreeMap::new();
@@ -1037,7 +1070,10 @@ impl SurfaceStore {
                 if n_changed == 0 {
                     continue;
                 }
-                let var_grp = format!("/ragged_shards/{}/deltas/{step_iv:06}/{name}", shard.shard_name);
+                let var_grp = format!(
+                    "/ragged_shards/{}/deltas/{step_iv:06}/{name}",
+                    shard.shard_name
+                );
                 let face_ids = self.read_u32_array(&format!("{var_grp}/face_ids"))?;
                 let patch_csr =
                     self.read_ragged_csr(&format!("{var_grp}/patch"), meta, face_ids.len())?;
@@ -1127,8 +1163,14 @@ mod tests {
             history.push((elev.clone(), tags.clone()));
 
             let mut vars = BTreeMap::new();
-            vars.insert("face_elevation".into(), make_f64(&["n_face"], &[n], elev.clone()));
-            vars.insert("crater_id".into(), make_u64(&["n_face", "layer"], &[n, 8], tags.clone()));
+            vars.insert(
+                "face_elevation".into(),
+                make_f64(&["n_face"], &[n], elev.clone()),
+            );
+            vars.insert(
+                "crater_id".into(),
+                make_u64(&["n_face", "layer"], &[n, 8], tags.clone()),
+            );
             let mut tv = BTreeMap::new();
             tv.insert("time".into(), 3800.0 - iv as f64 * 10.0);
             store.save_interval(iv, &vars, &tv).unwrap();
@@ -1136,13 +1178,22 @@ mod tests {
 
         // Reopen from disk to verify persistence
         let reopened = SurfaceStore::open_or_create(&dir, Some(4), None).unwrap();
-        assert_eq!(reopened.get_saved_interval_numbers(), (0..10).collect::<Vec<_>>());
+        assert_eq!(
+            reopened.get_saved_interval_numbers(),
+            (0..10).collect::<Vec<_>>()
+        );
 
         // Random access bit-exact check + static var check
         for iv in 0..10i64 {
             let loaded = reopened.load_interval(iv, None, true).unwrap();
-            assert_eq!(loaded["face_elevation"].data, VarData::F64(history[iv as usize].0.clone()));
-            assert_eq!(loaded["crater_id"].data, VarData::U64(history[iv as usize].1.clone()));
+            assert_eq!(
+                loaded["face_elevation"].data,
+                VarData::F64(history[iv as usize].0.clone())
+            );
+            assert_eq!(
+                loaded["crater_id"].data,
+                VarData::U64(history[iv as usize].1.clone())
+            );
             assert!(loaded.contains_key("is_local_face"));
         }
 
@@ -1151,18 +1202,31 @@ mod tests {
             .load_interval(7, Some(&["face_elevation".to_string()]), false)
             .unwrap();
         assert_eq!(lazy.len(), 1);
-        assert_eq!(lazy["face_elevation"].data, VarData::F64(history[7].0.clone()));
+        assert_eq!(
+            lazy["face_elevation"].data,
+            VarData::F64(history[7].0.clone())
+        );
 
         // Bidirectional forward + backward stepping (show3d)
         let filter = vec!["face_elevation".to_string()];
         let mut cur = reopened.load_interval(0, Some(&filter), false).unwrap();
         for iv in 0..9i64 {
-            cur = reopened.step_interval(iv, iv + 1, &cur, Some(&filter)).unwrap();
-            assert_eq!(cur["face_elevation"].data, VarData::F64(history[(iv + 1) as usize].0.clone()));
+            cur = reopened
+                .step_interval(iv, iv + 1, &cur, Some(&filter))
+                .unwrap();
+            assert_eq!(
+                cur["face_elevation"].data,
+                VarData::F64(history[(iv + 1) as usize].0.clone())
+            );
         }
         for iv in (1..10i64).rev() {
-            cur = reopened.step_interval(iv, iv - 1, &cur, Some(&filter)).unwrap();
-            assert_eq!(cur["face_elevation"].data, VarData::F64(history[(iv - 1) as usize].0.clone()));
+            cur = reopened
+                .step_interval(iv, iv - 1, &cur, Some(&filter))
+                .unwrap();
+            assert_eq!(
+                cur["face_elevation"].data,
+                VarData::F64(history[(iv - 1) as usize].0.clone())
+            );
         }
 
         let _ = fs::remove_dir_all(&dir);
@@ -1187,15 +1251,24 @@ mod tests {
             }
             exact_history.push(elev.clone());
             let mut vars = BTreeMap::new();
-            vars.insert("face_elevation".into(), make_f64(&["n_face"], &[n], elev.clone()));
+            vars.insert(
+                "face_elevation".into(),
+                make_f64(&["n_face"], &[n], elev.clone()),
+            );
             store.save_interval(iv, &vars, &BTreeMap::new()).unwrap();
         }
 
         // Keyframe (0) and latest (5) MUST be strictly bit-identical!
         let l0 = store.load_interval(0, None, false).unwrap();
         let l5 = store.load_interval(5, None, false).unwrap();
-        assert_eq!(l0["face_elevation"].data, VarData::F64(exact_history[0].clone()));
-        assert_eq!(l5["face_elevation"].data, VarData::F64(exact_history[5].clone()));
+        assert_eq!(
+            l0["face_elevation"].data,
+            VarData::F64(exact_history[0].clone())
+        );
+        assert_eq!(
+            l5["face_elevation"].data,
+            VarData::F64(exact_history[5].clone())
+        );
 
         // Intermediate interval 2 must be within tolerance (< 1e-3) and exact at face 5!
         let l2 = store.load_interval(2, None, false).unwrap();
@@ -1210,7 +1283,10 @@ mod tests {
 
         // Truncate back to interval 2 and overwrite interval 3
         let mut vars3 = BTreeMap::new();
-        vars3.insert("face_elevation".into(), make_f64(&["n_face"], &[n], vec![999.0; n]));
+        vars3.insert(
+            "face_elevation".into(),
+            make_f64(&["n_face"], &[n], vec![999.0; n]),
+        );
         store.save_interval(3, &vars3, &BTreeMap::new()).unwrap();
         assert_eq!(store.get_saved_interval_numbers(), vec![0, 1, 2, 3]);
         let l3 = store.load_interval(3, None, false).unwrap();
@@ -1282,7 +1358,10 @@ mod tests {
             strat_history.push(strat.to_csr(None).unwrap());
 
             let mut vars = BTreeMap::new();
-            vars.insert("face_elevation".into(), make_f64(&["n_face"], &[n], vec![iv as f64; n]));
+            vars.insert(
+                "face_elevation".into(),
+                make_f64(&["n_face"], &[n], vec![iv as f64; n]),
+            );
             store.save_interval(iv, &vars, &BTreeMap::new()).unwrap();
 
             let mut ragged = BTreeMap::new();
@@ -1299,7 +1378,10 @@ mod tests {
         );
         for iv in 0..7i64 {
             let loaded = reopened.load_ragged_interval(iv, None).unwrap();
-            assert_eq!(loaded["crater_id"].to_csr(None).unwrap(), cid_history[iv as usize]);
+            assert_eq!(
+                loaded["crater_id"].to_csr(None).unwrap(),
+                cid_history[iv as usize]
+            );
             assert_eq!(
                 loaded["stratigraphy"].to_csr(None).unwrap(),
                 strat_history[iv as usize]
@@ -1320,10 +1402,16 @@ mod tests {
         // Verify truncate_from cleans up ragged shards too
         let mut store2 = SurfaceStore::open_or_create(&dir, Some(3), None).unwrap();
         let mut vars2 = BTreeMap::new();
-        vars2.insert("face_elevation".into(), make_f64(&["n_face"], &[n], vec![42.0; n]));
+        vars2.insert(
+            "face_elevation".into(),
+            make_f64(&["n_face"], &[n], vec![42.0; n]),
+        );
         store2.save_interval(2, &vars2, &BTreeMap::new()).unwrap();
         let mut ragged2 = BTreeMap::new();
-        ragged2.insert("crater_id".into(), RaggedFaceData::from_csr(&cid_history[2]).unwrap());
+        ragged2.insert(
+            "crater_id".into(),
+            RaggedFaceData::from_csr(&cid_history[2]).unwrap(),
+        );
         store2.save_ragged_interval(2, &ragged2).unwrap();
 
         let reloaded2 = store2

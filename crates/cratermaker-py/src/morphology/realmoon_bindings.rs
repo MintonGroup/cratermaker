@@ -1,7 +1,7 @@
 use crate::convert::{PyBasicMoonCrater, extract_usize_indices};
 use crate::morphology::form_crater_bindings::{PyCraterRegion, run_form_craters};
-use crate::subsurface::PyCompositionStack;
 use crate::rng::PyRng;
+use crate::subsurface::PyCompositionStack;
 use cratermaker_components::morphology::basicmoon::{
     BasicMoonCrater, RealMoonPeak, RealMoonPeakGiven, SampledBasicMoonMorphometry,
 };
@@ -12,8 +12,11 @@ use cratermaker_components::morphology::realmoon_texture::{
     HfieldDrawJob, HfieldModel, PreparedHfieldJob, TextureFinishJob, TextureParams, TextureSpec,
     finish_texture as finish_texture_impl, finish_textures_batch as finish_textures_batch_impl,
 };
-use numpy::{PyArray1, PyArray2, PyArray3, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3, PyReadonlyArray4};
 use numpy::ndarray::ArrayView1;
+use numpy::{
+    PyArray1, PyArray2, PyArray3, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3,
+    PyReadonlyArray4,
+};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::collections::HashMap;
@@ -62,9 +65,17 @@ pub fn realmoon_profile<'py>(
         rim: rim.as_array(),
         field: field.as_array(),
         rho_max,
-        scarp_radius: scarp_radius.as_ref().map_or(ArrayView1::from(&empty[..]), |a| a.as_array()),
-        scarp_height: scarp_height.as_ref().map_or(ArrayView1::from(&empty[..]), |a| a.as_array()),
-        wall: wall_view(wall_nominal.as_ref(), wall_levels.as_ref(), wall_params.as_ref())?,
+        scarp_radius: scarp_radius
+            .as_ref()
+            .map_or(ArrayView1::from(&empty[..]), |a| a.as_array()),
+        scarp_height: scarp_height
+            .as_ref()
+            .map_or(ArrayView1::from(&empty[..]), |a| a.as_array()),
+        wall: wall_view(
+            wall_nominal.as_ref(),
+            wall_levels.as_ref(),
+            wall_params.as_ref(),
+        )?,
         min_wavelength_rho: 0.0,
     };
     let rd = radial_distances.as_array();
@@ -135,8 +146,14 @@ pub fn form_craters<'py>(
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
     let craters: Vec<BasicMoonCrater> = craters.into_iter().map(Into::into).collect();
     let n = craters.len();
-    if rims.len() != n || fields.len() != n || scarp_radii.len() != n || scarp_heights.len() != n || wall_nominals.len() != n
-        || wall_levels.len() != n || wall_params.len() != n || rho_max.len() != n
+    if rims.len() != n
+        || fields.len() != n
+        || scarp_radii.len() != n
+        || scarp_heights.len() != n
+        || wall_nominals.len() != n
+        || wall_levels.len() != n
+        || wall_params.len() != n
+        || rho_max.len() != n
     {
         return Err(PyValueError::new_err(
             "craters, rims, fields, field extents, scarp outlines and wall levels must have the same length",
@@ -152,7 +169,11 @@ pub fn form_craters<'py>(
                     rho_max: rho_max[i],
                     scarp_radius: scarp_radii[i].as_array(),
                     scarp_height: scarp_heights[i].as_array(),
-                    wall: wall_view(Some(&wall_nominals[i]), Some(&wall_levels[i]), Some(&wall_params[i]))?,
+                    wall: wall_view(
+                        Some(&wall_nominals[i]),
+                        Some(&wall_levels[i]),
+                        Some(&wall_params[i]),
+                    )?,
                     min_wavelength_rho: 0.0,
                 },
             })
@@ -275,7 +296,9 @@ pub fn central_peak<'py>(
     };
     let view = region.as_view();
     let change = py
-        .detach(|| cratermaker_components::morphology::central_peak::central_peak(&view, &peak, &model))
+        .detach(|| {
+            cratermaker_components::morphology::central_peak::central_peak(&view, &peak, &model)
+        })
         .map_err(crate::convert::to_py_err)?;
     Ok(PyArray1::from_owned_array(py, change))
 }
@@ -295,7 +318,9 @@ fn wall_view<'a>(
     }
     let params = params.as_array();
     if params.len() != 3 {
-        return Err(PyValueError::new_err("wall_params must hold the turbulence amplitude, wavelength and seed"));
+        return Err(PyValueError::new_err(
+            "wall_params must hold the turbulence amplitude, wavelength and seed",
+        ));
     }
     Ok(Some(WallLevels {
         nominal,
@@ -353,7 +378,11 @@ pub fn finish_texture<'py>(
     let rho = rho.as_array();
     let n_rho = x.ncols();
     let floor_blend = floor_blend.as_ref().map(|a| a.as_array());
-    let (ejecta_blend, ejecta_rms, envelope_sigma) = (ejecta_blend.as_array(), ejecta_rms.as_array(), envelope_sigma.as_array());
+    let (ejecta_blend, ejecta_rms, envelope_sigma) = (
+        ejecta_blend.as_array(),
+        ejecta_rms.as_array(),
+        envelope_sigma.as_array(),
+    );
     for (name, len) in [
         ("rho", rho.len()),
         ("ejecta_blend", ejecta_blend.len()),
@@ -362,7 +391,9 @@ pub fn finish_texture<'py>(
         ("floor_blend", floor_blend.map_or(n_rho, |a| a.len())),
     ] {
         if len != n_rho {
-            return Err(PyValueError::new_err(format!("{name} has {len} values, but the field has {n_rho} radii")));
+            return Err(PyValueError::new_err(format!(
+                "{name} has {len} values, but the field has {n_rho} radii"
+            )));
         }
     }
     let spec = TextureSpec {
@@ -518,20 +549,22 @@ type WallHfieldResult<'py> = (
 );
 
 type ScarpOutlinePair<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
-type HfieldFinishedTuple<'py> = (
-    Bound<'py, PyArray1<f64>>,
-    Bound<'py, PyArray2<f64>>,
-    f64,
-);
+type HfieldFinishedTuple<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray2<f64>>, f64);
 
 /// Opaque prepared H-field + texture job held in Rust memory until Rayon batch execution.
-#[pyclass(name = "PreparedHfieldJob", module = "cratermaker.bindings.realmoon_bindings")]
+#[pyclass(
+    name = "PreparedHfieldJob",
+    module = "cratermaker.bindings.realmoon_bindings"
+)]
 pub struct PyPreparedHfieldJob {
     inner: PreparedHfieldJob,
 }
 
 /// Preloaded H-field EOF model stored in Rust for parallel batch drawing + texture finishing.
-#[pyclass(name = "HfieldModel", module = "cratermaker.bindings.realmoon_bindings")]
+#[pyclass(
+    name = "HfieldModel",
+    module = "cratermaker.bindings.realmoon_bindings"
+)]
 pub struct PyHfieldModel {
     inner: HfieldModel,
 }
@@ -555,7 +588,10 @@ impl PyHfieldModel {
         for (k, (idxs, log_d)) in nodes_by_type {
             let u_idxs: Vec<usize> = idxs
                 .into_iter()
-                .map(|v| usize::try_from(v).map_err(|_| PyValueError::new_err("node index must be non-negative")))
+                .map(|v| {
+                    usize::try_from(v)
+                        .map_err(|_| PyValueError::new_err("node index must be non-negative"))
+                })
                 .collect::<PyResult<_>>()?;
             nbt.insert(k, (u_idxs, log_d));
         }
@@ -796,7 +832,12 @@ impl PyHfieldModel {
             .map_err(crate::convert::to_py_err)?;
         Ok(results
             .into_iter()
-            .map(|(rim, field)| (PyArray1::from_owned_array(py, rim), PyArray2::from_owned_array(py, field)))
+            .map(|(rim, field)| {
+                (
+                    PyArray1::from_owned_array(py, rim),
+                    PyArray2::from_owned_array(py, field),
+                )
+            })
             .collect())
     }
 }
@@ -815,7 +856,12 @@ fn peak_dict<'py>(py: Python<'py>, p: &RealMoonPeak) -> PyResult<Bound<'py, pyo3
     Ok(d)
 }
 
-fn basic_morphometry(rim_height: f64, floor_elevation: f64, peak_width: f64, peak_ring_radius: f64) -> SampledBasicMoonMorphometry {
+fn basic_morphometry(
+    rim_height: f64,
+    floor_elevation: f64,
+    peak_width: f64,
+    peak_ring_radius: f64,
+) -> SampledBasicMoonMorphometry {
     SampledBasicMoonMorphometry {
         rim_height,
         rim_width: 0.0,
@@ -889,16 +935,30 @@ pub fn sample_realmoon_peak<'py>(
 }
 
 /// Set the columns of the peaks of many new craters in `d` (with the keys of `sample_realmoon_peak`).
-pub fn set_peak_columns<'py>(py: Python<'py>, d: &Bound<'py, pyo3::types::PyDict>, peaks: &[RealMoonPeak]) -> PyResult<()> {
-    let column = |f: fn(&RealMoonPeak) -> f64| PyArray1::from_vec(py, peaks.iter().map(f).collect());
+pub fn set_peak_columns<'py>(
+    py: Python<'py>,
+    d: &Bound<'py, pyo3::types::PyDict>,
+    peaks: &[RealMoonPeak],
+) -> PyResult<()> {
+    let column =
+        |f: fn(&RealMoonPeak) -> f64| PyArray1::from_vec(py, peaks.iter().map(f).collect());
     d.set_item("peak_height", column(|p| p.peak_height))?;
     d.set_item("peak_width", column(|p| p.peak_width))?;
     d.set_item("peak_ring_radius", column(|p| p.peak_ring_radius))?;
     d.set_item("peak_center_distance", column(|p| p.peak_center_distance))?;
     d.set_item("peak_center_bearing", column(|p| p.peak_center_bearing))?;
     d.set_item("peak_elongation", column(|p| p.peak_elongation))?;
-    d.set_item("peak_elongation_bearing", column(|p| p.peak_elongation_bearing))?;
-    d.set_item("peak_seed", PyArray1::from_vec(py, peaks.iter().map(|p| p.peak_seed).collect()))?;
-    d.set_item("hfield_seed", PyArray1::from_vec(py, peaks.iter().map(|p| p.hfield_seed).collect()))?;
+    d.set_item(
+        "peak_elongation_bearing",
+        column(|p| p.peak_elongation_bearing),
+    )?;
+    d.set_item(
+        "peak_seed",
+        PyArray1::from_vec(py, peaks.iter().map(|p| p.peak_seed).collect()),
+    )?;
+    d.set_item(
+        "hfield_seed",
+        PyArray1::from_vec(py, peaks.iter().map(|p| p.hfield_seed).collect()),
+    )?;
     Ok(())
 }

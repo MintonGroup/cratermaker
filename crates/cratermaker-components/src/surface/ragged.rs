@@ -174,7 +174,9 @@ pub enum RaggedSchema {
     /// 1-level ragged list of scalar values per face (e.g. `crater_id: [u64]`).
     Scalar { dtype: RaggedDtype },
     /// 1-level ragged list of records per face (e.g. CTEM layers).
-    Record { fields: BTreeMap<String, RaggedDtype> },
+    Record {
+        fields: BTreeMap<String, RaggedDtype>,
+    },
     /// 2-level nested ragged records per face (e.g. Lunarstrat layers -> populations).
     NestedRecord {
         outer_fields: BTreeMap<String, RaggedDtype>,
@@ -489,11 +491,7 @@ impl RaggedFaceData {
     }
 
     /// Remove all occurrences of `remove_ids` from `face_indices` (or all faces if `None`).
-    pub fn remove_u64(
-        &mut self,
-        remove_ids: &[u64],
-        face_indices: Option<&[usize]>,
-    ) -> Result<()> {
+    pub fn remove_u64(&mut self, remove_ids: &[u64], face_indices: Option<&[usize]>) -> Result<()> {
         let lists = match &mut self.storage {
             RaggedStorage::U64Lists(v) => v,
             _ => {
@@ -660,9 +658,9 @@ impl RaggedFaceData {
         };
         let mut expected_len: Option<usize> = None;
         for (k, &dt) in fields.iter() {
-            let col = cols
-                .get(k)
-                .ok_or_else(|| CratermakerError::NotFound(format!("Missing required record field '{k}'")))?;
+            let col = cols.get(k).ok_or_else(|| {
+                CratermakerError::NotFound(format!("Missing required record field '{k}'"))
+            })?;
             if col.dtype() != dt {
                 return Err(CratermakerError::InvalidInput(format!(
                     "Field '{k}' dtype mismatch: expected {:?}, got {:?}",
@@ -920,10 +918,9 @@ impl RaggedFaceData {
         }
         match &csr.schema {
             RaggedSchema::Scalar { dtype } => {
-                let vals = csr
-                    .outer_cols
-                    .get("values")
-                    .ok_or_else(|| CratermakerError::DataCorruption("Missing 'values' column in Scalar CSR".into()))?;
+                let vals = csr.outer_cols.get("values").ok_or_else(|| {
+                    CratermakerError::DataCorruption("Missing 'values' column in Scalar CSR".into())
+                })?;
                 let mut data = Self::new_scalar(n_face, *dtype, csr.attrs.clone());
                 match (&mut data.storage, vals) {
                     (RaggedStorage::U64Lists(lists), RaggedCol::U64(v)) => {
@@ -947,7 +944,11 @@ impl RaggedFaceData {
                             *face_col = col.slice(s, e);
                         }
                     }
-                    _ => return Err(CratermakerError::DataCorruption("Scalar CSR dtype mismatch".into())),
+                    _ => {
+                        return Err(CratermakerError::DataCorruption(
+                            "Scalar CSR dtype mismatch".into(),
+                        ));
+                    }
                 }
                 Ok(data)
             }
@@ -958,10 +959,11 @@ impl RaggedFaceData {
                     let e = csr.outer_offsets[f + 1] as usize;
                     let mut cols = BTreeMap::new();
                     for k in fields.keys() {
-                        let c = csr
-                            .outer_cols
-                            .get(k)
-                            .ok_or_else(|| CratermakerError::DataCorruption(format!("Missing field '{k}' in Record CSR")))?;
+                        let c = csr.outer_cols.get(k).ok_or_else(|| {
+                            CratermakerError::DataCorruption(format!(
+                                "Missing field '{k}' in Record CSR"
+                            ))
+                        })?;
                         cols.insert(k.clone(), c.slice(s, e));
                     }
                     faces.push(FaceRecordStack { cols });
@@ -980,34 +982,31 @@ impl RaggedFaceData {
                 inner_field_name,
                 inner_fields,
             } => {
-                let g_inner_off = csr
-                    .inner_offsets
-                    .as_ref()
-                    .ok_or_else(|| CratermakerError::DataCorruption("Missing inner_offsets in NestedRecord CSR".into()))?;
+                let g_inner_off = csr.inner_offsets.as_ref().ok_or_else(|| {
+                    CratermakerError::DataCorruption(
+                        "Missing inner_offsets in NestedRecord CSR".into(),
+                    )
+                })?;
                 let mut faces = Vec::with_capacity(n_face);
                 for f in 0..n_face {
                     let os = csr.outer_offsets[f] as usize;
                     let oe = csr.outer_offsets[f + 1] as usize;
                     let mut ocols = BTreeMap::new();
                     for k in outer_fields.keys() {
-                        let c = csr
-                            .outer_cols
-                            .get(k)
-                            .ok_or_else(|| CratermakerError::DataCorruption(format!("Missing outer field '{k}'")))?;
+                        let c = csr.outer_cols.get(k).ok_or_else(|| {
+                            CratermakerError::DataCorruption(format!("Missing outer field '{k}'"))
+                        })?;
                         ocols.insert(k.clone(), c.slice(os, oe));
                     }
                     let is_base = g_inner_off[os];
                     let ie_base = g_inner_off[oe];
-                    let local_ioff: Vec<u64> = g_inner_off[os..=oe]
-                        .iter()
-                        .map(|&x| x - is_base)
-                        .collect();
+                    let local_ioff: Vec<u64> =
+                        g_inner_off[os..=oe].iter().map(|&x| x - is_base).collect();
                     let mut icols = BTreeMap::new();
                     for k in inner_fields.keys() {
-                        let c = csr
-                            .inner_cols
-                            .get(k)
-                            .ok_or_else(|| CratermakerError::DataCorruption(format!("Missing inner field '{k}'")))?;
+                        let c = csr.inner_cols.get(k).ok_or_else(|| {
+                            CratermakerError::DataCorruption(format!("Missing inner field '{k}'"))
+                        })?;
                         icols.insert(k.clone(), c.slice(is_base as usize, ie_base as usize));
                     }
                     faces.push(FaceNestedStack {
@@ -1068,20 +1067,14 @@ impl RaggedFaceData {
                     }
                 }
             }
-            (
-                RaggedStorage::Records { faces: a, .. },
-                RaggedStorage::Records { faces: b, .. },
-            ) => {
+            (RaggedStorage::Records { faces: a, .. }, RaggedStorage::Records { faces: b, .. }) => {
                 for i in 0..self.n_face {
                     if !a[i].bit_eq(&b[i]) {
                         changed.push(i as u32);
                     }
                 }
             }
-            (
-                RaggedStorage::Nested { faces: a, .. },
-                RaggedStorage::Nested { faces: b, .. },
-            ) => {
+            (RaggedStorage::Nested { faces: a, .. }, RaggedStorage::Nested { faces: b, .. }) => {
                 for i in 0..self.n_face {
                     if !a[i].bit_eq(&b[i]) {
                         changed.push(i as u32);
@@ -1202,9 +1195,14 @@ mod tests {
         let mut ocols = BTreeMap::new();
         ocols.insert("thickness_m".to_string(), RaggedCol::F64(vec![0.5, 2.0]));
         let mut icols = BTreeMap::new();
-        icols.insert("population_id".to_string(), RaggedCol::U32(vec![10, 11, 10]));
+        icols.insert(
+            "population_id".to_string(),
+            RaggedCol::U32(vec![10, 11, 10]),
+        );
         icols.insert("volume_m3".to_string(), RaggedCol::F64(vec![1.2, 0.8, 8.0]));
-        strat.set_face_nested(1, ocols, vec![0, 2, 3], icols).unwrap();
+        strat
+            .set_face_nested(1, ocols, vec![0, 2, 3], icols)
+            .unwrap();
 
         let csr = strat.to_csr(None).unwrap();
         assert_eq!(csr.outer_offsets, vec![0, 0, 2, 2, 2]);

@@ -124,9 +124,9 @@ mod cratermaker {
     mod montecarlo_bindings {
         #[pymodule_export]
         use crate::montecarlo::{
-            impact_angles, impact_directions, impact_velocities, population_grids, random_locations,
-            random_locations_on_faces, sample_diameters, sample_population, sample_population_times,
-            spanning_diameter_range, truncated_normal,
+            impact_angles, impact_directions, impact_velocities, population_grids,
+            random_locations, random_locations_on_faces, sample_diameters, sample_population,
+            sample_population_times, spanning_diameter_range, truncated_normal,
         };
     }
 
@@ -151,8 +151,7 @@ mod cratermaker {
         const DEFAULT_POWERLAW_PROJ_SLOPE: f64 =
             cratermaker_components::production::DEFAULT_POWERLAW_PROJ_SLOPE;
         #[pymodule_export]
-        const ZAHNLE_DEFAULT_NJ15: f64 =
-            cratermaker_components::production::ZAHNLE_DEFAULT_NJ15;
+        const ZAHNLE_DEFAULT_NJ15: f64 = cratermaker_components::production::ZAHNLE_DEFAULT_NJ15;
     }
 
     #[pymodule]
@@ -197,8 +196,8 @@ mod cratermaker {
     mod surface_bindings {
         #[pymodule_export]
         use crate::surface::grid_bindings::{
-            build_surface_grid, load_grid_region, load_surface_grid, read_grid_attrs, save_grid_region,
-            save_grid_store,
+            build_surface_grid, load_grid_region, load_surface_grid, read_grid_attrs,
+            save_grid_region, save_grid_store,
         };
         #[pymodule_export]
         use crate::surface::meshgen_bindings::{
@@ -236,8 +235,7 @@ mod cratermaker {
             target_catalogue,
         };
         #[pymodule_export]
-        const GRAVITATIONAL_CONSTANT: f64 =
-            cratermaker_components::target::GRAVITATIONAL_CONSTANT;
+        const GRAVITATIONAL_CONSTANT: f64 = cratermaker_components::target::GRAVITATIONAL_CONSTANT;
     }
 
     #[pymodule]
@@ -248,8 +246,7 @@ mod cratermaker {
         const DEFAULT_ASTEROID_DENSITY: f64 =
             cratermaker_components::impact::DEFAULT_ASTEROID_DENSITY;
         #[pymodule_export]
-        const DEFAULT_COMET_DENSITY: f64 =
-            cratermaker_components::impact::DEFAULT_COMET_DENSITY;
+        const DEFAULT_COMET_DENSITY: f64 = cratermaker_components::impact::DEFAULT_COMET_DENSITY;
         #[pymodule_export]
         const DEFAULT_GENERIC_DENSITY: f64 =
             cratermaker_components::impact::DEFAULT_GENERIC_DENSITY;
@@ -257,8 +254,7 @@ mod cratermaker {
         const DEFAULT_GENERIC_VELOCITY: f64 =
             cratermaker_components::impact::DEFAULT_GENERIC_VELOCITY;
         #[pymodule_export]
-        const DEFAULT_NOMINAL_ANGLE: f64 =
-            cratermaker_components::impact::DEFAULT_NOMINAL_ANGLE;
+        const DEFAULT_NOMINAL_ANGLE: f64 = cratermaker_components::impact::DEFAULT_NOMINAL_ANGLE;
         #[pymodule_export]
         const DEFAULT_NOMINAL_DIRECTION: f64 =
             cratermaker_components::impact::DEFAULT_NOMINAL_DIRECTION;

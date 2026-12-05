@@ -261,9 +261,12 @@ impl ColData {
         let n = arr.len();
         match kind {
             ColKind::F64 => {
-                let a = arr
-                    .as_primitive_opt::<Float64Type>()
-                    .ok_or_else(|| CratermakerError::Storage(format!("Expected Float64 Arrow column, got {:?}", arr.data_type())))?;
+                let a = arr.as_primitive_opt::<Float64Type>().ok_or_else(|| {
+                    CratermakerError::Storage(format!(
+                        "Expected Float64 Arrow column, got {:?}",
+                        arr.data_type()
+                    ))
+                })?;
                 Ok(ColData::F64(
                     (0..n)
                         .map(|i| if a.is_null(i) { None } else { Some(a.value(i)) })
@@ -271,9 +274,12 @@ impl ColData {
                 ))
             }
             ColKind::I64 => {
-                let a = arr
-                    .as_primitive_opt::<Int64Type>()
-                    .ok_or_else(|| CratermakerError::Storage(format!("Expected Int64 Arrow column, got {:?}", arr.data_type())))?;
+                let a = arr.as_primitive_opt::<Int64Type>().ok_or_else(|| {
+                    CratermakerError::Storage(format!(
+                        "Expected Int64 Arrow column, got {:?}",
+                        arr.data_type()
+                    ))
+                })?;
                 Ok(ColData::I64(
                     (0..n)
                         .map(|i| if a.is_null(i) { None } else { Some(a.value(i)) })
@@ -281,9 +287,12 @@ impl ColData {
                 ))
             }
             ColKind::U64 => {
-                let a = arr
-                    .as_primitive_opt::<UInt64Type>()
-                    .ok_or_else(|| CratermakerError::Storage(format!("Expected UInt64 Arrow column, got {:?}", arr.data_type())))?;
+                let a = arr.as_primitive_opt::<UInt64Type>().ok_or_else(|| {
+                    CratermakerError::Storage(format!(
+                        "Expected UInt64 Arrow column, got {:?}",
+                        arr.data_type()
+                    ))
+                })?;
                 Ok(ColData::U64(
                     (0..n)
                         .map(|i| if a.is_null(i) { None } else { Some(a.value(i)) })
@@ -291,9 +300,12 @@ impl ColData {
                 ))
             }
             ColKind::Bool => {
-                let a = arr
-                    .as_boolean_opt()
-                    .ok_or_else(|| CratermakerError::Storage(format!("Expected Boolean Arrow column, got {:?}", arr.data_type())))?;
+                let a = arr.as_boolean_opt().ok_or_else(|| {
+                    CratermakerError::Storage(format!(
+                        "Expected Boolean Arrow column, got {:?}",
+                        arr.data_type()
+                    ))
+                })?;
                 Ok(ColData::Bool(
                     (0..n)
                         .map(|i| if a.is_null(i) { None } else { Some(a.value(i)) })
@@ -301,9 +313,12 @@ impl ColData {
                 ))
             }
             ColKind::Str => {
-                let a = arr
-                    .as_string_opt::<i32>()
-                    .ok_or_else(|| CratermakerError::Storage(format!("Expected Utf8 Arrow column, got {:?}", arr.data_type())))?;
+                let a = arr.as_string_opt::<i32>().ok_or_else(|| {
+                    CratermakerError::Storage(format!(
+                        "Expected Utf8 Arrow column, got {:?}",
+                        arr.data_type()
+                    ))
+                })?;
                 Ok(ColData::Str(
                     (0..n)
                         .map(|i| {
@@ -358,10 +373,19 @@ impl ColumnarCatalog {
     }
 
     pub(super) fn schema_map(&self) -> BTreeMap<String, ColKind> {
-        self.columns.iter().map(|(k, v)| (k.clone(), v.kind())).collect()
+        self.columns
+            .iter()
+            .map(|(k, v)| (k.clone(), v.kind()))
+            .collect()
     }
 
-    pub(super) fn append_row_from_table(&mut self, id: u64, interval_emplaced: i64, tbl: &CraterTable, row_idx: usize) -> Result<()> {
+    pub(super) fn append_row_from_table(
+        &mut self,
+        id: u64,
+        interval_emplaced: i64,
+        tbl: &CraterTable,
+        row_idx: usize,
+    ) -> Result<()> {
         let cur_len = self.ids.len();
         // Ensure any new columns in `tbl` exist in `self.columns` backfilled with nulls
         for (k, col) in &tbl.columns {
@@ -422,7 +446,10 @@ impl ColumnarObservedLog {
     }
 
     pub(super) fn schema_map(&self) -> BTreeMap<String, ColKind> {
-        self.columns.iter().map(|(k, v)| (k.clone(), v.kind())).collect()
+        self.columns
+            .iter()
+            .map(|(k, v)| (k.clone(), v.kind()))
+            .collect()
     }
 
     pub(super) fn append_active_row(
@@ -560,16 +587,19 @@ fn write_parquet_atomic(path: &Path, batch: &RecordBatch) -> Result<()> {
         let file = File::create(&tmp)
             .map_err(|e| CratermakerError::Storage(format!("Failed to create {tmp:?}: {e}")))?;
         let mut writer = ArrowWriter::try_new(file, batch.schema(), Some(parquet_writer_props()))
-            .map_err(|e| CratermakerError::Storage(format!("Failed to init ArrowWriter: {e}")))?;
-        writer
-            .write(batch)
-            .map_err(|e| CratermakerError::Storage(format!("Failed to write Parquet batch: {e}")))?;
-        writer
-            .close()
-            .map_err(|e| CratermakerError::Storage(format!("Failed to close Parquet writer: {e}")))?;
+            .map_err(|e| {
+            CratermakerError::Storage(format!("Failed to init ArrowWriter: {e}"))
+        })?;
+        writer.write(batch).map_err(|e| {
+            CratermakerError::Storage(format!("Failed to write Parquet batch: {e}"))
+        })?;
+        writer.close().map_err(|e| {
+            CratermakerError::Storage(format!("Failed to close Parquet writer: {e}"))
+        })?;
     }
-    fs::rename(&tmp, path)
-        .map_err(|e| CratermakerError::Storage(format!("Failed to rename {tmp:?} -> {path:?}: {e}")))?;
+    fs::rename(&tmp, path).map_err(|e| {
+        CratermakerError::Storage(format!("Failed to rename {tmp:?} -> {path:?}: {e}"))
+    })?;
     Ok(())
 }
 
@@ -577,12 +607,18 @@ fn read_parquet_batches(path: &Path) -> Result<Vec<RecordBatch>> {
     let file = File::open(path)
         .map_err(|e| CratermakerError::Storage(format!("Failed to open {path:?}: {e}")))?;
     let reader = ParquetRecordBatchReaderBuilder::try_new(file)
-        .map_err(|e| CratermakerError::Storage(format!("Failed to open Parquet reader for {path:?}: {e}")))?
+        .map_err(|e| {
+            CratermakerError::Storage(format!("Failed to open Parquet reader for {path:?}: {e}"))
+        })?
         .build()
-        .map_err(|e| CratermakerError::Storage(format!("Failed to build Parquet reader for {path:?}: {e}")))?;
+        .map_err(|e| {
+            CratermakerError::Storage(format!("Failed to build Parquet reader for {path:?}: {e}"))
+        })?;
     let mut out = Vec::new();
     for batch_res in reader {
-        out.push(batch_res.map_err(|e| CratermakerError::Storage(format!("Failed to read Parquet batch from {path:?}: {e}")))?);
+        out.push(batch_res.map_err(|e| {
+            CratermakerError::Storage(format!("Failed to read Parquet batch from {path:?}: {e}"))
+        })?);
     }
     Ok(out)
 }
@@ -590,25 +626,34 @@ fn read_parquet_batches(path: &Path) -> Result<Vec<RecordBatch>> {
 pub(super) fn read_parquet_id_column(path: &Path) -> Result<Vec<u64>> {
     let file = File::open(path)
         .map_err(|e| CratermakerError::Storage(format!("Failed to open {path:?}: {e}")))?;
-    let builder = ParquetRecordBatchReaderBuilder::try_new(file)
-        .map_err(|e| CratermakerError::Storage(format!("Failed to open Parquet reader for {path:?}: {e}")))?;
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file).map_err(|e| {
+        CratermakerError::Storage(format!("Failed to open Parquet reader for {path:?}: {e}"))
+    })?;
     let Some((id_idx, _)) = builder.schema().column_with_name("id") else {
-        return Err(CratermakerError::Storage(format!("Missing 'id' column in {path:?}")));
+        return Err(CratermakerError::Storage(format!(
+            "Missing 'id' column in {path:?}"
+        )));
     };
     let mask = ProjectionMask::roots(builder.parquet_schema(), [id_idx]);
-    let reader = builder
-        .with_projection(mask)
-        .build()
-        .map_err(|e| CratermakerError::Storage(format!("Failed to build projected Parquet reader for {path:?}: {e}")))?;
+    let reader = builder.with_projection(mask).build().map_err(|e| {
+        CratermakerError::Storage(format!(
+            "Failed to build projected Parquet reader for {path:?}: {e}"
+        ))
+    })?;
     let mut ids = Vec::new();
     for batch_res in reader {
-        let batch = batch_res
-            .map_err(|e| CratermakerError::Storage(format!("Failed to read Parquet batch from {path:?}: {e}")))?;
+        let batch = batch_res.map_err(|e| {
+            CratermakerError::Storage(format!("Failed to read Parquet batch from {path:?}: {e}"))
+        })?;
         let col = batch
             .column_by_name("id")
-            .ok_or_else(|| CratermakerError::Storage(format!("Missing projected 'id' column in {path:?}")))?
+            .ok_or_else(|| {
+                CratermakerError::Storage(format!("Missing projected 'id' column in {path:?}"))
+            })?
             .as_primitive_opt::<UInt64Type>()
-            .ok_or_else(|| CratermakerError::Storage(format!("Expected UInt64 'id' column in {path:?}")))?;
+            .ok_or_else(|| {
+                CratermakerError::Storage(format!("Expected UInt64 'id' column in {path:?}"))
+            })?;
         ids.extend(col.values().iter().copied());
     }
     Ok(ids)
@@ -628,8 +673,9 @@ pub(super) fn write_catalog_parquet(path: &Path, cat: &ColumnarCatalog) -> Resul
         arrays.push(col.to_arrow());
     }
     let schema = Arc::new(Schema::new(fields));
-    let batch = RecordBatch::try_new(schema, arrays)
-        .map_err(|e| CratermakerError::Storage(format!("Failed to build catalog RecordBatch: {e}")))?;
+    let batch = RecordBatch::try_new(schema, arrays).map_err(|e| {
+        CratermakerError::Storage(format!("Failed to build catalog RecordBatch: {e}"))
+    })?;
     write_parquet_atomic(path, &batch)
 }
 
@@ -645,14 +691,26 @@ pub(super) fn read_catalog_parquet(
     for batch in batches {
         let ids = batch
             .column_by_name("id")
-            .ok_or_else(|| CratermakerError::Storage("Missing 'id' column in catalog shard".into()))?
+            .ok_or_else(|| {
+                CratermakerError::Storage("Missing 'id' column in catalog shard".into())
+            })?
             .as_primitive_opt::<UInt64Type>()
-            .ok_or_else(|| CratermakerError::Storage("Expected UInt64 'id' column in catalog shard".into()))?;
+            .ok_or_else(|| {
+                CratermakerError::Storage("Expected UInt64 'id' column in catalog shard".into())
+            })?;
         let ivs = batch
             .column_by_name("interval_emplaced")
-            .ok_or_else(|| CratermakerError::Storage("Missing 'interval_emplaced' column in catalog shard".into()))?
+            .ok_or_else(|| {
+                CratermakerError::Storage(
+                    "Missing 'interval_emplaced' column in catalog shard".into(),
+                )
+            })?
             .as_primitive_opt::<Int64Type>()
-            .ok_or_else(|| CratermakerError::Storage("Expected Int64 'interval_emplaced' column in catalog shard".into()))?;
+            .ok_or_else(|| {
+                CratermakerError::Storage(
+                    "Expected Int64 'interval_emplaced' column in catalog shard".into(),
+                )
+            })?;
         out.ids.extend(ids.values().iter().copied());
         out.interval_emplaced.extend(ivs.values().iter().copied());
         for (k, &kind) in schema_map {
@@ -689,8 +747,9 @@ pub(super) fn write_observed_parquet(path: &Path, log: &ColumnarObservedLog) -> 
         arrays.push(col.to_arrow());
     }
     let schema = Arc::new(Schema::new(fields));
-    let batch = RecordBatch::try_new(schema, arrays)
-        .map_err(|e| CratermakerError::Storage(format!("Failed to build observed RecordBatch: {e}")))?;
+    let batch = RecordBatch::try_new(schema, arrays).map_err(|e| {
+        CratermakerError::Storage(format!("Failed to build observed RecordBatch: {e}"))
+    })?;
     write_parquet_atomic(path, &batch)
 }
 
@@ -706,24 +765,46 @@ pub(super) fn read_observed_parquet(
     for batch in batches {
         let ivs = batch
             .column_by_name("interval")
-            .ok_or_else(|| CratermakerError::Storage("Missing 'interval' column in observed shard".into()))?
+            .ok_or_else(|| {
+                CratermakerError::Storage("Missing 'interval' column in observed shard".into())
+            })?
             .as_primitive_opt::<Int64Type>()
-            .ok_or_else(|| CratermakerError::Storage("Expected Int64 'interval' column in observed shard".into()))?;
+            .ok_or_else(|| {
+                CratermakerError::Storage(
+                    "Expected Int64 'interval' column in observed shard".into(),
+                )
+            })?;
         let ids = batch
             .column_by_name("id")
-            .ok_or_else(|| CratermakerError::Storage("Missing 'id' column in observed shard".into()))?
+            .ok_or_else(|| {
+                CratermakerError::Storage("Missing 'id' column in observed shard".into())
+            })?
             .as_primitive_opt::<UInt64Type>()
-            .ok_or_else(|| CratermakerError::Storage("Expected UInt64 'id' column in observed shard".into()))?;
+            .ok_or_else(|| {
+                CratermakerError::Storage("Expected UInt64 'id' column in observed shard".into())
+            })?;
         let kfs = batch
             .column_by_name("is_keyframe")
-            .ok_or_else(|| CratermakerError::Storage("Missing 'is_keyframe' column in observed shard".into()))?
+            .ok_or_else(|| {
+                CratermakerError::Storage("Missing 'is_keyframe' column in observed shard".into())
+            })?
             .as_boolean_opt()
-            .ok_or_else(|| CratermakerError::Storage("Expected Boolean 'is_keyframe' column in observed shard".into()))?;
+            .ok_or_else(|| {
+                CratermakerError::Storage(
+                    "Expected Boolean 'is_keyframe' column in observed shard".into(),
+                )
+            })?;
         let rems = batch
             .column_by_name("is_removed")
-            .ok_or_else(|| CratermakerError::Storage("Missing 'is_removed' column in observed shard".into()))?
+            .ok_or_else(|| {
+                CratermakerError::Storage("Missing 'is_removed' column in observed shard".into())
+            })?
             .as_boolean_opt()
-            .ok_or_else(|| CratermakerError::Storage("Expected Boolean 'is_removed' column in observed shard".into()))?;
+            .ok_or_else(|| {
+                CratermakerError::Storage(
+                    "Expected Boolean 'is_removed' column in observed shard".into(),
+                )
+            })?;
 
         out.intervals.extend(ivs.values().iter().copied());
         out.ids.extend(ids.values().iter().copied());
@@ -746,4 +827,3 @@ pub(super) fn read_observed_parquet(
     }
     Ok(out)
 }
-

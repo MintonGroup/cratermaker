@@ -79,7 +79,10 @@ pub fn transient_to_projectile(
 
 /// Nominal simple-to-complex transition diameter (m) from target gravity (m/s²) and crustal regime (`"silicate"` or `"ice"`).
 #[pyfunction]
-pub fn transition_diameter_from_gravity(gravity: f64, transition_scale_type: &str) -> PyResult<f64> {
+pub fn transition_diameter_from_gravity(
+    gravity: f64,
+    transition_scale_type: &str,
+) -> PyResult<f64> {
     let regime = cratermaker_components::target::TransitionScaleType::parse(transition_scale_type)
         .map_err(to_py_err)?;
     cratermaker_components::scaling::transition_diameter_from_gravity(gravity, regime)
@@ -120,7 +123,12 @@ fn to_factors(f: Factors) -> ScalingFactors {
 }
 
 fn from_factors(f: &ScalingFactors) -> Factors {
-    (f.transition_diameter, f.simple_enlargement_factor, f.complex_enlargement_factor, f.final_exp)
+    (
+        f.transition_diameter,
+        f.simple_enlargement_factor,
+        f.complex_enlargement_factor,
+        f.final_exp,
+    )
 }
 
 fn morphology_type(name: &str) -> PyResult<MorphologyType> {
@@ -129,7 +137,11 @@ fn morphology_type(name: &str) -> PyResult<MorphologyType> {
 
 /// The relationship between transient and final craters and its scatter (see `cratermaker_components::scaling::FinalScaling`).
 /// Scaling factors are passed as tuples (transition_diameter, simple_enlargement_factor, complex_enlargement_factor, final_exp).
-#[pyclass(name = "FinalScaling", module = "cratermaker.bindings.scaling_bindings", frozen)]
+#[pyclass(
+    name = "FinalScaling",
+    module = "cratermaker.bindings.scaling_bindings",
+    frozen
+)]
 pub struct PyFinalScaling {
     pub inner: FinalScaling,
 }
@@ -173,12 +185,21 @@ impl PyFinalScaling {
 
     /// Scaling factors drawn from their distributions.
     fn draw(&self, mut rng: PyRefMut<'_, PyRng>) -> PyResult<Factors> {
-        Ok(from_factors(&self.inner.draw(&mut rng.inner).map_err(to_py_err)?))
+        Ok(from_factors(
+            &self.inner.draw(&mut rng.inner).map_err(to_py_err)?,
+        ))
     }
 
     /// The morphology type of a crater of the given final diameter (m).
-    fn morphology_type(&self, mut rng: PyRefMut<'_, PyRng>, diameter: f64, monte_carlo: bool) -> &'static str {
-        self.inner.morphology_type(diameter, &mut rng.inner, monte_carlo).as_str()
+    fn morphology_type(
+        &self,
+        mut rng: PyRefMut<'_, PyRng>,
+        diameter: f64,
+        monte_carlo: bool,
+    ) -> &'static str {
+        self.inner
+            .morphology_type(diameter, &mut rng.inner, monte_carlo)
+            .as_str()
     }
 
     /// The final diameter (m) and morphology type of a crater of the given transient diameter (m).
@@ -189,14 +210,26 @@ impl PyFinalScaling {
         transient_diameter: f64,
         monte_carlo: bool,
     ) -> (f64, &'static str) {
-        let (d, t) = self.inner.transient_to_final(&to_factors(factors), transient_diameter, &mut rng.inner, monte_carlo);
+        let (d, t) = self.inner.transient_to_final(
+            &to_factors(factors),
+            transient_diameter,
+            &mut rng.inner,
+            monte_carlo,
+        );
         (d, t.as_str())
     }
 
     /// The transient diameter (m) of a crater of the given final diameter (m) and morphology type.
     #[staticmethod]
-    fn final_to_transient(factors: Factors, diameter: f64, morphology_type_name: &str) -> PyResult<f64> {
-        Ok(to_factors(factors).final_to_transient(diameter, morphology_type(morphology_type_name)?))
+    fn final_to_transient(
+        factors: Factors,
+        diameter: f64,
+        morphology_type_name: &str,
+    ) -> PyResult<f64> {
+        Ok(
+            to_factors(factors)
+                .final_to_transient(diameter, morphology_type(morphology_type_name)?),
+        )
     }
 
     /// Construct the Cratermaker Monte Carlo final-crater scaling model from target gravity and crustal regime.
@@ -207,9 +240,11 @@ impl PyFinalScaling {
         transition_scale_type: &str,
         multiring_transition: Option<f64>,
     ) -> PyResult<Self> {
-        let regime = cratermaker_components::target::TransitionScaleType::parse(transition_scale_type)
-            .map_err(to_py_err)?;
-        let inner = FinalScaling::montecarlo(gravity, regime, multiring_transition).map_err(to_py_err)?;
+        let regime =
+            cratermaker_components::target::TransitionScaleType::parse(transition_scale_type)
+                .map_err(to_py_err)?;
+        let inner =
+            FinalScaling::montecarlo(gravity, regime, multiring_transition).map_err(to_py_err)?;
         Ok(Self { inner })
     }
 
@@ -221,8 +256,9 @@ impl PyFinalScaling {
         transition_scale_type: &str,
         multiring_transition: Option<f64>,
     ) -> PyResult<Self> {
-        let regime = cratermaker_components::target::TransitionScaleType::parse(transition_scale_type)
-            .map_err(to_py_err)?;
+        let regime =
+            cratermaker_components::target::TransitionScaleType::parse(transition_scale_type)
+                .map_err(to_py_err)?;
         let inner = FinalScaling::ctem(gravity, regime, multiring_transition).map_err(to_py_err)?;
         Ok(Self { inner })
     }
@@ -260,7 +296,11 @@ impl PyFinalScaling {
 }
 
 /// The projectiles, target and scaling relationships of a crater population (see `cratermaker_components::impact`).
-#[pyclass(name = "ImpactModel", module = "cratermaker.bindings.scaling_bindings", frozen)]
+#[pyclass(
+    name = "ImpactModel",
+    module = "cratermaker.bindings.scaling_bindings",
+    frozen
+)]
 pub struct PyImpactModel {
     pub inner: ImpactModel,
 }
@@ -282,7 +322,8 @@ fn impact_dict<'py>(py: Python<'py>, i: &Impact) -> PyResult<Bound<'py, PyDict>>
 /// A dict of the columns of many impacts: arrays of their sizes, mass, velocity, angle and direction, and a list of their
 /// morphology types.
 pub fn impact_columns<'py>(py: Python<'py>, impacts: &[Impact]) -> PyResult<Bound<'py, PyDict>> {
-    let column = |f: fn(&Impact) -> f64| impacts.iter().map(f).collect::<Vec<f64>>().into_pyarray(py);
+    let column =
+        |f: fn(&Impact) -> f64| impacts.iter().map(f).collect::<Vec<f64>>().into_pyarray(py);
     let d = PyDict::new(py);
     d.set_item("diameter", column(|i| i.diameter))?;
     d.set_item("transient_diameter", column(|i| i.transient_diameter))?;
@@ -291,7 +332,13 @@ pub fn impact_columns<'py>(py: Python<'py>, impacts: &[Impact]) -> PyResult<Boun
     d.set_item("projectile_velocity", column(|i| i.velocity))?;
     d.set_item("projectile_angle", column(|i| i.angle))?;
     d.set_item("projectile_direction", column(|i| i.direction))?;
-    d.set_item("morphology_type", impacts.iter().map(|i| i.morphology_type.as_str()).collect::<Vec<_>>())?;
+    d.set_item(
+        "morphology_type",
+        impacts
+            .iter()
+            .map(|i| i.morphology_type.as_str())
+            .collect::<Vec<_>>(),
+    )?;
     Ok(d)
 }
 
@@ -375,9 +422,15 @@ impl PyImpactModel {
             velocity,
             angle,
             direction,
-            morphology_type: morphology_type.map(MorphologyType::parse).transpose().map_err(to_py_err)?,
+            morphology_type: morphology_type
+                .map(MorphologyType::parse)
+                .transpose()
+                .map_err(to_py_err)?,
         };
-        let impact = self.inner.sample(&mut rng.inner, kind, size, &given).map_err(to_py_err)?;
+        let impact = self
+            .inner
+            .sample(&mut rng.inner, kind, size, &given)
+            .map_err(to_py_err)?;
         impact_dict(py, &impact)
     }
 }
