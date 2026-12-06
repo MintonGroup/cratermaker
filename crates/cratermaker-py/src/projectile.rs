@@ -1,6 +1,6 @@
 //! PyO3 bindings for projectile impact velocity and density catalogues.
 
-use cratermaker_components::impact::{ASTEROID_VELOCITIES, COMET_VELOCITIES};
+use cratermaker_core::impact::{ASTEROID_VELOCITIES, COMET_VELOCITIES};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 

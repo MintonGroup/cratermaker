@@ -1,7 +1,7 @@
 //! Python bindings for the Rust surface grid (`SurfaceGrid`) and its `grid.zarr` store.
 
 use crate::convert::{attrs_from_py, attrs_to_py, to_py_err};
-use cratermaker_components::surface::grid::{
+use cratermaker_core::surface::grid::{
     GridRegion, SurfaceGrid, read_grid_attrs as read_attrs_rs, read_grid_region as read_region_rs,
     read_grid_store as read_store_rs, write_grid_region as write_region_rs,
     write_grid_store as write_store_rs,

@@ -2,9 +2,7 @@ use crate::convert::{
     attrs_from_py, attrs_to_py, extract_opt_usize_indices, extract_usize_indices, py_to_json,
     to_py_err,
 };
-use cratermaker_components::surface::ragged::{
-    RaggedCol, RaggedDtype, RaggedFaceData, RaggedSchema,
-};
+use cratermaker_core::surface::ragged::{RaggedCol, RaggedDtype, RaggedFaceData, RaggedSchema};
 use numpy::{PyArray1, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;

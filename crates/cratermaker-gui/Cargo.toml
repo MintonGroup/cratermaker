@@ -5,7 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
-cratermaker-components = { path = "../cratermaker-components", features = ["gdal"] }
+cratermaker-core = { path = "../cratermaker-core", features = ["gdal"] }
 bytemuck.workspace = true
 ndarray.workspace = true
 rayon.workspace = true

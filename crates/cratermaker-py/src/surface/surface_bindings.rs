@@ -105,9 +105,9 @@ impl<'py> PyReadonlyLocalSurface<'py> {
         })
     }
 
-    /// Borrow array views as a `cratermaker_components::surface::LocalSurfaceView`.
-    pub fn as_views(&self) -> cratermaker_components::surface::LocalSurfaceView<'_> {
-        cratermaker_components::surface::LocalSurfaceView {
+    /// Borrow array views as a `cratermaker_core::surface::LocalSurfaceView`.
+    pub fn as_views(&self) -> cratermaker_core::surface::LocalSurfaceView<'_> {
+        cratermaker_core::surface::LocalSurfaceView {
             n_face: self.n_face,
             face_area: self.face_area.as_array(),
             face_elevation: self.face_elevation.as_array(),
@@ -160,7 +160,7 @@ pub fn apply_diffusion<'py>(
 
     let result = py
         .detach(|| {
-            cratermaker_components::surface::apply_diffusion_step(
+            cratermaker_core::surface::apply_diffusion_step(
                 face_kappa_v,
                 face_variable_v,
                 &region_v,
@@ -183,7 +183,7 @@ pub fn compute_radial_gradient<'py>(
     let region_py = PyReadonlyLocalSurface::from_py(&region)?;
     let region_v = region_py.as_views();
     let result = py
-        .detach(|| cratermaker_components::surface::compute_radial_gradient(variable_v, &region_v))
+        .detach(|| cratermaker_core::surface::compute_radial_gradient(variable_v, &region_v))
         .map_err(to_py_err)?;
     Ok(PyArray1::from_owned_array(py, result))
 }
@@ -199,9 +199,7 @@ pub fn compute_azimuthal_gradient<'py>(
     let region_py = PyReadonlyLocalSurface::from_py(&region)?;
     let region_v = region_py.as_views();
     let result = py
-        .detach(|| {
-            cratermaker_components::surface::compute_azimuthal_gradient(variable_v, &region_v)
-        })
+        .detach(|| cratermaker_core::surface::compute_azimuthal_gradient(variable_v, &region_v))
         .map_err(to_py_err)?;
     Ok(PyArray1::from_owned_array(py, result))
 }
@@ -215,7 +213,7 @@ pub fn compute_slope<'py>(
     let region_py = PyReadonlyLocalSurface::from_py(&region)?;
     let region_v = region_py.as_views();
     let result = py
-        .detach(|| cratermaker_components::surface::compute_slope(&region_v))
+        .detach(|| cratermaker_core::surface::compute_slope(&region_v))
         .map_err(to_py_err)?;
     Ok(PyArray1::from_owned_array(py, result))
 }
@@ -235,11 +233,7 @@ pub fn slope_collapse<'py>(
     let comp_ref = comp_guard.as_deref_mut().map(|c| &mut c.inner);
     let result = py
         .detach(|| {
-            cratermaker_components::surface::slope_collapse_step(
-                critical_slope,
-                &region_v,
-                comp_ref,
-            )
+            cratermaker_core::surface::slope_collapse_step(critical_slope, &region_v, comp_ref)
         })
         .map_err(to_py_err)?;
     Ok(PyArray1::from_owned_array(py, result))
@@ -256,7 +250,7 @@ pub fn slope_collapse_field<'py>(
     let region_v = region_py.as_views();
     let crit_v = critical_slope.as_array();
     let result = py
-        .detach(|| cratermaker_components::surface::slope_collapse_field(crit_v, &region_v))
+        .detach(|| cratermaker_core::surface::slope_collapse_field(crit_v, &region_v))
         .map_err(to_py_err)?;
     Ok(PyArray1::from_owned_array(py, result))
 }
@@ -276,9 +270,7 @@ pub fn interpolate_node_elevation_from_faces<'py>(
     let area_v = face_area.as_array();
     let result = py
         .detach(|| {
-            cratermaker_components::surface::interpolate_node_elevation(
-                n_node, nfc_v, elev_v, area_v,
-            )
+            cratermaker_core::surface::interpolate_node_elevation(n_node, nfc_v, elev_v, area_v)
         })
         .map_err(to_py_err)?;
     Ok(PyArray1::from_owned_array(py, result))
@@ -309,7 +301,7 @@ pub fn turbulence_noise<'py>(
     let area_v = face_area.as_ref().map(|a| a.as_array());
     let result = py
         .detach(|| {
-            cratermaker_components::surface::turbulence_noise_conserved(
+            cratermaker_core::surface::turbulence_noise_conserved(
                 x_v,
                 y_v,
                 z_v,
@@ -340,7 +332,7 @@ pub fn compute_edge_distances<'py>(
     let lat_v = lat.as_array();
     let result = py
         .detach(|| {
-            cratermaker_components::surface::compute_edge_distances(
+            cratermaker_core::surface::compute_edge_distances(
                 edge_connectivity_v,
                 lon_v,
                 lat_v,
@@ -364,9 +356,7 @@ pub fn compute_distances<'py>(
     let lon2_v = lon2.as_array();
     let lat2_v = lat2.as_array();
     let result = py
-        .detach(|| {
-            cratermaker_components::surface::compute_distances(lon1, lat1, lon2_v, lat2_v, radius)
-        })
+        .detach(|| cratermaker_core::surface::compute_distances(lon1, lat1, lon2_v, lat2_v, radius))
         .map_err(to_py_err)?;
     Ok(PyArray1::from_owned_array(py, result))
 }
@@ -383,7 +373,7 @@ pub fn compute_bearings<'py>(
     let lon2_v = lon2.as_array();
     let lat2_v = lat2.as_array();
     let result = py
-        .detach(|| cratermaker_components::surface::compute_bearings(lon1, lat1, lon2_v, lat2_v))
+        .detach(|| cratermaker_core::surface::compute_bearings(lon1, lat1, lon2_v, lat2_v))
         .map_err(to_py_err)?;
     Ok(PyArray1::from_owned_array(py, result))
 }
@@ -402,7 +392,7 @@ pub fn compute_location_from_distance_bearing<'py>(
     let bearings_v = bearings.as_array();
     let lonlat2_v = py
         .detach(|| {
-            cratermaker_components::surface::compute_location_from_distance_bearing(
+            cratermaker_core::surface::compute_location_from_distance_bearing(
                 lon1,
                 lat1,
                 distances_v,
@@ -428,7 +418,7 @@ pub fn reset_radial_distances<'py>(
     let z_v = z.as_array();
     let r_v = r.as_array();
     let (x_out, y_out, z_out) = py
-        .detach(|| cratermaker_components::surface::reset_radial_distances(x_v, y_v, z_v, r_v))
+        .detach(|| cratermaker_core::surface::reset_radial_distances(x_v, y_v, z_v, r_v))
         .map_err(to_py_err)?;
     Ok((
         PyArray1::from_owned_array(py, x_out),
@@ -452,7 +442,7 @@ pub fn remap_connectivity_to_local<'py>(
     let val_v = value_indices.as_array();
     let result = py
         .detach(|| {
-            cratermaker_components::surface::remap_connectivity_to_local(
+            cratermaker_core::surface::remap_connectivity_to_local(
                 conn_v,
                 row_v,
                 val_v,
@@ -464,7 +454,7 @@ pub fn remap_connectivity_to_local<'py>(
     Ok(PyArray2::from_owned_array(py, result))
 }
 
-/// Bundles the six global connectivity arrays passed from Python into the cratermaker-components struct.
+/// Bundles the six global connectivity arrays passed from Python into the cratermaker-core struct.
 #[allow(clippy::too_many_arguments)]
 fn global_connectivity<'a>(
     face_edge_connectivity: &'a PyReadonlyArray2<'_, i64>,
@@ -477,8 +467,8 @@ fn global_connectivity<'a>(
     n_node: usize,
     n_edge: usize,
     fill_value: i64,
-) -> cratermaker_components::surface::GlobalConnectivity<'a> {
-    cratermaker_components::surface::GlobalConnectivity {
+) -> cratermaker_core::surface::GlobalConnectivity<'a> {
+    cratermaker_core::surface::GlobalConnectivity {
         face_edge: face_edge_connectivity.as_array(),
         face_node: face_node_connectivity.as_array(),
         face_face: face_face_connectivity.as_array(),
@@ -535,7 +525,7 @@ pub fn build_region_indices<'py>(
     );
     let seed_v = seed_faces.as_array();
     let (faces, nodes, edges) = py
-        .detach(|| cratermaker_components::surface::build_region_indices(seed_v, &global))
+        .detach(|| cratermaker_core::surface::build_region_indices(seed_v, &global))
         .map_err(to_py_err)?;
     Ok((
         PyArray1::from_vec(py, faces),
@@ -597,9 +587,7 @@ pub fn build_local_connectivity<'py>(
     let ni_v = node_indices.as_array();
     let ei_v = edge_indices.as_array();
     let local = py
-        .detach(|| {
-            cratermaker_components::surface::build_local_connectivity(fi_v, ni_v, ei_v, &global)
-        })
+        .detach(|| cratermaker_core::surface::build_local_connectivity(fi_v, ni_v, ei_v, &global))
         .map_err(to_py_err)?;
     Ok((
         PyArray2::from_owned_array(py, local.face_edge),
@@ -645,7 +633,7 @@ pub fn compute_distances_and_bearings<'py>(
     let idx_v = indices.as_ref().map(|i| i.as_array());
     let (distances, bearings, proj_x, proj_y) = py
         .detach(|| {
-            cratermaker_components::surface::compute_distances_and_bearings(
+            cratermaker_core::surface::compute_distances_and_bearings(
                 lon_v,
                 lat_v,
                 idx_v,
@@ -697,13 +685,7 @@ pub fn reference_surface<'py>(
     let dist_v = distance.as_array();
     let result = py
         .detach(|| {
-            cratermaker_components::surface::reference_surface(
-                x_v,
-                y_v,
-                el_v,
-                dist_v,
-                reference_radius,
-            )
+            cratermaker_core::surface::reference_surface(x_v, y_v, el_v, dist_v, reference_radius)
         })
         .map_err(to_py_err)?;
     Ok(PyArray1::from_owned_array(py, result))
@@ -750,9 +732,7 @@ pub fn build_region_indices_batch<'py>(
     );
     let seed_views: Vec<_> = seed_faces_list.iter().map(|a| a.as_array()).collect();
     let results = py
-        .detach(|| {
-            cratermaker_components::surface::build_region_indices_batch(&seed_views, &global)
-        })
+        .detach(|| cratermaker_core::surface::build_region_indices_batch(&seed_views, &global))
         .map_err(to_py_err)?;
 
     Ok(results
@@ -843,7 +823,7 @@ pub fn prepare_regions_batch<'py>(
 
     let results = py
         .detach(|| {
-            cratermaker_components::surface::prepare_regions_batch(
+            cratermaker_core::surface::prepare_regions_batch(
                 &fi_views, &ni_views, &ei_views, &origins, flon, flat, nlon, nlat, radius, &global,
             )
         })
@@ -893,7 +873,7 @@ pub fn geodesic_ellipse_lonlat<'py>(
     n: usize,
 ) -> (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>) {
     let (lons, lats) = py.detach(|| {
-        cratermaker_components::surface::geodesic_ellipse_lonlat(
+        cratermaker_core::surface::geodesic_ellipse_lonlat(
             lon_deg,
             lat_deg,
             semimajor_m,
@@ -909,7 +889,7 @@ pub fn geodesic_ellipse_lonlat<'py>(
 /// Normalize `(lon_deg, lat_deg)` so longitude lies in `[-180, 180)` and latitude lies in `[-90, 90]`.
 #[pyfunction]
 pub fn normalize_coords(lon_deg: f64, lat_deg: f64) -> (f64, f64) {
-    cratermaker_components::surface::normalize_coords_deg_one(lon_deg, lat_deg)
+    cratermaker_core::surface::normalize_coords_deg_one(lon_deg, lat_deg)
 }
 
 /// Compute `(lon_min, lon_max, lat_min, lat_max)` in degrees bounding a circular region of `region_radius_m` on `body_radius_m`.
@@ -920,7 +900,7 @@ pub fn location_extents_deg(
     region_radius_m: f64,
     body_radius_m: f64,
 ) -> (f64, f64, f64, f64) {
-    cratermaker_components::surface::location_extents_deg(
+    cratermaker_core::surface::location_extents_deg(
         lon_deg,
         lat_deg,
         region_radius_m,
@@ -942,7 +922,7 @@ pub fn compute_face_bins<'py>(
 )> {
     let slice = face_area.as_slice()?;
     let (indices, areas, argmin, argmax) =
-        py.detach(|| cratermaker_components::surface::compute_face_bins(slice));
+        py.detach(|| cratermaker_core::surface::compute_face_bins(slice));
     let py_indices = indices
         .into_iter()
         .map(|v| PyArray1::from_vec(py, v))

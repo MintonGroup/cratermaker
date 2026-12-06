@@ -8,12 +8,12 @@
 
 use crate::camera::{RegionCap, ViewMode};
 use base64::Engine as _;
-use cratermaker_components::surface::grid::{
+use cratermaker_core::surface::grid::{
     INT_FILL_VALUE, SurfaceGrid, read_grid_region, read_grid_store,
 };
-use cratermaker_components::surface::meshgen::build_icosphere_voronoi;
-use cratermaker_components::surface::storage::{SurfaceStore, VarData};
-use cratermaker_components::target::lookup_target_entry;
+use cratermaker_core::surface::meshgen::build_icosphere_voronoi;
+use cratermaker_core::surface::storage::{SurfaceStore, VarData};
+use cratermaker_core::target::lookup_target_entry;
 use ndarray::{Array1, Array2};
 use rayon::prelude::*;
 use serde_json::Value;
@@ -1477,7 +1477,7 @@ fn decode_hash_as_i32(
 
 impl LoadedScene {
     /// Build a lightweight unlocked preview globe directly from a `SimulationConfig` (no disk writes).
-    pub fn from_preview_config(cfg: &cratermaker_components::simulation::SimulationConfig) -> Self {
+    pub fn from_preview_config(cfg: &cratermaker_core::simulation::SimulationConfig) -> Self {
         let level = cfg.surface.grid_level.clamp(3, 5);
         let mesh = build_icosphere_voronoi(level, INT_FILL_VALUE);
         let fnc = Array2::from_shape_vec((mesh.n_face, 6), mesh.face_node_connectivity)
@@ -1492,14 +1492,12 @@ impl LoadedScene {
         let tri_centers = compute_tri_unit_centers(&unit_dirs, &triangles);
         let r0 = cfg.target.radius_m.max(1.0);
         let native_local_cap = match cfg.surface.model {
-            cratermaker_components::simulation::SurfaceModelKind::HiResLocal
-            | cratermaker_components::simulation::SurfaceModelKind::DataSurface => {
-                Some(RegionCap {
-                    lon_deg: cfg.surface.local_location.0,
-                    lat_deg: cfg.surface.local_location.1,
-                    radius_m: cfg.surface.local_radius.max(100.0),
-                })
-            }
+            cratermaker_core::simulation::SurfaceModelKind::HiResLocal
+            | cratermaker_core::simulation::SurfaceModelKind::DataSurface => Some(RegionCap {
+                lon_deg: cfg.surface.local_location.0,
+                lat_deg: cfg.surface.local_location.1,
+                radius_m: cfg.surface.local_radius.max(100.0),
+            }),
             _ => None,
         };
         let cell_sizes: Vec<f32> = grid
@@ -1533,9 +1531,9 @@ impl LoadedScene {
         }
     }
 
-    /// Build a `LoadedScene` directly from an active pure-Rust [`Simulation`](cratermaker_components::simulation::Simulation).
+    /// Build a `LoadedScene` directly from an active pure-Rust [`Simulation`](cratermaker_core::simulation::Simulation).
     pub fn from_simulation(
-        sim: &cratermaker_components::simulation::Simulation,
+        sim: &cratermaker_core::simulation::Simulation,
         sensing_depth_m: f64,
     ) -> Self {
         let (unit_dirs, triangles) = build_dual_mesh_from_grid(&sim.grid);
@@ -1581,7 +1579,7 @@ impl LoadedScene {
     /// mesh connectivity (fast O(N) update after interval scrub, crater emplacement, or deposit).
     pub fn sync_from_simulation(
         &mut self,
-        sim: &cratermaker_components::simulation::Simulation,
+        sim: &cratermaker_core::simulation::Simulation,
         sensing_depth_m: f64,
     ) {
         if self.unit_dirs.len() != sim.grid.n_face {

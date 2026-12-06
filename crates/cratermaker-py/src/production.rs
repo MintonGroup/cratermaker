@@ -1,10 +1,10 @@
-//! Python bindings for the production functions (`cratermaker_components::production`).
+//! Python bindings for the production functions (`cratermaker_core::production`).
 
 use crate::convert::to_py_err;
 use crate::rng::PyRng;
-use cratermaker_components::CratermakerError;
-use cratermaker_components::production::{self as prod, ProductionModel, ZahnleCase};
-use cratermaker_components::quasimc::{
+use cratermaker_core::CratermakerError;
+use cratermaker_core::production::{self as prod, ProductionModel, ZahnleCase};
+use cratermaker_core::quasimc::{
     ProtectedZone, QuasiMcRecord, RawQuasiMcAnchor, protected_zone_mask as protected_zone_mask_rs,
     quasimc_merge_order as quasimc_merge_order_rs,
     solve_quasimc_times_model as solve_quasimc_times_model_rs, solve_quasimc_times_with,
@@ -509,7 +509,7 @@ pub fn solve_quasimc_times_custom<'py>(
     )?;
     let mut py_err_n1: Option<PyErr> = None;
     let mut py_err_age: Option<PyErr> = None;
-    let mut n1_cb = |t: f64| -> cratermaker_components::Result<f64> {
+    let mut n1_cb = |t: f64| -> cratermaker_core::Result<f64> {
         match n1_from_age.call1((t,)).and_then(|v| v.extract::<f64>()) {
             Ok(val) => Ok(val),
             Err(e) => {
@@ -520,7 +520,7 @@ pub fn solve_quasimc_times_custom<'py>(
             }
         }
     };
-    let mut age_cb = |n: f64| -> cratermaker_components::Result<f64> {
+    let mut age_cb = |n: f64| -> cratermaker_core::Result<f64> {
         match age_from_n1.call1((n,)).and_then(|v| v.extract::<f64>()) {
             Ok(val) => Ok(val),
             Err(e) => {

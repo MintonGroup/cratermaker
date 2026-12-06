@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/cratermaker-components", "crates/cratermaker-gui", "crates/cratermaker-py"]
+members = ["crates/cratermaker-core", "crates/cratermaker-gui", "crates/cratermaker-py"]
 
 [workspace.package]
 version = "0.0.0"

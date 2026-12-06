@@ -4,11 +4,11 @@ use crate::camera::RegionCap;
 use crate::canvases::{BoreholeViewData, CsfdPlotMode, CsfdStats};
 use crate::scene::LoadedScene;
 use base64::Engine as _;
-use cratermaker_components::gis::{
+use cratermaker_core::gis::{
     ExportCraterRecord, export_craters_csv, export_craters_ogr, export_craters_parquet,
     export_craters_scc, export_local_geotiff_dem, export_mesh_vtp, geodesic_ellipse_lonlat,
 };
-use cratermaker_components::simulation::{
+use cratermaker_core::simulation::{
     RegionShape, RunScheduleSpec, SimCraterRecord, Simulation, SimulationConfig,
     spherical_cap_area_m2, spherical_polygon_area_m2,
 };
@@ -513,11 +513,11 @@ pub fn export_repro_scripts(
     let yaml_path = cfg.save_yaml_file(out_dir).map_err(|e| e.to_string())?;
     let py_path = out_dir.join("run_simulation.py");
     let run_stmt = match schedule.mode {
-        cratermaker_components::simulation::RunScheduleMode::Time => format!(
+        cratermaker_core::simulation::RunScheduleMode::Time => format!(
             "sim.run(time_start={}, time_end={}, ninterval={})",
             schedule.time_start_ma, schedule.time_end_ma, schedule.ninterval
         ),
-        cratermaker_components::simulation::RunScheduleMode::NumberDensity => format!(
+        cratermaker_core::simulation::RunScheduleMode::NumberDensity => format!(
             "sim.run(N_D=({}, {}, {}), ninterval={})",
             schedule.d_ref_m,
             schedule.n_start_per_1e6km2,

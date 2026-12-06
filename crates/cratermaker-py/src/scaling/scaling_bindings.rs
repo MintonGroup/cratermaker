@@ -1,5 +1,5 @@
 use crate::convert::to_py_err;
-use cratermaker_components::scaling::{MATERIAL_CATALOGUE, TransientScaling};
+use cratermaker_core::scaling::{MATERIAL_CATALOGUE, TransientScaling};
 use pyo3::prelude::*;
 
 /// Computes the transient crater diameter made by a projectile, using the Holsapple (1993) scaling law.
@@ -36,7 +36,7 @@ pub fn projectile_to_transient(
         gravity,
         vertical_velocity,
     };
-    cratermaker_components::scaling::projectile_to_transient(projectile_diameter, &s)
+    cratermaker_core::scaling::projectile_to_transient(projectile_diameter, &s)
 }
 
 /// Computes the diameter of the projectile that makes a transient crater of the given diameter.
@@ -73,8 +73,7 @@ pub fn transient_to_projectile(
         gravity,
         vertical_velocity,
     };
-    cratermaker_components::scaling::transient_to_projectile(transient_diameter, &s)
-        .map_err(to_py_err)
+    cratermaker_core::scaling::transient_to_projectile(transient_diameter, &s).map_err(to_py_err)
 }
 
 /// Nominal simple-to-complex transition diameter (m) from target gravity (m/s²) and crustal regime (`"silicate"` or `"ice"`).
@@ -83,10 +82,9 @@ pub fn transition_diameter_from_gravity(
     gravity: f64,
     transition_scale_type: &str,
 ) -> PyResult<f64> {
-    let regime = cratermaker_components::target::TransitionScaleType::parse(transition_scale_type)
+    let regime = cratermaker_core::target::TransitionScaleType::parse(transition_scale_type)
         .map_err(to_py_err)?;
-    cratermaker_components::scaling::transition_diameter_from_gravity(gravity, regime)
-        .map_err(to_py_err)
+    cratermaker_core::scaling::transition_diameter_from_gravity(gravity, regime).map_err(to_py_err)
 }
 
 /// Canonical material scaling catalogue `name -> (k1, mu, ybar, density)`.
@@ -105,8 +103,8 @@ pub fn material_catalogue<'py>(py: Python<'py>) -> PyResult<Bound<'py, pyo3::typ
 }
 
 use crate::rng::PyRng;
-use cratermaker_components::impact::{Given, Impact, ImpactModel, SizeKind};
-use cratermaker_components::scaling::{FinalScaling, MorphologyType, ScalingFactors};
+use cratermaker_core::impact::{Given, Impact, ImpactModel, SizeKind};
+use cratermaker_core::scaling::{FinalScaling, MorphologyType, ScalingFactors};
 use numpy::{IntoPyArray, PyReadonlyArray1};
 use pyo3::types::PyDict;
 
@@ -135,7 +133,7 @@ fn morphology_type(name: &str) -> PyResult<MorphologyType> {
     MorphologyType::parse(name).map_err(to_py_err)
 }
 
-/// The relationship between transient and final craters and its scatter (see `cratermaker_components::scaling::FinalScaling`).
+/// The relationship between transient and final craters and its scatter (see `cratermaker_core::scaling::FinalScaling`).
 /// Scaling factors are passed as tuples (transition_diameter, simple_enlargement_factor, complex_enlargement_factor, final_exp).
 #[pyclass(
     name = "FinalScaling",
@@ -240,9 +238,8 @@ impl PyFinalScaling {
         transition_scale_type: &str,
         multiring_transition: Option<f64>,
     ) -> PyResult<Self> {
-        let regime =
-            cratermaker_components::target::TransitionScaleType::parse(transition_scale_type)
-                .map_err(to_py_err)?;
+        let regime = cratermaker_core::target::TransitionScaleType::parse(transition_scale_type)
+            .map_err(to_py_err)?;
         let inner =
             FinalScaling::montecarlo(gravity, regime, multiring_transition).map_err(to_py_err)?;
         Ok(Self { inner })
@@ -256,9 +253,8 @@ impl PyFinalScaling {
         transition_scale_type: &str,
         multiring_transition: Option<f64>,
     ) -> PyResult<Self> {
-        let regime =
-            cratermaker_components::target::TransitionScaleType::parse(transition_scale_type)
-                .map_err(to_py_err)?;
+        let regime = cratermaker_core::target::TransitionScaleType::parse(transition_scale_type)
+            .map_err(to_py_err)?;
         let inner = FinalScaling::ctem(gravity, regime, multiring_transition).map_err(to_py_err)?;
         Ok(Self { inner })
     }
@@ -295,7 +291,7 @@ impl PyFinalScaling {
     }
 }
 
-/// The projectiles, target and scaling relationships of a crater population (see `cratermaker_components::impact`).
+/// The projectiles, target and scaling relationships of a crater population (see `cratermaker_core::impact`).
 #[pyclass(
     name = "ImpactModel",
     module = "cratermaker.bindings.scaling_bindings",

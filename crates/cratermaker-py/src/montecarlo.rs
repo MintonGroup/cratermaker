@@ -1,9 +1,9 @@
-//! Python bindings for the Monte Carlo sampling of crater populations (`cratermaker_components::montecarlo`).
+//! Python bindings for the Monte Carlo sampling of crater populations (`cratermaker_core::montecarlo`).
 
 use crate::convert::to_py_err;
 use crate::rng::PyRng;
-use cratermaker_components::impact;
-use cratermaker_components::montecarlo as mc;
+use cratermaker_core::impact;
+use cratermaker_core::montecarlo as mc;
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -135,7 +135,7 @@ pub fn random_locations_on_faces<'py>(
 }
 
 /// `n` impact velocities (m/s) for projectiles of mean velocity `mean` on a body of escape velocity `escape` (see
-/// `cratermaker_components::impact::impact_velocity`). Without `escape`, the speeds are Maxwellian.
+/// `cratermaker_core::impact::impact_velocity`). Without `escape`, the speeds are Maxwellian.
 #[pyfunction]
 #[pyo3(signature = (rng, mean, n, escape=None))]
 pub fn impact_velocities<'py>(
@@ -202,11 +202,9 @@ pub fn truncated_normal<'py>(
         .detach(|| {
             (0..n)
                 .map(|_| {
-                    cratermaker_components::rng::truncated_normal(
-                        rng_inner, loc, scale, lower, upper,
-                    )
+                    cratermaker_core::rng::truncated_normal(rng_inner, loc, scale, lower, upper)
                 })
-                .collect::<cratermaker_components::Result<Vec<f64>>>()
+                .collect::<cratermaker_core::Result<Vec<f64>>>()
         })
         .map_err(to_py_err)?;
     Ok(out.into_pyarray(py))

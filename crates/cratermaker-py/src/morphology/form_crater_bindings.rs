@@ -2,15 +2,15 @@
 //!
 //! Extracts Python `LocalSurface` views and global NumPy buffers, then delegates the entire
 //! overlap validation, gather/scatter, and Rayon-parallel crater formation batch to
-//! [`cratermaker_components::morphology::form_crater::form_craters_batch`] with the GIL released.
+//! [`cratermaker_core::morphology::form_crater::form_craters_batch`] with the GIL released.
 
 use crate::convert::to_py_err;
 use crate::subsurface::PyCompositionStack;
-use cratermaker_components::morphology::basicmoon::{DegradationParams, RayParams};
-use cratermaker_components::morphology::form_crater::{
+use cratermaker_core::morphology::basicmoon::{DegradationParams, RayParams};
+use cratermaker_core::morphology::form_crater::{
     CraterProfile, CraterRegionView, form_craters_batch, parse_regolith_sources,
 };
-use cratermaker_components::subsurface::composition::CraterEventInfo;
+use cratermaker_core::subsurface::composition::CraterEventInfo;
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
 use std::collections::HashMap;
@@ -108,7 +108,7 @@ pub fn parse_ray_params(params: Option<&HashMap<String, f64>>) -> PyResult<RayPa
 /// Forms a batch of craters with non-overlapping regions, updating the global surface arrays in place.
 ///
 /// The craters are formed in parallel with the GIL released via
-/// [`cratermaker_components::morphology::form_crater::form_craters_batch`].
+/// [`cratermaker_core::morphology::form_crater::form_craters_batch`].
 #[allow(clippy::too_many_arguments)]
 pub fn run_form_craters<'py, P: CraterProfile>(
     py: Python<'py>,

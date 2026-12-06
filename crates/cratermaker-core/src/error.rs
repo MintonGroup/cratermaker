@@ -1,8 +1,8 @@
-//! Domain error types for `cratermaker-components`.
+//! Domain error types for `cratermaker-core`.
 
 use thiserror::Error;
 
-/// Unified domain error returned by fallible operations in `cratermaker-components`.
+/// Unified domain error returned by fallible operations in `cratermaker-core`.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum CratermakerError {
     /// Invalid parameter value, domain violation, or malformed input argument.

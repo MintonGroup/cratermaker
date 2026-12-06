@@ -1,11 +1,11 @@
 //! Shared PyO3 extraction wrappers and JSON conversion helpers for `cratermaker-py`.
 //!
-//! Keeps `cratermaker-components` completely Python-agnostic by defining all `FromPyObject`
+//! Keeps `cratermaker-core` completely Python-agnostic by defining all `FromPyObject`
 //! conversions here in `cratermaker-py`.
 
-use cratermaker_components::CratermakerError;
-use cratermaker_components::crater::Crater;
-use cratermaker_components::morphology::basicmoon::BasicMoonCrater;
+use cratermaker_core::CratermakerError;
+use cratermaker_core::crater::Crater;
+use cratermaker_core::morphology::basicmoon::BasicMoonCrater;
 use numpy::PyReadonlyArray1;
 use pyo3::exceptions::{PyAttributeError, PyIOError, PyIndexError, PyKeyError, PyValueError};
 use pyo3::prelude::*;

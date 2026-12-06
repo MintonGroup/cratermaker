@@ -18,14 +18,14 @@ use crate::viewport::{PolygonTarget, ViewportInteraction, ViewportTool, terrain_
 use crate::wgpu_renderer::TerrainGpuRenderer;
 use crate::{CliOptions, ViewerState, save_rgba8_png};
 
-use cratermaker_components::impact::{
+use cratermaker_core::impact::{
     DEFAULT_ASTEROID_DENSITY, DEFAULT_COMET_DENSITY, DEFAULT_GENERIC_DENSITY,
     DEFAULT_GENERIC_VELOCITY, lookup_asteroid_velocity, lookup_comet_velocity,
 };
-use cratermaker_components::simulation::{
+use cratermaker_core::simulation::{
     ProjectileModelKind, RegionShape, Simulation, SubsurfaceDepositSpec, load_quasimc_csv,
 };
-use cratermaker_components::subsurface::{MaterialSpec, TransportMode};
+use cratermaker_core::subsurface::{MaterialSpec, TransportMode};
 
 use iced::keyboard;
 use iced::widget::{
@@ -1873,7 +1873,7 @@ impl CratermakerApp {
 
     fn set_config_and_sim(
         &mut self,
-        mut mutate: impl FnMut(&mut cratermaker_components::simulation::SimulationConfig),
+        mut mutate: impl FnMut(&mut cratermaker_core::simulation::SimulationConfig),
     ) {
         mutate(&mut self.viewer.config);
         if let Some(ref mut sim) = self.viewer.sim {
@@ -1995,7 +1995,7 @@ impl CratermakerApp {
 
     fn emplace_manual_crater_spec(
         &mut self,
-        spec: &cratermaker_components::simulation::ManualCraterSpec,
+        spec: &cratermaker_core::simulation::ManualCraterSpec,
     ) {
         if let Some(ref mut sim) = self.viewer.sim {
             sim.config = self.viewer.config.clone();

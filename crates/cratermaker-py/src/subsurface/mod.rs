@@ -2,7 +2,7 @@
 
 use crate::convert::{extract_opt_usize_indices, extract_usize_indices, to_py_err};
 use crate::surface::ragged_bindings::PyRaggedFaceData;
-use cratermaker_components::subsurface::composition::{
+use cratermaker_core::subsurface::composition::{
     CompositionStack, MaterialSpec, PoissonMixingPlan, SecondaryMixingParams, TransportMode,
 };
 use numpy::{PyArray1, PyArray2, PyReadonlyArray1};
@@ -18,7 +18,7 @@ pub fn abramov_melt_fraction(
     impact_velocity: f64,
     melt_energy: f64,
 ) -> f64 {
-    cratermaker_components::subsurface::abramov_melt_fraction(
+    cratermaker_core::subsurface::abramov_melt_fraction(
         projectile_diameter,
         gravity,
         impact_velocity,

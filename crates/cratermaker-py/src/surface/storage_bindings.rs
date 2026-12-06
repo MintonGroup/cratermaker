@@ -2,7 +2,7 @@ use crate::convert::{
     attrs_from_py, attrs_to_py, extract_time_variables, time_variables_to_py, to_py_err,
 };
 use crate::surface::ragged_bindings::PyRaggedFaceData;
-use cratermaker_components::surface::storage::{SurfaceStore, VarData, VarPayload};
+use cratermaker_core::surface::storage::{SurfaceStore, VarData, VarPayload};
 use numpy::ndarray::{ArrayD, IxDyn};
 use numpy::{PyArrayDyn, PyReadonlyArrayDyn};
 use pyo3::exceptions::{PyTypeError, PyValueError};

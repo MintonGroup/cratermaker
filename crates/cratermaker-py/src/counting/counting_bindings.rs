@@ -1,6 +1,6 @@
 use crate::convert::{PyCrater, getattr_optional, to_py_err};
-use cratermaker_components::counting::rim::RimMeasurement;
-use cratermaker_components::counting::sfd::{
+use cratermaker_core::counting::rim::RimMeasurement;
+use cratermaker_core::counting::sfd::{
     KdeBandwidth, Presentation, SashConfig, SfdData,
     completeness_diameter as completeness_diameter_rs,
     compute_count_errors as compute_count_errors_rs, compute_cumulative as compute_cumulative_rs,
@@ -12,10 +12,10 @@ use cratermaker_components::counting::sfd::{
     make_diameter_bins as make_diameter_bins_rs,
     r_to_csfd_quadrature_nodes as r_to_csfd_quadrature_nodes_rs,
 };
-use cratermaker_components::counting::{
+use cratermaker_core::counting::{
     CountingRegionView, TallyCraterInput, measure_crater_region, tally_craters as tally_craters_rs,
 };
-use cratermaker_components::crater::Crater;
+use cratermaker_core::crater::Crater;
 use numpy::{PyArray1, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -66,7 +66,7 @@ impl<'py> PyCountingRegion<'py> {
     }
 }
 
-/// The rim crest and floor of a crater measured on a region (see `cratermaker_components::counting::rim::measure_rim`), from the
+/// The rim crest and floor of a crater measured on a region (see `cratermaker_core::counting::rim::measure_rim`), from the
 /// faces tagged with it. Returns (radius, rim_height, floor_elevation), NaN if the crater could not be measured.
 #[pyfunction]
 pub fn measure_crater(
@@ -87,7 +87,7 @@ fn rim_tuple(rim: Option<RimMeasurement>) -> (f64, f64, f64) {
     })
 }
 
-/// Measure the observed craters (see `cratermaker_components::counting::tally_craters`) from the global surface arrays and the
+/// Measure the observed craters (see `cratermaker_core::counting::tally_craters`) from the global surface arrays and the
 /// ragged `crater_id` tags of the faces in CSR form.
 ///
 /// `radii` are the radii of the craters when they formed and `multiring` flags the multiring basins. Returns a dict of arrays,
@@ -205,23 +205,23 @@ pub fn tally_craters<'py>(
     Ok(d)
 }
 
-/// The depth-to-diameter counting model (see `cratermaker_components::counting::depthcount`).
+/// The depth-to-diameter counting model (see `cratermaker_core::counting::depthcount`).
 #[pyclass(
     name = "DepthCountModel",
     module = "cratermaker.bindings.counting_bindings",
     frozen
 )]
 pub struct PyDepthCountModel {
-    inner: cratermaker_components::counting::depthcount::DepthCountModel,
+    inner: cratermaker_core::counting::depthcount::DepthCountModel,
 }
 
 #[pymethods]
 impl PyDepthCountModel {
     #[new]
-    #[pyo3(signature = (d_over_d_cutoff, gamma, kv1=None, transition_diameter=cratermaker_components::scaling::LUNAR_TRANSITION_DIAMETER))]
+    #[pyo3(signature = (d_over_d_cutoff, gamma, kv1=None, transition_diameter=cratermaker_core::scaling::LUNAR_TRANSITION_DIAMETER))]
     fn new(d_over_d_cutoff: f64, gamma: f64, kv1: Option<f64>, transition_diameter: f64) -> Self {
         Self {
-            inner: cratermaker_components::counting::depthcount::DepthCountModel {
+            inner: cratermaker_core::counting::depthcount::DepthCountModel {
                 d_over_d_cutoff,
                 kv1,
                 gamma,
@@ -242,7 +242,7 @@ impl PyDepthCountModel {
         initial_d_over_d: PyReadonlyArray1<'py, f64>,
         morphology: PyReadonlyArray1<'py, i8>,
     ) -> PyResult<ArrayPair<'py>> {
-        use cratermaker_components::counting::depthcount::{CountedCrater, CountedType};
+        use cratermaker_core::counting::depthcount::{CountedCrater, CountedType};
         let (d, m, i, t) = (
             diameters.as_slice()?,
             measured_d_over_d.as_slice()?,

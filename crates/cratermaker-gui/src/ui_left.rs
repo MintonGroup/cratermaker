@@ -7,13 +7,13 @@
 
 use crate::app::{CratermakerApp, Message};
 use crate::viewport::{CapTarget, PolygonTarget, ViewportTool};
-use cratermaker_components::scaling::MATERIAL_CATALOGUE;
-use cratermaker_components::simulation::{
+use cratermaker_core::scaling::MATERIAL_CATALOGUE;
+use cratermaker_core::simulation::{
     MorphologyModelKind, ProductionModelKind, ProjectileModelKind, RunScheduleMode,
     ScalingModelKind, SurfaceModelKind,
 };
-use cratermaker_components::subsurface::TransportMode;
-use cratermaker_components::target::TARGET_CATALOGUE;
+use cratermaker_core::subsurface::TransportMode;
+use cratermaker_core::target::TARGET_CATALOGUE;
 use iced::widget::{
     Column, Space, button, checkbox, column, container, pick_list, progress_bar, row, rule,
     scrollable, slider, text, text_input, toggler,

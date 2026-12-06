@@ -19,7 +19,7 @@ from cratermaker.components.morphology.basicmoon import (
 
 # Packaged fresh lunar crater H-field EOF model (`data/hfield/model.nc` in compact 16-bit packed mode format).
 # All calibration parameters, eigenmode precomputation, radial fade/extent, wall-level blending, and scarp
-# outline draws live in Rust (`crates/cratermaker-components/src/morphology/realmoon_texture.rs`).
+# outline draws live in Rust (`crates/cratermaker-core/src/morphology/realmoon_texture.rs`).
 _HFIELD_MODEL_FILE = Path(__file__).resolve().parent / "hfield_model.nc"
 _NO_WALL = (np.zeros(0), np.zeros((3, 0, 0)), np.zeros(0))
 

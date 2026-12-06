@@ -3,8 +3,8 @@
 //! Subsurface deposit boundaries, Active Analysis / Drawing regions, and Lat/Lon Graticule.
 
 use crate::camera::{RegionCap, ViewMode};
-use cratermaker_components::gis::geodesic_ellipse_lonlat;
-use cratermaker_components::simulation::{
+use cratermaker_core::gis::geodesic_ellipse_lonlat;
+use cratermaker_core::simulation::{
     ProtectedZoneSpec, RegionShape, SimCraterRecord, SubsurfaceDepositSpec,
 };
 use std::f64::consts::PI;

@@ -1,7 +1,7 @@
 //! PyO3/NumPy Python extension bindings for Cratermaker.
 //!
 //! This crate is a thin FFI layer that marshals Python and NumPy objects to and from
-//! the pure-Rust `cratermaker-components` library, releasing the GIL around heavy
+//! the pure-Rust `cratermaker-core` library, releasing the GIL around heavy
 //! parallel kernels via `py.detach`.
 
 pub mod convert;
@@ -36,14 +36,13 @@ mod cratermaker {
         #[pymodule_export]
         use crate::counting::storage_bindings::PyCountingStore;
         #[pymodule_export]
-        const D_OVER_D_CUTOFF: f64 = cratermaker_components::counting::depthcount::D_OVER_D_CUTOFF;
+        const D_OVER_D_CUTOFF: f64 = cratermaker_core::counting::depthcount::D_OVER_D_CUTOFF;
         #[pymodule_export]
-        const TAG_EXTENT: f64 = cratermaker_components::counting::TAG_EXTENT;
+        const TAG_EXTENT: f64 = cratermaker_core::counting::TAG_EXTENT;
         #[pymodule_export]
-        const COUNTING_N_LAYER: usize = cratermaker_components::counting::sfd::COUNTING_N_LAYER;
+        const COUNTING_N_LAYER: usize = cratermaker_core::counting::sfd::COUNTING_N_LAYER;
         #[pymodule_export]
-        const MIN_FACE_FOR_COUNTING: usize =
-            cratermaker_components::counting::sfd::MIN_FACE_FOR_COUNTING;
+        const MIN_FACE_FOR_COUNTING: usize = cratermaker_core::counting::sfd::MIN_FACE_FOR_COUNTING;
     }
 
     #[pymodule]
@@ -59,56 +58,46 @@ mod cratermaker {
         };
         #[pymodule_export]
         const DEFAULT_CRITICAL_SLOPE_ANGLE: f64 =
-            cratermaker_components::morphology::basicmoon::DEFAULT_CRITICAL_SLOPE_ANGLE;
+            cratermaker_core::morphology::basicmoon::DEFAULT_CRITICAL_SLOPE_ANGLE;
         #[pymodule_export]
-        const VALID_DIAMETER_MIN: f64 =
-            cratermaker_components::morphology::basicmoon::VALID_DIAMETER_MIN;
+        const VALID_DIAMETER_MIN: f64 = cratermaker_core::morphology::basicmoon::VALID_DIAMETER_MIN;
         #[pymodule_export]
-        const VALID_DIAMETER_MAX: f64 =
-            cratermaker_components::morphology::basicmoon::VALID_DIAMETER_MAX;
+        const VALID_DIAMETER_MAX: f64 = cratermaker_core::morphology::basicmoon::VALID_DIAMETER_MAX;
         #[pymodule_export]
         const DEFAULT_DEGRADATION_FE: f64 =
-            cratermaker_components::morphology::basicmoon::DEFAULT_DEGRADATION_FE;
+            cratermaker_core::morphology::basicmoon::DEFAULT_DEGRADATION_FE;
         #[pymodule_export]
         const DEFAULT_EJECTA_SOFTEN_FACTOR: f64 =
-            cratermaker_components::morphology::basicmoon::DEFAULT_EJECTA_SOFTEN_FACTOR;
+            cratermaker_core::morphology::basicmoon::DEFAULT_EJECTA_SOFTEN_FACTOR;
         #[pymodule_export]
-        const DEFAULT_DEG_RB: f64 = cratermaker_components::morphology::basicmoon::DEFAULT_DEG_RB;
+        const DEFAULT_DEG_RB: f64 = cratermaker_core::morphology::basicmoon::DEFAULT_DEG_RB;
         #[pymodule_export]
-        const DEFAULT_DEG_PSI_1: f64 =
-            cratermaker_components::morphology::basicmoon::DEFAULT_DEG_PSI_1;
+        const DEFAULT_DEG_PSI_1: f64 = cratermaker_core::morphology::basicmoon::DEFAULT_DEG_PSI_1;
         #[pymodule_export]
-        const DEFAULT_DEG_PSI_2: f64 =
-            cratermaker_components::morphology::basicmoon::DEFAULT_DEG_PSI_2;
+        const DEFAULT_DEG_PSI_2: f64 = cratermaker_core::morphology::basicmoon::DEFAULT_DEG_PSI_2;
         #[pymodule_export]
-        const DEFAULT_DEG_DELTA: f64 =
-            cratermaker_components::morphology::basicmoon::DEFAULT_DEG_DELTA;
+        const DEFAULT_DEG_DELTA: f64 = cratermaker_core::morphology::basicmoon::DEFAULT_DEG_DELTA;
         #[pymodule_export]
-        const DEFAULT_DEG_KV1: f64 = cratermaker_components::morphology::basicmoon::DEFAULT_DEG_KV1;
+        const DEFAULT_DEG_KV1: f64 = cratermaker_core::morphology::basicmoon::DEFAULT_DEG_KV1;
         #[pymodule_export]
-        const DEFAULT_DEG_NEQ1: f64 =
-            cratermaker_components::morphology::basicmoon::DEFAULT_DEG_NEQ1;
+        const DEFAULT_DEG_NEQ1: f64 = cratermaker_core::morphology::basicmoon::DEFAULT_DEG_NEQ1;
         #[pymodule_export]
-        const DEFAULT_DEG_ETA: f64 = cratermaker_components::morphology::basicmoon::DEFAULT_DEG_ETA;
+        const DEFAULT_DEG_ETA: f64 = cratermaker_core::morphology::basicmoon::DEFAULT_DEG_ETA;
         #[pymodule_export]
-        const DEFAULT_DEG_GAMMA: f64 =
-            cratermaker_components::morphology::basicmoon::DEFAULT_DEG_GAMMA;
+        const DEFAULT_DEG_GAMMA: f64 = cratermaker_core::morphology::basicmoon::DEFAULT_DEG_GAMMA;
         #[pymodule_export]
-        const DEFAULT_DEG_BETA: f64 =
-            cratermaker_components::morphology::basicmoon::DEFAULT_DEG_BETA;
+        const DEFAULT_DEG_BETA: f64 = cratermaker_core::morphology::basicmoon::DEFAULT_DEG_BETA;
         #[pymodule_export]
-        const DEFAULT_RAY_NMAX: usize =
-            cratermaker_components::morphology::basicmoon::DEFAULT_RAY_NMAX;
+        const DEFAULT_RAY_NMAX: usize = cratermaker_core::morphology::basicmoon::DEFAULT_RAY_NMAX;
         #[pymodule_export]
-        const DEFAULT_RAY_NPATT: usize =
-            cratermaker_components::morphology::basicmoon::DEFAULT_RAY_NPATT;
+        const DEFAULT_RAY_NPATT: usize = cratermaker_core::morphology::basicmoon::DEFAULT_RAY_NPATT;
         #[pymodule_export]
         const DEFAULT_RAY_REDUCTION: f64 =
-            cratermaker_components::morphology::basicmoon::DEFAULT_RAY_REDUCTION;
+            cratermaker_core::morphology::basicmoon::DEFAULT_RAY_REDUCTION;
         #[pymodule_export]
-        const DEFAULT_RAY_P: f64 = cratermaker_components::morphology::basicmoon::DEFAULT_RAY_P;
+        const DEFAULT_RAY_P: f64 = cratermaker_core::morphology::basicmoon::DEFAULT_RAY_P;
         #[pymodule_export]
-        const DEFAULT_RAY_Q: i32 = cratermaker_components::morphology::basicmoon::DEFAULT_RAY_Q;
+        const DEFAULT_RAY_Q: i32 = cratermaker_core::morphology::basicmoon::DEFAULT_RAY_Q;
     }
 
     #[pymodule]
@@ -140,18 +129,18 @@ mod cratermaker {
         };
         #[pymodule_export]
         const DEFAULT_POWERLAW_CRATER_N1: f64 =
-            cratermaker_components::production::DEFAULT_POWERLAW_CRATER_N1;
+            cratermaker_core::production::DEFAULT_POWERLAW_CRATER_N1;
         #[pymodule_export]
         const DEFAULT_POWERLAW_CRATER_SLOPE: f64 =
-            cratermaker_components::production::DEFAULT_POWERLAW_CRATER_SLOPE;
+            cratermaker_core::production::DEFAULT_POWERLAW_CRATER_SLOPE;
         #[pymodule_export]
         const DEFAULT_POWERLAW_PROJ_N1: f64 =
-            cratermaker_components::production::DEFAULT_POWERLAW_PROJ_N1;
+            cratermaker_core::production::DEFAULT_POWERLAW_PROJ_N1;
         #[pymodule_export]
         const DEFAULT_POWERLAW_PROJ_SLOPE: f64 =
-            cratermaker_components::production::DEFAULT_POWERLAW_PROJ_SLOPE;
+            cratermaker_core::production::DEFAULT_POWERLAW_PROJ_SLOPE;
         #[pymodule_export]
-        const ZAHNLE_DEFAULT_NJ15: f64 = cratermaker_components::production::ZAHNLE_DEFAULT_NJ15;
+        const ZAHNLE_DEFAULT_NJ15: f64 = cratermaker_core::production::ZAHNLE_DEFAULT_NJ15;
     }
 
     #[pymodule]
@@ -168,14 +157,13 @@ mod cratermaker {
             transient_to_projectile, transition_diameter_from_gravity,
         };
         #[pymodule_export]
-        const LUNAR_TRANSITION_DIAMETER: f64 =
-            cratermaker_components::scaling::LUNAR_TRANSITION_DIAMETER;
+        const LUNAR_TRANSITION_DIAMETER: f64 = cratermaker_core::scaling::LUNAR_TRANSITION_DIAMETER;
         #[pymodule_export]
         const LUNAR_ICE_TRANSITION_DIAMETER: f64 =
-            cratermaker_components::scaling::LUNAR_ICE_TRANSITION_DIAMETER;
+            cratermaker_core::scaling::LUNAR_ICE_TRANSITION_DIAMETER;
         #[pymodule_export]
         const MULTIRING_TRANSITION_RATIO: f64 =
-            cratermaker_components::scaling::MULTIRING_TRANSITION_RATIO;
+            cratermaker_core::scaling::MULTIRING_TRANSITION_RATIO;
     }
 
     #[pymodule]
@@ -183,13 +171,13 @@ mod cratermaker {
         #[pymodule_export]
         use crate::subsurface::{PyCompositionStack, PyPoissonMixingPlan, abramov_melt_fraction};
         #[pymodule_export]
-        const SEC_MAX_FRAC: f64 = cratermaker_components::subsurface::SEC_MAX_FRAC;
+        const SEC_MAX_FRAC: f64 = cratermaker_core::subsurface::SEC_MAX_FRAC;
         #[pymodule_export]
-        const SEC_D_MIN: f64 = cratermaker_components::subsurface::SEC_D_MIN;
+        const SEC_D_MIN: f64 = cratermaker_core::subsurface::SEC_D_MIN;
         #[pymodule_export]
-        const SEC_H_RATIO: f64 = cratermaker_components::subsurface::SEC_H_RATIO;
+        const SEC_H_RATIO: f64 = cratermaker_core::subsurface::SEC_H_RATIO;
         #[pymodule_export]
-        const SEC_KP1: f64 = cratermaker_components::subsurface::SEC_KP1;
+        const SEC_KP1: f64 = cratermaker_core::subsurface::SEC_KP1;
     }
 
     #[pymodule]
@@ -223,7 +211,7 @@ mod cratermaker {
         };
         #[pymodule_export]
         const HIRESLOCAL_PIX_THRESHOLD_FACTOR: f64 =
-            cratermaker_components::surface::meshgen::HIRESLOCAL_PIX_THRESHOLD_FACTOR;
+            cratermaker_core::surface::meshgen::HIRESLOCAL_PIX_THRESHOLD_FACTOR;
     }
 
     #[pymodule]
@@ -235,7 +223,7 @@ mod cratermaker {
             target_catalogue,
         };
         #[pymodule_export]
-        const GRAVITATIONAL_CONSTANT: f64 = cratermaker_components::target::GRAVITATIONAL_CONSTANT;
+        const GRAVITATIONAL_CONSTANT: f64 = cratermaker_core::target::GRAVITATIONAL_CONSTANT;
     }
 
     #[pymodule]
@@ -243,20 +231,16 @@ mod cratermaker {
         #[pymodule_export]
         use crate::projectile::{asteroid_velocities, comet_velocities};
         #[pymodule_export]
-        const DEFAULT_ASTEROID_DENSITY: f64 =
-            cratermaker_components::impact::DEFAULT_ASTEROID_DENSITY;
+        const DEFAULT_ASTEROID_DENSITY: f64 = cratermaker_core::impact::DEFAULT_ASTEROID_DENSITY;
         #[pymodule_export]
-        const DEFAULT_COMET_DENSITY: f64 = cratermaker_components::impact::DEFAULT_COMET_DENSITY;
+        const DEFAULT_COMET_DENSITY: f64 = cratermaker_core::impact::DEFAULT_COMET_DENSITY;
         #[pymodule_export]
-        const DEFAULT_GENERIC_DENSITY: f64 =
-            cratermaker_components::impact::DEFAULT_GENERIC_DENSITY;
+        const DEFAULT_GENERIC_DENSITY: f64 = cratermaker_core::impact::DEFAULT_GENERIC_DENSITY;
         #[pymodule_export]
-        const DEFAULT_GENERIC_VELOCITY: f64 =
-            cratermaker_components::impact::DEFAULT_GENERIC_VELOCITY;
+        const DEFAULT_GENERIC_VELOCITY: f64 = cratermaker_core::impact::DEFAULT_GENERIC_VELOCITY;
         #[pymodule_export]
-        const DEFAULT_NOMINAL_ANGLE: f64 = cratermaker_components::impact::DEFAULT_NOMINAL_ANGLE;
+        const DEFAULT_NOMINAL_ANGLE: f64 = cratermaker_core::impact::DEFAULT_NOMINAL_ANGLE;
         #[pymodule_export]
-        const DEFAULT_NOMINAL_DIRECTION: f64 =
-            cratermaker_components::impact::DEFAULT_NOMINAL_DIRECTION;
+        const DEFAULT_NOMINAL_DIRECTION: f64 = cratermaker_core::impact::DEFAULT_NOMINAL_DIRECTION;
     }
 }

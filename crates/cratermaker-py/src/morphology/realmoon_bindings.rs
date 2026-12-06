@@ -2,13 +2,13 @@ use crate::convert::{PyBasicMoonCrater, extract_usize_indices};
 use crate::morphology::form_crater_bindings::{PyCraterRegion, run_form_craters};
 use crate::rng::PyRng;
 use crate::subsurface::PyCompositionStack;
-use cratermaker_components::morphology::basicmoon::{
+use cratermaker_core::morphology::basicmoon::{
     BasicMoonCrater, RealMoonPeak, RealMoonPeakGiven, SampledBasicMoonMorphometry,
 };
-use cratermaker_components::morphology::central_peak::{CentralPeak, PeakModel};
-use cratermaker_components::morphology::form_crater::{RealMoonModel, build_crater_event_infos};
-use cratermaker_components::morphology::realmoon::{RealMoonField, WallLevels};
-use cratermaker_components::morphology::realmoon_texture::{
+use cratermaker_core::morphology::central_peak::{CentralPeak, PeakModel};
+use cratermaker_core::morphology::form_crater::{RealMoonModel, build_crater_event_infos};
+use cratermaker_core::morphology::realmoon::{RealMoonField, WallLevels};
+use cratermaker_core::morphology::realmoon_texture::{
     HfieldDrawJob, HfieldModel, PreparedHfieldJob, TextureFinishJob, TextureParams, TextureSpec,
     finish_texture as finish_texture_impl, finish_textures_batch as finish_textures_batch_impl,
 };
@@ -83,7 +83,7 @@ pub fn realmoon_profile<'py>(
     let re = reference_elevations.as_array();
     let result = py
         .detach(|| {
-            cratermaker_components::morphology::realmoon::realmoon_profile(
+            cratermaker_core::morphology::realmoon::realmoon_profile(
                 rd,
                 br,
                 re,
@@ -296,9 +296,7 @@ pub fn central_peak<'py>(
     };
     let view = region.as_view();
     let change = py
-        .detach(|| {
-            cratermaker_components::morphology::central_peak::central_peak(&view, &peak, &model)
-        })
+        .detach(|| cratermaker_core::morphology::central_peak::central_peak(&view, &peak, &model))
         .map_err(crate::convert::to_py_err)?;
     Ok(PyArray1::from_owned_array(py, change))
 }
@@ -883,11 +881,11 @@ fn basic_morphometry(
 }
 
 /// The central peak or peak ring and the seeds of a new realmoon crater from its basic morphometry, with any of them given
-/// (see `cratermaker_components::morphology::morphometry::sample_realmoon_peak`). Returns a dict of the values.
+/// (see `cratermaker_core::morphology::morphometry::sample_realmoon_peak`). Returns a dict of the values.
 #[pyfunction]
 #[pyo3(signature = (
     rng, diameter, morphology_type, rim_height, floor_elevation, peak_width, peak_ring_radius, monte_carlo, *,
-    transition_diameter=cratermaker_components::scaling::LUNAR_TRANSITION_DIAMETER,
+    transition_diameter=cratermaker_core::scaling::LUNAR_TRANSITION_DIAMETER,
     peak_height=None, peak_center_distance=None, peak_center_bearing=None, peak_elongation=None, peak_elongation_bearing=None,
     peak_seed=None, hfield_seed=None
 ))]
@@ -921,7 +919,7 @@ pub fn sample_realmoon_peak<'py>(
         hfield_seed,
     };
     let m = basic_morphometry(rim_height, floor_elevation, peak_width, peak_ring_radius);
-    let p = cratermaker_components::morphology::morphometry::sample_realmoon_peak_scaled(
+    let p = cratermaker_core::morphology::morphometry::sample_realmoon_peak_scaled(
         &mut rng.inner,
         diameter,
         transition_diameter,

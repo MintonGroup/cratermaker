@@ -1,9 +1,9 @@
 use crate::convert::to_py_err;
 use crate::morphology::form_crater_bindings::parse_degradation_params;
 use crate::scaling::scaling_bindings::PyFinalScaling;
-use cratermaker_components::surface::hull::build_spherical_voronoi as build_voronoi_rs;
-use cratermaker_components::surface::kdtree::SphericalKDTree;
-use cratermaker_components::surface::meshgen::{
+use cratermaker_core::surface::hull::build_spherical_voronoi as build_voronoi_rs;
+use cratermaker_core::surface::kdtree::SphericalKDTree;
+use cratermaker_core::surface::meshgen::{
     build_hireslocal_face_distribution as build_hireslocal_rs,
     build_icosphere_voronoi as build_ico_rs,
     build_spherical_voronoi_from_hull as build_voronoi_hull_rs,
@@ -267,8 +267,7 @@ pub fn fit_superdomain_parameters(
     fe: Option<f64>,
     degradation_params: Option<HashMap<String, f64>>,
 ) -> PyResult<(f64, f64)> {
-    let fe_val =
-        fe.unwrap_or(cratermaker_components::morphology::basicmoon::DEFAULT_DEGRADATION_FE);
+    let fe_val = fe.unwrap_or(cratermaker_core::morphology::basicmoon::DEFAULT_DEGRADATION_FE);
     let deg = parse_degradation_params(Some(fe_val), degradation_params.as_ref())?;
     let sc_ref = scaling.map(|s| &s.inner);
     Ok(py.detach(|| {

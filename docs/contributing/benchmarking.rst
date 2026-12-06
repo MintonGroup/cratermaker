@@ -88,7 +88,7 @@ Inspect the resulting ``.prof`` file with Python's built-in ``pstats`` module or
 Rust CPU Profiling
 ------------------
 
-Because PyO3 releases the GIL around ``cratermaker-components`` calls, ``cProfile`` attributes the entire Rust kernel execution time to the ``cratermaker.bindings.*`` call frame. To inspect line- and symbol-level time inside Rust:
+Because PyO3 releases the GIL around ``cratermaker-core`` calls, ``cProfile`` attributes the entire Rust kernel execution time to the ``cratermaker.bindings.*`` call frame. To inspect line- and symbol-level time inside Rust:
 
 1. Temporarily set ``debug = 1`` under ``[profile.release]`` in ``Cargo.toml`` and rebuild with ``maturin develop --release`` so DWARF line tables are emitted alongside ``opt-level = 3`` optimizations.
 2. Profile a standalone Python workload with macOS **Instruments** (``xcrun xctrace record --template 'Time Profiler' --launch -- python my_workload.py``), Linux ``perf``, or `samply <https://github.com/mstange/samply>`__ (``samply record python my_workload.py``).

@@ -13,9 +13,9 @@ Repository Layout
 
     cratermaker/
     ├── crates/
-    │   ├── cratermaker-components/  # Pure, Python-agnostic Rust core library
-    │   ├── cratermaker-py/          # Thin PyO3 / NumPy FFI binding crate -> cratermaker.bindings
-    │   └── cratermaker-gui/         # Standalone GUI crate (currently a minimal stub)
+    │   ├── cratermaker-core/        # Pure, Python-agnostic Rust core engine
+    │   ├── cratermaker-gui/         # Standalone 3D GUI workbench (Iced + wgpu)
+    │   └── cratermaker-py/          # Thin PyO3 / NumPy FFI binding crate -> cratermaker.bindings
     ├── cratermaker/                 # Python package
     │   ├── core/                    # CratermakerBase, ComponentBase, Rng, Simulation
     │   ├── components/              # Modular plug-in packages (target, surface, crater, ...)
@@ -31,12 +31,12 @@ Repository Layout
 Three-Layer Crate Separation
 ============================
 
-1. ``crates/cratermaker-components`` (Pure Rust Core)
------------------------------------------------------
+1. ``crates/cratermaker-core`` (Pure Rust Core)
+-----------------------------------------------
 
-All compute-intensive algorithms and storage codecs live in ``cratermaker-components``:
+All compute-intensive algorithms and storage codecs live in ``cratermaker-core``:
 
-- **Zero Python coupling**: ``cratermaker-components`` must **never** depend on ``pyo3`` or ``numpy``. Array indices use native Rust ``usize`` slices (``&[usize]``), and fallible operations return ``Result<T, CratermakerError>`` (defined with ``thiserror`` in ``src/error.rs``).
+- **Zero Python coupling**: ``cratermaker-core`` must **never** depend on ``pyo3`` or ``numpy``. Array indices use native Rust ``usize`` slices (``&[usize]``), and fallible operations return ``Result<T, CratermakerError>`` (defined with ``thiserror`` in ``src/error.rs``).
 - **Submodule organization**: Large domains are split into focused submodules—for example, ``subsurface::composition`` (``types``, ``age``, ``column``, ``physics``, ``stack``, ``io``, ``transport``), ``morphology::basicmoon`` (``params``, ``crater``, ``profile``, ``rays``, ``degradation``), ``surface`` (``geodesy``, ``grid``, ``kdtree``, ``meshgen``, ``ragged``, ``reference``, ``region``, ``diffusion``, ``slope``, ``noise``, ``storage``), and ``counting`` (``rim``, ``depthcount``, ``storage``). Shared Zarr/Parquet persistence helpers reside in ``storage_common.rs``.
 - **Deterministic RNG**: All stochastic sampling in Rust uses ``ChaCha8Rng`` (via ``crate::rng::Rng``) with explicit seeds or serializable stream states so simulations are bit-reproducible across platforms and resumption intervals.
 
@@ -45,7 +45,7 @@ All compute-intensive algorithms and storage codecs live in ``cratermaker-compon
 
 ``cratermaker-py`` compiles to the ``cratermaker.bindings`` extension module and is strictly a translation boundary:
 
-- **No physics or domain defaults**: Default physical constants, scaling relationships, and numerical loops belong in ``cratermaker-components``, not in ``cratermaker-py``.
+- **No physics or domain defaults**: Default physical constants, scaling relationships, and numerical loops belong in ``cratermaker-core``, not in ``cratermaker-py``.
 - **Release the GIL**: Any call into parallel Rayon loops, large array transformations, or Zarr/Parquet disk I/O must release Python's GIL via ``py.detach(|| ...)``.
 - **Structured FFI inputs**: Avoid long positional tuples across the FFI boundary; use ``#[derive(FromPyObject)]`` structs with ``#[pyo3(from_item_all)]`` for multi-field batch jobs.
 - **Error mapping**: Convert ``CratermakerError`` to idiomatic Python exceptions (``ValueError``, ``OSError``, ``RuntimeError``) via ``crate::convert::to_py_err``.

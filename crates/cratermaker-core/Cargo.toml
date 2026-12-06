@@ -1,5 +1,5 @@
 [package]
-name = "cratermaker-components"
+name = "cratermaker-core"
 version.workspace = true
 edition.workspace = true
 

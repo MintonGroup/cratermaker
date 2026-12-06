@@ -80,11 +80,11 @@ Adding a Compiled Rust Kernel
 
 When adding performance-critical math or mesh operations:
 
-1. **Implement and unit-test in** ``crates/cratermaker-components/src/``:
+1. **Implement and unit-test in** ``crates/cratermaker-core/src/``:
    - Accept plain Rust slices/structs and return ``Result<T, CratermakerError>``.
    - Add ``#[cfg(test)] mod tests`` in the same module to test edge cases, conservation invariants, and determinism directly with ``cargo test``.
 2. **Expose in** ``crates/cratermaker-py/src/``:
-   - Extract ``PyReadonlyArray*`` views before calling ``py.detach(|| ...)``, invoke the ``cratermaker-components`` function, map errors with ``.map_err(crate::convert::to_py_err)?``, and register the function/class in the submodule's ``PyModule``.
+   - Extract ``PyReadonlyArray*`` views before calling ``py.detach(|| ...)``, invoke the ``cratermaker-core`` function, map errors with ``.map_err(crate::convert::to_py_err)?``, and register the function/class in the submodule's ``PyModule``.
 3. **Update type stubs**:
    - Add the corresponding signature to ``cratermaker/bindings.pyi``.
 4. **Document in Sphinx**:

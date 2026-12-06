@@ -3,10 +3,10 @@
 //! 2. **Quick-Look Log-Log CSFD / R-Plot** (`CsfdStats` + `csfd_canvas_widget`).
 
 use crate::camera::RegionCap;
-use cratermaker_components::counting::sfd::{
+use cratermaker_core::counting::sfd::{
     KdeBandwidth, SashConfig, compute_cumulative, compute_relative,
 };
-use cratermaker_components::simulation::{
+use cratermaker_core::simulation::{
     RegionShape, SimCraterRecord, Simulation, spherical_cap_area_m2, spherical_polygon_area_m2,
 };
 use iced::mouse;

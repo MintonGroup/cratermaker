@@ -1,7 +1,7 @@
 """
 Thin Python wrapper over the Rust crater size-frequency distribution (SFD) statistical engine.
 
-Backed by `crates/cratermaker-components/src/counting/sfd.rs`.
+Backed by `crates/cratermaker-core/src/counting/sfd.rs`.
 Implements standard and modern planetary crater statistics methods in Rust:
 - CATWG (1979): Cumulative, differential, relative (R-plot), and Hartmann presentations with sqrt(2) binning.
 - Robbins et al. (2018): Unbinned cumulative distributions and log-space Gaussian KDE.

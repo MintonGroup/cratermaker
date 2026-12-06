@@ -1,8 +1,8 @@
-//! Python bindings for the simulation random number generator (`cratermaker_components::rng`) and the crater id hash.
+//! Python bindings for the simulation random number generator (`cratermaker_core::rng`) and the crater id hash.
 
 use crate::convert::to_py_err;
-use cratermaker_components::crater::{crater_id as crater_id_rs, crater_ids_batch};
-use cratermaker_components::rng::{self, GENERATOR_NAME, RngState, SimRng};
+use cratermaker_core::crater::{crater_id as crater_id_rs, crater_ids_batch};
+use cratermaker_core::rng::{self, GENERATOR_NAME, RngState, SimRng};
 use numpy::ndarray::{ArrayD, IxDyn};
 use numpy::{IntoPyArray, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::BoundObject;
@@ -41,7 +41,7 @@ fn draw_into<'py, T, F>(
 ) -> PyResult<Bound<'py, PyAny>>
 where
     T: numpy::Element + IntoPyObject<'py> + Send,
-    F: FnMut() -> cratermaker_components::Result<T> + Send,
+    F: FnMut() -> cratermaker_core::Result<T> + Send,
 {
     match size {
         None => {
@@ -59,7 +59,7 @@ where
                 .detach(|| {
                     (0..n)
                         .map(|_| draw())
-                        .collect::<cratermaker_components::Result<Vec<T>>>()
+                        .collect::<cratermaker_core::Result<Vec<T>>>()
                 })
                 .map_err(to_py_err)?;
             let arr = ArrayD::from_shape_vec(IxDyn(&shape), values)
@@ -221,5 +221,5 @@ pub fn crater_ids<'py>(
 /// The names of the fields that `crater_id` takes, in order.
 #[pyfunction]
 pub fn crater_id_fields() -> Vec<&'static str> {
-    cratermaker_components::crater::CRATER_ID_FIELDS.to_vec()
+    cratermaker_core::crater::CRATER_ID_FIELDS.to_vec()
 }

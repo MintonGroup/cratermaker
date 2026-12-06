@@ -1,5 +1,5 @@
 use crate::convert::{extract_time_variables, time_variables_to_py, to_py_err};
-use cratermaker_components::counting::storage::{ColData, CountingStore, CraterTable};
+use cratermaker_core::counting::storage::{ColData, CountingStore, CraterTable};
 use numpy::{PyArray1, PyReadonlyArray1};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;

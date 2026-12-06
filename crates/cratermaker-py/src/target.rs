@@ -1,6 +1,6 @@
 //! PyO3 bindings for the solar system target body catalogue, derived metrics, and default routing.
 
-use cratermaker_components::target::{
+use cratermaker_core::target::{
     TARGET_CATALOGUE, circumference as rust_circumference,
     default_production_model as rust_default_production_model,
     default_projectile_model as rust_default_projectile_model,

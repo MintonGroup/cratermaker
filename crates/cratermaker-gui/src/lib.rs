@@ -20,7 +20,7 @@ use canvases::{
     BoreholeViewData, CsfdPlotMode, CsfdStats, compute_region_csfd, extract_borehole_from_sim,
 };
 use colormap::Colormap;
-use cratermaker_components::simulation::{
+use cratermaker_core::simulation::{
     ManualCraterSpec, ProtectedZoneSpec, RegionShape, RunScheduleSpec, SimCraterRecord, Simulation,
     SimulationConfig, SubsurfaceDepositSpec, SurfaceModelKind,
 };

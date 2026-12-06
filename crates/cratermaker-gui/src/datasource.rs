@@ -1,7 +1,7 @@
 //! Background pure-Rust simulation execution worker, cancellation handle,
 //! and `SimulationDataSource` directory watcher for local & remote HPC runs.
 
-use cratermaker_components::simulation::{
+use cratermaker_core::simulation::{
     IntervalSummary, RunScheduleSpec, Simulation, SimulationConfig, SimulationProgress,
 };
 use std::fs;

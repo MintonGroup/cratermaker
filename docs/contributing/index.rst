@@ -22,7 +22,7 @@ Developer Guides
         :link: architecture
         :link-type: doc
 
-        Repository layout, strict separation between Rust (``cratermaker-components``), PyO3 bindings (``cratermaker-py``), and Python (``cratermaker``), storage formats, and reasonable defaults.
+        Repository layout, strict separation between Rust (``cratermaker-core``), PyO3 bindings (``cratermaker-py``), the standalone GUI (``cratermaker-gui``), and Python (``cratermaker``), storage formats, and reasonable defaults.
 
     .. grid-item-card:: Adding & Extending Components
         :link: components
