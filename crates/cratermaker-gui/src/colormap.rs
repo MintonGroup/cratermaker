@@ -2,41 +2,51 @@
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Colormap {
+    MatteGrey,
+    Cividis,
     LunarGreys,
     Viridis,
     Inferno,
-    Cividis,
     Coolwarm,
     ShadedClay,
 }
 
 impl Colormap {
-    pub const ALL: [Colormap; 6] = [
+    pub const ALL: [Colormap; 7] = [
+        Colormap::MatteGrey,
+        Colormap::Cividis,
         Colormap::LunarGreys,
         Colormap::Viridis,
         Colormap::Inferno,
-        Colormap::Cividis,
         Colormap::Coolwarm,
         Colormap::ShadedClay,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
+            Colormap::MatteGrey => "Matte Grey",
+            Colormap::Cividis => "Cividis",
             Colormap::LunarGreys => "Lunar Greys",
             Colormap::Viridis => "Viridis",
             Colormap::Inferno => "Inferno",
-            Colormap::Cividis => "Cividis",
             Colormap::Coolwarm => "Coolwarm",
             Colormap::ShadedClay => "Shaded Clay",
         }
     }
 
     pub fn from_name(name: &str) -> Self {
+        let trimmed = name.trim();
+        if trimmed.eq_ignore_ascii_case("matte")
+            || trimmed.eq_ignore_ascii_case("matte_grey")
+            || trimmed.eq_ignore_ascii_case("matte gray")
+        {
+            return Colormap::MatteGrey;
+        }
         Self::ALL
             .iter()
             .copied()
-            .find(|c| c.name().eq_ignore_ascii_case(name))
-            .unwrap_or(Colormap::LunarGreys)
+            .find(|c| c.name().eq_ignore_ascii_case(trimmed))
+            .unwrap_or(Colormap::Cividis)
     }
 
     pub fn index(self) -> usize {
@@ -44,12 +54,17 @@ impl Colormap {
     }
 
     pub fn from_index(idx: usize) -> Self {
-        Self::ALL.get(idx).copied().unwrap_or(Colormap::LunarGreys)
+        Self::ALL.get(idx).copied().unwrap_or(Colormap::MatteGrey)
     }
 
     /// Generate a 256 x 1 RGBA8 lookup table (`1024` bytes).
     pub fn lut_rgba8(self) -> [[u8; 4]; 256] {
+        if self == Colormap::MatteGrey {
+            // Cratermaker default `#e0e0e0` uniform diffuse matte grey (`224 / 255`)
+            return [[0xE0, 0xE0, 0xE0, 0xFF]; 256];
+        }
         let stops: &[[f32; 3]] = match self {
+            Colormap::MatteGrey => unreachable!(),
             Colormap::LunarGreys => &[
                 [0.10, 0.10, 0.11],
                 [0.32, 0.32, 0.33],

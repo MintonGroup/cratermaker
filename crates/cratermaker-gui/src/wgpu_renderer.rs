@@ -261,6 +261,11 @@ impl TerrainGpuRenderer {
             mapped_at_creation: false,
         });
 
+        let lut_format = if target_format.is_srgb() {
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        };
         let lut_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("terrain_colormap_lut"),
             size: wgpu::Extent3d {
@@ -271,7 +276,7 @@ impl TerrainGpuRenderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
+            format: lut_format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -322,7 +327,7 @@ impl TerrainGpuRenderer {
             depth_view: None,
             depth_size: (0, 0),
         };
-        renderer.upload_lut(queue, Colormap::LunarGreys);
+        renderer.upload_lut(queue, Colormap::MatteGrey);
         renderer
     }
 
@@ -400,7 +405,9 @@ impl TerrainGpuRenderer {
             self.uploaded_mesh_rev = mesh_rev;
         }
 
-        if self.uploaded_lines_rev != lines_rev || (self.line_buf.is_none() && !overlay_lines.is_empty()) {
+        if self.uploaded_lines_rev != lines_rev
+            || (self.line_buf.is_none() && !overlay_lines.is_empty())
+        {
             let lbytes: &[u8] = bytemuck::cast_slice(overlay_lines);
             let needed = (lbytes.len() as u64).max(64);
             if self.line_buf.is_none() || needed > self.line_buf_capacity {
@@ -529,7 +536,7 @@ impl TerrainGpuRenderer {
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
                 .map_err(|e| format!("Failed to request GPU device: {e}"))?;
 
-        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
         let mut renderer = Self::new(&device, &queue, format);
 
         let color_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -558,7 +565,7 @@ impl TerrainGpuRenderer {
             state.mesh_revision(),
             &lines,
             state.overlay_revision(),
-            state.colormap,
+            state.effective_colormap(),
             &uniforms,
             (width, height),
         );
@@ -579,7 +586,7 @@ impl TerrainGpuRenderer {
         renderer.encode_render_pass(
             &mut encoder,
             &color_view,
-            Some([0.045, 0.052, 0.072, 1.0]),
+            Some([0.0, 0.0, 0.0, 1.0]),
             (0, 0, width, height),
         );
         encoder.copy_texture_to_buffer(

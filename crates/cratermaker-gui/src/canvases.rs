@@ -198,26 +198,29 @@ impl<Message> canvas::Program<Message> for BoreholeCanvasProgram {
         &self,
         _state: &Self::State,
         renderer: &Renderer,
-        _theme: &Theme,
+        theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let w = bounds.width;
         let h = bounds.height;
+        let ext = theme.extended_palette();
 
-        // Subtle dark card background
-        frame.fill_rectangle(
-            Point::ORIGIN,
-            Size::new(w, h),
-            Color::from_rgb(0.065, 0.075, 0.105),
+        // Semantic plot box background & subtle border
+        frame.fill_rectangle(Point::ORIGIN, Size::new(w, h), ext.background.base.color);
+        frame.stroke(
+            &Path::rectangle(Point::ORIGIN, Size::new(w, h)),
+            Stroke::default()
+                .with_color(ext.background.weak.color)
+                .with_width(1.0),
         );
 
         let top_y = 14.0_f32;
         let basement_h = 24.0_f32;
         let avail_h = (h - top_y - basement_h - 10.0).max(32.0);
-        let col_x = 54.0_f32;
-        let col_w = 54.0_f32;
+        let col_x = 46.0_f32;
+        let col_w = 42.0_f32;
         let label_x = col_x + col_w + 8.0;
 
         let total_d = self.data.total_depth_m.max(0.0);
@@ -237,20 +240,20 @@ impl<Message> canvas::Program<Message> for BoreholeCanvasProgram {
             frame.stroke(
                 &Path::rectangle(Point::new(col_x, top_y), Size::new(col_w, full_h)),
                 Stroke::default()
-                    .with_color(Color::from_rgb(0.45, 0.52, 0.65))
+                    .with_color(ext.background.strong.color)
                     .with_width(1.0),
             );
             frame.fill_text(canvas::Text {
                 content: "0 m".to_string(),
                 position: Point::new(6.0, top_y - 4.0),
-                color: Color::from_rgb(0.72, 0.78, 0.88),
+                color: ext.secondary.base.color,
                 size: 10.0.into(),
                 ..canvas::Text::default()
             });
             frame.fill_text(canvas::Text {
                 content: format!("{} (bedrock)", self.data.basement_name),
                 position: Point::new(label_x, top_y + 12.0),
-                color: Color::from_rgb(0.84, 0.88, 0.95),
+                color: ext.background.base.text,
                 size: 11.0.into(),
                 ..canvas::Text::default()
             });
@@ -260,7 +263,7 @@ impl<Message> canvas::Program<Message> for BoreholeCanvasProgram {
         frame.fill_text(canvas::Text {
             content: "0 m".to_string(),
             position: Point::new(6.0, top_y - 5.0),
-            color: Color::from_rgb(0.74, 0.80, 0.90),
+            color: ext.secondary.base.color,
             size: 10.0.into(),
             ..canvas::Text::default()
         });
@@ -287,7 +290,7 @@ impl<Message> canvas::Program<Message> for BoreholeCanvasProgram {
                     frame.stroke(
                         &seg,
                         Stroke::default()
-                            .with_color(Color::from_rgba(0.95, 0.95, 0.95, 0.25))
+                            .with_color(Color::from_rgba(0.95, 0.95, 0.95, 0.30))
                             .with_width(1.0),
                     );
                     sy += 5.0;
@@ -297,22 +300,30 @@ impl<Message> canvas::Program<Message> for BoreholeCanvasProgram {
             frame.stroke(
                 &Path::rectangle(Point::new(col_x, cur_y), Size::new(col_w, draw_h)),
                 Stroke::default()
-                    .with_color(Color::from_rgba(0.15, 0.18, 0.25, 0.85))
+                    .with_color(Color::from_rgba(0.15, 0.15, 0.15, 0.65))
                     .with_width(1.0),
             );
 
             let mid_y = cur_y + 0.5 * draw_h - 5.5;
             if mid_y - last_label_y >= 12.0 {
-                let frag_tag = if layer.fragmented >= 0.5 { " [frag]" } else { "" };
-                frame.fill_text(canvas::Text {
-                    content: format!(
-                        "{} ({}){frag_tag}",
+                let content = if layer.fragmented >= 0.5 {
+                    format!(
+                        "{} ({}, fragmented)",
                         layer.material_name,
                         format_depth_m(layer.thickness_m)
-                    ),
+                    )
+                } else {
+                    format!(
+                        "{} ({})",
+                        layer.material_name,
+                        format_depth_m(layer.thickness_m)
+                    )
+                };
+                frame.fill_text(canvas::Text {
+                    content,
                     position: Point::new(label_x, mid_y.max(top_y - 2.0)),
-                    color: Color::from_rgb(0.86, 0.90, 0.96),
-                    size: 10.5.into(),
+                    color: ext.background.base.text,
+                    size: 10.0.into(),
                     ..canvas::Text::default()
                 });
                 last_label_y = mid_y;
@@ -324,7 +335,7 @@ impl<Message> canvas::Program<Message> for BoreholeCanvasProgram {
         frame.fill_text(canvas::Text {
             content: format_depth_m(total_d),
             position: Point::new(4.0, cur_y - 5.0),
-            color: Color::from_rgb(0.68, 0.82, 0.96),
+            color: ext.secondary.base.color,
             size: 10.0.into(),
             ..canvas::Text::default()
         });
@@ -337,15 +348,18 @@ impl<Message> canvas::Program<Message> for BoreholeCanvasProgram {
             Color::from_rgb(br * 0.82, bg * 0.82, bb * 0.82),
         );
         frame.stroke(
-            &Path::rectangle(Point::new(col_x, top_y), Size::new(col_w, cur_y - top_y + basement_h)),
+            &Path::rectangle(
+                Point::new(col_x, top_y),
+                Size::new(col_w, cur_y - top_y + basement_h),
+            ),
             Stroke::default()
-                .with_color(Color::from_rgb(0.50, 0.58, 0.72))
+                .with_color(ext.background.strong.color)
                 .with_width(1.2),
         );
         frame.fill_text(canvas::Text {
             content: format!("{} (basement)", self.data.basement_name),
             position: Point::new(label_x, cur_y + 6.0),
-            color: Color::from_rgb(0.70, 0.76, 0.86),
+            color: ext.secondary.base.color,
             size: 10.5.into(),
             ..canvas::Text::default()
         });
@@ -526,18 +540,21 @@ impl<Message> canvas::Program<Message> for CsfdCanvasProgram {
         &self,
         _state: &Self::State,
         renderer: &Renderer,
-        _theme: &Theme,
+        theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let w = bounds.width;
         let h = bounds.height;
+        let ext = theme.extended_palette();
 
-        frame.fill_rectangle(
-            Point::ORIGIN,
-            Size::new(w, h),
-            Color::from_rgb(0.060, 0.070, 0.098),
+        frame.fill_rectangle(Point::ORIGIN, Size::new(w, h), ext.background.base.color);
+        frame.stroke(
+            &Path::rectangle(Point::ORIGIN, Size::new(w, h)),
+            Stroke::default()
+                .with_color(ext.background.weak.color)
+                .with_width(1.0),
         );
 
         let pad_l = 44.0_f32;
@@ -551,7 +568,7 @@ impl<Message> canvas::Program<Message> for CsfdCanvasProgram {
         frame.stroke(
             &Path::rectangle(Point::new(pad_l, pad_t), Size::new(pw, ph)),
             Stroke::default()
-                .with_color(Color::from_rgb(0.32, 0.38, 0.50))
+                .with_color(ext.background.strong.color)
                 .with_width(1.0),
         );
 
@@ -559,7 +576,7 @@ impl<Message> canvas::Program<Message> for CsfdCanvasProgram {
             frame.fill_text(canvas::Text {
                 content: "No observed craters in region yet".to_string(),
                 position: Point::new(pad_l + 12.0, pad_t + 0.45 * ph),
-                color: Color::from_rgb(0.55, 0.62, 0.74),
+                color: ext.secondary.base.color,
                 size: 11.0.into(),
                 ..canvas::Text::default()
             });
@@ -587,6 +604,11 @@ impl<Message> canvas::Program<Message> for CsfdCanvasProgram {
         let map_x = |lx: f64| -> f32 { pad_l + (((lx - lx0) / (lx1 - lx0)) as f32) * pw };
         let map_y = |ly: f64| -> f32 { pad_t + ph - (((ly - ly0) / (ly1 - ly0)) as f32) * ph };
 
+        let grid_color = Color {
+            a: 0.35,
+            ..ext.background.strong.color
+        };
+
         // Decade gridlines & tick labels
         let gx_start = lx0.ceil() as i32;
         let gx_end = lx1.floor() as i32;
@@ -595,9 +617,7 @@ impl<Message> canvas::Program<Message> for CsfdCanvasProgram {
             if px >= pad_l && px <= pad_l + pw {
                 frame.stroke(
                     &Path::line(Point::new(px, pad_t), Point::new(px, pad_t + ph)),
-                    Stroke::default()
-                        .with_color(Color::from_rgba(0.35, 0.42, 0.56, 0.32))
-                        .with_width(1.0),
+                    Stroke::default().with_color(grid_color).with_width(1.0),
                 );
                 let lbl = if (-2..=3).contains(&kx) {
                     format!("{}", 10.0_f64.powi(kx))
@@ -607,7 +627,7 @@ impl<Message> canvas::Program<Message> for CsfdCanvasProgram {
                 frame.fill_text(canvas::Text {
                     content: lbl,
                     position: Point::new((px - 10.0).max(2.0), pad_t + ph + 3.0),
-                    color: Color::from_rgb(0.65, 0.72, 0.84),
+                    color: ext.secondary.base.color,
                     size: 9.5.into(),
                     ..canvas::Text::default()
                 });
@@ -623,14 +643,12 @@ impl<Message> canvas::Program<Message> for CsfdCanvasProgram {
             if py >= pad_t && py <= pad_t + ph {
                 frame.stroke(
                     &Path::line(Point::new(pad_l, py), Point::new(pad_l + pw, py)),
-                    Stroke::default()
-                        .with_color(Color::from_rgba(0.35, 0.42, 0.56, 0.32))
-                        .with_width(1.0),
+                    Stroke::default().with_color(grid_color).with_width(1.0),
                 );
                 frame.fill_text(canvas::Text {
                     content: format!("1e{ky}"),
                     position: Point::new(4.0, (py - 6.0).max(1.0)),
-                    color: Color::from_rgb(0.65, 0.72, 0.84),
+                    color: ext.secondary.base.color,
                     size: 9.5.into(),
                     ..canvas::Text::default()
                 });
@@ -640,9 +658,9 @@ impl<Message> canvas::Program<Message> for CsfdCanvasProgram {
 
         // Axis titles
         frame.fill_text(canvas::Text {
-            content: "D (km)".to_string(),
-            position: Point::new(pad_l + 0.40 * pw, h - 13.0),
-            color: Color::from_rgb(0.75, 0.82, 0.92),
+            content: "Diameter (km)".to_string(),
+            position: Point::new(pad_l + 0.34 * pw, h - 13.0),
+            color: ext.background.base.text,
             size: 10.0.into(),
             ..canvas::Text::default()
         });
@@ -653,12 +671,20 @@ impl<Message> canvas::Program<Message> for CsfdCanvasProgram {
         frame.fill_text(canvas::Text {
             content: y_label.to_string(),
             position: Point::new(pad_l + 4.0, pad_t + 2.0),
-            color: Color::from_rgb(0.52, 0.84, 0.98),
+            color: ext.primary.base.color,
             size: 9.5.into(),
             ..canvas::Text::default()
         });
 
         // Connect points + draw error bars & markers
+        let err_color = Color {
+            a: 0.65,
+            ..ext.warning.base.color
+        };
+        let line_color = Color {
+            a: 0.90,
+            ..ext.primary.base.color
+        };
         let mut pts_screen = Vec::with_capacity(self.stats.points.len());
         for pt in &self.stats.points {
             let sx = map_x(pt.d_km.log10()).clamp(pad_l, pad_l + pw);
@@ -667,9 +693,7 @@ impl<Message> canvas::Program<Message> for CsfdCanvasProgram {
             let sy_hi = map_y(pt.y_hi.log10()).clamp(pad_t, pad_t + ph);
             frame.stroke(
                 &Path::line(Point::new(sx, sy_hi), Point::new(sx, sy_lo)),
-                Stroke::default()
-                    .with_color(Color::from_rgba(0.98, 0.80, 0.28, 0.55))
-                    .with_width(1.2),
+                Stroke::default().with_color(err_color).with_width(1.2),
             );
             pts_screen.push(Point::new(sx, sy));
         }
@@ -677,16 +701,11 @@ impl<Message> canvas::Program<Message> for CsfdCanvasProgram {
         for w_pair in pts_screen.windows(2) {
             frame.stroke(
                 &Path::line(w_pair[0], w_pair[1]),
-                Stroke::default()
-                    .with_color(Color::from_rgba(0.32, 0.86, 0.98, 0.85))
-                    .with_width(1.5),
+                Stroke::default().with_color(line_color).with_width(1.5),
             );
         }
         for p in pts_screen {
-            frame.fill(
-                &Path::circle(p, 2.7),
-                Color::from_rgb(0.98, 0.82, 0.26),
-            );
+            frame.fill(&Path::circle(p, 2.7), ext.warning.base.color);
         }
 
         vec![frame.into_geometry()]

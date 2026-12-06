@@ -125,8 +125,9 @@ pub fn export_filtered_craters(
                     lat_deg,
                     radius_m,
                 } => {
-                    let (lons, lats) =
-                        geodesic_ellipse_lonlat(*lon_deg, *lat_deg, *radius_m, *radius_m, 0.0, r0, 65);
+                    let (lons, lats) = geodesic_ellipse_lonlat(
+                        *lon_deg, *lat_deg, *radius_m, *radius_m, 0.0, r0, 65,
+                    );
                     let ring: Vec<(f64, f64)> = lons.into_iter().zip(lats).collect();
                     (Some(ring), spherical_cap_area_m2(*radius_m, r0))
                 }

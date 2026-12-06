@@ -9,16 +9,16 @@ use crate::app::{CratermakerApp, Message};
 use crate::viewport::{CapTarget, PolygonTarget, ViewportTool};
 use cratermaker_components::scaling::MATERIAL_CATALOGUE;
 use cratermaker_components::simulation::{
-    MorphologyModelKind, ProductionModelKind, ProjectileModelKind, ScalingModelKind,
-    SurfaceModelKind,
+    MorphologyModelKind, ProductionModelKind, ProjectileModelKind, RunScheduleMode,
+    ScalingModelKind, SurfaceModelKind,
 };
 use cratermaker_components::subsurface::TransportMode;
 use cratermaker_components::target::TARGET_CATALOGUE;
 use iced::widget::{
-    Column, Space, button, checkbox, column, container, pick_list, row, rule, scrollable, slider,
-    text, text_input, toggler,
+    Column, Space, button, checkbox, column, container, pick_list, progress_bar, row, rule,
+    scrollable, slider, text, text_input, toggler,
 };
-use iced::{Alignment, Border, Color, Element, Length};
+use iced::{Alignment, Element, Length, Theme};
 
 /// Messages emitted by the Left Component Configuration Sidebar.
 #[derive(Debug, Clone)]
@@ -123,31 +123,46 @@ pub enum LeftMsg {
     ManualLatInput(String),
     ManualMorphOverrideSelected(String),
     EmplaceManualNow,
+
+    // Simulation Runner (Phase 2 execution controls)
+    ToggleRunnerCard,
+    RunnerModeSelected(RunScheduleMode),
+    RunnerTimeStartInput(String),
+    RunnerTimeEndInput(String),
+    RunnerDRefInput(String),
+    RunnerNStartInput(String),
+    RunnerNEndInput(String),
+    RunnerNIntervalInput(String),
+    RunnerSeedInput(String),
+    RunnerToggleBranch(bool),
+    RunnerToggleLiveIntra(bool),
+    RunOrStopSimulation,
+    AdvanceOneInterval,
+    SampleOneCrater,
 }
 
 const TRANSITION_TYPES: [&str; 2] = ["silicate", "ice"];
 const TRANSPORT_MODES: [&str; 2] = ["inverted_stratigraphy", "well_mixed"];
 const ZAHNLE_CASES: [&str; 2] = ["A", "B"];
 const MORPH_OVERRIDES: [&str; 5] = ["auto", "normal", "flat", "concentric", "multiring"];
+const RUN_MODES: [RunScheduleMode; 2] = [RunScheduleMode::Time, RunScheduleMode::NumberDensity];
 
 pub fn build_left_sidebar(app: &CratermakerApp) -> Element<'_, Message> {
     let top_card = build_domain_surface_card(app);
     let bottom_card = build_impactors_cratering_card(app);
+    let runner_card = build_simulation_runner_card(app);
 
     container(
-        scrollable(
-            column![top_card, bottom_card]
-                .spacing(10)
-                .padding([10, 10]),
-        )
+        column![
+            scrollable(column![top_card, bottom_card].spacing(10).padding([10, 10]),)
+                .height(Length::Fill),
+            rule::horizontal(1),
+            container(runner_card).padding([8, 10]),
+        ]
         .height(Length::Fill),
     )
     .width(Length::Fixed(334.0))
     .height(Length::Fill)
-    .style(|_| container::Style {
-        background: Some(Color::from_rgb(0.072, 0.082, 0.114).into()),
-        ..Default::default()
-    })
     .into()
 }
 
@@ -155,11 +170,10 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
     let v = &app.viewer;
     let locked = v.grid_locked;
     let busy = app.worker.is_some();
-    let badge = if locked { "[Locked Grid]" } else { "[Setup Mode]" };
-    let badge_color = if locked {
-        Color::from_rgb(0.96, 0.74, 0.30)
+    let badge: Element<'_, Message> = if locked {
+        text("[Locked Grid]").size(11).style(text::warning).into()
     } else {
-        Color::from_rgb(0.42, 0.90, 0.64)
+        text("[Setup Mode]").size(11).style(text::secondary).into()
     };
 
     let header_btn = button(
@@ -169,16 +183,15 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
             } else {
                 "▶ DOMAIN & SURFACE"
             })
-            .size(12)
-            .color(Color::from_rgb(0.55, 0.82, 1.0)),
+            .size(12),
             Space::new().width(Length::Fill),
-            text(badge).size(11).color(badge_color),
+            badge,
         ]
         .align_y(Alignment::Center),
     )
     .width(Length::Fill)
     .padding([7, 10])
-    .style(button::secondary)
+    .style(button::subtle)
     .on_press(Message::Left(LeftMsg::ToggleTopCard));
 
     if !app.left_top_expanded {
@@ -200,10 +213,7 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
         "Custom".to_string()
     };
 
-    let mat_names: Vec<String> = MATERIAL_CATALOGUE
-        .iter()
-        .map(|m| m.0.to_string())
-        .collect();
+    let mat_names: Vec<String> = MATERIAL_CATALOGUE.iter().map(|m| m.0.to_string()).collect();
 
     let body_selector: Element<'_, Message> = if locked {
         locked_value_pill(&v.config.target.name)
@@ -219,9 +229,11 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
     let mat_selector: Element<'_, Message> = if locked {
         locked_value_pill(&v.config.target.material)
     } else {
-        pick_list(mat_names.clone(), Some(v.config.target.material.clone()), |s| {
-            Message::Left(LeftMsg::TargetMaterialSelected(s))
-        })
+        pick_list(
+            mat_names.clone(),
+            Some(v.config.target.material.clone()),
+            |s| Message::Left(LeftMsg::TargetMaterialSelected(s)),
+        )
         .width(Length::Fill)
         .text_size(12)
         .into()
@@ -257,12 +269,16 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
             !locked,
             |s| Message::Left(LeftMsg::TargetMassKgInput(s)),
         ),
-        text(format!("Derived: g = {g_ms2:.3} m/s² • v_esc = {vesc_kms:.2} km/s"))
-            .size(11)
-            .color(Color::from_rgb(0.60, 0.76, 0.90)),
+        text(format!(
+            "Gravity: {g_ms2:.3} m/s² • Escape velocity: {vesc_kms:.2} km/s"
+        ))
+        .size(11)
+        .style(text::secondary),
         labeled_control("Material", mat_selector),
         row![
-            column![text("Crust Regime").size(11), trans_selector].spacing(2).width(Length::FillPortion(1)),
+            column![text("Transition type").size(11), trans_selector]
+                .spacing(2)
+                .width(Length::FillPortion(1)),
             column![
                 text("Density (kg/m³)").size(11),
                 num_input(&app.inputs.target_density, !locked, |s| {
@@ -293,7 +309,7 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
     let mut surf_sec = column![
         section_header("2. SURFACE", locked),
         text(format!(
-            "sim_dir: {}",
+            "Simulation directory: {}",
             v.config
                 .sim_dir
                 .file_name()
@@ -301,8 +317,8 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
                 .unwrap_or("workspace")
         ))
         .size(11)
-        .color(Color::from_rgb(0.58, 0.66, 0.78)),
-        labeled_control("Mesh Type", surf_model_el),
+        .style(text::secondary),
+        labeled_control("Mesh type", surf_model_el),
     ]
     .spacing(5);
 
@@ -312,13 +328,13 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
             let nf = v.config.surface.estimated_faces(v.config.target.radius_m);
             let px_km = v.config.surface.estimated_pix_m(v.config.target.radius_m) * 1e-3;
             surf_sec = surf_sec.push(
-                text(format!("grid_level = {gl} ({nf} faces, ~{px_km:.1} km/px)"))
+                text(format!("Grid level: {gl} ({nf} faces, ~{px_km:.1} km/px)"))
                     .size(11)
-                    .color(Color::from_rgb(0.66, 0.78, 0.92)),
+                    .style(text::secondary),
             );
             if !locked {
                 surf_sec = surf_sec.push(
-                    slider(3.0..=8.0, gl as f32, |val| {
+                    slider(1.0..=12.0, gl as f32, |val| {
                         Message::Left(LeftMsg::SurfaceGridLevelChanged(val))
                     })
                     .step(1.0),
@@ -328,30 +344,30 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
         SurfaceModelKind::HiResLocal | SurfaceModelKind::DataSurface => {
             surf_sec = surf_sec
                 .push(two_col_inputs(
-                    "Local pix (m)",
+                    "Pixel size (m)",
                     &app.inputs.surface_pix_m,
                     !locked,
                     |s| Message::Left(LeftMsg::SurfacePixInput(s)),
-                    "Cap Radius (km)",
+                    "Cap radius (km)",
                     &app.inputs.surface_local_rad_km,
                     !locked,
                     |s| Message::Left(LeftMsg::SurfaceLocalRadiusKmInput(s)),
                 ))
                 .push(two_col_inputs(
-                    "Center Lon (°)",
+                    "Center longitude (°)",
                     &app.inputs.surface_local_lon,
                     !locked,
                     |s| Message::Left(LeftMsg::SurfaceLocalLonInput(s)),
-                    "Center Lat (°)",
+                    "Center latitude (°)",
                     &app.inputs.surface_local_lat,
                     !locked,
                     |s| Message::Left(LeftMsg::SurfaceLocalLatInput(s)),
                 ))
-                .push(labeled_control(
-                    "Superdomain Scale (-1=auto)",
-                    num_input(&app.inputs.surface_super_scale, !locked, |s| {
-                        Message::Left(LeftMsg::SurfaceSuperdomainScaleInput(s))
-                    }),
+                .push(single_col_input(
+                    "Superdomain scale (-1 = auto)",
+                    &app.inputs.surface_super_scale,
+                    !locked,
+                    |s| Message::Left(LeftMsg::SurfaceSuperdomainScaleInput(s)),
                 ));
             if !locked {
                 surf_sec = surf_sec.push(
@@ -367,16 +383,16 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
             if v.config.surface.model == SurfaceModelKind::DataSurface {
                 surf_sec = surf_sec.push(
                     text(format!(
-                        "DEM tiles: {} selected",
+                        "Elevation rasters: {} selected",
                         v.config.surface.dem_files.len()
                     ))
                     .size(11)
-                    .color(Color::from_rgb(0.68, 0.80, 0.92)),
+                    .style(text::secondary),
                 );
                 if !locked {
                     surf_sec = surf_sec.push(
                         row![
-                            button(text("+ Add DEM...").size(11))
+                            button(text("Add DEM...").size(11))
                                 .padding([4, 8])
                                 .width(Length::FillPortion(1))
                                 .style(button::secondary)
@@ -393,18 +409,18 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
             }
         }
         SurfaceModelKind::Arbitrary => {
-            surf_sec = surf_sec.push(labeled_control(
-                "Target Face Count (n_face)",
-                num_input(&app.inputs.surface_arb_faces, !locked, |s| {
-                    Message::Left(LeftMsg::SurfaceArbitraryFacesInput(s))
-                }),
+            surf_sec = surf_sec.push(single_col_input(
+                "Target face count",
+                &app.inputs.surface_arb_faces,
+                !locked,
+                |s| Message::Left(LeftMsg::SurfaceArbitraryFacesInput(s)),
             ));
         }
     }
 
     if !locked {
         surf_sec = surf_sec.push(
-            button(text("Build / Apply Surface Grid").size(12))
+            button(text("Build Surface Grid").size(12))
                 .padding([6, 10])
                 .width(Length::Fill)
                 .style(button::primary)
@@ -413,11 +429,11 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
     } else {
         surf_sec = surf_sec.push(
             text(format!(
-                "Active Mesh: {} vertices • Use Reset ▾ to unlock & regrid",
+                "Active mesh: {} vertices • Use Reset menu to unlock & regrid",
                 v.scene.n_vertices()
             ))
             .size(10.5)
-            .color(Color::from_rgb(0.56, 0.64, 0.76)),
+            .style(text::secondary),
         );
     }
 
@@ -438,7 +454,7 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
     let mut sub_sec = column![
         section_header("3. SUBSURFACE", false),
         toggler(v.config.subsurface.enabled)
-            .label("Enable Stratigraphic Composition")
+            .label("Enable stratigraphic composition")
             .on_toggle(|b| Message::Left(LeftMsg::ToggleSubsurface(b)))
             .text_size(12),
     ]
@@ -456,48 +472,48 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
                 .into(),
             ))
             .push(two_col_inputs(
-                "Init Regolith (m)",
+                "Initial regolith (m)",
                 &app.inputs.sub_init_regolith,
                 true,
                 |s| Message::Left(LeftMsg::InitialRegolithInput(s)),
-                "2nd Mixing",
+                "Secondary mixing",
                 &app.inputs.sub_sec_mixing,
                 true,
                 |s| Message::Left(LeftMsg::SecondaryMixingInput(s)),
             ))
-            .push(labeled_control(
-                "Max Layers / Face",
-                num_input(&app.inputs.sub_max_layers, true, |s| {
-                    Message::Left(LeftMsg::MaxLayersInput(s))
-                }),
+            .push(single_col_input(
+                "Maximum layers per face",
+                &app.inputs.sub_max_layers,
+                true,
+                |s| Message::Left(LeftMsg::MaxLayersInput(s)),
             ))
             .push(
                 text(format!(
-                    "Tracked Materials ({}): {}",
+                    "Tracked materials ({}): {}",
                     tracked_mats.len(),
                     tracked_mats.join(", ")
                 ))
                 .size(11)
-                .color(Color::from_rgb(0.68, 0.78, 0.90)),
+                .style(text::secondary),
             )
             .push(
                 row![
-                    text_input("name", &app.inputs.new_mat_name)
+                    text_input("Material name", &app.inputs.new_mat_name)
                         .on_input(|s| Message::Left(LeftMsg::NewMaterialNameInput(s)))
                         .size(11)
                         .padding(4)
                         .width(Length::FillPortion(2)),
-                    text_input("ρ", &app.inputs.new_mat_density)
+                    text_input("Density", &app.inputs.new_mat_density)
                         .on_input(|s| Message::Left(LeftMsg::NewMaterialDensityInput(s)))
                         .size(11)
                         .padding(4)
                         .width(Length::FillPortion(1)),
-                    text_input("alb", &app.inputs.new_mat_albedo)
+                    text_input("Albedo", &app.inputs.new_mat_albedo)
                         .on_input(|s| Message::Left(LeftMsg::NewMaterialAlbedoInput(s)))
                         .size(11)
                         .padding(4)
                         .width(Length::FillPortion(1)),
-                    button(text("+Mat").size(11))
+                    button(text("Add").size(11))
                         .padding([4, 6])
                         .style(button::secondary)
                         .on_press(Message::Left(LeftMsg::AddMaterial)),
@@ -505,12 +521,12 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
                 .spacing(4),
             )
             .push(
-                text("Regional / Uniform Material Deposit:")
+                text("Regional / uniform material deposit:")
                     .size(11)
-                    .color(Color::from_rgb(0.76, 0.62, 0.98)),
+                    .style(text::secondary),
             )
             .push(labeled_control(
-                "Deposit Unit",
+                "Deposit material",
                 pick_list(
                     tracked_mats,
                     Some(v.pending_deposit.material_name.clone()),
@@ -525,7 +541,7 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
                 &app.inputs.dep_thickness_m,
                 true,
                 |s| Message::Left(LeftMsg::DepositThicknessInput(s)),
-                "Fragmented (0-1)",
+                "Fragmented (0–1)",
                 &app.inputs.dep_fragmented,
                 true,
                 |s| Message::Left(LeftMsg::DepositFragmentedInput(s)),
@@ -541,7 +557,7 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
                     .spacing(2)
                     .width(Length::FillPortion(1)),
                     checkbox(v.pending_deposit.add_to_surface_elevation)
-                        .label("+Elev")
+                        .label("Add to elevation")
                         .on_toggle(|b| Message::Left(LeftMsg::DepositAddElevToggled(b)))
                         .text_size(11)
                         .size(14),
@@ -550,9 +566,12 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
                 .align_y(Alignment::End),
             )
             .push(
-                text(format!("Shape: {}", v.pending_deposit.shape.summary_label()))
-                    .size(10.5)
-                    .color(Color::from_rgb(0.65, 0.74, 0.86)),
+                text(format!(
+                    "Shape: {}",
+                    v.pending_deposit.shape.summary_label()
+                ))
+                .size(10.5)
+                .style(text::secondary),
             )
             .push(
                 row![
@@ -563,7 +582,7 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
                         .on_press(Message::SetViewportTool(ViewportTool::DrawCap(
                             CapTarget::SubsurfaceDeposit
                         ))),
-                    button(text("Draw Poly").size(11))
+                    button(text("Draw Polygon").size(11))
                         .padding([4, 6])
                         .width(Length::FillPortion(1))
                         .style(button::secondary)
@@ -575,14 +594,14 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
             )
             .push(
                 row![
-                    button(text("Apply Shaped").size(11))
+                    button(text("Apply to Region").size(11))
                         .padding([4, 6])
                         .width(Length::FillPortion(1))
                         .style(button::primary)
                         .on_press_maybe(
                             (!busy).then_some(Message::Left(LeftMsg::ApplyShapedDeposit))
                         ),
-                    button(text("Apply Global").size(11))
+                    button(text("Apply Globally").size(11))
                         .padding([4, 6])
                         .width(Length::FillPortion(1))
                         .style(button::secondary)
@@ -598,7 +617,7 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
     let count_sec = column![
         section_header("4. COUNTING", false),
         toggler(v.config.counting.enabled)
-            .label("Enable DepthCount Rim Tally")
+            .label("Enable crater counting")
             .on_toggle(|b| Message::Left(LeftMsg::ToggleCounting(b)))
             .text_size(12),
         row![
@@ -620,11 +639,11 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
         ]
         .spacing(8),
         two_col_inputs(
-            "d/D Cutoff",
+            "Depth/diameter cutoff",
             &app.inputs.count_cutoff,
             true,
             |s| Message::Left(LeftMsg::CutoffInput(s)),
-            "Shard Size",
+            "Shard size",
             &app.inputs.count_shard,
             true,
             |s| Message::Left(LeftMsg::ShardSizeInput(s)),
@@ -664,18 +683,15 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
             } else {
                 "▶ IMPACTORS & CRATERING"
             })
-            .size(12)
-            .color(Color::from_rgb(0.55, 0.82, 1.0)),
+            .size(12),
             Space::new().width(Length::Fill),
-            text("[Live Editable]")
-                .size(11)
-                .color(Color::from_rgb(0.48, 0.86, 0.96)),
+            text("[Live Editable]").size(11).style(text::secondary),
         ]
         .align_y(Alignment::Center),
     )
     .width(Length::Fill)
     .padding([7, 10])
-    .style(button::secondary)
+    .style(button::subtle)
     .on_press(Message::Left(LeftMsg::ToggleBottomCard));
 
     if !app.left_bottom_expanded {
@@ -697,12 +713,12 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
             .into(),
         ),
         toggler(v.config.projectile.monte_carlo)
-            .label("Monte Carlo Velocity & Angle")
+            .label("Monte Carlo velocity & angle")
             .on_toggle(|b| Message::Left(LeftMsg::ProjectileMonteCarloToggled(b)))
             .text_size(11),
         two_col_inputs(
             if v.config.projectile.monte_carlo {
-                "Mean Vel (m/s)"
+                "Mean velocity (m/s)"
             } else {
                 "Velocity (m/s)"
             },
@@ -719,7 +735,7 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
 
     if !v.config.projectile.monte_carlo {
         proj_sec = proj_sec.push(two_col_inputs(
-            "Impact Angle (°)",
+            "Impact angle (°)",
             &app.inputs.proj_angle,
             true,
             |s| Message::Left(LeftMsg::ProjectileAngleInput(s)),
@@ -731,10 +747,7 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
     }
 
     // ---- 6. SCALING ----
-    let mat_names: Vec<String> = MATERIAL_CATALOGUE
-        .iter()
-        .map(|m| m.0.to_string())
-        .collect();
+    let mat_names: Vec<String> = MATERIAL_CATALOGUE.iter().map(|m| m.0.to_string()).collect();
     let scal_sec = column![
         section_header("6. SCALING", false),
         labeled_control(
@@ -749,7 +762,7 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
             .into(),
         ),
         labeled_control(
-            "Preset",
+            "Material preset",
             pick_list(mat_names, Some(v.config.scaling.material.clone()), |s| {
                 Message::Left(LeftMsg::ScalingMaterialSelected(s))
             })
@@ -758,31 +771,31 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
             .into(),
         ),
         two_col_inputs(
-            "K1",
+            "Scaling K1",
             &app.inputs.scal_k1,
             true,
             |s| Message::Left(LeftMsg::ScalingK1Input(s)),
-            "mu",
+            "Exponent mu",
             &app.inputs.scal_mu,
             true,
             |s| Message::Left(LeftMsg::ScalingMuInput(s)),
         ),
         two_col_inputs(
-            "Ybar (Pa)",
+            "Target strength (Pa)",
             &app.inputs.scal_ybar,
             true,
             |s| Message::Left(LeftMsg::ScalingYbarInput(s)),
-            "Simple Enl.",
+            "Simple enlargement",
             &app.inputs.scal_simple_enl,
             true,
             |s| Message::Left(LeftMsg::ScalingSimpleEnlInput(s)),
         ),
         two_col_inputs(
-            "Complex Enl.",
+            "Complex enlargement",
             &app.inputs.scal_complex_enl,
             true,
             |s| Message::Left(LeftMsg::ScalingComplexEnlInput(s)),
-            "Final Exp.",
+            "Collapse exponent",
             &app.inputs.scal_final_exp,
             true,
             |s| Message::Left(LeftMsg::ScalingFinalExpInput(s)),
@@ -827,15 +840,13 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
                 ))
                 .push(
                     row![
-                        pick_list(
-                            zcases,
-                            Some(v.config.production.zahnle_case.clone()),
-                            |s| Message::Left(LeftMsg::ProductionZahnleCaseSelected(s)),
-                        )
+                        pick_list(zcases, Some(v.config.production.zahnle_case.clone()), |s| {
+                            Message::Left(LeftMsg::ProductionZahnleCaseSelected(s))
+                        },)
                         .width(Length::Fixed(90.0))
                         .text_size(11),
                         checkbox(v.config.production.decay)
-                            .label("Flux Decay")
+                            .label("Flux decay")
                             .on_toggle(|b| Message::Left(LeftMsg::ProductionDecayToggled(b)))
                             .text_size(11)
                             .size(14),
@@ -854,7 +865,7 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
                 ))
                 .push(
                     checkbox(v.config.production.decay)
-                        .label("Flux Decay")
+                        .label("Flux decay")
                         .on_toggle(|b| Message::Left(LeftMsg::ProductionDecayToggled(b)))
                         .text_size(11)
                         .size(14),
@@ -862,7 +873,7 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
         }
         ProductionModelKind::PowerLaw => {
             prod_sec = prod_sec.push(two_col_inputs(
-                "N1 (m^-2)",
+                "Reference density (m⁻²)",
                 &app.inputs.prod_pl_n1,
                 true,
                 |s| Message::Left(LeftMsg::ProductionPowerlawN1Input(s)),
@@ -875,24 +886,39 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
     }
 
     prod_sec = prod_sec
-        .push(two_col_inputs(
-            "D_min (m, blank=auto)",
-            &app.inputs.smallest_crater_m,
-            true,
-            |s| Message::Left(LeftMsg::SmallestCraterInput(s)),
-            "D_max (m, blank=auto)",
-            &app.inputs.largest_crater_m,
-            true,
-            |s| Message::Left(LeftMsg::LargestCraterInput(s)),
-        ))
+        .push(
+            row![
+                column![
+                    text("Min diameter (m)").size(10.5),
+                    text_input("Auto", &app.inputs.smallest_crater_m)
+                        .on_input(|s| Message::Left(LeftMsg::SmallestCraterInput(s)))
+                        .size(11.5)
+                        .padding([3, 6])
+                        .width(Length::Fill),
+                ]
+                .spacing(2)
+                .width(Length::FillPortion(1)),
+                column![
+                    text("Max diameter (m)").size(10.5),
+                    text_input("Auto", &app.inputs.largest_crater_m)
+                        .on_input(|s| Message::Left(LeftMsg::LargestCraterInput(s)))
+                        .size(11.5)
+                        .padding([3, 6])
+                        .width(Length::Fill),
+                ]
+                .spacing(2)
+                .width(Length::FillPortion(1)),
+            ]
+            .spacing(6),
+        )
         .push(
             row![
                 text(format!(
-                    "QuasiMC: {} craters",
+                    "Quasi-Monte Carlo: {} craters",
                     v.config.production.quasimc_craters.len()
                 ))
                 .size(11)
-                .color(Color::from_rgb(0.68, 0.78, 0.90)),
+                .style(text::secondary),
                 Space::new().width(Length::Fill),
                 button(text("Load CSV...").size(11))
                     .padding([3, 7])
@@ -907,7 +933,7 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
             .align_y(Alignment::Center),
         )
         .push(two_col_inputs(
-            "Zone Max D (km)",
+            "Max zone crater (km)",
             &app.inputs.zone_max_diam_km,
             true,
             |s| Message::Left(LeftMsg::ZoneMaxDiamKmInput(s)),
@@ -919,11 +945,11 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
         .push(
             row![
                 text(format!(
-                    "Protected Zones: {}",
+                    "Protected zones: {}",
                     v.config.production.protected_zones.len()
                 ))
                 .size(11)
-                .color(Color::from_rgb(0.55, 0.88, 0.68)),
+                .style(text::secondary),
                 Space::new().width(Length::Fill),
                 button(text("Draw Cap").size(11))
                     .padding([3, 7])
@@ -941,7 +967,8 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
         );
 
     // ---- 8. MORPHOLOGY & SINGLE-CRATER EMPLACEMENT ----
-    let morph_override_opts: Vec<String> = MORPH_OVERRIDES.iter().map(|s| (*s).to_string()).collect();
+    let morph_override_opts: Vec<String> =
+        MORPH_OVERRIDES.iter().map(|s| (*s).to_string()).collect();
     let cur_morph_ov = v
         .manual_crater
         .morphology_override
@@ -968,7 +995,7 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
                 .text_size(11)
                 .size(14),
             checkbox(v.config.morphology.do_slope_collapse)
-                .label("Slope Collapse")
+                .label("Slope collapse")
                 .on_toggle(|b| Message::Left(LeftMsg::ToggleSlopeCollapse(b)))
                 .text_size(11)
                 .size(14),
@@ -976,30 +1003,28 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
         .spacing(10),
         row![
             checkbox(v.config.morphology.do_subpixel_degradation)
-                .label("Subpixel Deg.")
+                .label("Subpixel degradation")
                 .on_toggle(|b| Message::Left(LeftMsg::ToggleSubpixelDeg(b)))
                 .text_size(11)
                 .size(14),
             checkbox(v.config.morphology.conserve_volume)
-                .label("Conserve Vol.")
+                .label("Conserve volume")
                 .on_toggle(|b| Message::Left(LeftMsg::ToggleConserveVolume(b)))
                 .text_size(11)
                 .size(14),
         ]
         .spacing(10),
         two_col_inputs(
-            "Degradation fe",
+            "Ejecta extent factor",
             &app.inputs.morph_fe,
             true,
             |s| Message::Left(LeftMsg::MorphFeInput(s)),
-            "Ejecta Soften",
+            "Ejecta softening",
             &app.inputs.morph_soften,
             true,
             |s| Message::Left(LeftMsg::MorphEjectaSoftenInput(s)),
         ),
-        text("Regolith Sources:")
-            .size(11)
-            .color(Color::from_rgb(0.66, 0.74, 0.86)),
+        text("Regolith sources:").size(11).style(text::secondary),
         row![
             checkbox(v.config.morphology.regolith_ejecta)
                 .label("Ejecta")
@@ -1007,28 +1032,31 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
                 .text_size(11)
                 .size(13),
             checkbox(v.config.morphology.regolith_breccia_lens)
-                .label("Breccia")
+                .label("Breccia lens")
                 .on_toggle(|b| Message::Left(LeftMsg::ToggleRegBreccia(b)))
                 .text_size(11)
                 .size(13),
+        ]
+        .spacing(10),
+        row![
             checkbox(v.config.morphology.regolith_diffusion)
-                .label("Diff.")
+                .label("Diffusion")
                 .on_toggle(|b| Message::Left(LeftMsg::ToggleRegDiffusion(b)))
                 .text_size(11)
                 .size(13),
             checkbox(v.config.morphology.regolith_slope_collapse)
-                .label("Slope")
+                .label("Slope collapse")
                 .on_toggle(|b| Message::Left(LeftMsg::ToggleRegSlope(b)))
                 .text_size(11)
                 .size(13),
         ]
-        .spacing(6),
-        text("Manual Single-Crater Emplacement:")
+        .spacing(10),
+        text("Manual crater emplacement:")
             .size(11)
-            .color(Color::from_rgb(0.98, 0.72, 0.42)),
+            .style(text::secondary),
         row![
             column![
-                text("D (km)").size(10.5),
+                text("Diameter (km)").size(10.5),
                 num_input(&app.inputs.manual_diam_km, true, |s| {
                     Message::Left(LeftMsg::ManualDiamKmInput(s))
                 }),
@@ -1036,7 +1064,7 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
             .spacing(2)
             .width(Length::FillPortion(1)),
             column![
-                text("Lon (°)").size(10.5),
+                text("Longitude (°)").size(10.5),
                 num_input(&app.inputs.manual_lon, true, |s| {
                     Message::Left(LeftMsg::ManualLonInput(s))
                 }),
@@ -1044,7 +1072,7 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
             .spacing(2)
             .width(Length::FillPortion(1)),
             column![
-                text("Lat (°)").size(10.5),
+                text("Latitude (°)").size(10.5),
                 num_input(&app.inputs.manual_lat, true, |s| {
                     Message::Left(LeftMsg::ManualLatInput(s))
                 }),
@@ -1054,7 +1082,7 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
         ]
         .spacing(5),
         labeled_control(
-            "MorphType",
+            "Morphology",
             pick_list(morph_override_opts, Some(cur_morph_ov), |s| {
                 Message::Left(LeftMsg::ManualMorphOverrideSelected(s))
             })
@@ -1104,43 +1132,206 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
     )
 }
 
+fn build_simulation_runner_card(app: &CratermakerApp) -> Element<'_, Message> {
+    let v = &app.viewer;
+    let running = app.worker.is_some();
+    let read_only_watch = app.watch_monitor.is_some();
+
+    let badge: Element<'_, Message> = if running {
+        text("[Computing...]").size(11).style(text::warning).into()
+    } else if read_only_watch {
+        text("[Watching]").size(11).style(text::secondary).into()
+    } else {
+        text("[Ready]").size(11).style(text::secondary).into()
+    };
+
+    let header_btn = button(
+        row![
+            text(if app.left_runner_expanded {
+                "▼ SIMULATION RUNNER"
+            } else {
+                "▶ SIMULATION RUNNER"
+            })
+            .size(12),
+            Space::new().width(Length::Fill),
+            badge,
+        ]
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([7, 10])
+    .style(button::subtle)
+    .on_press(Message::Left(LeftMsg::ToggleRunnerCard));
+
+    if !app.left_runner_expanded {
+        return card_box(column![header_btn]);
+    }
+
+    let mut body = column![labeled_control(
+        "Schedule",
+        pick_list(&RUN_MODES[..], Some(v.schedule.mode), |m| {
+            Message::Left(LeftMsg::RunnerModeSelected(m))
+        })
+        .width(Length::Fill)
+        .text_size(11.5)
+        .into(),
+    )]
+    .spacing(5);
+
+    match v.schedule.mode {
+        RunScheduleMode::Time => {
+            body = body.push(two_col_inputs(
+                "Start age (Ma)",
+                &app.inputs.sched_time_start,
+                !running,
+                |s| Message::Left(LeftMsg::RunnerTimeStartInput(s)),
+                "End age (Ma)",
+                &app.inputs.sched_time_end,
+                !running,
+                |s| Message::Left(LeftMsg::RunnerTimeEndInput(s)),
+            ));
+        }
+        RunScheduleMode::NumberDensity => {
+            body = body
+                .push(single_col_input(
+                    "Reference diameter (m)",
+                    &app.inputs.sched_d_ref,
+                    !running,
+                    |s| Message::Left(LeftMsg::RunnerDRefInput(s)),
+                ))
+                .push(two_col_inputs(
+                    "Start density (/10⁶ km²)",
+                    &app.inputs.sched_n_start,
+                    !running,
+                    |s| Message::Left(LeftMsg::RunnerNStartInput(s)),
+                    "End density (/10⁶ km²)",
+                    &app.inputs.sched_n_end,
+                    !running,
+                    |s| Message::Left(LeftMsg::RunnerNEndInput(s)),
+                ));
+        }
+    }
+
+    body = body
+        .push(
+            row![
+                column![
+                    text("Intervals").size(10.5),
+                    num_input(&app.inputs.sched_ninterval, !running, |s| {
+                        Message::Left(LeftMsg::RunnerNIntervalInput(s))
+                    }),
+                ]
+                .spacing(2)
+                .width(Length::FillPortion(1)),
+                column![
+                    text("Random seed").size(10.5),
+                    text_input("Random", &app.inputs.seed_str)
+                        .on_input_maybe(
+                            (!running)
+                                .then_some(|s| { Message::Left(LeftMsg::RunnerSeedInput(s)) })
+                        )
+                        .size(11.5)
+                        .padding([3, 6])
+                        .width(Length::Fill),
+                ]
+                .spacing(2)
+                .width(Length::FillPortion(1)),
+            ]
+            .spacing(6),
+        )
+        .push(
+            row![
+                button(
+                    text(if v.branch_on_run {
+                        "⑂ Branch: On"
+                    } else {
+                        "⑂ Branch: Off"
+                    })
+                    .size(11),
+                )
+                .padding([4, 8])
+                .style(if v.branch_on_run {
+                    button::success
+                } else {
+                    button::secondary
+                })
+                .on_press(Message::Left(LeftMsg::RunnerToggleBranch(!v.branch_on_run))),
+                Space::new().width(Length::Fill),
+                checkbox(v.live_intra_interval)
+                    .label("Live surface updates")
+                    .on_toggle(|b| Message::Left(LeftMsg::RunnerToggleLiveIntra(b)))
+                    .text_size(11)
+                    .size(14),
+            ]
+            .align_y(Alignment::Center),
+        );
+
+    let run_btn = if running {
+        button(text("Stop Simulation").size(12))
+            .padding([6, 10])
+            .width(Length::Fill)
+            .style(button::danger)
+            .on_press(Message::Left(LeftMsg::RunOrStopSimulation))
+    } else {
+        button(text("Run Simulation").size(12))
+            .padding([6, 10])
+            .width(Length::Fill)
+            .style(button::primary)
+            .on_press_maybe(
+                (!read_only_watch).then_some(Message::Left(LeftMsg::RunOrStopSimulation)),
+            )
+    };
+
+    body = body.push(run_btn).push(
+        row![
+            button(text("Advance +1 Interval").size(11))
+                .padding([4, 6])
+                .width(Length::FillPortion(1))
+                .style(button::secondary)
+                .on_press_maybe(
+                    (!running && !read_only_watch)
+                        .then_some(Message::Left(LeftMsg::AdvanceOneInterval))
+                ),
+            button(text("Sample +1 Crater").size(11))
+                .padding([4, 6])
+                .width(Length::FillPortion(1))
+                .style(button::secondary)
+                .on_press_maybe(
+                    (!running && !read_only_watch)
+                        .then_some(Message::Left(LeftMsg::SampleOneCrater))
+                ),
+        ]
+        .spacing(6),
+    );
+
+    if running {
+        body = body.push(progress_bar(0.0..=1.0, app.worker_progress_frac).girth(7.0));
+    }
+
+    card_box(column![header_btn, container(body).padding([8, 10])].spacing(2))
+}
+
 fn card_box<'a>(content: Column<'a, Message>) -> Element<'a, Message> {
     container(content)
         .width(Length::Fill)
-        .style(|_| container::Style {
-            background: Some(Color::from_rgb(0.095, 0.108, 0.148).into()),
-            border: Border {
-                color: Color::from_rgb(0.20, 0.25, 0.35),
-                width: 1.0,
-                radius: 6.0.into(),
-            },
-            ..Default::default()
-        })
+        .style(container::bordered_box)
         .into()
 }
 
 fn section_header<'a>(label: &'a str, locked: bool) -> Element<'a, Message> {
-    let mut r = row![
-        text(label)
-            .size(11)
-            .color(Color::from_rgb(0.50, 0.78, 0.98)),
-        Space::new().width(Length::Fill),
-    ]
-    .align_y(Alignment::Center);
+    let mut r =
+        row![text(label).size(11), Space::new().width(Length::Fill),].align_y(Alignment::Center);
     if locked {
-        r = r.push(
-            text("LOCKED")
-                .size(10)
-                .color(Color::from_rgb(0.95, 0.72, 0.32)),
-        );
+        r = r.push(text("LOCKED").size(10).style(text::warning));
     }
     r.into()
 }
 
 fn locked_value_pill(val: &str) -> Element<'static, Message> {
-    button(text(val.to_string()).size(12))
+    container(text(val.to_string()).size(12).style(text::secondary))
         .padding([4, 8])
         .width(Length::Fill)
+        .style(|theme: &Theme| container::rounded_box(theme))
         .into()
 }
 
@@ -1148,12 +1339,27 @@ fn labeled_control<'a>(label: &'a str, widget: Element<'a, Message>) -> Element<
     row![
         text(label)
             .size(11)
-            .width(Length::Fixed(88.0))
-            .color(Color::from_rgb(0.74, 0.80, 0.90)),
+            .width(Length::Fixed(98.0))
+            .style(text::secondary),
         widget,
     ]
     .spacing(6)
     .align_y(Alignment::Center)
+    .into()
+}
+
+fn single_col_input<'a>(
+    label: &'a str,
+    val: &'a str,
+    enabled: bool,
+    on_change: impl Fn(String) -> Message + 'a,
+) -> Element<'a, Message> {
+    column![
+        text(label).size(10.5).style(text::secondary),
+        num_input(val, enabled, on_change)
+    ]
+    .spacing(2)
+    .width(Length::Fill)
     .into()
 }
 
@@ -1182,12 +1388,18 @@ fn two_col_inputs<'a>(
     f2: impl Fn(String) -> Message + 'a,
 ) -> Element<'a, Message> {
     row![
-        column![text(label1).size(10.5), num_input(val1, en1, f1)]
-            .spacing(2)
-            .width(Length::FillPortion(1)),
-        column![text(label2).size(10.5), num_input(val2, en2, f2)]
-            .spacing(2)
-            .width(Length::FillPortion(1)),
+        column![
+            text(label1).size(10.5).style(text::secondary),
+            num_input(val1, en1, f1)
+        ]
+        .spacing(2)
+        .width(Length::FillPortion(1)),
+        column![
+            text(label2).size(10.5).style(text::secondary),
+            num_input(val2, en2, f2)
+        ]
+        .spacing(2)
+        .width(Length::FillPortion(1)),
     ]
     .spacing(6)
     .into()

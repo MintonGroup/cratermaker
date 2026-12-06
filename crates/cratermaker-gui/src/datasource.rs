@@ -69,7 +69,10 @@ impl ActiveWorkerHandle {
 
         let label = match &job {
             WorkerJob::BuildGrid(cfg) => {
-                format!("Building {} ({}) mesh...", cfg.target.name, cfg.surface.model)
+                format!(
+                    "Building {} ({}) mesh...",
+                    cfg.target.name, cfg.surface.model
+                )
             }
             WorkerJob::RunIntervals { intervals, .. } => {
                 format!("Running {} interval(s)...", intervals.len())
@@ -139,26 +142,27 @@ impl ActiveWorkerHandle {
                     }
                     let step_num = step_i + 1;
                     let tx_prog = &tx;
-                    let mut progress_cb = |prog: &SimulationProgress,
-                                           face_elev: &ndarray::Array1<f64>,
-                                           _node_elev: &ndarray::Array1<f64>| {
-                        if last_emit.elapsed() >= Duration::from_millis(110)
-                            || prog.crater_index == prog.total_craters
-                        {
-                            last_emit = Instant::now();
-                            let snap = if live_intra {
-                                Some(face_elev.to_vec())
-                            } else {
-                                None
-                            };
-                            let _ = tx_prog.send(WorkerUpdate::IntraProgress {
-                                progress: prog.clone(),
-                                interval_step: step_num,
-                                interval_total: total_iv,
-                                live_elev: snap,
-                            });
-                        }
-                    };
+                    let mut progress_cb =
+                        |prog: &SimulationProgress,
+                         face_elev: &ndarray::Array1<f64>,
+                         _node_elev: &ndarray::Array1<f64>| {
+                            if last_emit.elapsed() >= Duration::from_millis(110)
+                                || prog.crater_index == prog.total_craters
+                            {
+                                last_emit = Instant::now();
+                                let snap = if live_intra {
+                                    Some(face_elev.to_vec())
+                                } else {
+                                    None
+                                };
+                                let _ = tx_prog.send(WorkerUpdate::IntraProgress {
+                                    progress: prog.clone(),
+                                    interval_step: step_num,
+                                    interval_total: total_iv,
+                                    live_elev: snap,
+                                });
+                            }
+                        };
 
                     match sim.populate_interval(
                         t_start,

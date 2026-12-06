@@ -5,6 +5,7 @@ pub mod counting;
 pub mod crater;
 pub mod error;
 pub mod fft;
+#[cfg(feature = "gdal")]
 pub mod gis;
 pub mod impact;
 pub mod math;
@@ -15,6 +16,7 @@ pub mod quasimc;
 pub mod rng;
 pub mod rootfind;
 pub mod scaling;
+#[cfg(feature = "gdal")]
 pub mod simulation;
 pub(crate) mod storage_common;
 pub mod subsurface;

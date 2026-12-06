@@ -93,8 +93,8 @@ impl ViewportCamera {
         match self.mode {
             ViewMode::Global => {
                 let zoom_scale = ((self.global_distance - 1.0).max(0.05) / 1.85).clamp(0.08, 1.5);
-                self.global_lon_deg = (self.global_lon_deg - dx_px * scale * zoom_scale)
-                    .rem_euclid(360.0);
+                self.global_lon_deg =
+                    (self.global_lon_deg - dx_px * scale * zoom_scale).rem_euclid(360.0);
                 if self.global_lon_deg >= 180.0 {
                     self.global_lon_deg -= 360.0;
                 }
@@ -287,17 +287,20 @@ impl ViewportCamera {
                 let tan_half = (0.5 * self.fov_y_rad).tan();
 
                 let (eye, target, up) = self.eye_target_up();
-                let forward = normalize3([
-                    target[0] - eye[0],
-                    target[1] - eye[1],
-                    target[2] - eye[2],
-                ]);
+                let forward =
+                    normalize3([target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]]);
                 let right = normalize3(cross3(forward, up));
                 let cam_up = normalize3(cross3(right, forward));
                 let ray_dir = normalize3([
-                    forward[0] + ndc_x * aspect * tan_half * right[0] + ndc_y * tan_half * cam_up[0],
-                    forward[1] + ndc_x * aspect * tan_half * right[1] + ndc_y * tan_half * cam_up[1],
-                    forward[2] + ndc_x * aspect * tan_half * right[2] + ndc_y * tan_half * cam_up[2],
+                    forward[0]
+                        + ndc_x * aspect * tan_half * right[0]
+                        + ndc_y * tan_half * cam_up[0],
+                    forward[1]
+                        + ndc_x * aspect * tan_half * right[1]
+                        + ndc_y * tan_half * cam_up[1],
+                    forward[2]
+                        + ndc_x * aspect * tan_half * right[2]
+                        + ndc_y * tan_half * cam_up[2],
                 ]);
                 if ray_dir[2].abs() < 1.0e-5 {
                     return None;
@@ -353,7 +356,8 @@ impl ViewportCamera {
                 // keeps consistent relief illumination across both hemispheres while responding
                 // to the Sun Azimuth & Elevation sliders.
                 let (eye, target, up) = self.eye_target_up();
-                let to_cam = normalize3([eye[0] - target[0], eye[1] - target[1], eye[2] - target[2]]);
+                let to_cam =
+                    normalize3([eye[0] - target[0], eye[1] - target[1], eye[2] - target[2]]);
                 let right = normalize3(cross3(up, to_cam));
                 let north = normalize3(cross3(to_cam, right));
                 let horiz_e = el.cos() * az.sin();
@@ -431,10 +435,8 @@ fn mul_mat4(a: [[f32; 4]; 4], b: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
     let mut out = [[0.0_f32; 4]; 4];
     for c in 0..4 {
         for r in 0..4 {
-            out[c][r] = a[0][r] * b[c][0]
-                + a[1][r] * b[c][1]
-                + a[2][r] * b[c][2]
-                + a[3][r] * b[c][3];
+            out[c][r] =
+                a[0][r] * b[c][0] + a[1][r] * b[c][1] + a[2][r] * b[c][2] + a[3][r] * b[c][3];
         }
     }
     out

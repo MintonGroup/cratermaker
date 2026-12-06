@@ -60,32 +60,88 @@ impl PolygonTarget {
 /// Active pointer tool in the 3D viewport (`Header Bar -> Viewport Tool`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewportTool {
-    /// Default: Left-drag orbits, Left-click inspects face/crater/borehole, Shift+Drag draws Analysis Cap.
-    OrbitInspect,
-    /// Click center + drag radius to define a Spherical Cap.
+    /// Surface navigation (`Grab` / `Grabbing` hand cursor): Left-drag orbits, Right-drag pans, Scroll zooms.
+    Navigate,
+    /// Item picking/selection (`Idle` standard wedge arrow cursor): Left-click selects face, crater & borehole.
+    Select,
+    /// Click center + drag radius to define a Spherical Cap (`Crosshair` cursor).
     DrawCap(CapTarget),
-    /// Click vertices on globe/ENU to build a closed Spherical Polygon (double-click to close).
+    /// Click vertices on globe/ENU to build a closed Spherical Polygon (`Crosshair` cursor; double-click to close).
     DrawPolygon(PolygonTarget),
-    /// Click (or click-drag radius) on globe/ENU to immediately form a crater.
+    /// Click (or click-drag radius) on globe/ENU to immediately form a crater (`Crosshair` cursor).
     EmplaceCrater,
 }
 
 /// Pointer interaction events emitted by the 3D viewport widget.
 #[derive(Debug, Clone, Copy)]
 pub enum ViewportInteraction {
-    Orbit { dx: f32, dy: f32, height: f32 },
-    Pan { dx: f32, dy: f32, height: f32 },
+    Orbit {
+        dx: f32,
+        dy: f32,
+        height: f32,
+    },
+    Pan {
+        dx: f32,
+        dy: f32,
+        height: f32,
+    },
     Zoom(f32),
-    Hover { x: f32, y: f32, w: f32, h: f32 },
-    InspectClick { x: f32, y: f32, w: f32, h: f32 },
-    CapDragStart { target: CapTarget, x: f32, y: f32, w: f32, h: f32 },
-    CapDragMove { x: f32, y: f32, w: f32, h: f32 },
-    CapDragEnd { target: CapTarget },
-    PolygonVertexClick { target: PolygonTarget, x: f32, y: f32, w: f32, h: f32 },
-    PolygonClose { target: PolygonTarget },
-    EmplaceStart { x: f32, y: f32, w: f32, h: f32 },
-    EmplaceMove { x: f32, y: f32, w: f32, h: f32 },
-    EmplaceEnd { x: f32, y: f32, w: f32, h: f32 },
+    Hover {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    },
+    InspectClick {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    },
+    CapDragStart {
+        target: CapTarget,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    },
+    CapDragMove {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    },
+    CapDragEnd {
+        target: CapTarget,
+    },
+    PolygonVertexClick {
+        target: PolygonTarget,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    },
+    PolygonClose {
+        target: PolygonTarget,
+    },
+    EmplaceStart {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    },
+    EmplaceMove {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    },
+    EmplaceEnd {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    },
 }
 
 /// Construct the interactive 3D planetary viewport element.
@@ -96,7 +152,9 @@ pub fn terrain_viewport<'a, Message: 'a>(
     map_msg: fn(ViewportInteraction) -> Message,
 ) -> Element<'a, Message> {
     let effective_tool = match tool {
-        ViewportTool::OrbitInspect if shift_held => ViewportTool::DrawCap(CapTarget::AnalysisFocus),
+        ViewportTool::Navigate | ViewportTool::Select if shift_held => {
+            ViewportTool::DrawCap(CapTarget::AnalysisFocus)
+        }
         other => other,
     };
 
@@ -105,7 +163,7 @@ pub fn terrain_viewport<'a, Message: 'a>(
         mesh_rev: viewer.mesh_revision(),
         overlay_lines: viewer.overlay_lines().clone(),
         lines_rev: viewer.overlay_revision(),
-        colormap: viewer.colormap,
+        colormap: viewer.effective_colormap(),
         camera: viewer.camera,
         lighting: viewer.lighting_params(),
         tool: effective_tool,
@@ -120,7 +178,7 @@ pub fn terrain_viewport<'a, Message: 'a>(
     .width(Length::Fill)
     .height(Length::Fill)
     .style(|_| container::Style {
-        background: Some(Color::from_rgb(0.042, 0.050, 0.072).into()),
+        background: Some(Color::BLACK.into()),
         ..Default::default()
     })
     .into()
@@ -132,7 +190,6 @@ pub struct ViewportPointerState {
     panning: bool,
     dragging_cap: Option<CapTarget>,
     emplacing: bool,
-    press_origin: Option<Point>,
     last_pos: Option<Point>,
     last_click_instant: Option<Instant>,
 }
@@ -166,12 +223,22 @@ impl<Message> iced::widget::shader::Program<Message> for ViewportShaderProgram<M
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 if let Some(pos) = cursor.position_in(bounds) {
-                    state.press_origin = Some(pos);
                     state.last_pos = Some(pos);
                     match self.tool {
-                        ViewportTool::OrbitInspect => {
+                        ViewportTool::Navigate => {
                             state.orbiting = true;
                             return Some(Action::capture());
+                        }
+                        ViewportTool::Select => {
+                            return Some(
+                                Action::publish(emit(ViewportInteraction::InspectClick {
+                                    x: pos.x,
+                                    y: pos.y,
+                                    w: bounds.width,
+                                    h: bounds.height,
+                                }))
+                                .and_capture(),
+                            );
                         }
                         ViewportTool::DrawCap(target) => {
                             state.dragging_cap = Some(target);
@@ -257,20 +324,6 @@ impl<Message> iced::widget::shader::Program<Message> for ViewportShaderProgram<M
                 }
                 if state.orbiting {
                     state.orbiting = false;
-                    if let (Some(orig), Some(last)) = (state.press_origin.take(), state.last_pos) {
-                        let moved = (last.x - orig.x).hypot(last.y - orig.y);
-                        if moved < 4.5 {
-                            return Some(
-                                Action::publish(emit(ViewportInteraction::InspectClick {
-                                    x: last.x,
-                                    y: last.y,
-                                    w: bounds.width,
-                                    h: bounds.height,
-                                }))
-                                .and_capture(),
-                            );
-                        }
-                    }
                 }
             }
             Event::Mouse(mouse::Event::ButtonReleased(
@@ -354,7 +407,9 @@ impl<Message> iced::widget::shader::Program<Message> for ViewportShaderProgram<M
                     mouse::ScrollDelta::Pixels { y, .. } => *y / 36.0,
                 };
                 if lines.abs() > 1.0e-4 {
-                    return Some(Action::publish(emit(ViewportInteraction::Zoom(lines))).and_capture());
+                    return Some(
+                        Action::publish(emit(ViewportInteraction::Zoom(lines))).and_capture(),
+                    );
                 }
             }
             _ => {}
@@ -394,15 +449,18 @@ impl<Message> iced::widget::shader::Program<Message> for ViewportShaderProgram<M
         {
             return mouse::Interaction::default();
         }
-        if state.dragging_cap.is_some()
-            || state.emplacing
-            || !matches!(self.tool, ViewportTool::OrbitInspect)
-        {
-            mouse::Interaction::Crosshair
-        } else if state.orbiting || state.panning {
-            mouse::Interaction::Grabbing
-        } else {
-            mouse::Interaction::Grab
+        if state.orbiting || state.panning {
+            return mouse::Interaction::Grabbing;
+        }
+        if state.dragging_cap.is_some() || state.emplacing {
+            return mouse::Interaction::Crosshair;
+        }
+        match self.tool {
+            ViewportTool::Navigate => mouse::Interaction::Grab,
+            ViewportTool::Select => mouse::Interaction::Idle,
+            ViewportTool::DrawCap(_)
+            | ViewportTool::DrawPolygon(_)
+            | ViewportTool::EmplaceCrater => mouse::Interaction::Crosshair,
         }
     }
 }
@@ -413,11 +471,7 @@ pub struct IcedTerrainPipeline {
 }
 
 impl iced::widget::shader::Pipeline for IcedTerrainPipeline {
-    fn new(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        format: wgpu::TextureFormat,
-    ) -> Self {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         Self {
             gpu: TerrainGpuRenderer::new(device, queue, format),
             phys_rect: (0, 0, 1, 1),

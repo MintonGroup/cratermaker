@@ -17,7 +17,9 @@ use crate::surface::kdtree::SphericalKDTree;
 use crate::{CratermakerError, Result};
 use gdal::raster::{Buffer, GdalDataType, RasterCreationOptions};
 use gdal::spatial_ref::{AxisMappingStrategy, CoordTransform, SpatialRef};
-use gdal::vector::{Feature, Geometry, LayerAccess, LayerOptions, OGRFieldType, OGRwkbGeometryType};
+use gdal::vector::{
+    Feature, Geometry, LayerAccess, LayerOptions, OGRFieldType, OGRwkbGeometryType,
+};
 use gdal::{Dataset, DriverManager};
 use std::f64::consts::SQRT_2;
 use std::fs::{self, File};
@@ -158,7 +160,8 @@ pub fn extract_local_dem_patch(
         src_datasets.push(ds);
     }
 
-    let dst_wkt = planetary_local_aeqd_wkt(body_name, body_radius_m, center_lon_deg, center_lat_deg);
+    let dst_wkt =
+        planetary_local_aeqd_wkt(body_name, body_radius_m, center_lon_deg, center_lat_deg);
     let dst_srs = spatial_ref_from_wkt(&dst_wkt)?;
 
     // Determine effective pixel resolution in meters if not explicitly specified
@@ -214,7 +217,9 @@ pub fn extract_local_dem_patch(
             let units = b1.unit();
             let raw_scale = b1.scale().unwrap_or(1.0);
             val_offset = b1.offset().unwrap_or(0.0);
-            unit_scale = if units.to_ascii_uppercase().contains("KILOMETER") || units.eq_ignore_ascii_case("km") {
+            unit_scale = if units.to_ascii_uppercase().contains("KILOMETER")
+                || units.eq_ignore_ascii_case("km")
+            {
                 1000.0 * raw_scale
             } else {
                 raw_scale
@@ -230,7 +235,8 @@ pub fn extract_local_dem_patch(
         .iter()
         .map(|&v| {
             let vf = v as f64;
-            if !vf.is_finite() || (vf - nodata_f64).abs() <= 1.0e30_f64.min(nodata_f64.abs() * 1e-5) {
+            if !vf.is_finite() || (vf - nodata_f64).abs() <= 1.0e30_f64.min(nodata_f64.abs() * 1e-5)
+            {
                 f32::NAN
             } else {
                 ((vf * unit_scale) + val_offset) as f32
@@ -411,7 +417,8 @@ pub fn export_local_geotiff_dem(
     let height = width;
     let half_span = 0.5 * (width as f64) * pix;
 
-    let dst_wkt = planetary_local_aeqd_wkt(body_name, body_radius_m, center_lon_deg, center_lat_deg);
+    let dst_wkt =
+        planetary_local_aeqd_wkt(body_name, body_radius_m, center_lon_deg, center_lat_deg);
     let dst_srs = spatial_ref_from_wkt(&dst_wkt)?;
     let geog_wkt = planetary_geographic_wkt(body_name, body_radius_m);
     let geog_srs = spatial_ref_from_wkt(&geog_wkt)?;
@@ -461,9 +468,8 @@ pub fn export_local_geotiff_dem(
     let _ = opts.add_name_value("PREDICTOR", "3");
     let _ = opts.add_name_value("TILED", "YES");
 
-    let mut ds = gtiff.create_with_band_type_with_options::<f32, _>(
-        out_path, width, height, 1, &opts,
-    )?;
+    let mut ds =
+        gtiff.create_with_band_type_with_options::<f32, _>(out_path, width, height, 1, &opts)?;
     ds.set_spatial_ref(&dst_srs)?;
     ds.set_geo_transform(&[-half_span, pix, 0.0, half_span, 0.0, -pix])?;
 
@@ -682,10 +688,7 @@ pub fn export_craters_scc(
     writeln!(w, "Total_area = {} <km²>", counting_area_m2 * 1e-6)?;
     writeln!(w, "#")?;
     writeln!(w, "# crater_diameters")?;
-    writeln!(
-        w,
-        "crater = {{diam, fraction, lon, lat, topo_scale_factor"
-    )?;
+    writeln!(w, "crater = {{diam, fraction, lon, lat, topo_scale_factor")?;
     for c in craters {
         let diam_km = c.diameter_m * 1e-3;
         writeln!(w, "{diam_km}\t1.0\t{}\t{}\t 1", c.lon_deg, c.lat_deg)?;
@@ -792,9 +795,7 @@ pub fn export_craters_parquet(out_path: &Path, craters: &[ExportCraterRecord]) -
     let batch = RecordBatch::try_new(schema.clone(), columns)
         .map_err(|e| CratermakerError::Storage(format!("Arrow RecordBatch error: {e}")))?;
     let props = WriterProperties::builder()
-        .set_compression(Compression::ZSTD(
-            ZstdLevel::try_new(3).unwrap_or_default(),
-        ))
+        .set_compression(Compression::ZSTD(ZstdLevel::try_new(3).unwrap_or_default()))
         .build();
     let file = File::create(out_path)?;
     let mut writer = ArrowWriter::try_new(file, schema, Some(props))
@@ -930,7 +931,11 @@ fn fill_nan_nearest_or_mean(grid: &mut [f32], width: usize, height: usize) {
     if cnt == grid.len() {
         return;
     }
-    let fallback = if cnt > 0 { (sum / cnt as f64) as f32 } else { 0.0 };
+    let fallback = if cnt > 0 {
+        (sum / cnt as f64) as f32
+    } else {
+        0.0
+    };
     if cnt == 0 {
         grid.fill(0.0);
         return;
@@ -1017,29 +1022,21 @@ mod tests {
 
         let m = build_icosphere_voronoi(4, INT_FILL_VALUE);
         let fnc = Array2::from_shape_vec((m.n_face, 6), m.face_node_connectivity).unwrap();
-        let grid = SurfaceGrid::from_topology(
-            Array1::from(m.node_lon),
-            Array1::from(m.node_lat),
-            fnc,
-        )
-        .unwrap();
+        let grid =
+            SurfaceGrid::from_topology(Array1::from(m.node_lon), Array1::from(m.node_lat), fnc)
+                .unwrap();
 
         let r_moon = 1737.53e3;
         let elev: Vec<f64> = (0..grid.n_face)
-            .map(|f| 1000.0 * grid.face_lat[f].to_radians().sin() + 500.0 * grid.face_lon[f].to_radians().cos())
+            .map(|f| {
+                1000.0 * grid.face_lat[f].to_radians().sin()
+                    + 500.0 * grid.face_lon[f].to_radians().cos()
+            })
             .collect();
 
         let tif_path = dir.join("local_dem.tif");
         export_local_geotiff_dem(
-            &tif_path,
-            &grid,
-            &elev,
-            "Moon",
-            r_moon,
-            15.0,
-            10.0,
-            250e3,
-            10e3,
+            &tif_path, &grid, &elev, "Moon", r_moon, 15.0, 10.0, 250e3, 10e3,
         )
         .unwrap();
         assert!(tif_path.exists());
@@ -1057,16 +1054,25 @@ mod tests {
         .unwrap();
         assert!(!patch.interior_elev_m.is_empty());
 
-        let sampled = sample_raster_onto_lonlat(&tif_path, &[15.0], &[10.0], "Moon", r_moon).unwrap();
+        let sampled =
+            sample_raster_onto_lonlat(&tif_path, &[15.0], &[10.0], "Moon", r_moon).unwrap();
         let expected = 1000.0 * 10.0_f64.to_radians().sin() + 500.0 * 15.0_f64.to_radians().cos();
-        assert!((sampled[0] - expected).abs() < 150.0, "sampled={} expected={}", sampled[0], expected);
+        assert!(
+            (sampled[0] - expected).abs() < 150.0,
+            "sampled={} expected={}",
+            sampled[0],
+            expected
+        );
 
         // Vector GeoJSON + GPKG + SCC + CSV + VTP exports
         let craters = vec![ExportCraterRecord::circular(
             1, 15.0, 10.0, 42_000.0, 3_100.0, 0.05, 3800.0, "complex",
         )];
         let geojson_p = dir.join("craters.geojson");
-        export_craters_ogr(&geojson_p, "GeoJSON", "observed", "Moon", r_moon, &craters, 36).unwrap();
+        export_craters_ogr(
+            &geojson_p, "GeoJSON", "observed", "Moon", r_moon, &craters, 36,
+        )
+        .unwrap();
         assert!(geojson_p.exists());
 
         let gpkg_p = dir.join("craters.gpkg");

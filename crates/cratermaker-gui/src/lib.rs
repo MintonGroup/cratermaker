@@ -50,6 +50,7 @@ pub struct CliOptions {
     pub vertical_exag: Option<f32>,
     pub interval_idx: Option<usize>,
     pub scalar_name: Option<String>,
+    pub ui_theme: Option<String>,
 }
 
 impl CliOptions {
@@ -81,7 +82,9 @@ impl CliOptions {
                 }
                 "--screenshot" => {
                     i += 1;
-                    let p = args.get(i).ok_or("--screenshot requires an output .png path")?;
+                    let p = args
+                        .get(i)
+                        .ok_or("--screenshot requires an output .png path")?;
                     opts.screenshot_path = Some(PathBuf::from(p));
                 }
                 "--ui-screenshot" => {
@@ -94,9 +97,7 @@ impl CliOptions {
                 "--size" => {
                     i += 1;
                     let s = args.get(i).ok_or("--size requires WxH (e.g. 1440x900)")?;
-                    let (w, h) = s
-                        .split_once('x')
-                        .ok_or("--size must be formatted as WxH")?;
+                    let (w, h) = s.split_once('x').ok_or("--size must be formatted as WxH")?;
                     opts.width = w.parse().map_err(|_| "invalid width")?;
                     opts.height = h.parse().map_err(|_| "invalid height")?;
                 }
@@ -151,20 +152,28 @@ impl CliOptions {
                     let sc = args.get(i).ok_or("--scalar requires a variable name")?;
                     opts.scalar_name = Some(sc.clone());
                 }
+                "--theme" => {
+                    i += 1;
+                    let th = args
+                        .get(i)
+                        .ok_or("--theme requires a theme name (e.g. System, Dark, Light)")?;
+                    opts.ui_theme = Some(th.clone());
+                }
                 "--help" | "-h" => {
                     println!(
                         "Usage: cratermaker-gui [OPTIONS] [PATH]\n\
                          Options:\n\
-                         \x20 --list                         List discovered gallery .vtksz & sim_dir presets\n\
-                         \x20 --open <PATH>                  Open a Cratermaker sim_dir or .vtksz scene\n\
+                         \x20 --list                         List discovered gallery .vtksz & simulation presets\n\
+                         \x20 --open <PATH>                  Open a Cratermaker simulation directory or .vtksz scene\n\
                          \x20 --preset <SUBSTR>              Open first preset matching substring (e.g. '1.2' or '1.5')\n\
                          \x20 --demo-sim                     Launch with an initialized multi-interval Moon simulation\n\
                          \x20 --mode <global|local>          Set initial projection mode\n\
                          \x20 --region <lon,lat,radius_km>   Select spherical cap region (in degrees & km)\n\
-                         \x20 --colormap <NAME>              Lunar Greys | Viridis | Inferno | Cividis | Coolwarm | Shaded Clay\n\
+                         \x20 --colormap <NAME>              Matte Grey | Cividis | Lunar Greys | Viridis | Inferno | Coolwarm | Shaded Clay\n\
                          \x20 --exag <FLOAT>                 Vertical exaggeration factor\n\
                          \x20 --interval <IDX>               Simulation interval index (0..N-1)\n\
                          \x20 --scalar <VAR>                 Active scalar field name\n\
+                         \x20 --theme <NAME>                 UI theme (System | Dark | Light | Nord | Solarized Dark | ...)\n\
                          \x20 --screenshot <OUT.PNG>         Render 3D viewport headlessly to PNG and exit\n\
                          \x20 --ui-screenshot <OUT.PNG>      Open full GUI window, snapshot UI + 3D view, and exit\n\
                          \x20 --size <WxH>                   Screenshot/window dimensions (default: 1440x900)"
@@ -175,7 +184,9 @@ impl CliOptions {
                     opts.open_path = Some(PathBuf::from(positional));
                 }
                 unknown => {
-                    return Err(format!("Unknown argument '{unknown}' (pass --help for usage)"));
+                    return Err(format!(
+                        "Unknown argument '{unknown}' (pass --help for usage)"
+                    ));
                 }
             }
             i += 1;
@@ -213,6 +224,7 @@ pub struct ViewerState {
 
     pub scene: LoadedScene,
     pub camera: ViewportCamera,
+    pub show_scalar_layer: bool,
     pub colormap: Colormap,
     pub auto_scalar_range: bool,
     pub manual_vmin: f32,
@@ -297,16 +309,17 @@ impl ViewerState {
             pending_zone_standoff: 3.0,
             scene: preview_scene,
             camera: ViewportCamera::default(),
-            colormap: Colormap::LunarGreys,
+            show_scalar_layer: false,
+            colormap: Colormap::Cividis,
             auto_scalar_range: true,
             manual_vmin: -4000.0,
             manual_vmax: 4000.0,
             sensing_depth_m: 1.0,
-            vertical_exag: 2.0,
+            vertical_exag: 1.0,
             sun_azimuth_deg: 315.0,
-            sun_elevation_deg: 24.0,
-            hillshade_strength: 0.92,
-            ambient_strength: 0.16,
+            sun_elevation_deg: 35.0,
+            hillshade_strength: 1.0,
+            ambient_strength: 0.05,
             overlay_settings: OverlaySettings::default(),
             analysis_region: RegionShape::FullDomain,
             csfd_mode: CsfdPlotMode::Cumulative,
@@ -352,7 +365,11 @@ impl ViewerState {
             state.select_preset(idx)?;
         } else if opts.screenshot_path.is_some() {
             // Headless `--screenshot` with no explicit target defaults to `1.2` preset if present
-            if let Some(idx) = state.presets.iter().position(|p| p.label.starts_with("1.2 ")) {
+            if let Some(idx) = state
+                .presets
+                .iter()
+                .position(|p| p.label.starts_with("1.2 "))
+            {
                 let _ = state.select_preset(idx);
             } else {
                 state.rebuild_all();
@@ -366,14 +383,17 @@ impl ViewerState {
         if let Some(iv) = opts.interval_idx {
             state.set_interval_index(iv);
         }
-        if let Some(sc_name) = &opts.scalar_name
-            && let Some(pos) = state
+        if let Some(sc_name) = &opts.scalar_name {
+            if sc_name.eq_ignore_ascii_case("none") {
+                state.show_scalar_layer = false;
+            } else if let Some(pos) = state
                 .scene
                 .scalar_names
                 .iter()
                 .position(|s| s.eq_ignore_ascii_case(sc_name))
-        {
-            state.set_scalar_index(pos);
+            {
+                state.set_scalar_index(pos);
+            }
         }
         if let Some(reg) = opts.region {
             state.custom_region = Some(reg);
@@ -391,7 +411,12 @@ impl ViewerState {
             state.camera.mode = mode;
         }
         if let Some(cm) = opts.colormap {
-            state.colormap = cm;
+            if cm == Colormap::MatteGrey {
+                state.show_scalar_layer = false;
+            } else {
+                state.show_scalar_layer = true;
+                state.colormap = cm;
+            }
         }
         if let Some(ex) = opts.vertical_exag {
             state.vertical_exag = ex.clamp(0.1, 50.0);
@@ -405,7 +430,8 @@ impl ViewerState {
     /// with Subsurface stratigraphy, Regional Mare Deposit, Protected Zone, Observed Craters,
     /// Borehole inspection, and CSFD curve populated.
     pub fn initialize_demo_simulation(&mut self) -> Result<(), String> {
-        let demo_dir = std::env::temp_dir().join(format!("cratermaker_gui_demo_{}", std::process::id()));
+        let demo_dir =
+            std::env::temp_dir().join(format!("cratermaker_gui_demo_{}", std::process::id()));
         let _ = fs::remove_dir_all(&demo_dir);
         let mut cfg = default_gui_config();
         cfg.sim_dir = demo_dir;
@@ -490,11 +516,11 @@ impl ViewerState {
             self.cached_observed_craters = sim.observed_craters.clone();
             self.cached_emplaced_craters = sim.emplaced_craters.clone();
             self.scene.sync_from_simulation(sim, self.sensing_depth_m);
-            if let Some(pt) = self.inspected_point {
-                self.inspected_borehole = extract_borehole_from_sim(sim, pt.face_idx);
-            }
         }
         self.rebuild_all();
+        if let Some(pt) = self.inspected_point {
+            self.inspect_lonlat(pt.lon_deg, pt.lat_deg);
+        }
     }
 
     /// Reset to a fresh unlocked Moon Setup Preview (`New` or `Unlock Target & Surface (Full Regrid)`).
@@ -519,7 +545,7 @@ impl ViewerState {
         self.apply_scene_defaults();
         self.rebuild_all();
         self.status_text = format!(
-            "Setup Mode unlocked — configure Target & Surface, then click 'Build / Apply Surface Grid' ({})",
+            "Setup mode unlocked — configure Target & Surface, then click 'Build Surface Grid' ({})",
             self.config.sim_dir.display()
         );
     }
@@ -552,23 +578,18 @@ impl ViewerState {
             self.camera.focus_global_on(cap.lon_deg, cap.lat_deg);
         }
 
+        // Default to Cratermaker's uniform `#e0e0e0` diffuse matte grey (`show_scalar_layer = false`),
+        // with `Cividis` preselected when the user turns on a scalar layer.
+        self.show_scalar_layer = false;
         let sc_name = self.scene.current_scalar_name();
         if sc_name.contains("tbol") || sc_name.contains("temp") {
             self.colormap = Colormap::Inferno;
-            self.vertical_exag = 1.5;
-        } else if sc_name.contains("regolith") || sc_name.starts_with("material:") {
-            self.colormap = Colormap::Viridis;
-            self.vertical_exag = 2.0;
-        } else if self.scene.body_radius_m < 50_000.0 {
+        } else if sc_name == "surface_albedo" {
             self.colormap = Colormap::LunarGreys;
-            self.vertical_exag = 1.0;
-        } else if self.camera.mode == ViewMode::Local {
-            self.colormap = Colormap::LunarGreys;
-            self.vertical_exag = 1.5;
         } else {
-            self.colormap = Colormap::LunarGreys;
-            self.vertical_exag = 2.5;
+            self.colormap = Colormap::Cividis;
         }
+        self.vertical_exag = 1.0;
     }
 
     pub fn select_preset(&mut self, idx: usize) -> Result<(), String> {
@@ -609,7 +630,9 @@ impl ViewerState {
             path
         };
 
-        if target_dir.is_dir() && let Ok(sim) = Simulation::open(target_dir) {
+        if target_dir.is_dir()
+            && let Ok(sim) = Simulation::open(target_dir)
+        {
             if let Some(idx) = self
                 .presets
                 .iter()
@@ -618,11 +641,11 @@ impl ViewerState {
                 self.selected_preset_idx = Some(idx);
             } else {
                 let label = format!(
-                    "SimDir: {}",
+                    "Simulation: {}",
                     target_dir
                         .file_name()
                         .and_then(|s| s.to_str())
-                        .unwrap_or("sim_dir")
+                        .unwrap_or("simulation")
                 );
                 self.presets.insert(
                     0,
@@ -710,16 +733,31 @@ impl ViewerState {
     }
 
     pub fn set_scalar_index(&mut self, idx: usize) {
+        self.show_scalar_layer = true;
         if self.scene.set_scalar_index(idx).is_ok() {
             let sc_name = self.scene.current_scalar_name();
-            if sc_name.contains("regolith") || sc_name.starts_with("material:") {
-                self.colormap = Colormap::Viridis;
-            } else if sc_name.contains("tbol") || sc_name.contains("temp") {
+            if sc_name.contains("tbol") || sc_name.contains("temp") {
                 self.colormap = Colormap::Inferno;
             } else if sc_name == "surface_albedo" {
                 self.colormap = Colormap::LunarGreys;
+            } else if self.colormap == Colormap::MatteGrey {
+                self.colormap = Colormap::Cividis;
             }
             self.rebuild_mesh();
+        } else {
+            // Index was already active; ensure scalar visibility is enabled and non-matte LUT selected
+            if self.colormap == Colormap::MatteGrey {
+                self.colormap = Colormap::Cividis;
+            }
+        }
+    }
+
+    /// Active colormap LUT uploaded to GPU (`MatteGrey` when `Layer == "none"`).
+    pub fn effective_colormap(&self) -> Colormap {
+        if self.show_scalar_layer {
+            self.colormap
+        } else {
+            Colormap::MatteGrey
         }
     }
 
@@ -1007,7 +1045,13 @@ impl ViewerState {
         }
     }
 
-    pub fn finish_emplace_drag(&mut self, x: f32, y: f32, w: f32, h: f32) -> Option<ManualCraterSpec> {
+    pub fn finish_emplace_drag(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    ) -> Option<ManualCraterSpec> {
         let anchor = self.emote_drag_anchor.take()?;
         let preview = self.live_cap_preview.take();
         let diam_m = if let Some(cur) = self.pick_viewport_lonlat(x, y, w, h) {
@@ -1038,11 +1082,9 @@ impl ViewerState {
     }
 
     pub fn rebuild_mesh(&mut self) {
-        let mesh = self.scene.build_render_mesh(
-            self.camera.mode,
-            self.custom_region,
-            self.vertical_exag,
-        );
+        let mesh =
+            self.scene
+                .build_render_mesh(self.camera.mode, self.custom_region, self.vertical_exag);
         if self.auto_scalar_range {
             self.manual_vmin = mesh.scalar_min;
             self.manual_vmax = mesh.scalar_max;
@@ -1096,13 +1138,13 @@ impl ViewerState {
 
     pub fn refresh_status_text(&mut self) {
         let mode_str = match self.camera.mode {
-            ViewMode::Global => "Global Sphere",
-            ViewMode::Local => "Local ENU",
+            ViewMode::Global => "Global sphere",
+            ViewMode::Local => "Local view",
         };
         let lock_str = if self.grid_locked {
-            "Grid Locked"
+            "Grid locked"
         } else {
-            "Setup Unlocked"
+            "Setup mode"
         };
         let cursor_str = if let Some((lon, lat)) = self.cursor_lonlat {
             format!(" | Cursor ({lon:+.2}°, {lat:+.2}°)")
@@ -1110,7 +1152,7 @@ impl ViewerState {
             String::new()
         };
         self.status_text = format!(
-            "{} | {} | {} | {} tris | Elev [{:.0} m, {:+.0} m] | Obs: {}{}",
+            "{} | {} | {} | {} triangles | Elevation [{:.0} m, {:+.0} m] | Observed craters: {}{}",
             self.scene.body_name,
             lock_str,
             mode_str,
@@ -1166,16 +1208,19 @@ impl ViewerState {
                 self.scene.current_interval_idx + 1
             )
         } else {
-            format!("Interval {iv} ({}/{total})", self.scene.current_interval_idx + 1)
+            format!(
+                "Interval {iv} ({}/{total})",
+                self.scene.current_interval_idx + 1
+            )
         }
     }
 }
 
 fn default_gui_config() -> SimulationConfig {
-    let mut cfg = SimulationConfig::default();
-    cfg.surface.grid_level = 5;
-    cfg.sim_dir = std::env::temp_dir().join("cratermaker_gui_workspace");
-    cfg
+    SimulationConfig {
+        sim_dir: std::env::temp_dir().join("cratermaker_gui_workspace"),
+        ..SimulationConfig::default()
+    }
 }
 
 fn cap_target_color(target: CapTarget) -> [f32; 4] {

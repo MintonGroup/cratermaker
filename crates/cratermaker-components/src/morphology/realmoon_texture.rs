@@ -1533,6 +1533,7 @@ impl HfieldModel {
             .collect()
     }
 
+    #[cfg(feature = "gdal")]
     /// Locate the packaged `hfield_model.nc` file relative to the current directory, executable,
     /// or compile-time workspace root.
     pub fn default_model_path() -> Option<std::path::PathBuf> {
@@ -1569,6 +1570,7 @@ impl HfieldModel {
         None
     }
 
+    #[cfg(feature = "gdal")]
     /// Load the packaged default `hfield_model.nc` directly in pure Rust via GDAL's NetCDF multidimensional driver.
     pub fn load_default() -> Result<Self> {
         let path = Self::default_model_path().ok_or_else(|| {
@@ -1580,6 +1582,7 @@ impl HfieldModel {
         Self::from_nc_file(&path)
     }
 
+    #[cfg(feature = "gdal")]
     /// Load an [`HfieldModel`] directly from a NetCDF4 (`hfield_model.nc`) file via GDAL's
     /// multidimensional raster API, handling both packed `Int16` (`scale_factor` + `_FillValue`)
     /// and unpacked `Float32`/`Float64` eigenvector arrays.
@@ -1843,6 +1846,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "gdal")]
     #[test]
     fn loads_packaged_hfield_model_via_gdal() {
         let model = HfieldModel::load_default().expect("load packaged hfield_model.nc");

@@ -208,8 +208,7 @@ pub fn point_in_spherical_polygon(
     for i in 0..n {
         let (xi, yi) = proj_verts[i];
         let (xj, yj) = proj_verts[j];
-        let intersects =
-            ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi) + xi);
+        let intersects = ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi) + xi);
         if intersects {
             inside = !inside;
         }
@@ -308,17 +307,29 @@ pub fn select_faces_and_area(
                 .collect();
             let geom_area = spherical_cap_area_m2(*radius_m, body_radius_m);
             let mesh_area: f64 = faces.iter().map(|&f| face_area_m2[f]).sum();
-            (faces, if geom_area > 0.0 { geom_area } else { mesh_area })
+            (
+                faces,
+                if geom_area > 0.0 {
+                    geom_area
+                } else {
+                    mesh_area
+                },
+            )
         }
         RegionShape::SphericalPolygon { vertices_lonlat } => {
             let faces: Vec<usize> = (0..n_face)
-                .filter(|&f| {
-                    point_in_spherical_polygon(face_lon[f], face_lat[f], vertices_lonlat)
-                })
+                .filter(|&f| point_in_spherical_polygon(face_lon[f], face_lat[f], vertices_lonlat))
                 .collect();
             let geom_area = spherical_polygon_area_m2(vertices_lonlat, body_radius_m);
             let mesh_area: f64 = faces.iter().map(|&f| face_area_m2[f]).sum();
-            (faces, if geom_area > 0.0 { geom_area } else { mesh_area })
+            (
+                faces,
+                if geom_area > 0.0 {
+                    geom_area
+                } else {
+                    mesh_area
+                },
+            )
         }
     }
 }
@@ -330,12 +341,7 @@ mod tests {
     #[test]
     fn spherical_polygon_handles_dateline_and_poles() {
         // Polygon straddling the antimeridian (±180°)
-        let poly = vec![
-            (175.0, -5.0),
-            (-175.0, -5.0),
-            (-175.0, 5.0),
-            (175.0, 5.0),
-        ];
+        let poly = vec![(175.0, -5.0), (-175.0, -5.0), (-175.0, 5.0), (175.0, 5.0)];
         assert!(point_in_spherical_polygon(179.5, 0.0, &poly));
         assert!(point_in_spherical_polygon(-179.5, 0.0, &poly));
         assert!(!point_in_spherical_polygon(0.0, 0.0, &poly));

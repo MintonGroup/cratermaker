@@ -100,9 +100,9 @@ pub fn discover_presets() -> Vec<PresetEntry> {
                 let name = dir
                     .file_name()
                     .and_then(|s| s.to_str())
-                    .unwrap_or("sim_dir");
+                    .unwrap_or("simulation");
                 presets.push(PresetEntry {
-                    label: format!("SimDir: {name}"),
+                    label: format!("Simulation: {name}"),
                     path: Some(dir),
                 });
             }
@@ -138,10 +138,7 @@ fn find_repo_root() -> Option<PathBuf> {
 }
 
 fn friendly_vtksz_label(path: &Path) -> String {
-    let raw_stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("scene");
+    let raw_stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("scene");
     let stem = raw_stem.strip_prefix("sphx_glr_").unwrap_or(raw_stem);
     match stem.to_ascii_lowercase().as_str() {
         "1.1-visualize_one_crater_001" => "1.1 Visualize One Crater (Moon)".into(),
@@ -152,7 +149,7 @@ fn friendly_vtksz_label(path: &Path) -> String {
         "1.6-emplace_crater_at_distance_001" => "1.6 Emplace Crater at Distance".into(),
         "1.7-load_phobos_dem_001" => "1.7 Phobos Global Shape DEM".into(),
         "1.8-moon_quasimc_001" | "1.8-moon_simulation_quasimc_001" => {
-            "1.8 Moon QuasiMC Global Simulation".into()
+            "1.8 Moon Quasi-Monte Carlo Global Simulation".into()
         }
         "1.9-paint_with_pds_001" => "1.9 Paint Crater with PDS Thermal".into(),
         _ => stem.replace('_', " "),
@@ -471,10 +468,8 @@ impl LoadedScene {
 
         // Filter triangles inside spherical cap (unless this is already a native local `.vtksz`
         // patch and the requested cap matches the native cap, in which case keep all triangles)
-        let keep_all = !self.is_global_coverage
-            && self
-                .native_local_cap
-                .is_some_and(|nc| nc == cap);
+        let keep_all =
+            !self.is_global_coverage && self.native_local_cap.is_some_and(|nc| nc == cap);
 
         let selected_tris: Vec<[u32; 3]> = if keep_all {
             self.triangles.clone()
@@ -484,11 +479,7 @@ impl LoadedScene {
                 .zip(self.tri_centers.par_iter())
                 .filter_map(|(&tri, &c)| {
                     let dot = c[0] * cap_dir_f32[0] + c[1] * cap_dir_f32[1] + c[2] * cap_dir_f32[2];
-                    if dot >= cos_thresh {
-                        Some(tri)
-                    } else {
-                        None
-                    }
+                    if dot >= cos_thresh { Some(tri) } else { None }
                 })
                 .collect()
         };
@@ -816,20 +807,19 @@ impl LoadedScene {
 
         let topo = read_grid_store(&grid_path)
             .map_err(|e| format!("Failed reading {}: {e}", grid_path.display()))?;
-        let grid = SurfaceGrid::from_topology(
-            topo.node_lon,
-            topo.node_lat,
-            topo.face_node_connectivity,
-        )
-        .map_err(|e| format!("Invalid grid topology in {}: {e}", grid_path.display()))?;
+        let grid =
+            SurfaceGrid::from_topology(topo.node_lon, topo.node_lat, topo.face_node_connectivity)
+                .map_err(|e| format!("Invalid grid topology in {}: {e}", grid_path.display()))?;
 
         let (body_name, body_radius_m) = detect_sim_dir_target(sim_dir);
 
         // Check for a `"local"` region (`HiResLocalSurface` or `DataSurface`)
         let native_local_cap = match read_grid_region(&grid_path, "local") {
-            Ok(Some(region)) if !region.face_indices.is_empty() => {
-                compute_region_cap_from_faces(&grid, region.face_indices.as_slice().unwrap_or(&[]), body_radius_m)
-            }
+            Ok(Some(region)) if !region.face_indices.is_empty() => compute_region_cap_from_faces(
+                &grid,
+                region.face_indices.as_slice().unwrap_or(&[]),
+                body_radius_m,
+            ),
             _ => None,
         };
 
@@ -862,7 +852,8 @@ impl LoadedScene {
 
                 for (name, payload) in &vars {
                     let len = payload.data.len();
-                    if (len == grid.n_face || len == grid.n_node) && !name.starts_with("is_local_") {
+                    if (len == grid.n_face || len == grid.n_node) && !name.starts_with("is_local_")
+                    {
                         scalar_names.push(name.clone());
                     }
                 }
@@ -1007,7 +998,8 @@ impl LoadedScene {
                         elev[i] = 0.35 * elev[i] + bowl + peak;
                         regolith[i] = (regolith[i] * 0.4 + 12.0) as f32;
                     } else if rn < 3.0 {
-                        let ejecta = rim_h * rn.powf(-3.0) * (1.0 - ((rn - 1.0) / 2.0).powi(2)).max(0.0);
+                        let ejecta =
+                            rim_h * rn.powf(-3.0) * (1.0 - ((rn - 1.0) / 2.0).powi(2)).max(0.0);
                         elev[i] += ejecta;
                         regolith[i] += (ejecta.max(0.0) * 0.65) as f32;
                     }
@@ -1100,7 +1092,10 @@ fn detect_sim_dir_target(sim_dir: &Path) -> (String, f64) {
 }
 
 fn infer_body_name_from_radius(r_m: f64) -> String {
-    let candidates = ["Moon", "Mars", "Mercury", "Venus", "Earth", "Phobos", "Ceres", "Vesta", "Europa", "Callisto", "Ganymede", "Titan", "Pluto"];
+    let candidates = [
+        "Moon", "Mars", "Mercury", "Venus", "Earth", "Phobos", "Ceres", "Vesta", "Europa",
+        "Callisto", "Ganymede", "Titan", "Pluto",
+    ];
     for name in candidates {
         if let Some(entry) = lookup_target_entry(name) {
             let rel = (r_m - entry.radius).abs() / entry.radius;
@@ -1242,12 +1237,8 @@ fn build_reference_globe(level: u32) -> ReferenceGlobe {
     let m = build_icosphere_voronoi(level as usize, INT_FILL_VALUE);
     let fnc = Array2::from_shape_vec((m.n_face, 6), m.face_node_connectivity)
         .expect("ref globe connectivity");
-    let grid = SurfaceGrid::from_topology(
-        Array1::from(m.node_lon),
-        Array1::from(m.node_lat),
-        fnc,
-    )
-    .expect("ref globe topology");
+    let grid = SurfaceGrid::from_topology(Array1::from(m.node_lon), Array1::from(m.node_lat), fnc)
+        .expect("ref globe topology");
     let (dirs, tris) = build_dual_mesh_from_grid(&grid);
     let dirs_f32 = dirs
         .into_iter()
@@ -1502,11 +1493,13 @@ impl LoadedScene {
         let r0 = cfg.target.radius_m.max(1.0);
         let native_local_cap = match cfg.surface.model {
             cratermaker_components::simulation::SurfaceModelKind::HiResLocal
-            | cratermaker_components::simulation::SurfaceModelKind::DataSurface => Some(RegionCap {
-                lon_deg: cfg.surface.local_location.0,
-                lat_deg: cfg.surface.local_location.1,
-                radius_m: cfg.surface.local_radius.max(100.0),
-            }),
+            | cratermaker_components::simulation::SurfaceModelKind::DataSurface => {
+                Some(RegionCap {
+                    lon_deg: cfg.surface.local_location.0,
+                    lat_deg: cfg.surface.local_location.1,
+                    radius_m: cfg.surface.local_radius.max(100.0),
+                })
+            }
             _ => None,
         };
         let cell_sizes: Vec<f32> = grid
@@ -1622,8 +1615,7 @@ impl LoadedScene {
         self.intervals = saved;
 
         self.elevations_m.clear();
-        self.elevations_m
-            .extend(sim.face_elevation.iter().copied());
+        self.elevations_m.extend(sim.face_elevation.iter().copied());
 
         let mut layers: Vec<(String, Vec<f32>)> = Vec::new();
         layers.push((

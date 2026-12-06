@@ -25,5 +25,7 @@ zarrs = { version = "0.23", default-features = false, features = ["filesystem", 
 arrow-array = "54"
 arrow-schema = "54"
 parquet = { version = "54", default-features = false, features = ["arrow", "zstd"] }
-gdal = { git = "https://github.com/georust/gdal", features = ["array"] }
+# Optional: needs a system GDAL (>= 3.8). Enables the `gis` and `simulation` modules (used by
+# the GUI); the Python extension builds without it.
+gdal = { git = "https://github.com/georust/gdal", features = ["array"], optional = true }
 yaml-rust2 = "0.13"

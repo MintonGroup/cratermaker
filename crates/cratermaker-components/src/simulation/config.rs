@@ -49,8 +49,13 @@ pub struct TargetConfig {
 impl Default for TargetConfig {
     fn default() -> Self {
         let moon = lookup_target_entry("Moon").expect("Moon in catalogue");
-        let (_, _, _, _, density) =
-            lookup_material_params(moon.material).unwrap_or(("Soft Rock", 0.2, 0.55, 7.6e6, 2250.0));
+        let (_, _, _, _, density) = lookup_material_params(moon.material).unwrap_or((
+            "Soft Rock",
+            0.2,
+            0.55,
+            7.6e6,
+            2250.0,
+        ));
         Self {
             name: moon.name.to_string(),
             radius_m: moon.radius,
@@ -150,7 +155,7 @@ impl Default for SurfaceConfig {
     fn default() -> Self {
         Self {
             model: SurfaceModelKind::Icosphere,
-            grid_level: 6,
+            grid_level: 8,
             pix: 100.0,
             local_location: (0.0, 0.0),
             local_radius: 10_000.0,
@@ -957,8 +962,8 @@ impl SimulationConfig {
             Some("asteroids") => {
                 self.projectile.model = ProjectileModelKind::Asteroids;
                 self.projectile.density = DEFAULT_ASTEROID_DENSITY;
-                let v = lookup_asteroid_velocity(&self.target.name)
-                    .unwrap_or(DEFAULT_GENERIC_VELOCITY);
+                let v =
+                    lookup_asteroid_velocity(&self.target.name).unwrap_or(DEFAULT_GENERIC_VELOCITY);
                 self.projectile.mean_velocity = v;
                 self.projectile.velocity = v;
             }
@@ -983,9 +988,7 @@ impl SimulationConfig {
             self.production.model = ProductionModelKind::parse(prod_name);
             self.production.version = version.to_string();
             self.production.generator_type = match self.production.model {
-                ProductionModelKind::Neukum
-                    if !version.eq_ignore_ascii_case("projectile") =>
-                {
+                ProductionModelKind::Neukum if !version.eq_ignore_ascii_case("projectile") => {
                     "crater".to_string()
                 }
                 ProductionModelKind::Robbins => "crater".to_string(),
@@ -1188,8 +1191,8 @@ impl SimulationConfig {
             if let Some(cs) = yaml_bool(cc, "count_superdomain") {
                 cfg.counting.count_superdomain = cs;
             }
-            if let Some(co) = yaml_f64(cc, "d_over_D_cutoff")
-                .or_else(|| yaml_f64(cc, "d_over_d_cutoff"))
+            if let Some(co) =
+                yaml_f64(cc, "d_over_D_cutoff").or_else(|| yaml_f64(cc, "d_over_d_cutoff"))
             {
                 cfg.counting.d_over_d_cutoff = co;
             }
@@ -1425,20 +1428,9 @@ impl SimulationConfig {
             "slope_collapse",
             self.morphology.regolith_slope_collapse,
         );
-        morph_cfg.insert(
-            Yaml::String("regolith_sources".into()),
-            Yaml::Hash(reg_src),
-        );
-        yaml_put_bool(
-            &mut morph_cfg,
-            "save_emplaced",
-            self.counting.save_emplaced,
-        );
-        yaml_put_bool(
-            &mut morph_cfg,
-            "save_observed",
-            self.counting.save_observed,
-        );
+        morph_cfg.insert(Yaml::String("regolith_sources".into()), Yaml::Hash(reg_src));
+        yaml_put_bool(&mut morph_cfg, "save_emplaced", self.counting.save_emplaced);
+        yaml_put_bool(&mut morph_cfg, "save_observed", self.counting.save_observed);
         root.insert(
             Yaml::String("morphology_config".into()),
             Yaml::Hash(morph_cfg),
@@ -1501,11 +1493,7 @@ impl SimulationConfig {
                 "projectile_velocity",
                 self.projectile.velocity,
             );
-            yaml_put_f64(
-                &mut proj_cfg,
-                "projectile_angle",
-                self.projectile.angle_deg,
-            );
+            yaml_put_f64(&mut proj_cfg, "projectile_angle", self.projectile.angle_deg);
             yaml_put_f64(
                 &mut proj_cfg,
                 "projectile_direction",
@@ -1706,7 +1694,10 @@ pub fn load_quasimc_csv(
     n_conversion_factor: f64,
 ) -> Result<Vec<QuasiMcEntry>> {
     let text = fs::read_to_string(path).map_err(|e| {
-        CratermakerError::Storage(format!("Failed to read QuasiMC CSV {}: {e}", path.display()))
+        CratermakerError::Storage(format!(
+            "Failed to read QuasiMC CSV {}: {e}",
+            path.display()
+        ))
     })?;
     let mut lines = text
         .lines()
@@ -1752,9 +1743,11 @@ pub fn load_quasimc_csv(
                 .filter(|s| !s.is_empty())
                 .and_then(|s| s.parse::<i64>().ok())
         };
-        let (Some(lat), Some(raw_lon), Some(diam)) =
-            (get_f64(Some(i_lat)), get_f64(Some(i_lon)), get_f64(Some(i_diam)))
-        else {
+        let (Some(lat), Some(raw_lon), Some(diam)) = (
+            get_f64(Some(i_lat)),
+            get_f64(Some(i_lon)),
+            get_f64(Some(i_diam)),
+        ) else {
             continue;
         };
         let lon = (raw_lon + 180.0).rem_euclid(360.0) - 180.0;
@@ -1861,10 +1854,7 @@ fn yaml_str_list(node: &Yaml, key: &str) -> Option<Vec<String>> {
 }
 
 fn yaml_put_str(map: &mut YamlHash, key: &str, val: &str) {
-    map.insert(
-        Yaml::String(key.to_string()),
-        Yaml::String(val.to_string()),
-    );
+    map.insert(Yaml::String(key.to_string()), Yaml::String(val.to_string()));
 }
 
 fn yaml_put_bool(map: &mut YamlHash, key: &str, val: bool) {

@@ -130,8 +130,14 @@ pub fn build_overlay_lines(ctx: &OverlayBuildContext<'_>) -> Vec<LineVertex> {
             let a = pts[i];
             let b = pts[(i + 1) % pts.len()];
             if let (Some(pa), Some(pb)) = (project(a.0, a.1, lift), project(b.0, b.1, lift)) {
-                buf.push(LineVertex { position: pa, color });
-                buf.push(LineVertex { position: pb, color });
+                buf.push(LineVertex {
+                    position: pa,
+                    color,
+                });
+                buf.push(LineVertex {
+                    position: pb,
+                    color,
+                });
             }
         }
     };
@@ -145,9 +151,7 @@ pub fn build_overlay_lines(ctx: &OverlayBuildContext<'_>) -> Vec<LineVertex> {
             } else {
                 [0.35, 0.45, 0.62, 0.35]
             };
-            let pts: Vec<(f64, f64)> = (0..120)
-                .map(|k| (-180.0 + 3.0 * (k as f64), lat))
-                .collect();
+            let pts: Vec<(f64, f64)> = (0..120).map(|k| (-180.0 + 3.0 * (k as f64), lat)).collect();
             push_polyline(&mut out, &pts, color, 0.0012, true);
         }
         for lon_i in (-180..180).step_by(30) {
@@ -263,7 +267,14 @@ pub fn build_overlay_lines(ctx: &OverlayBuildContext<'_>) -> Vec<LineVertex> {
 
     // 7. Live Cap / Crater Emplace Drag Preview
     if let Some((cap, color)) = ctx.live_cap_preview {
-        let ring = ellipse_pts(cap.lon_deg, cap.lat_deg, cap.radius_m, cap.radius_m, 0.0, 72);
+        let ring = ellipse_pts(
+            cap.lon_deg,
+            cap.lat_deg,
+            cap.radius_m,
+            cap.radius_m,
+            0.0,
+            72,
+        );
         push_polyline(&mut out, &ring, color, 0.0032, true);
     }
 
