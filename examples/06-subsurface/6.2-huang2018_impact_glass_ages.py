@@ -41,7 +41,7 @@ def run_glass_ensemble(
     bin_width: float = 50.0,
     sigma: float = 50.0,
     local_radius: float = 5e3,
-    pix: float = 250.0,
+    pix: float = 25.0,
     largest_crater: float = 30e3,
     base_seed: int = 100,
 ) -> dict[float, dict[str, np.ndarray]]:
