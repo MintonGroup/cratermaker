@@ -48,3 +48,9 @@ impl From<serde_json::Error> for CratermakerError {
         Self::Storage(err.to_string())
     }
 }
+
+impl From<gdal::errors::GdalError> for CratermakerError {
+    fn from(err: gdal::errors::GdalError) -> Self {
+        Self::Storage(err.to_string())
+    }
+}

@@ -1,0 +1,2662 @@
+//! Pure-Rust Cratermaker `Simulation` engine (`populate`, `emplace`, `run`, `load_interval`,
+//! `reset_keep_grid`, `truncate_after`, `branch_to_dir`, and `export_hpc_bundle`).
+
+use crate::counting::depthcount::{CountedCrater, CountedType, DepthCountModel};
+use crate::counting::storage::{ColData, CountingStore, CraterTable};
+use crate::counting::{TAG_EXTENT, TallyCraterInput, tally_craters};
+use crate::crater::crater_id;
+use crate::gis::{ExportCraterRecord, extract_local_dem_patch, sample_raster_onto_lonlat};
+use crate::impact::{Given, ImpactModel, SizeKind};
+use crate::montecarlo::{ProductionTable, population_grids, random_locations_on_faces};
+use crate::morphology::basicmoon::{
+    MorphometryOverrides, MorphometrySettings, RealMoonPeakGiven, VALID_DIAMETER_MAX,
+    VALID_DIAMETER_MIN, rmax_with_degradation, sample_basicmoon_morphometry, sample_new_craters,
+    sample_realmoon_peak, subpixel_degradation_quadrature_with_params,
+};
+use crate::morphology::form_crater::{
+    BasicMoonModel, CraterProfile, CraterRegionView, CraterSurfaceState, FormCraterOptions,
+    RealMoonModel, build_crater_event_infos, form_crater,
+};
+use crate::morphology::realmoon::{RealMoonField, WallLevels, compute_min_wavelength_rho};
+use crate::morphology::realmoon_texture::HfieldModel;
+use crate::production::GeneratorType;
+use crate::quasimc::{
+    DSTD_M, ProtectedZone, protected_zone_mask, quasimc_merge_order, solve_quasimc_times_with,
+};
+use crate::rng::{SimRng, from_state, get_state, integer as rng_integer, new_rng};
+use crate::scaling::{FinalScaling, LUNAR_TRANSITION_DIAMETER, MorphologyType};
+use crate::simulation::config::{
+    ManualCraterSpec, MorphologyModelKind, RunScheduleSpec, ScalingModelKind, SimulationConfig,
+    SubsurfaceDepositSpec, SurfaceModelKind,
+};
+use crate::simulation::polygon::select_faces_and_area;
+use crate::subsurface::composition::{CompositionStack, CraterTransportConfig, FaceColumn};
+use crate::surface::grid::{
+    GridRegion, INT_FILL_VALUE, SurfaceGrid, read_grid_region, read_grid_store, write_grid_region,
+    write_grid_store,
+};
+use crate::surface::hull::build_spherical_voronoi;
+use crate::surface::kdtree::{SphericalKDTree, lonlat_deg_to_unit_xyz};
+use crate::surface::meshgen::{
+    build_hireslocal_face_distribution, build_icosphere_voronoi, build_superdomain_rings,
+    distribute_points_deserno, fit_superdomain_parameters, rotate_point_cloud_from_north_pole,
+};
+use crate::surface::ragged::{RaggedCol, RaggedDtype, RaggedFaceData};
+use crate::surface::storage::{SurfaceStore, VarData, VarPayload};
+use crate::surface::{
+    GlobalConnectivity, LocalSurfaceView, apply_diffusion_step, build_local_connectivity,
+    build_region_indices, compute_distances_and_bearings, compute_edge_distances,
+    compute_one_distance, interpolate_node_elevation_from_faces,
+};
+use crate::{CratermakerError, Result};
+use ndarray::{Array1, Array2, ArrayView1};
+use rand::distr::Distribution;
+use rand_distr::weighted::WeightedIndex;
+use std::collections::BTreeMap;
+use std::f64::consts::PI;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Full in-memory record of an emplaced or observed crater, preserving both initial and
+/// dynamically measured properties for GUI inspection, CSFD analysis, and GIS export.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SimCraterRecord {
+    pub id: u64,
+    pub longitude: f64,
+    pub latitude: f64,
+    pub diameter: f64,
+    pub semimajor_axis: f64,
+    pub semiminor_axis: f64,
+    pub orientation: f64,
+    pub measured_longitude: Option<f64>,
+    pub measured_latitude: Option<f64>,
+    pub measured_diameter: Option<f64>,
+    pub measured_semimajor_axis: Option<f64>,
+    pub measured_semiminor_axis: Option<f64>,
+    pub measured_orientation: Option<f64>,
+    pub depth: Option<f64>,
+    pub morphology_type: String,
+    pub degradation_state: Option<f64>,
+    pub time: Option<f64>,
+}
+
+impl SimCraterRecord {
+    /// Effective center `(lon_deg, lat_deg)` (measured rim center if available, else initial impact location).
+    pub fn effective_lonlat(&self) -> (f64, f64) {
+        (
+            self.measured_longitude.unwrap_or(self.longitude),
+            self.measured_latitude.unwrap_or(self.latitude),
+        )
+    }
+
+    /// Effective diameter (`m`) (measured rim diameter if available, else initial final diameter).
+    pub fn effective_diameter_m(&self) -> f64 {
+        self.measured_diameter.unwrap_or(self.diameter)
+    }
+
+    /// Convert to [`ExportCraterRecord`] for OGR vector (`GeoJSON`/`GPKG`/`Shapefile`), `.scc`, or `.csv` export.
+    pub fn to_export_record(&self, use_measured: bool) -> ExportCraterRecord {
+        let (lon_deg, lat_deg, diameter_m, semimajor_m, semiminor_m, orientation_deg) =
+            if use_measured {
+                let d = self.measured_diameter.unwrap_or(self.diameter);
+                (
+                    self.measured_longitude.unwrap_or(self.longitude),
+                    self.measured_latitude.unwrap_or(self.latitude),
+                    d,
+                    self.measured_semimajor_axis.unwrap_or(0.5 * d),
+                    self.measured_semiminor_axis.unwrap_or(0.5 * d),
+                    self.measured_orientation.unwrap_or(self.orientation),
+                )
+            } else {
+                (
+                    self.longitude,
+                    self.latitude,
+                    self.diameter,
+                    self.semimajor_axis,
+                    self.semiminor_axis,
+                    self.orientation,
+                )
+            };
+        ExportCraterRecord {
+            id: self.id,
+            lon_deg,
+            lat_deg,
+            diameter_m,
+            semimajor_m,
+            semiminor_m,
+            orientation_deg,
+            depth_m: self.depth.unwrap_or(f64::NAN),
+            degradation_state: self.degradation_state.unwrap_or(0.0),
+            time_ma: self.time.unwrap_or(f64::NAN),
+            morphology_type: self.morphology_type.clone(),
+        }
+    }
+}
+
+/// Progress telemetry emitted during interval execution (for GUI progress bars and optional live mesh updates).
+#[derive(Clone, Debug)]
+pub struct SimulationProgress {
+    pub interval: i64,
+    pub crater_index: usize,
+    pub total_craters: usize,
+    pub time_ma: f64,
+    pub last_diameter_m: f64,
+}
+
+/// Callback invoked after each formed crater during [`Simulation::populate_interval`].
+pub type ProgressCallback<'a> =
+    &'a mut dyn FnMut(&SimulationProgress, &Array1<f64>, &Array1<f64>);
+
+/// Summary of a completed simulation interval.
+#[derive(Clone, Debug)]
+pub struct IntervalSummary {
+    pub interval: i64,
+    pub time_start_ma: f64,
+    pub time_end_ma: f64,
+    pub emplaced_count: usize,
+    pub observed_count: usize,
+    pub subpixel_applied: bool,
+    pub cancelled: bool,
+}
+
+/// Pure-Rust Cratermaker `Simulation` instance owning mesh topology, elevation/subsurface state,
+/// Zarr v3 surface persistence, and Apache Parquet crater catalogs.
+pub struct Simulation {
+    pub config: SimulationConfig,
+    pub rng: SimRng,
+    pub grid: SurfaceGrid,
+    pub local_region: Option<GridRegion>,
+    pub face_area_m2: Array1<f64>,
+    pub edge_length_m: Array1<f64>,
+    pub edge_face_distance_m: Array1<f64>,
+    pub face_kdtree: SphericalKDTree,
+    pub face_elevation: Array1<f64>,
+    pub node_elevation: Array1<f64>,
+    pub regolith_thickness: Array1<f64>,
+    pub crater_tags: RaggedFaceData,
+    pub composition: Option<CompositionStack>,
+    pub surface_store: SurfaceStore,
+    pub counting_store: CountingStore,
+    pub hfield_model: Option<Arc<HfieldModel>>,
+    /// Persistent catalog of every emplaced crater seen so far (`id -> record`).
+    pub catalog_craters: BTreeMap<u64, SimCraterRecord>,
+    /// Observable craters at the currently loaded interval.
+    pub observed_craters: Vec<SimCraterRecord>,
+    /// Newly emplaced craters at the currently loaded interval.
+    pub emplaced_craters: Vec<SimCraterRecord>,
+}
+
+impl Simulation {
+    /// Build a fresh `Simulation` in `config.sim_dir` (creating `grid.zarr`, `surface.zarr`,
+    /// `craters.parquet`, initial subsurface stratigraphy, Interval 0, and `cratermaker.yaml`).
+    pub fn create(mut config: SimulationConfig) -> Result<Self> {
+        let sim_dir = config.sim_dir.clone();
+        if sim_dir.exists() {
+            let data_dir = sim_dir.join("data");
+            if data_dir.exists() {
+                let _ = fs::remove_dir_all(&data_dir);
+            }
+        }
+        let data_dir = sim_dir.join("data");
+        fs::create_dir_all(&data_dir).map_err(|e| {
+            CratermakerError::Storage(format!("Failed to create {}: {e}", data_dir.display()))
+        })?;
+
+        let rng = match config.rng_state {
+            Some(ref st) => from_state(st),
+            None => new_rng(config.seed, 0),
+        };
+
+        let final_scaling = build_final_scaling(&config)?;
+        let (grid, local_region, initial_face_elev) =
+            build_surface_mesh(&config, &final_scaling)?;
+
+        let grid_zarr = data_dir.join("grid.zarr");
+        let mut gattrs = serde_json::Map::new();
+        gattrs.insert(
+            "surface_type".into(),
+            serde_json::Value::String(config.surface.model.as_str().to_string()),
+        );
+        gattrs.insert(
+            "target_radius".into(),
+            serde_json::Value::from(config.target.radius_m),
+        );
+        write_grid_store(
+            &grid_zarr,
+            grid.node_lon.view(),
+            grid.node_lat.view(),
+            grid.face_node_connectivity.view(),
+            &gattrs,
+        )?;
+        if let Some(ref reg) = local_region {
+            write_grid_region(&grid_zarr, "local", reg)?;
+        }
+
+        let body_r = config.target.radius_m;
+        let face_area_m2 = grid.face_area.mapv(|sr| sr * body_r * body_r);
+        let face_lon_rad = grid.face_lon.mapv(f64::to_radians);
+        let face_lat_rad = grid.face_lat.mapv(f64::to_radians);
+        let node_lon_rad = grid.node_lon.mapv(f64::to_radians);
+        let node_lat_rad = grid.node_lat.mapv(f64::to_radians);
+        let edge_length_m = compute_edge_distances(
+            grid.edge_node_connectivity.view(),
+            node_lon_rad.view(),
+            node_lat_rad.view(),
+            body_r,
+        )?;
+        let edge_face_distance_m = compute_edge_distances(
+            grid.edge_face_connectivity.view(),
+            face_lon_rad.view(),
+            face_lat_rad.view(),
+            body_r,
+        )?;
+        let face_kdtree = SphericalKDTree::from_xyz(
+            grid.face_x.as_slice().unwrap_or(&[]),
+            grid.face_y.as_slice().unwrap_or(&[]),
+            grid.face_z.as_slice().unwrap_or(&[]),
+            body_r,
+        );
+
+        let face_elevation = initial_face_elev.unwrap_or_else(|| Array1::zeros(grid.n_face));
+        let node_elevation = if face_elevation.iter().any(|&z| z != 0.0) {
+            let kview = LocalSurfaceView {
+                n_face: grid.n_face,
+                face_area: face_area_m2.view(),
+                face_elevation: face_elevation.view(),
+                face_indices: None,
+                face_lon: grid.face_lon.view(),
+                face_lat: grid.face_lat.view(),
+                n_node: grid.n_node,
+                edge_length: edge_length_m.view(),
+                face_edge_connectivity: grid.face_edge_connectivity.view(),
+                node_face_connectivity: grid.node_face_connectivity.view(),
+                edge_face_connectivity: grid.edge_face_connectivity.view(),
+                edge_face_distance: edge_face_distance_m.view(),
+                face_bearing: None,
+                location: None,
+            };
+            interpolate_node_elevation_from_faces(&kview)?
+        } else {
+            Array1::zeros(grid.n_node)
+        };
+        let mut regolith_thickness = Array1::zeros(grid.n_face);
+        let crater_tags =
+            RaggedFaceData::new_scalar(grid.n_face, RaggedDtype::U64, serde_json::Map::new());
+
+        let composition =
+            build_initial_composition(&config, &grid, &face_area_m2, &mut regolith_thickness)?;
+
+        let surface_store = SurfaceStore::open_or_create(
+            data_dir.join("surface.zarr"),
+            Some(config.counting.shard_size.max(1)),
+            None,
+        )?;
+        let counting_store = CountingStore::open_or_create(
+            data_dir.join("craters.parquet"),
+            Some(config.counting.shard_size.max(1)),
+        )?;
+
+        let hfield_model = if config.morphology.model == MorphologyModelKind::RealMoon {
+            HfieldModel::load_default().ok().map(Arc::new)
+        } else {
+            None
+        };
+
+        config.interval = 0;
+        config.elapsed_time_ma = 0.0;
+        config.elapsed_n1 = 0.0;
+        config.rng_state = Some(get_state(&rng));
+
+        let mut sim = Self {
+            config,
+            rng,
+            grid,
+            local_region,
+            face_area_m2,
+            edge_length_m,
+            edge_face_distance_m,
+            face_kdtree,
+            face_elevation,
+            node_elevation,
+            regolith_thickness,
+            crater_tags,
+            composition,
+            surface_store,
+            counting_store,
+            hfield_model,
+            catalog_craters: BTreeMap::new(),
+            observed_craters: Vec::new(),
+            emplaced_craters: Vec::new(),
+        };
+
+        sim.save_static_masks()?;
+        sim.persist_current_interval(0)?;
+        Ok(sim)
+    }
+
+    /// Open an existing Cratermaker `sim_dir` from disk (compatible with both Python-generated and GUI-generated runs).
+    pub fn open(sim_dir: &Path) -> Result<Self> {
+        let mut config = if sim_dir.join("cratermaker.yaml").is_file() {
+            SimulationConfig::from_yaml_file(sim_dir)?
+        } else {
+            SimulationConfig {
+                sim_dir: sim_dir.to_path_buf(),
+                ..SimulationConfig::default()
+            }
+        };
+        config.sim_dir = sim_dir.to_path_buf();
+
+        let (grid_path, surf_path, count_path) = resolve_store_paths(sim_dir)?;
+        let topo = read_grid_store(&grid_path)?;
+        let grid =
+            SurfaceGrid::from_topology(topo.node_lon, topo.node_lat, topo.face_node_connectivity)?;
+        let local_region = read_grid_region(&grid_path, "local")?;
+
+        let body_r = config.target.radius_m;
+        let face_area_m2 = grid.face_area.mapv(|sr| sr * body_r * body_r);
+        let face_lon_rad = grid.face_lon.mapv(f64::to_radians);
+        let face_lat_rad = grid.face_lat.mapv(f64::to_radians);
+        let node_lon_rad = grid.node_lon.mapv(f64::to_radians);
+        let node_lat_rad = grid.node_lat.mapv(f64::to_radians);
+        let edge_length_m = compute_edge_distances(
+            grid.edge_node_connectivity.view(),
+            node_lon_rad.view(),
+            node_lat_rad.view(),
+            body_r,
+        )?;
+        let edge_face_distance_m = compute_edge_distances(
+            grid.edge_face_connectivity.view(),
+            face_lon_rad.view(),
+            face_lat_rad.view(),
+            body_r,
+        )?;
+        let face_kdtree = SphericalKDTree::from_xyz(
+            grid.face_x.as_slice().unwrap_or(&[]),
+            grid.face_y.as_slice().unwrap_or(&[]),
+            grid.face_z.as_slice().unwrap_or(&[]),
+            body_r,
+        );
+
+        let surface_store = SurfaceStore::open_or_create(
+            &surf_path,
+            Some(config.counting.shard_size.max(1)),
+            None,
+        )?;
+        let counting_store = CountingStore::open_or_create(
+            &count_path,
+            Some(config.counting.shard_size.max(1)),
+        )?;
+
+        let rng = match config.rng_state {
+            Some(ref st) => from_state(st),
+            None => new_rng(config.seed, 0),
+        };
+        let hfield_model = HfieldModel::load_default().ok().map(Arc::new);
+
+        let saved_ivs = surface_store.get_saved_interval_numbers();
+        let latest_iv = saved_ivs.last().copied().unwrap_or(config.interval);
+        let nf = grid.n_face;
+        let nn = grid.n_node;
+
+        let mut sim = Self {
+            config,
+            rng,
+            grid,
+            local_region,
+            face_area_m2,
+            edge_length_m,
+            edge_face_distance_m,
+            face_kdtree,
+            face_elevation: Array1::zeros(nf),
+            node_elevation: Array1::zeros(nn),
+            regolith_thickness: Array1::zeros(nf),
+            crater_tags: RaggedFaceData::new_scalar(nf, RaggedDtype::U64, serde_json::Map::new()),
+            composition: None,
+            surface_store,
+            counting_store,
+            hfield_model,
+            catalog_craters: BTreeMap::new(),
+            observed_craters: Vec::new(),
+            emplaced_craters: Vec::new(),
+        };
+
+        sim.rebuild_catalog_from_store()?;
+        if !saved_ivs.is_empty() {
+            sim.load_interval(latest_iv)?;
+        }
+        Ok(sim)
+    }
+
+    /// Return all saved interval numbers in `SurfaceStore`.
+    pub fn saved_intervals(&self) -> Vec<i64> {
+        let ivs = self.surface_store.get_saved_interval_numbers();
+        if ivs.is_empty() {
+            vec![0]
+        } else {
+            ivs
+        }
+    }
+
+    /// Maximum saved interval number (`0` if only initial state exists).
+    pub fn max_saved_interval(&self) -> i64 {
+        self.surface_store
+            .get_saved_interval_numbers()
+            .last()
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Scrub/load all surface, subsurface, and counting state for `interval`.
+    pub fn load_interval(&mut self, interval: i64) -> Result<()> {
+        let vars = self.surface_store.load_interval(interval, None, false)?;
+        if let Some(p) = vars.get("face_elevation")
+            && let Some(vals) = var_to_f64(&p.data)
+            && vals.len() == self.grid.n_face
+        {
+            self.face_elevation = Array1::from_vec(vals);
+        }
+        if let Some(p) = vars.get("node_elevation")
+            && let Some(vals) = var_to_f64(&p.data)
+            && vals.len() == self.grid.n_node
+        {
+            self.node_elevation = Array1::from_vec(vals);
+        } else {
+            let kview = self.global_kernel_view();
+            self.node_elevation = interpolate_node_elevation_from_faces(&kview)?;
+        }
+        if let Some(p) = vars.get("regolith_thickness")
+            && let Some(vals) = var_to_f64(&p.data)
+            && vals.len() == self.grid.n_face
+        {
+            self.regolith_thickness = Array1::from_vec(vals);
+        } else {
+            self.regolith_thickness = Array1::zeros(self.grid.n_face);
+        }
+
+        let ragged = self.surface_store.load_ragged_interval(interval, None)?;
+        if let Some(cid) = ragged.get("crater_id") {
+            self.crater_tags = cid.clone();
+        } else {
+            self.crater_tags = RaggedFaceData::new_scalar(
+                self.grid.n_face,
+                RaggedDtype::U64,
+                serde_json::Map::new(),
+            );
+        }
+        if let Some(comp_rdata) = ragged.get("composition") {
+            let stack = CompositionStack::from_ragged_face_data(comp_rdata)?;
+            self.config.subsurface.enabled = true;
+            self.composition = Some(stack);
+        }
+
+        if let Some(tv) = self
+            .surface_store
+            .get_time_variables(Some(interval))
+            .get(&interval)
+        {
+            if let Some(&t) = tv.get("time") {
+                self.config.time_ma = t;
+            }
+            if let Some(&et) = tv.get("elapsed_time") {
+                self.config.elapsed_time_ma = et;
+            }
+            if let Some(&en1) = tv.get("elapsed_n1") {
+                self.config.elapsed_n1 = en1;
+            }
+        }
+        self.config.interval = interval;
+
+        let obs_tbl = self
+            .counting_store
+            .load_observed(interval)
+            .unwrap_or_default();
+        self.observed_craters = crater_table_to_records(&obs_tbl, &self.catalog_craters);
+        let emp_tbl = self
+            .counting_store
+            .load_emplaced(interval)
+            .unwrap_or_default();
+        self.emplaced_craters = crater_table_to_records(&emp_tbl, &self.catalog_craters);
+        Ok(())
+    }
+
+    fn ensure_hfield_model(&mut self) -> Result<()> {
+        if self.config.morphology.model == MorphologyModelKind::RealMoon
+            && self.hfield_model.is_none()
+        {
+            self.hfield_model = Some(Arc::new(HfieldModel::load_default()?));
+        }
+        Ok(())
+    }
+
+    /// Apply a uniform, spherical-cap, or spherical-polygon stratigraphic deposit onto `CompositionStack`.
+    /// Returns the number of mesh faces updated.
+    pub fn apply_subsurface_deposit(
+        &mut self,
+        deposit: &SubsurfaceDepositSpec,
+        save_interval: bool,
+    ) -> Result<usize> {
+        if self.composition.is_none() {
+            self.config.subsurface.enabled = true;
+            let mut reg_dummy = self.regolith_thickness.clone();
+            let stack = build_initial_composition(
+                &self.config,
+                &self.grid,
+                &self.face_area_m2,
+                &mut reg_dummy,
+            )?
+            .unwrap_or_else(|| CompositionStack::new(self.grid.n_face));
+            self.composition = Some(stack);
+        }
+
+        let local_faces = self
+            .local_region
+            .as_ref()
+            .and_then(|r| r.face_indices.as_slice());
+        let (faces, _) = select_faces_and_area(
+            &deposit.shape,
+            self.grid.face_lon.as_slice().unwrap_or(&[]),
+            self.grid.face_lat.as_slice().unwrap_or(&[]),
+            self.face_area_m2.as_slice().unwrap_or(&[]),
+            local_faces,
+            self.config.target.radius_m,
+        );
+        if faces.is_empty() || deposit.thickness_m <= 0.0 {
+            return Ok(0);
+        }
+
+        if let Some(ref mut stack) = self.composition {
+            let mat_idx = match stack.material_index(&deposit.material_name) {
+                Some(i) => i,
+                None => stack.add_material(crate::subsurface::composition::MaterialSpec {
+                    name: deposit.material_name.clone(),
+                    bulk_density: 2900.0,
+                    conductivity: 1.8,
+                    albedo: 0.09,
+                    flow: true,
+                    track_age: deposit.age_ma.is_some(),
+                })?,
+            };
+            let mut fracs = vec![0.0_f64; stack.n_materials()];
+            fracs[mat_idx] = 1.0;
+            let frag = deposit.fragmented.clamp(0.0, 1.0);
+            let merge_tol = stack.merge_tolerance;
+            let min_thick = stack.min_layer_thickness;
+            let max_layers = stack.max_layers_per_face;
+            for &f in &faces {
+                stack.columns[f].push(
+                    deposit.thickness_m,
+                    &fracs,
+                    frag,
+                    merge_tol,
+                    min_thick,
+                    max_layers,
+                );
+            }
+            self.regolith_thickness = stack.regolith_thickness(0.5, None)?;
+        }
+
+        if deposit.add_to_surface_elevation {
+            for &f in &faces {
+                self.face_elevation[f] += deposit.thickness_m;
+            }
+            let kview = self.global_kernel_view();
+            self.node_elevation = interpolate_node_elevation_from_faces(&kview)?;
+        }
+
+        if save_interval {
+            let next_iv = self.max_saved_interval() + 1;
+            self.config.interval = next_iv;
+            self.emplaced_craters.clear();
+            self.retally_observed()?;
+            self.persist_current_interval(next_iv)?;
+        }
+        Ok(faces.len())
+    }
+
+    /// Manually emplace a single crater on the mesh, update subsurface & crater counting,
+    /// and optionally save as a new interval.
+    pub fn emplace_crater(
+        &mut self,
+        spec: &ManualCraterSpec,
+        save_as_new_interval: bool,
+    ) -> Result<Option<SimCraterRecord>> {
+        self.ensure_hfield_model()?;
+        let impact_model = build_impact_model(&self.config)?;
+        let given = Given {
+            velocity: spec.velocity_m_s,
+            angle: spec.angle_deg,
+            direction: spec.direction_deg,
+            morphology_type: spec
+                .morphology_override
+                .as_deref()
+                .and_then(|s| MorphologyType::parse(s).ok()),
+        };
+        let (kind, size) = if let Some(pd) = spec.projectile_diameter_m {
+            (SizeKind::Projectile, pd)
+        } else {
+            (SizeKind::Final, spec.diameter_m.unwrap_or(20_000.0))
+        };
+        let impact = impact_model.sample(&mut self.rng, kind, size, &given)?;
+        let realmoon = self.config.morphology.model == MorphologyModelKind::RealMoon
+            && self.hfield_model.is_some();
+        let dtr = impact_model.final_scaling.transition_nominal;
+        let settings = MorphometrySettings {
+            valid_d_min: VALID_DIAMETER_MIN,
+            valid_d_max: VALID_DIAMETER_MAX,
+            compute_nominal: !impact_model.monte_carlo,
+            conserve_volume: self.config.morphology.conserve_volume && !realmoon,
+            peak_in_profile: !realmoon,
+            ejecta_truncation: 20.0,
+            transition_diameter: dtr,
+        };
+        let morph_seed = if impact_model.monte_carlo {
+            rng_integer(&mut self.rng, 0, 1i128 << 63)? as u64
+        } else {
+            0
+        };
+        let mtype_str = impact.morphology_type.as_str();
+        let morph = sample_basicmoon_morphometry(
+            impact.diameter,
+            mtype_str,
+            &settings,
+            &MorphometryOverrides::default(),
+            morph_seed,
+        );
+        let peak = if realmoon {
+            Some(sample_realmoon_peak(
+                &mut self.rng,
+                impact.diameter,
+                mtype_str,
+                &morph,
+                impact_model.monte_carlo,
+                &RealMoonPeakGiven::default(),
+            )?)
+        } else {
+            None
+        };
+
+        let age = spec.age_ma.or(Some(self.config.time_ma));
+        let formed = self.form_single_sampled_crater(
+            (spec.lon_deg, spec.lat_deg),
+            &impact,
+            &morph,
+            peak.as_ref(),
+            age,
+            spec.name.as_deref(),
+        )?;
+
+        if let Some(ref rec) = formed {
+            self.catalog_craters.insert(rec.id, rec.clone());
+            self.retally_observed()?;
+            if save_as_new_interval {
+                let next_iv = self.max_saved_interval() + 1;
+                self.config.interval = next_iv;
+                self.emplaced_craters = vec![rec.clone()];
+                self.persist_current_interval(next_iv)?;
+            } else {
+                self.emplaced_craters.push(rec.clone());
+            }
+        }
+        Ok(formed)
+    }
+
+    /// Populate and form craters across a single interval `[time_start_ma, time_end_ma]`,
+    /// supporting cancellation and live intra-interval progress callbacks.
+    pub fn populate_interval(
+        &mut self,
+        time_start_ma: f64,
+        time_end_ma: f64,
+        max_craters: Option<usize>,
+        cancel: Option<&AtomicBool>,
+        mut on_progress: Option<ProgressCallback<'_>>,
+    ) -> Result<IntervalSummary> {
+        if self.config.interval < self.max_saved_interval() {
+            self.truncate_after(self.config.interval)?;
+        }
+        self.ensure_hfield_model()?;
+
+        let prod_model = self
+            .config
+            .production
+            .build_model(&self.config.target.name, self.config.target.radius_m)?;
+        let impact_model = build_impact_model(&self.config)?;
+
+        let min_face_area = self
+            .face_area_m2
+            .iter()
+            .copied()
+            .fold(f64::INFINITY, f64::min);
+        let min_pix = min_face_area.sqrt().max(1.0);
+        let body_r = self.config.target.radius_m;
+
+        let d_min_crater = self.config.smallest_crater.unwrap_or(2.0 * min_pix).max(1.0);
+        let d_max_crater = self
+            .config
+            .largest_crater
+            .unwrap_or(2.0 * body_r)
+            .max(d_min_crater * 1.05);
+
+        let (gen_lo, gen_hi, size_kind) = match prod_model.generator_kind() {
+            GeneratorType::Crater => (d_min_crater, d_max_crater, SizeKind::Final),
+            GeneratorType::Projectile => {
+                let mut tmp_rng = new_rng(Some(0), 0);
+                let g = Given::default();
+                let p_lo = impact_model
+                    .sample(&mut tmp_rng, SizeKind::Final, d_min_crater, &g)
+                    .map(|imp| imp.projectile_diameter * 0.7)
+                    .unwrap_or(d_min_crater * 0.02)
+                    .max(1e-3);
+                let p_hi = impact_model
+                    .sample(&mut tmp_rng, SizeKind::Final, d_max_crater, &g)
+                    .map(|imp| imp.projectile_diameter * 1.3)
+                    .unwrap_or(d_max_crater * 0.5)
+                    .max(p_lo * 1.05);
+                (p_lo, p_hi, SizeKind::Projectile)
+            }
+        };
+
+        let sphere_area = 4.0 * PI * body_r * body_r;
+        let (t_grid, d_grid) = population_grids(time_start_ma, time_end_ma, gen_lo, gen_hi)?;
+        let mut cum = Array2::<f64>::zeros((t_grid.len() - 1, d_grid.len()));
+        for k in 0..t_grid.len() - 1 {
+            let t_old = t_grid[k + 1];
+            let t_young = t_grid[k];
+            for (j, &d) in d_grid.iter().enumerate() {
+                cum[[k, j]] = prod_model.function(d, t_old, t_young);
+            }
+        }
+        let table = ProductionTable::new(t_grid, &d_grid, cum)?;
+        let (mut rng_sizes, mut rng_times) = table.sample(&mut self.rng, sphere_area)?;
+
+        if let Some(cap) = max_craters
+            && rng_sizes.len() > cap
+        {
+            rng_sizes.truncate(cap);
+            rng_times.truncate(cap);
+        }
+
+        let weights: Vec<f64> = self.face_area_m2.to_vec();
+        let face_dist = WeightedIndex::new(&weights).map_err(|e| {
+            CratermakerError::InvalidInput(format!("Invalid mesh face areas: {e}"))
+        })?;
+        let chosen_faces: Vec<usize> = (0..rng_sizes.len())
+            .map(|_| face_dist.sample(&mut self.rng))
+            .collect();
+        let (rng_lons, rng_lats) = random_locations_on_faces(
+            &mut self.rng,
+            self.grid.face_node_connectivity.view(),
+            self.grid.node_x.as_slice().unwrap_or(&[]),
+            self.grid.node_y.as_slice().unwrap_or(&[]),
+            self.grid.node_z.as_slice().unwrap_or(&[]),
+            &chosen_faces,
+        )?;
+
+        let realmoon = self.config.morphology.model == MorphologyModelKind::RealMoon
+            && self.hfield_model.is_some();
+        let morph_settings = MorphometrySettings {
+            valid_d_min: VALID_DIAMETER_MIN,
+            valid_d_max: VALID_DIAMETER_MAX,
+            compute_nominal: !impact_model.monte_carlo,
+            conserve_volume: self.config.morphology.conserve_volume && !realmoon,
+            peak_in_profile: !realmoon,
+            ejecta_truncation: 20.0,
+            transition_diameter: impact_model.final_scaling.transition_nominal,
+        };
+        let sampled_rng = sample_new_craters(
+            &mut self.rng,
+            &impact_model,
+            size_kind,
+            &rng_sizes,
+            &morph_settings,
+            realmoon,
+        )?;
+        let rng_final_diams: Vec<f64> = sampled_rng.iter().map(|c| c.impact.diameter).collect();
+
+        let zones: Vec<ProtectedZone> = self
+            .config
+            .production
+            .protected_zones
+            .iter()
+            .copied()
+            .map(ProtectedZone::from)
+            .collect();
+        let blocked = protected_zone_mask(
+            &rng_final_diams,
+            &rng_lons,
+            &rng_lats,
+            Some(&rng_times),
+            &zones,
+            body_r,
+        )?;
+
+        let mut kept_rng_indices = Vec::with_capacity(sampled_rng.len());
+        let mut kept_rng_diams = Vec::with_capacity(sampled_rng.len());
+        let mut kept_rng_times = Vec::with_capacity(sampled_rng.len());
+        for i in 0..sampled_rng.len() {
+            let d = rng_final_diams[i];
+            if !blocked[i] && d >= d_min_crater && d <= d_max_crater {
+                kept_rng_indices.push(i);
+                kept_rng_diams.push(d);
+                kept_rng_times.push(rng_times[i]);
+            }
+        }
+
+        // Resolve any Quasi-Monte Carlo craters falling within `[time_end_ma, time_start_ma]`
+        let mut qmc_active = Vec::new();
+        let mut qmc_diams = Vec::new();
+        let mut qmc_times = Vec::new();
+        let mut qmc_in_zone = Vec::new();
+        if !self.config.production.quasimc_craters.is_empty() {
+            let records: Vec<_> = self
+                .config
+                .production
+                .quasimc_craters
+                .iter()
+                .map(|e| e.to_record())
+                .collect();
+            let valid_max = prod_model.valid_time().1;
+            if let Ok(solved_ages) = solve_quasimc_times_with(
+                &mut self.rng,
+                &records,
+                valid_max,
+                |age| Ok(prod_model.function(DSTD_M, age, 0.0)),
+                |n1| prod_model.age_from_d_n(DSTD_M, n1),
+            ) {
+                for (entry, age) in self
+                    .config
+                    .production
+                    .quasimc_craters
+                    .iter()
+                    .zip(solved_ages)
+                {
+                    if age <= time_start_ma && age > time_end_ma {
+                        let zmask = protected_zone_mask(
+                            &[entry.diameter_m],
+                            &[entry.lon_deg],
+                            &[entry.lat_deg],
+                            Some(&[age]),
+                            &zones,
+                            body_r,
+                        )?;
+                        qmc_active.push(entry.clone());
+                        qmc_diams.push(entry.diameter_m);
+                        qmc_times.push(age);
+                        qmc_in_zone.push(zmask[0]);
+                    }
+                }
+            }
+        }
+
+        let merged_order = quasimc_merge_order(
+            &kept_rng_diams,
+            &kept_rng_times,
+            &qmc_diams,
+            &qmc_times,
+            &qmc_in_zone,
+        )?;
+
+        // Subpixel diffusive degradation for unresolved small craters (`< 2 * face_pix`)
+        let mut subpixel_applied = false;
+        if self.config.morphology.do_subpixel_degradation
+            && prod_model.generator_kind() == GeneratorType::Crater
+        {
+            let d_sub_lo = 0.01_f64;
+            let d_sub_hi = d_min_crater;
+            if d_sub_hi > d_sub_lo * 1.05 {
+                let deg_params = self.config.morphology.degradation_params();
+                let (d_pts, wt_kernel) =
+                    subpixel_degradation_quadrature_with_params(d_sub_lo, d_sub_hi, &deg_params);
+                let mut k_sub = 0.0_f64;
+                for (&d, &wt) in d_pts.iter().zip(wt_kernel.iter()) {
+                    // Finite-difference differential density `-dN/dD(d)` per m^2 per m
+                    let n_lo = prod_model.function(d * 0.999, time_start_ma, time_end_ma);
+                    let n_hi = prod_model.function(d * 1.001, time_start_ma, time_end_ma);
+                    let dn_dd = ((n_lo - n_hi) / (0.002 * d)).max(0.0);
+                    if dn_dd.is_finite() {
+                        k_sub += wt * dn_dd;
+                    }
+                }
+                if k_sub > 0.0 && k_sub.is_finite() {
+                    let k_arr = Array1::from_elem(self.grid.n_face, k_sub);
+                    let delta = {
+                        let kview = LocalSurfaceView {
+                            n_face: self.grid.n_face,
+                            face_area: self.face_area_m2.view(),
+                            face_elevation: self.face_elevation.view(),
+                            face_indices: None,
+                            face_lon: self.grid.face_lon.view(),
+                            face_lat: self.grid.face_lat.view(),
+                            n_node: self.grid.n_node,
+                            edge_length: self.edge_length_m.view(),
+                            face_edge_connectivity: self.grid.face_edge_connectivity.view(),
+                            node_face_connectivity: self.grid.node_face_connectivity.view(),
+                            edge_face_connectivity: self.grid.edge_face_connectivity.view(),
+                            edge_face_distance: self.edge_face_distance_m.view(),
+                            face_bearing: None,
+                            location: None,
+                        };
+                        apply_diffusion_step(
+                            k_arr.view(),
+                            self.face_elevation.view(),
+                            &kview,
+                            self.composition.as_mut(),
+                        )?
+                    };
+                    self.face_elevation += &delta;
+                    if self.config.morphology.regolith_diffusion {
+                        for f in 0..self.grid.n_face {
+                            self.regolith_thickness[f] =
+                                (self.regolith_thickness[f] + delta[f].abs()).max(0.0);
+                        }
+                    }
+                    let kview = self.global_kernel_view();
+                    self.node_elevation = interpolate_node_elevation_from_faces(&kview)?;
+                    subpixel_applied = true;
+                }
+            }
+        }
+
+        let next_interval = self.config.interval + 1;
+        let total = merged_order.len();
+        let mut emplaced_this_interval = Vec::with_capacity(total);
+        let mut cancelled = false;
+
+        for (step_idx, (is_qmc, orig_idx)) in merged_order.into_iter().enumerate() {
+            if let Some(flag) = cancel
+                && flag.load(Ordering::Relaxed)
+            {
+                cancelled = true;
+                break;
+            }
+
+            let formed_opt = if is_qmc {
+                let entry = &qmc_active[orig_idx];
+                let age = qmc_times[orig_idx];
+                let given = Given::default();
+                let impact =
+                    impact_model.sample(&mut self.rng, SizeKind::Final, entry.diameter_m, &given)?;
+                let mseed = if impact_model.monte_carlo {
+                    rng_integer(&mut self.rng, 0, 1i128 << 63)? as u64
+                } else {
+                    0
+                };
+                let mtype_str = impact.morphology_type.as_str();
+                let morph = sample_basicmoon_morphometry(
+                    impact.diameter,
+                    mtype_str,
+                    &morph_settings,
+                    &MorphometryOverrides::default(),
+                    mseed,
+                );
+                let peak = if realmoon {
+                    Some(sample_realmoon_peak(
+                        &mut self.rng,
+                        impact.diameter,
+                        mtype_str,
+                        &morph,
+                        impact_model.monte_carlo,
+                        &RealMoonPeakGiven::default(),
+                    )?)
+                } else {
+                    None
+                };
+                self.form_single_sampled_crater(
+                    (entry.lon_deg, entry.lat_deg),
+                    &impact,
+                    &morph,
+                    peak.as_ref(),
+                    Some(age),
+                    Some(entry.name.as_str()),
+                )?
+            } else {
+                let r_i = kept_rng_indices[orig_idx];
+                let nc = &sampled_rng[r_i];
+                let age = rng_times[r_i];
+                self.form_single_sampled_crater(
+                    (rng_lons[r_i], rng_lats[r_i]),
+                    &nc.impact,
+                    &nc.morphometry,
+                    nc.peak.as_ref(),
+                    Some(age),
+                    None,
+                )?
+            };
+
+            let last_diam = formed_opt.as_ref().map_or(0.0, |r| r.diameter);
+            if let Some(rec) = formed_opt {
+                self.catalog_craters.insert(rec.id, rec.clone());
+                emplaced_this_interval.push(rec);
+            }
+
+            if let Some(cb) = on_progress.as_deref_mut() {
+                let prog = SimulationProgress {
+                    interval: next_interval,
+                    crater_index: step_idx + 1,
+                    total_craters: total,
+                    time_ma: time_end_ma,
+                    last_diameter_m: last_diam,
+                };
+                cb(&prog, &self.face_elevation, &self.node_elevation);
+            }
+        }
+
+        if !cancelled {
+            let dt = (time_start_ma - time_end_ma).max(0.0);
+            let dn1_m2 = prod_model.function(DSTD_M, time_start_ma, time_end_ma).max(0.0);
+            self.config.interval = next_interval;
+            self.config.time_ma = time_end_ma;
+            self.config.elapsed_time_ma += dt;
+            self.config.elapsed_n1 += dn1_m2 * 1.0e12;
+            self.config.rng_state = Some(get_state(&self.rng));
+            self.emplaced_craters = emplaced_this_interval;
+            self.retally_observed()?;
+            self.persist_current_interval(next_interval)?;
+        }
+
+        Ok(IntervalSummary {
+            interval: self.config.interval,
+            time_start_ma,
+            time_end_ma,
+            emplaced_count: self.emplaced_craters.len(),
+            observed_count: self.observed_craters.len(),
+            subpixel_applied,
+            cancelled,
+        })
+    }
+
+    /// Sample and emplace a single stochastic crater from the configured production & projectile models
+    /// (backing the GUI **`+1 Crater`** transport button).
+    pub fn step_single_sampled_crater(
+        &mut self,
+        schedule: &RunScheduleSpec,
+    ) -> Result<Option<SimCraterRecord>> {
+        let min_pix = self
+            .face_area_m2
+            .iter()
+            .copied()
+            .fold(f64::INFINITY, f64::min)
+            .sqrt()
+            .max(1.0);
+        let d_lo = self.config.smallest_crater.unwrap_or(2.5 * min_pix).max(1.0);
+        let d_hi = self
+            .config
+            .largest_crater
+            .unwrap_or((0.35 * self.config.target.radius_m).max(d_lo * 4.0))
+            .max(d_lo * 1.2);
+        let prod_model = self
+            .config
+            .production
+            .build_model(&self.config.target.name, self.config.target.radius_m)?;
+
+        let t0 = schedule.time_start_ma.max(100.0);
+        let mut d_grid = Vec::with_capacity(64);
+        for k in 0..64 {
+            let frac = (k as f64) / 63.0;
+            d_grid.push(d_lo * (d_hi / d_lo).powf(frac));
+        }
+        let c_vals: Vec<f64> = d_grid
+            .iter()
+            .map(|&d| prod_model.function(d, t0, 0.0).max(0.0))
+            .collect();
+        let sampled_size = crate::montecarlo::sample_diameters(&mut self.rng, &d_grid, &c_vals, 1)?
+            .into_iter()
+            .next()
+            .unwrap_or(d_lo * 2.0);
+
+        let chosen_face = if let Some(ref reg) = self.local_region
+            && !reg.face_indices.is_empty()
+        {
+            let lf: Vec<usize> = reg
+                .face_indices
+                .iter()
+                .filter_map(|&i| (i >= 0 && (i as usize) < self.grid.n_face).then_some(i as usize))
+                .collect();
+            let w: Vec<f64> = lf.iter().map(|&f| self.face_area_m2[f]).collect();
+            let dist = WeightedIndex::new(&w).map_err(|e| {
+                CratermakerError::InvalidInput(format!("Invalid local face weights: {e}"))
+            })?;
+            lf[dist.sample(&mut self.rng)]
+        } else {
+            let w: Vec<f64> = self.face_area_m2.to_vec();
+            let dist = WeightedIndex::new(&w).map_err(|e| {
+                CratermakerError::InvalidInput(format!("Invalid face weights: {e}"))
+            })?;
+            dist.sample(&mut self.rng)
+        };
+        let (lons, lats) = random_locations_on_faces(
+            &mut self.rng,
+            self.grid.face_node_connectivity.view(),
+            self.grid.node_x.as_slice().unwrap_or(&[]),
+            self.grid.node_y.as_slice().unwrap_or(&[]),
+            self.grid.node_z.as_slice().unwrap_or(&[]),
+            &[chosen_face],
+        )?;
+
+        let spec = if prod_model.generator_kind() == GeneratorType::Projectile {
+            ManualCraterSpec {
+                lon_deg: lons[0],
+                lat_deg: lats[0],
+                diameter_m: None,
+                projectile_diameter_m: Some(sampled_size),
+                ..ManualCraterSpec::default()
+            }
+        } else {
+            ManualCraterSpec {
+                lon_deg: lons[0],
+                lat_deg: lats[0],
+                diameter_m: Some(sampled_size),
+                projectile_diameter_m: None,
+                ..ManualCraterSpec::default()
+            }
+        };
+        self.emplace_crater(&spec, true)
+    }
+
+    /// Reset all craters, counting records, and subsurface history back to pristine Interval 0
+    /// while preserving `grid.zarr`.
+    pub fn reset_keep_grid(&mut self) -> Result<()> {
+        self.surface_store.truncate_from(1)?;
+        self.counting_store.truncate_from(1)?;
+        self.catalog_craters.clear();
+        self.observed_craters.clear();
+        self.emplaced_craters.clear();
+        self.rng = new_rng(self.config.seed, 0);
+        self.config.rng_state = Some(get_state(&self.rng));
+        self.config.interval = 0;
+        self.config.elapsed_time_ma = 0.0;
+        self.config.elapsed_n1 = 0.0;
+        self.load_interval(0)?;
+        self.config.save_yaml_file(&self.config.sim_dir)?;
+        Ok(())
+    }
+
+    /// Destructively truncate all saved intervals `> interval` and load `interval` as the active state.
+    pub fn truncate_after(&mut self, interval: i64) -> Result<()> {
+        let cut = interval + 1;
+        self.surface_store.truncate_from(cut)?;
+        self.counting_store.truncate_from(cut)?;
+        self.rebuild_catalog_from_store()?;
+        self.load_interval(interval)?;
+        self.config.rng_state = Some(get_state(&self.rng));
+        self.config.save_yaml_file(&self.config.sim_dir)?;
+        Ok(())
+    }
+
+    /// Fork intervals `0 ..= interval` into a new `new_sim_dir` without modifying the current `sim_dir`.
+    pub fn branch_to_dir(&mut self, interval: i64, new_sim_dir: &Path) -> Result<Self> {
+        self.counting_store.flush()?;
+        self.config.save_yaml_file(&self.config.sim_dir)?;
+        copy_dir_recursive(&self.config.sim_dir, new_sim_dir)?;
+        let mut branched = Self::open(new_sim_dir)?;
+        if interval < branched.max_saved_interval() {
+            branched.truncate_after(interval)?;
+        } else {
+            branched.load_interval(interval)?;
+            branched.config.save_yaml_file(new_sim_dir)?;
+        }
+        Ok(branched)
+    }
+
+    /// Export a ready-to-submit HPC bundle (`cratermaker.yaml`, `run_simulation.py`, `submit_rcac.slurm`)
+    /// into `bundle_dir`.
+    pub fn export_hpc_bundle(
+        &self,
+        bundle_dir: &Path,
+        schedule: &RunScheduleSpec,
+        slurm_account: &str,
+        partition: &str,
+        cpus_per_task: usize,
+        walltime: &str,
+    ) -> Result<(PathBuf, PathBuf, PathBuf)> {
+        fs::create_dir_all(bundle_dir).map_err(|e| {
+            CratermakerError::Storage(format!("Failed to create {}: {e}", bundle_dir.display()))
+        })?;
+        let mut export_cfg = self.config.clone();
+        export_cfg.sim_dir = PathBuf::from(".");
+        let yaml_path = export_cfg.save_yaml_file(bundle_dir)?;
+
+        let py_path = bundle_dir.join("run_simulation.py");
+        let run_call = match schedule.mode {
+            crate::simulation::config::RunScheduleMode::Time => format!(
+                "sim.run(time_start={}, time_end={}, ninterval={})",
+                schedule.time_start_ma, schedule.time_end_ma, schedule.ninterval
+            ),
+            crate::simulation::config::RunScheduleMode::NumberDensity => format!(
+                "sim.run(N_D=({}, {}, {}), ninterval={})",
+                schedule.d_ref_m,
+                schedule.n_start_per_1e6km2,
+                schedule.n_end_per_1e6km2,
+                schedule.ninterval
+            ),
+        };
+        let py_script = format!(
+            "#!/usr/bin/env python3\n\
+             \"\"\"Standalone Cratermaker runner generated by cratermaker-gui.\"\"\"\n\
+             from pathlib import Path\n\
+             from cratermaker import Simulation\n\n\
+             def main() -> None:\n\
+             \x20   here = Path(__file__).resolve().parent\n\
+             \x20   sim = Simulation.from_config(here / \"cratermaker.yaml\", simdir=here)\n\
+             \x20   {run_call}\n\n\
+             if __name__ == \"__main__\":\n\
+             \x20   main()\n"
+        );
+        fs::write(&py_path, py_script).map_err(|e| {
+            CratermakerError::Storage(format!("Failed to write {}: {e}", py_path.display()))
+        })?;
+
+        let slurm_path = bundle_dir.join("submit_rcac.slurm");
+        let acct = if slurm_account.trim().is_empty() {
+            "standby"
+        } else {
+            slurm_account.trim()
+        };
+        let part = if partition.trim().is_empty() {
+            "cpu"
+        } else {
+            partition.trim()
+        };
+        let cpus = cpus_per_task.max(1);
+        let slurm_script = format!(
+            "#!/bin/bash\n\
+             #SBATCH --job-name=cratermaker\n\
+             #SBATCH --account={acct}\n\
+             #SBATCH --partition={part}\n\
+             #SBATCH --nodes=1\n\
+             #SBATCH --ntasks=1\n\
+             #SBATCH --cpus-per-task={cpus}\n\
+             #SBATCH --time={walltime}\n\
+             #SBATCH --output=cratermaker_%j.out\n\
+             #SBATCH --error=cratermaker_%j.err\n\n\
+             set -euo pipefail\n\
+             export RAYON_NUM_THREADS=${{SLURM_CPUS_PER_TASK:-{cpus}}}\n\
+             export OMP_NUM_THREADS=1\n\n\
+             cd \"${{SLURM_SUBMIT_DIR:-$(pwd)}}\"\n\
+             python3 run_simulation.py\n"
+        );
+        fs::write(&slurm_path, slurm_script).map_err(|e| {
+            CratermakerError::Storage(format!("Failed to write {}: {e}", slurm_path.display()))
+        })?;
+
+        Ok((yaml_path, py_path, slurm_path))
+    }
+
+    // ---- Internal helpers ----
+
+    fn global_kernel_view(&self) -> LocalSurfaceView<'_> {
+        LocalSurfaceView {
+            n_face: self.grid.n_face,
+            face_area: self.face_area_m2.view(),
+            face_elevation: self.face_elevation.view(),
+            face_indices: None,
+            face_lon: self.grid.face_lon.view(),
+            face_lat: self.grid.face_lat.view(),
+            n_node: self.grid.n_node,
+            edge_length: self.edge_length_m.view(),
+            face_edge_connectivity: self.grid.face_edge_connectivity.view(),
+            node_face_connectivity: self.grid.node_face_connectivity.view(),
+            edge_face_connectivity: self.grid.edge_face_connectivity.view(),
+            edge_face_distance: self.edge_face_distance_m.view(),
+            face_bearing: None,
+            location: None,
+        }
+    }
+
+    fn composition_transport_config(&self) -> Option<CraterTransportConfig> {
+        let comp = self.composition.as_ref()?;
+        Some(CraterTransportConfig {
+            n_materials: comp.n_materials(),
+            merge_tolerance: comp.merge_tolerance,
+            min_layer_thickness: comp.min_layer_thickness,
+            max_layers_per_face: comp.max_layers_per_face,
+            transport_mode: comp.transport_mode,
+            secondary_mixing_factor: comp.secondary_mixing_factor,
+            secondary_mixing_params: comp.secondary_mixing_params,
+            age_bin_config: comp.age_bin_config,
+            glass_productions: comp.glass_productions.clone(),
+            ejecta_material_id: comp.ejecta_material_id,
+            breccia_material_id: comp.breccia_material_id,
+            ejecta_track_age: comp
+                .ejecta_material_id
+                .and_then(|id| comp.materials.get(id))
+                .is_some_and(|m| m.track_age),
+            breccia_track_age: comp
+                .breccia_material_id
+                .and_then(|id| comp.materials.get(id))
+                .is_some_and(|m| m.track_age),
+        })
+    }
+
+    fn form_single_sampled_crater(
+        &mut self,
+        location: (f64, f64),
+        impact: &crate::impact::Impact,
+        morph: &crate::morphology::basicmoon::SampledBasicMoonMorphometry,
+        peak: Option<&crate::morphology::basicmoon::RealMoonPeak>,
+        age_ma: Option<f64>,
+        name: Option<&str>,
+    ) -> Result<Option<SimCraterRecord>> {
+        let mtype_str = impact.morphology_type.as_str();
+        let mut bm_crater = morph.crater(impact.diameter, mtype_str);
+        bm_crater.transient_radius = Some(0.5 * impact.transient_diameter);
+        if let Some(pk) = peak {
+            bm_crater.peak_height = pk.peak_height;
+            bm_crater.peak_center_distance = pk.peak_center_distance;
+            bm_crater.peak_center_bearing = pk.peak_center_bearing;
+            bm_crater.peak_elongation = pk.peak_elongation;
+            bm_crater.peak_elongation_bearing = pk.peak_elongation_bearing;
+            bm_crater.peak_seed = pk.peak_seed;
+        }
+
+        let deg_params = self.config.morphology.degradation_params();
+        let body_r = self.config.target.radius_m;
+        let antipode = PI * body_r;
+        let lower_r = (bm_crater.radius * 1.0001).min(antipode);
+        let center_face = self
+            .face_kdtree
+            .query_nearest(location.0, location.1)
+            .max(0) as usize;
+        let local_pix = self.face_area_m2[center_face].sqrt().max(1.0);
+        let min_area = self
+            .face_area_m2
+            .iter()
+            .copied()
+            .fold(f64::INFINITY, f64::min);
+
+        let r_reach = rmax_with_degradation(
+            &bm_crater,
+            1e-3,
+            true,
+            lower_r,
+            antipode,
+            Some(min_area),
+            &deg_params,
+        )
+        .unwrap_or(bm_crater.radius * 3.0)
+        .max(bm_crater.radius * 2.5)
+        .min(antipode);
+
+        let angle_rad = (r_reach / body_r).clamp(1e-7, PI);
+        let mut seed_faces = self
+            .face_kdtree
+            .query_radius(location.0, location.1, angle_rad);
+        if seed_faces.is_empty() {
+            seed_faces.push(center_face as i64);
+        }
+
+        let gconn = GlobalConnectivity {
+            face_edge: self.grid.face_edge_connectivity.view(),
+            face_node: self.grid.face_node_connectivity.view(),
+            face_face: self.grid.face_face_connectivity.view(),
+            node_face: self.grid.node_face_connectivity.view(),
+            edge_face: self.grid.edge_face_connectivity.view(),
+            edge_node: self.grid.edge_node_connectivity.view(),
+            n_face: self.grid.n_face,
+            n_node: self.grid.n_node,
+            n_edge: self.grid.n_edge,
+            fill_value: INT_FILL_VALUE,
+        };
+        let (f_idx, n_idx, e_idx) = build_region_indices(ArrayView1::from(&seed_faces), &gconn)?;
+        if f_idx.len() < 3 || n_idx.len() < 3 {
+            return Ok(None);
+        }
+        let lconn = build_local_connectivity(
+            ArrayView1::from(&f_idx),
+            ArrayView1::from(&n_idx),
+            ArrayView1::from(&e_idx),
+            &gconn,
+        )?;
+
+        let (fd, fb, fpx, fpy) = compute_distances_and_bearings(
+            self.grid.face_lon.view(),
+            self.grid.face_lat.view(),
+            Some(ArrayView1::from(&f_idx)),
+            Some(location),
+            Some(location),
+            body_r,
+            true,
+        )?;
+        let (nd, nb, npx, npy) = compute_distances_and_bearings(
+            self.grid.node_lon.view(),
+            self.grid.node_lat.view(),
+            Some(ArrayView1::from(&n_idx)),
+            Some(location),
+            Some(location),
+            body_r,
+            true,
+        )?;
+        let (Some(fd), Some(fb), Some(fpx), Some(fpy)) = (fd, fb, fpx, fpy) else {
+            return Ok(None);
+        };
+        let (Some(nd), Some(nb), Some(npx), Some(npy)) = (nd, nb, npx, npy) else {
+            return Ok(None);
+        };
+
+        let reg_face_area = Array1::from_iter(f_idx.iter().map(|&i| self.face_area_m2[i as usize]));
+        let reg_face_lon = Array1::from_iter(f_idx.iter().map(|&i| self.grid.face_lon[i as usize]));
+        let reg_face_lat = Array1::from_iter(f_idx.iter().map(|&i| self.grid.face_lat[i as usize]));
+        let reg_edge_len =
+            Array1::from_iter(e_idx.iter().map(|&i| self.edge_length_m[i as usize]));
+        let reg_edge_fdist =
+            Array1::from_iter(e_idx.iter().map(|&i| self.edge_face_distance_m[i as usize]));
+
+        let region_view = CraterRegionView {
+            face_area: reg_face_area.view(),
+            face_lon: reg_face_lon.view(),
+            face_lat: reg_face_lat.view(),
+            face_distance: fd.view(),
+            face_bearing: fb.view(),
+            face_proj_x: fpx.view(),
+            face_proj_y: fpy.view(),
+            node_distance: nd.view(),
+            node_bearing: nb.view(),
+            node_proj_x: npx.view(),
+            node_proj_y: npy.view(),
+            edge_length: reg_edge_len.view(),
+            edge_face_distance: reg_edge_fdist.view(),
+            face_edge_connectivity: lconn.face_edge.view(),
+            face_node_connectivity: lconn.face_node.view(),
+            face_face_connectivity: lconn.face_face.view(),
+            node_face_connectivity: lconn.node_face.view(),
+            edge_face_connectivity: lconn.edge_face.view(),
+        };
+
+        let local_cols = self.composition.as_mut().map(|comp| {
+            f_idx
+                .iter()
+                .map(|&g| std::mem::replace(&mut comp.columns[g as usize], FaceColumn::new(0)))
+                .collect::<Vec<FaceColumn>>()
+        });
+        let mut state = CraterSurfaceState {
+            face_elevation: Array1::from_iter(
+                f_idx.iter().map(|&i| self.face_elevation[i as usize]),
+            ),
+            node_elevation: Array1::from_iter(
+                n_idx.iter().map(|&i| self.node_elevation[i as usize]),
+            ),
+            regolith_thickness: Array1::from_iter(
+                f_idx.iter().map(|&i| self.regolith_thickness[i as usize]),
+            ),
+            composition: local_cols,
+        };
+
+        let ray_seed = if self.config.morphology.do_rays {
+            Some(rng_integer(&mut self.rng, 0, 1i128 << 63)? as u64)
+        } else {
+            None
+        };
+        let critical_slope = self
+            .config
+            .morphology
+            .do_slope_collapse
+            .then(|| self.config.morphology.critical_slope_angle_deg.to_radians().tan());
+        let comp_cfg = self.composition_transport_config();
+        let dist_from_local = if matches!(
+            self.config.surface.model,
+            SurfaceModelKind::HiResLocal | SurfaceModelKind::DataSurface
+        ) {
+            let (llon, llat) = self.config.surface.local_location;
+            Some(compute_one_distance(
+                llon.to_radians(),
+                llat.to_radians(),
+                location.0.to_radians(),
+                location.1.to_radians(),
+                body_r,
+            ))
+        } else {
+            None
+        };
+        let ev_infos = build_crater_event_infos(
+            std::slice::from_ref(&bm_crater),
+            Some(&[age_ma]),
+            Some(&[0.0]),
+            Some(&[impact.projectile_diameter]),
+            Some(&[impact.velocity]),
+            Some(self.config.target.gravity()),
+            Some(&[dist_from_local]),
+            Some(&[name.map(str::to_string)]),
+        );
+        let options = FormCraterOptions {
+            conserve_volume: self.config.morphology.conserve_volume,
+            ray_seed,
+            ray_rotation: 0.0,
+            degradation: deg_params,
+            ray: self.config.morphology.ray_params(),
+            ejecta_soften_factor: self.config.morphology.ejecta_soften_factor,
+            critical_slope,
+            regolith_sources: self.config.morphology.regolith_sources(),
+            composition_config: comp_cfg,
+            crater_event: ev_infos.first().copied(),
+        };
+
+        let reg_min_pix = reg_face_area
+            .iter()
+            .copied()
+            .fold(f64::INFINITY, f64::min)
+            .sqrt()
+            .max(local_pix);
+        let outcome_res = if self.config.morphology.model == MorphologyModelKind::RealMoon
+            && let Some(hmodel) = self.hfield_model.clone()
+        {
+            let lunar_scale =
+                LUNAR_TRANSITION_DIAMETER / impact.factors.transition_diameter.max(1.0);
+            let hseed = peak.map(|p| p.hfield_seed);
+            let job = hmodel.prepare_crater_job_seeded(
+                &bm_crater,
+                mtype_str,
+                impact.diameter,
+                lunar_scale,
+                reg_min_pix,
+                hseed,
+                &mut self.rng,
+            )?;
+            let (scarp_r, scarp_h) = hmodel.draw_scarp_outline_seeded(
+                &bm_crater,
+                bm_crater.has_scarp(),
+                lunar_scale,
+                hseed,
+                &mut self.rng,
+            )?;
+            let mut finished = hmodel.execute_prepared_batch(&[&job])?;
+            let (rim, field, rho_max) = finished.pop().expect("single batch item");
+            let wall_opt = match &job {
+                crate::morphology::realmoon_texture::PreparedHfieldJob::Finish {
+                    wall: Some(w),
+                    ..
+                } => Some(WallLevels {
+                    nominal: w.nominal.view(),
+                    levels: w.levels.view(),
+                    turbulence: w.turbulence,
+                    wavelength: w.wavelength,
+                    seed: w.seed,
+                }),
+                _ => None,
+            };
+            let min_wl = compute_min_wavelength_rho(reg_face_area.view(), bm_crater.radius);
+            let rm_model = RealMoonModel {
+                crater: &bm_crater,
+                field: RealMoonField {
+                    rim: rim.view(),
+                    field: field.view(),
+                    rho_max,
+                    scarp_radius: scarp_r.view(),
+                    scarp_height: scarp_h.view(),
+                    wall: wall_opt,
+                    min_wavelength_rho: min_wl,
+                },
+            };
+            form_crater(
+                &rm_model as &dyn CraterProfile,
+                &region_view,
+                &mut state,
+                &options,
+            )
+        } else {
+            let bm_model = BasicMoonModel { crater: &bm_crater };
+            form_crater(
+                &bm_model as &dyn CraterProfile,
+                &region_view,
+                &mut state,
+                &options,
+            )
+        };
+
+        if let (Some(comp), Some(local_cols)) = (&mut self.composition, state.composition.take()) {
+            for (&g, col) in f_idx.iter().zip(local_cols) {
+                comp.columns[g as usize] = col;
+            }
+        }
+
+        let outcome = outcome_res?;
+        if outcome.conservation_factor.is_none() {
+            return Ok(None);
+        }
+
+        for (k, &g) in f_idx.iter().enumerate() {
+            self.face_elevation[g as usize] = state.face_elevation[k];
+            self.regolith_thickness[g as usize] = state.regolith_thickness[k];
+        }
+        for (k, &g) in n_idx.iter().enumerate() {
+            self.node_elevation[g as usize] = state.node_elevation[k];
+        }
+
+        let semi_a = 0.5 * impact.diameter;
+        let cid = crater_id(&[
+            age_ma,
+            Some(semi_a),
+            Some(impact.angle),
+            Some(location.0),
+            Some(location.1),
+            Some(impact.direction),
+            Some(impact.transient_diameter),
+            Some(impact.projectile_diameter),
+            Some(impact.velocity),
+            Some(impact.projectile_mass),
+            Some(semi_a),
+        ]);
+
+        if self.config.counting.enabled {
+            let should_tag = if !self.config.counting.count_superdomain
+                && self.local_region.is_some()
+            {
+                let tag_r = TAG_EXTENT * bm_crater.radius;
+                let (llon, llat) = self.config.surface.local_location;
+                let dist_to_loc = compute_one_distance(
+                    llon.to_radians(),
+                    llat.to_radians(),
+                    location.0.to_radians(),
+                    location.1.to_radians(),
+                    body_r,
+                );
+                dist_to_loc <= self.config.surface.local_radius + tag_r
+            } else {
+                true
+            };
+
+            let mut cavity_faces = Vec::new();
+            let mut tag_faces = Vec::new();
+            let tag_limit = TAG_EXTENT * bm_crater.radius;
+            for (k, &d) in fd.iter().enumerate() {
+                let gf = f_idx[k] as usize;
+                if d < bm_crater.radius {
+                    cavity_faces.push(gf);
+                }
+                if should_tag && d <= tag_limit {
+                    tag_faces.push(gf);
+                }
+            }
+            if !cavity_faces.is_empty() {
+                let old_ids = self.crater_tags.unique_u64(Some(&cavity_faces))?;
+                if !old_ids.is_empty() {
+                    self.crater_tags
+                        .remove_u64(&old_ids, Some(&cavity_faces))?;
+                }
+            }
+            if tag_faces.len() >= 4 {
+                self.crater_tags.push_u64(&tag_faces, cid)?;
+            }
+        }
+
+        let initial_depth = (bm_crater.rim_height - bm_crater.floor_elevation).max(0.0);
+        Ok(Some(SimCraterRecord {
+            id: cid,
+            longitude: location.0,
+            latitude: location.1,
+            diameter: impact.diameter,
+            semimajor_axis: semi_a,
+            semiminor_axis: semi_a,
+            orientation: impact.direction,
+            measured_longitude: Some(location.0),
+            measured_latitude: Some(location.1),
+            measured_diameter: Some(impact.diameter),
+            measured_semimajor_axis: Some(semi_a),
+            measured_semiminor_axis: Some(semi_a),
+            measured_orientation: Some(impact.direction),
+            depth: Some(initial_depth),
+            morphology_type: mtype_str.to_string(),
+            degradation_state: Some(0.0),
+            time: age_ma,
+        }))
+    }
+
+    /// Re-measure all tagged craters across the mesh and filter by `DepthCountModel` visibility.
+    pub fn retally_observed(&mut self) -> Result<()> {
+        if !self.config.counting.enabled {
+            self.observed_craters.clear();
+            return Ok(());
+        }
+        let present_ids = self.crater_tags.unique_u64(None)?;
+        if present_ids.is_empty() {
+            self.observed_craters.clear();
+            return Ok(());
+        }
+
+        let mut inputs = Vec::with_capacity(present_ids.len());
+        let mut records = Vec::with_capacity(present_ids.len());
+        for id in present_ids {
+            if let Some(rec) = self.catalog_craters.get(&id) {
+                inputs.push(TallyCraterInput {
+                    id,
+                    lon_deg: rec.longitude,
+                    lat_deg: rec.latitude,
+                    radius: 0.5 * rec.diameter,
+                    multiring: rec.morphology_type == "multiring",
+                });
+                records.push(rec.clone());
+            }
+        }
+        if inputs.is_empty() {
+            self.observed_craters.clear();
+            return Ok(());
+        }
+
+        let csr = self.crater_tags.to_csr(None)?;
+        let values = match csr.outer_cols.get("values") {
+            Some(RaggedCol::U64(v)) => v.as_slice(),
+            _ => &[],
+        };
+        let active_faces = if !self.config.counting.count_superdomain
+            && let Some(ref reg) = self.local_region
+        {
+            Some(reg.face_indices.view())
+        } else {
+            None
+        };
+
+        let (measurements, _) = tally_craters(
+            &inputs,
+            self.face_elevation.view(),
+            self.face_area_m2.view(),
+            self.grid.face_lon.view(),
+            self.grid.face_lat.view(),
+            self.grid.face_face_connectivity.view(),
+            &csr.outer_offsets,
+            values,
+            self.config.target.radius_m,
+            active_faces,
+            false,
+        )?;
+
+        let final_scaling = build_final_scaling(&self.config)?;
+        let depth_model = DepthCountModel {
+            d_over_d_cutoff: self.config.counting.d_over_d_cutoff,
+            kv1: None,
+            gamma: 2.0,
+            transition_diameter: final_scaling.transition_nominal,
+        };
+
+        let mut surviving = Vec::new();
+        let mut purge_ids = Vec::new();
+        for (mut rec, meas) in records.into_iter().zip(measurements) {
+            if !meas.evaluated {
+                continue;
+            }
+            if !meas.has_tags {
+                purge_ids.push(rec.id);
+                continue;
+            }
+            let Some(rim) = meas.rim else {
+                purge_ids.push(rec.id);
+                continue;
+            };
+            let meas_diam = 2.0 * rim.radius;
+            let meas_depth = (rim.rim_height - rim.floor_elevation).max(0.0);
+            let meas_d_over_d = if meas_diam > 0.0 {
+                Some(meas_depth / meas_diam)
+            } else {
+                None
+            };
+            let init_d_over_d = rec.depth.filter(|&d| d > 0.0).map(|d| d / rec.diameter);
+            let ctype = if rec.morphology_type == "simple" {
+                CountedType::Simple
+            } else {
+                CountedType::NonSimple
+            };
+            let cc = CountedCrater {
+                diameter: rec.diameter,
+                measured_d_over_d: meas_d_over_d,
+                initial_d_over_d: init_d_over_d,
+                morphology: ctype,
+            };
+            let kd = depth_model.degradation_state(&cc);
+            let kv = depth_model.visibility(&cc);
+            if kd <= kv {
+                rec.measured_longitude = Some(rec.longitude);
+                rec.measured_latitude = Some(rec.latitude);
+                rec.measured_diameter = Some(meas_diam);
+                rec.measured_semimajor_axis = Some(rim.radius);
+                rec.measured_semiminor_axis = Some(rim.radius);
+                rec.measured_orientation = Some(rec.orientation);
+                rec.depth = Some(meas_depth);
+                rec.degradation_state = Some(kd);
+                surviving.push(rec);
+            } else {
+                purge_ids.push(rec.id);
+            }
+        }
+        if !purge_ids.is_empty() {
+            self.crater_tags.remove_u64(&purge_ids, None)?;
+        }
+        surviving.sort_unstable_by_key(|r| r.id);
+        self.observed_craters = surviving;
+        Ok(())
+    }
+
+    fn save_static_masks(&mut self) -> Result<()> {
+        if let Some(ref reg) = self.local_region {
+            let mut is_local_face = vec![0u8; self.grid.n_face];
+            for &fi in reg.face_indices.iter() {
+                if fi >= 0 && (fi as usize) < self.grid.n_face {
+                    is_local_face[fi as usize] = 1;
+                }
+            }
+            let mut is_local_node = vec![0u8; self.grid.n_node];
+            for &ni in reg.node_indices.iter() {
+                if ni >= 0 && (ni as usize) < self.grid.n_node {
+                    is_local_node[ni as usize] = 1;
+                }
+            }
+            let mut statics = BTreeMap::new();
+            statics.insert(
+                "is_local_face".to_string(),
+                VarPayload {
+                    dims: vec!["n_face".to_string()],
+                    shape: vec![self.grid.n_face],
+                    attrs: serde_json::Map::new(),
+                    data: VarData::Bool(is_local_face),
+                },
+            );
+            statics.insert(
+                "is_local_node".to_string(),
+                VarPayload {
+                    dims: vec!["n_node".to_string()],
+                    shape: vec![self.grid.n_node],
+                    attrs: serde_json::Map::new(),
+                    data: VarData::Bool(is_local_node),
+                },
+            );
+            self.surface_store.save_static(&statics)?;
+        }
+        Ok(())
+    }
+
+    fn persist_current_interval(&mut self, interval: i64) -> Result<()> {
+        let mut vars = BTreeMap::new();
+        vars.insert(
+            "face_elevation".to_string(),
+            VarPayload {
+                dims: vec!["n_face".to_string()],
+                shape: vec![self.grid.n_face],
+                attrs: serde_json::Map::new(),
+                data: VarData::F64(self.face_elevation.to_vec()),
+            },
+        );
+        vars.insert(
+            "node_elevation".to_string(),
+            VarPayload {
+                dims: vec!["n_node".to_string()],
+                shape: vec![self.grid.n_node],
+                attrs: serde_json::Map::new(),
+                data: VarData::F64(self.node_elevation.to_vec()),
+            },
+        );
+        vars.insert(
+            "regolith_thickness".to_string(),
+            VarPayload {
+                dims: vec!["n_face".to_string()],
+                shape: vec![self.grid.n_face],
+                attrs: serde_json::Map::new(),
+                data: VarData::F64(self.regolith_thickness.to_vec()),
+            },
+        );
+
+        let mut tv = BTreeMap::new();
+        tv.insert("time".to_string(), self.config.time_ma);
+        tv.insert("elapsed_time".to_string(), self.config.elapsed_time_ma);
+        tv.insert("elapsed_n1".to_string(), self.config.elapsed_n1);
+
+        self.surface_store.save_interval(interval, &vars, &tv)?;
+
+        let mut ragged = BTreeMap::new();
+        ragged.insert("crater_id".to_string(), self.crater_tags.clone());
+        if let Some(ref stack) = self.composition {
+            ragged.insert("composition".to_string(), stack.to_ragged_face_data()?);
+        }
+        self.surface_store.save_ragged_interval(interval, &ragged)?;
+
+        if self.config.counting.enabled {
+            let obs_tbl = self
+                .config
+                .counting
+                .save_observed
+                .then(|| records_to_crater_table(&self.observed_craters, true));
+            let emp_tbl = self
+                .config
+                .counting
+                .save_emplaced
+                .then(|| records_to_crater_table(&self.emplaced_craters, false));
+            self.counting_store.save_interval(
+                interval,
+                obs_tbl.as_ref(),
+                emp_tbl.as_ref(),
+                &tv,
+                true,
+            )?;
+        }
+
+        self.config.rng_state = Some(get_state(&self.rng));
+        self.config.save_yaml_file(&self.config.sim_dir)?;
+        Ok(())
+    }
+
+    fn rebuild_catalog_from_store(&mut self) -> Result<()> {
+        self.catalog_craters.clear();
+        let (obs_ivs, emp_ivs) = self.counting_store.get_saved_interval_numbers();
+        for iv in emp_ivs {
+            if let Ok(tbl) = self.counting_store.load_emplaced(iv) {
+                for rec in crater_table_to_records(&tbl, &BTreeMap::new()) {
+                    self.catalog_craters.insert(rec.id, rec);
+                }
+            }
+        }
+        for iv in obs_ivs {
+            if let Ok(tbl) = self.counting_store.load_observed(iv) {
+                for rec in crater_table_to_records(&tbl, &self.catalog_craters) {
+                    self.catalog_craters.entry(rec.id).or_insert(rec);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn resolve_store_paths(sim_dir: &Path) -> Result<(PathBuf, PathBuf, PathBuf)> {
+    let data_dir = sim_dir.join("data");
+    if data_dir.join("grid.zarr").is_dir() {
+        return Ok((
+            data_dir.join("grid.zarr"),
+            data_dir.join("surface.zarr"),
+            data_dir.join("craters.parquet"),
+        ));
+    }
+    if sim_dir.join("grid.zarr").is_dir() {
+        return Ok((
+            sim_dir.join("grid.zarr"),
+            sim_dir.join("surface.zarr"),
+            sim_dir.join("craters.parquet"),
+        ));
+    }
+    Err(CratermakerError::NotFound(format!(
+        "No grid.zarr found inside {}",
+        sim_dir.display()
+    )))
+}
+
+fn build_final_scaling(config: &SimulationConfig) -> Result<FinalScaling> {
+    let g = config.target.gravity();
+    let tst = config.target.parsed_transition_type();
+    let mut fs = FinalScaling::montecarlo(g, tst, None)?;
+    if let Some(dtr) = config.scaling.transition_diameter_override
+        && dtr > 0.0
+    {
+        fs.transition_nominal = dtr;
+    }
+    fs.simple_enlargement = config.scaling.simple_enlargement;
+    fs.complex_enlargement = config.scaling.complex_enlargement;
+    fs.final_exp = config.scaling.final_exp;
+    if config.scaling.model == ScalingModelKind::Richardson {
+        fs.transition_log10_sigma = 0.0;
+        fs.simple_enlargement_sigma = 0.0;
+        fs.final_exp_sigma = 0.0;
+    }
+    Ok(fs)
+}
+
+fn build_impact_model(config: &SimulationConfig) -> Result<ImpactModel> {
+    let final_scaling = build_final_scaling(config)?;
+    let mc =
+        config.projectile.monte_carlo && config.scaling.model == ScalingModelKind::MonteCarlo;
+    let mean_vel = if config.projectile.monte_carlo {
+        config.projectile.mean_velocity
+    } else {
+        config.projectile.velocity
+    };
+    Ok(ImpactModel {
+        k1: config.scaling.k1,
+        mu: config.scaling.mu,
+        ybar: config.scaling.ybar,
+        target_density: config.target.target_density,
+        gravity: config.target.gravity(),
+        escape_velocity: config.target.escape_velocity(),
+        projectile_density: config.projectile.density,
+        mean_velocity: mean_vel,
+        final_scaling,
+        monte_carlo: mc,
+        nominal_angle: config.projectile.angle_deg,
+        nominal_direction: config.projectile.direction_deg,
+    })
+}
+
+fn build_surface_mesh(
+    config: &SimulationConfig,
+    final_scaling: &FinalScaling,
+) -> Result<(SurfaceGrid, Option<GridRegion>, Option<Array1<f64>>)> {
+    let body_r = config.target.radius_m;
+    match config.surface.model {
+        SurfaceModelKind::Icosphere => {
+            let ico = build_icosphere_voronoi(config.surface.grid_level, INT_FILL_VALUE);
+            let fnc = Array2::from_shape_vec((ico.n_face, 6), ico.face_node_connectivity)
+                .map_err(|e| CratermakerError::DimensionMismatch(e.to_string()))?;
+            let grid = SurfaceGrid::from_topology(
+                Array1::from_vec(ico.node_lon),
+                Array1::from_vec(ico.node_lat),
+                fnc,
+            )?;
+            Ok((grid, None, None))
+        }
+        SurfaceModelKind::Arbitrary => {
+            let target_nf = config.surface.arbitrary_n_face.max(12) as f64;
+            let dist = (4.0 * PI / target_nf).sqrt();
+            let (xs, ys, zs) =
+                distribute_points_deserno(dist, 1.0, (-180.0, 180.0), (-90.0, 90.0));
+            let pts: Vec<[f64; 3]> = xs
+                .into_iter()
+                .zip(ys)
+                .zip(zs)
+                .map(|((x, y), z)| [x, y, z])
+                .collect();
+            let vor = build_spherical_voronoi(&pts, 1e-9, INT_FILL_VALUE)?;
+            let fnc = Array2::from_shape_vec(
+                (vor.n_face, vor.n_max_corners),
+                vor.face_node_connectivity,
+            )
+            .map_err(|e| CratermakerError::DimensionMismatch(e.to_string()))?;
+            let grid = SurfaceGrid::from_topology(
+                Array1::from_vec(vor.node_lon),
+                Array1::from_vec(vor.node_lat),
+                fnc,
+            )?;
+            Ok((grid, None, None))
+        }
+        SurfaceModelKind::HiResLocal => {
+            let pix = config.surface.pix.max(1.0);
+            let loc_r = config.surface.local_radius.max(2.0 * pix);
+            let (llon, llat) = config.surface.local_location;
+            let deg_params = config.morphology.degradation_params();
+            let (slope, exponent) =
+                resolve_superdomain_params(config, final_scaling, pix, loc_r, &deg_params);
+            let (_, _, pts) =
+                build_hireslocal_face_distribution(pix, loc_r, body_r, llon, llat, slope, exponent)?;
+            let vor = build_spherical_voronoi(&pts, 1e-8, INT_FILL_VALUE)?;
+            let fnc = Array2::from_shape_vec(
+                (vor.n_face, vor.n_max_corners),
+                vor.face_node_connectivity,
+            )
+            .map_err(|e| CratermakerError::DimensionMismatch(e.to_string()))?;
+            let grid = SurfaceGrid::from_topology(
+                Array1::from_vec(vor.node_lon),
+                Array1::from_vec(vor.node_lat),
+                fnc,
+            )?;
+            let local_reg = build_local_cap_region(&grid, llon, llat, loc_r, body_r, pix)?;
+            Ok((grid, Some(local_reg), None))
+        }
+        SurfaceModelKind::DataSurface => {
+            let pix = config.surface.pix.max(1.0);
+            let loc_r = config.surface.local_radius.max(2.0 * pix);
+            let (llon, llat) = config.surface.local_location;
+            let deg_params = config.morphology.degradation_params();
+            let (slope, exponent) =
+                resolve_superdomain_params(config, final_scaling, pix, loc_r, &deg_params);
+
+            if config.surface.dem_files.is_empty() {
+                let (_, _, pts) = build_hireslocal_face_distribution(
+                    pix, loc_r, body_r, llon, llat, slope, exponent,
+                )?;
+                let vor = build_spherical_voronoi(&pts, 1e-8, INT_FILL_VALUE)?;
+                let fnc = Array2::from_shape_vec(
+                    (vor.n_face, vor.n_max_corners),
+                    vor.face_node_connectivity,
+                )
+                .map_err(|e| CratermakerError::DimensionMismatch(e.to_string()))?;
+                let grid = SurfaceGrid::from_topology(
+                    Array1::from_vec(vor.node_lon),
+                    Array1::from_vec(vor.node_lat),
+                    fnc,
+                )?;
+                let local_reg = build_local_cap_region(&grid, llon, llat, loc_r, body_r, pix)?;
+                return Ok((grid, Some(local_reg), None));
+            }
+
+            let dem_pathbufs: Vec<PathBuf> = config
+                .surface
+                .dem_files
+                .iter()
+                .map(PathBuf::from)
+                .collect();
+            let dem_refs: Vec<&Path> = dem_pathbufs.iter().map(PathBuf::as_path).collect();
+            let patch = extract_local_dem_patch(
+                &dem_refs,
+                llon,
+                llat,
+                loc_r,
+                Some(pix),
+                &config.target.name,
+                body_r,
+            )?;
+            let mut pts: Vec<[f64; 3]> = patch
+                .interior_lon_deg
+                .iter()
+                .zip(patch.interior_lat_deg.iter())
+                .map(|(&lo, &la)| lonlat_deg_to_unit_xyz(lo, la))
+                .collect();
+
+            let theta_start = (loc_r + 0.5 * pix) / body_r;
+            let ext_north =
+                build_superdomain_rings(theta_start, pix, loc_r, body_r, slope, exponent);
+            let ext_rot = rotate_point_cloud_from_north_pole(&ext_north, llon, llat);
+            pts.extend_from_slice(&ext_rot);
+            pts.sort_unstable_by(|a, b| {
+                a[0].total_cmp(&b[0])
+                    .then_with(|| a[1].total_cmp(&b[1]))
+                    .then_with(|| a[2].total_cmp(&b[2]))
+            });
+            pts.dedup();
+
+            let vor = build_spherical_voronoi(&pts, 1e-8, INT_FILL_VALUE)?;
+            let fnc = Array2::from_shape_vec(
+                (vor.n_face, vor.n_max_corners),
+                vor.face_node_connectivity,
+            )
+            .map_err(|e| CratermakerError::DimensionMismatch(e.to_string()))?;
+            let grid = SurfaceGrid::from_topology(
+                Array1::from_vec(vor.node_lon),
+                Array1::from_vec(vor.node_lat),
+                fnc,
+            )?;
+            let local_reg = build_local_cap_region(&grid, llon, llat, loc_r, body_r, pix)?;
+
+            let flons = grid.face_lon.as_slice().unwrap_or(&[]);
+            let flats = grid.face_lat.as_slice().unwrap_or(&[]);
+            let sampled_local = patch.sample_lonlat(flons, flats);
+            let super_elev = if let Some(ref sd_file) = config.surface.superdomain_dem_file
+                && !sd_file.trim().is_empty()
+            {
+                sample_raster_onto_lonlat(
+                    Path::new(sd_file),
+                    flons,
+                    flats,
+                    &config.target.name,
+                    body_r,
+                )
+                .ok()
+            } else {
+                None
+            };
+            let lon0 = llon.to_radians();
+            let lat0 = llat.to_radians();
+            let mut face_elev = Array1::<f64>::zeros(grid.n_face);
+            for f in 0..grid.n_face {
+                let d = compute_one_distance(
+                    lon0,
+                    lat0,
+                    flons[f].to_radians(),
+                    flats[f].to_radians(),
+                    body_r,
+                );
+                if d <= loc_r * 1.15 && sampled_local[f].is_finite() {
+                    face_elev[f] = sampled_local[f];
+                } else if let Some(ref se) = super_elev
+                    && se[f].is_finite()
+                {
+                    face_elev[f] = se[f];
+                }
+            }
+            Ok((grid, Some(local_reg), Some(face_elev)))
+        }
+    }
+}
+
+fn resolve_superdomain_params(
+    config: &SimulationConfig,
+    final_scaling: &FinalScaling,
+    pix: f64,
+    loc_r: f64,
+    deg_params: &crate::morphology::basicmoon::DegradationParams,
+) -> (f64, f64) {
+    if let (Some(s), Some(e)) = (
+        config.surface.superdomain_function_slope,
+        config.surface.superdomain_function_exponent,
+    ) {
+        return (s, e);
+    }
+    if config.surface.superdomain_scale_factor > 0.0 {
+        let antipode = PI * config.target.radius_m;
+        let max_pix = config.surface.superdomain_scale_factor * pix;
+        let span = (antipode - loc_r).max(pix);
+        return (((max_pix - pix).max(0.0)) / span, 1.0);
+    }
+    fit_superdomain_parameters(
+        config.target.radius_m,
+        pix,
+        final_scaling.transition_nominal,
+        Some(final_scaling),
+        config.morphology.fe,
+        deg_params,
+    )
+}
+
+fn build_local_cap_region(
+    grid: &SurfaceGrid,
+    lon_deg: f64,
+    lat_deg: f64,
+    local_radius: f64,
+    body_r: f64,
+    pix: f64,
+) -> Result<GridRegion> {
+    let lon0 = lon_deg.to_radians();
+    let lat0 = lat_deg.to_radians();
+    let seed_faces: Vec<i64> = (0..grid.n_face)
+        .filter(|&f| {
+            compute_one_distance(
+                lon0,
+                lat0,
+                grid.face_lon[f].to_radians(),
+                grid.face_lat[f].to_radians(),
+                body_r,
+            ) <= local_radius
+        })
+        .map(|f| f as i64)
+        .collect();
+
+    let gconn = GlobalConnectivity {
+        face_edge: grid.face_edge_connectivity.view(),
+        face_node: grid.face_node_connectivity.view(),
+        face_face: grid.face_face_connectivity.view(),
+        node_face: grid.node_face_connectivity.view(),
+        edge_face: grid.edge_face_connectivity.view(),
+        edge_node: grid.edge_node_connectivity.view(),
+        n_face: grid.n_face,
+        n_node: grid.n_node,
+        n_edge: grid.n_edge,
+        fill_value: INT_FILL_VALUE,
+    };
+    let (f_idx, n_idx, e_idx) = build_region_indices(ArrayView1::from(&seed_faces), &gconn)?;
+    let mut attrs = serde_json::Map::new();
+    attrs.insert("local_lon".into(), serde_json::Value::from(lon_deg));
+    attrs.insert("local_lat".into(), serde_json::Value::from(lat_deg));
+    attrs.insert("local_radius".into(), serde_json::Value::from(local_radius));
+    attrs.insert("pix".into(), serde_json::Value::from(pix));
+    Ok(GridRegion {
+        face_indices: Array1::from_vec(f_idx),
+        node_indices: Array1::from_vec(n_idx),
+        edge_indices: Array1::from_vec(e_idx),
+        attrs,
+    })
+}
+
+fn build_initial_composition(
+    config: &SimulationConfig,
+    grid: &SurfaceGrid,
+    face_area_m2: &Array1<f64>,
+    regolith_thickness: &mut Array1<f64>,
+) -> Result<Option<CompositionStack>> {
+    if !config.subsurface.enabled {
+        return Ok(None);
+    }
+    let mut stack = CompositionStack::new(grid.n_face);
+    stack.transport_mode = config.subsurface.transport_mode;
+    stack.secondary_mixing_factor = config.subsurface.secondary_mixing_factor;
+    stack.secondary_mixing_params = config.subsurface.secondary_mixing_params;
+    stack.age_bin_config = config.subsurface.age_bin_config;
+    stack.max_layers_per_face = config.subsurface.max_layers_per_face.max(4);
+    stack.min_layer_thickness = config.subsurface.min_layer_thickness.max(1e-8);
+    stack.merge_tolerance = config.subsurface.merge_tolerance.max(1e-8);
+
+    for mat in &config.subsurface.materials {
+        stack.add_material(mat.clone())?;
+    }
+    if stack.n_materials() == 0 {
+        stack.add_material(crate::subsurface::composition::MaterialSpec {
+            name: "crust".to_string(),
+            bulk_density: config.target.target_density,
+            conductivity: 1.5,
+            albedo: 0.15,
+            flow: false,
+            track_age: false,
+        })?;
+    }
+    let base_name = if stack
+        .material_index(&config.subsurface.basement_material)
+        .is_some()
+    {
+        config.subsurface.basement_material.clone()
+    } else {
+        stack.materials[0].name.clone()
+    };
+    stack.set_basement_uniform(&base_name, config.subsurface.basement_fragmented)?;
+
+    if config.subsurface.initial_regolith_m > 0.0 {
+        let thicks = vec![config.subsurface.initial_regolith_m; grid.n_face];
+        stack.add_initial_layer(&base_name, &thicks, 1.0)?;
+    }
+    stack.set_deposit_materials(
+        config.subsurface.ejecta_material.as_deref(),
+        config.subsurface.breccia_material.as_deref(),
+    )?;
+    stack.glass_productions = config.subsurface.glass_productions.clone();
+
+    for dep in &config.subsurface.deposits {
+        let (faces, _) = select_faces_and_area(
+            &dep.shape,
+            grid.face_lon.as_slice().unwrap_or(&[]),
+            grid.face_lat.as_slice().unwrap_or(&[]),
+            face_area_m2.as_slice().unwrap_or(&[]),
+            None,
+            config.target.radius_m,
+        );
+        if !faces.is_empty() && dep.thickness_m > 0.0 {
+            let mid = match stack.material_index(&dep.material_name) {
+                Some(i) => i,
+                None => stack.add_material(crate::subsurface::composition::MaterialSpec {
+                    name: dep.material_name.clone(),
+                    bulk_density: 2900.0,
+                    conductivity: 1.8,
+                    albedo: 0.09,
+                    flow: true,
+                    track_age: dep.age_ma.is_some(),
+                })?,
+            };
+            let mut fracs = vec![0.0_f64; stack.n_materials()];
+            fracs[mid] = 1.0;
+            let merge_tol = stack.merge_tolerance;
+            let min_thick = stack.min_layer_thickness;
+            let max_layers = stack.max_layers_per_face;
+            for &f in &faces {
+                stack.columns[f].push(
+                    dep.thickness_m,
+                    &fracs,
+                    dep.fragmented.clamp(0.0, 1.0),
+                    merge_tol,
+                    min_thick,
+                    max_layers,
+                );
+            }
+        }
+    }
+
+    *regolith_thickness = stack.regolith_thickness(0.5, None)?;
+    Ok(Some(stack))
+}
+
+fn records_to_crater_table(records: &[SimCraterRecord], include_measured: bool) -> CraterTable {
+    let mut ids = Vec::with_capacity(records.len());
+    let mut lon = Vec::with_capacity(records.len());
+    let mut lat = Vec::with_capacity(records.len());
+    let mut diam = Vec::with_capacity(records.len());
+    let mut rad = Vec::with_capacity(records.len());
+    let mut sma = Vec::with_capacity(records.len());
+    let mut smi = Vec::with_capacity(records.len());
+    let mut ori = Vec::with_capacity(records.len());
+    let mut mtype = Vec::with_capacity(records.len());
+    let mut time = Vec::with_capacity(records.len());
+
+    let mut mlon = Vec::with_capacity(records.len());
+    let mut mlat = Vec::with_capacity(records.len());
+    let mut mdiam = Vec::with_capacity(records.len());
+    let mut mrad = Vec::with_capacity(records.len());
+    let mut msma = Vec::with_capacity(records.len());
+    let mut msmi = Vec::with_capacity(records.len());
+    let mut mori = Vec::with_capacity(records.len());
+    let mut mdepth = Vec::with_capacity(records.len());
+    let mut kdeg = Vec::with_capacity(records.len());
+
+    for r in records {
+        ids.push(r.id);
+        lon.push(Some(r.longitude));
+        lat.push(Some(r.latitude));
+        diam.push(Some(r.diameter));
+        rad.push(Some(0.5 * r.diameter));
+        sma.push(Some(r.semimajor_axis));
+        smi.push(Some(r.semiminor_axis));
+        ori.push(Some(r.orientation));
+        mtype.push(Some(r.morphology_type.clone()));
+        time.push(r.time);
+
+        if include_measured {
+            mlon.push(r.measured_longitude.or(Some(r.longitude)));
+            mlat.push(r.measured_latitude.or(Some(r.latitude)));
+            let md = r.measured_diameter.unwrap_or(r.diameter);
+            mdiam.push(Some(md));
+            mrad.push(Some(0.5 * md));
+            msma.push(r.measured_semimajor_axis.or(Some(r.semimajor_axis)));
+            msmi.push(r.measured_semiminor_axis.or(Some(r.semiminor_axis)));
+            mori.push(r.measured_orientation.or(Some(r.orientation)));
+            mdepth.push(r.depth);
+            kdeg.push(r.degradation_state);
+        }
+    }
+
+    let mut columns = BTreeMap::new();
+    columns.insert("longitude".to_string(), ColData::F64(lon));
+    columns.insert("latitude".to_string(), ColData::F64(lat));
+    columns.insert("diameter".to_string(), ColData::F64(diam));
+    columns.insert("radius".to_string(), ColData::F64(rad));
+    columns.insert("semimajor_axis".to_string(), ColData::F64(sma));
+    columns.insert("semiminor_axis".to_string(), ColData::F64(smi));
+    columns.insert("orientation".to_string(), ColData::F64(ori));
+    columns.insert("morphology_type".to_string(), ColData::Str(mtype));
+    columns.insert("time".to_string(), ColData::F64(time));
+
+    if include_measured {
+        columns.insert("measured_longitude".to_string(), ColData::F64(mlon));
+        columns.insert("measured_latitude".to_string(), ColData::F64(mlat));
+        columns.insert("measured_diameter".to_string(), ColData::F64(mdiam));
+        columns.insert("measured_radius".to_string(), ColData::F64(mrad));
+        columns.insert("measured_semimajor_axis".to_string(), ColData::F64(msma));
+        columns.insert("measured_semiminor_axis".to_string(), ColData::F64(msmi));
+        columns.insert("measured_orientation".to_string(), ColData::F64(mori));
+        columns.insert("measured_depth".to_string(), ColData::F64(mdepth));
+        columns.insert("degradation_state".to_string(), ColData::F64(kdeg));
+    }
+
+    CraterTable { ids, columns }
+}
+
+fn crater_table_to_records(
+    table: &CraterTable,
+    fallback_catalog: &BTreeMap<u64, SimCraterRecord>,
+) -> Vec<SimCraterRecord> {
+    let get_f64 = |col_name: &str, row: usize| -> Option<f64> {
+        match table.columns.get(col_name)? {
+            ColData::F64(v) => v.get(row).copied().flatten(),
+            ColData::I64(v) => v.get(row).copied().flatten().map(|x| x as f64),
+            ColData::U64(v) => v.get(row).copied().flatten().map(|x| x as f64),
+            _ => None,
+        }
+    };
+    let get_str = |col_name: &str, row: usize| -> Option<String> {
+        match table.columns.get(col_name)? {
+            ColData::Str(v) => v.get(row).cloned().flatten(),
+            _ => None,
+        }
+    };
+
+    let mut out = Vec::with_capacity(table.ids.len());
+    for (i, &id) in table.ids.iter().enumerate() {
+        let fb = fallback_catalog.get(&id);
+        let diam = get_f64("diameter", i)
+            .or_else(|| get_f64("measured_diameter", i))
+            .or_else(|| fb.map(|r| r.diameter))
+            .unwrap_or(1000.0);
+        let lon = get_f64("longitude", i)
+            .or_else(|| get_f64("measured_longitude", i))
+            .or_else(|| fb.map(|r| r.longitude))
+            .unwrap_or(0.0);
+        let lat = get_f64("latitude", i)
+            .or_else(|| get_f64("measured_latitude", i))
+            .or_else(|| fb.map(|r| r.latitude))
+            .unwrap_or(0.0);
+        let sma = get_f64("semimajor_axis", i)
+            .or_else(|| fb.map(|r| r.semimajor_axis))
+            .unwrap_or(0.5 * diam);
+        let smi = get_f64("semiminor_axis", i)
+            .or_else(|| fb.map(|r| r.semiminor_axis))
+            .unwrap_or(0.5 * diam);
+        let ori = get_f64("orientation", i)
+            .or_else(|| fb.map(|r| r.orientation))
+            .unwrap_or(0.0);
+        let mtype = get_str("morphology_type", i)
+            .or_else(|| fb.map(|r| r.morphology_type.clone()))
+            .unwrap_or_else(|| "simple".to_string());
+        let time = get_f64("time", i).or_else(|| fb.and_then(|r| r.time));
+        let depth = get_f64("measured_depth", i)
+            .or_else(|| get_f64("depth", i))
+            .or_else(|| {
+                let rh = get_f64("measured_rim_height", i)?;
+                let fd = get_f64("measured_floor_depth", i)?;
+                Some((rh - fd).max(0.0))
+            })
+            .or_else(|| fb.and_then(|r| r.depth));
+
+        out.push(SimCraterRecord {
+            id,
+            longitude: lon,
+            latitude: lat,
+            diameter: diam,
+            semimajor_axis: sma,
+            semiminor_axis: smi,
+            orientation: ori,
+            measured_longitude: get_f64("measured_longitude", i).or(Some(lon)),
+            measured_latitude: get_f64("measured_latitude", i).or(Some(lat)),
+            measured_diameter: get_f64("measured_diameter", i).or(Some(diam)),
+            measured_semimajor_axis: get_f64("measured_semimajor_axis", i).or(Some(sma)),
+            measured_semiminor_axis: get_f64("measured_semiminor_axis", i).or(Some(smi)),
+            measured_orientation: get_f64("measured_orientation", i).or(Some(ori)),
+            depth,
+            morphology_type: mtype,
+            degradation_state: get_f64("degradation_state", i),
+            time,
+        });
+    }
+    out
+}
+
+fn var_to_f64(data: &VarData) -> Option<Vec<f64>> {
+    match data {
+        VarData::F64(v) => Some(v.clone()),
+        VarData::F32(v) => Some(v.iter().map(|&x| x as f64).collect()),
+        VarData::I64(v) => Some(v.iter().map(|&x| x as f64).collect()),
+        VarData::I32(v) => Some(v.iter().map(|&x| x as f64).collect()),
+        VarData::U64(v) => Some(v.iter().map(|&x| x as f64).collect()),
+        VarData::U32(v) => Some(v.iter().map(|&x| x as f64).collect()),
+        VarData::Bool(v) => Some(v.iter().map(|&x| x as f64).collect()),
+    }
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst).map_err(|e| {
+        CratermakerError::Storage(format!("Failed to create {}: {e}", dst.display()))
+    })?;
+    for entry in fs::read_dir(src).map_err(|e| {
+        CratermakerError::Storage(format!("Failed to read {}: {e}", src.display()))
+    })? {
+        let entry = entry.map_err(|e| CratermakerError::Storage(e.to_string()))?;
+        let path = entry.path();
+        let target = dst.join(entry.file_name());
+        if path.is_dir() {
+            copy_dir_recursive(&path, &target)?;
+        } else {
+            fs::copy(&path, &target).map_err(|e| {
+                CratermakerError::Storage(format!(
+                    "Failed to copy {} -> {}: {e}",
+                    path.display(),
+                    target.display()
+                ))
+            })?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::simulation::polygon::RegionShape;
+
+    #[test]
+    fn pure_rust_simulation_end_to_end_branch_and_scrub() {
+        let tmp = std::env::temp_dir().join(format!(
+            "cm_pure_rust_sim_{}_{}",
+            std::process::id(),
+            17
+        ));
+        let branch_dir = tmp.with_extension("branched");
+        let _ = fs::remove_dir_all(&tmp);
+        let _ = fs::remove_dir_all(&branch_dir);
+
+        let mut cfg = SimulationConfig {
+            sim_dir: tmp.clone(),
+            ..SimulationConfig::default()
+        };
+        cfg.surface.grid_level = 5; // 10,242 faces (pix ~60 km) -> fast & well-resolved for 250-450 km craters
+        cfg.subsurface.enabled = true;
+        cfg.subsurface.initial_regolith_m = 5.0;
+        cfg.morphology.model = MorphologyModelKind::RealMoon;
+
+        let mut sim = Simulation::create(cfg).expect("create pure-Rust Simulation");
+        assert_eq!(sim.grid.n_face, 10_242);
+        assert_eq!(sim.saved_intervals(), vec![0]);
+
+        // Apply a regional mare basalt spherical polygon deposit
+        let dep = SubsurfaceDepositSpec {
+            label: "Mare Patch".to_string(),
+            material_name: "mare_basalt".to_string(),
+            thickness_m: 120.0,
+            fragmented: 0.0,
+            age_ma: Some(3500.0),
+            add_to_surface_elevation: true,
+            shape: RegionShape::SphericalPolygon {
+                vertices_lonlat: vec![
+                    (-20.0, -20.0),
+                    (20.0, -20.0),
+                    (20.0, 20.0),
+                    (-20.0, 20.0),
+                ],
+            },
+        };
+        let n_dep = sim
+            .apply_subsurface_deposit(&dep, true)
+            .expect("apply polygon deposit");
+        assert!(n_dep > 50);
+        assert_eq!(sim.max_saved_interval(), 1);
+
+        // Emplace a manual RealMoon complex crater inside the mare patch
+        let rec = sim
+            .emplace_crater(
+                &ManualCraterSpec {
+                    lon_deg: 0.0,
+                    lat_deg: 0.0,
+                    diameter_m: Some(360_000.0),
+                    age_ma: Some(3200.0),
+                    ..ManualCraterSpec::default()
+                },
+                true,
+            )
+            .expect("emplace RealMoon crater")
+            .expect("crater formed");
+        assert!(rec.diameter > 300_000.0);
+        assert_eq!(sim.max_saved_interval(), 2);
+        assert!(!sim.observed_craters.is_empty());
+
+        // Populate a stochastic interval
+        sim.config.smallest_crater = Some(150_000.0);
+        let summary = sim
+            .populate_interval(3900.0, 3700.0, Some(6), None, None)
+            .expect("populate_interval");
+        assert_eq!(summary.interval, 3);
+        assert!(!summary.cancelled);
+
+        // Reopen from disk and scrub across intervals 0..=3
+        let mut reopened = Simulation::open(&tmp).expect("reopen sim_dir");
+        assert_eq!(reopened.saved_intervals(), vec![0, 1, 2, 3]);
+        reopened.load_interval(0).expect("scrub to 0");
+        assert!(reopened.observed_craters.is_empty());
+        assert!(reopened.face_elevation.iter().all(|&z| z.abs() < 1e-9));
+
+        reopened.load_interval(2).expect("scrub to 2");
+        assert!(!reopened.observed_craters.is_empty());
+
+        // Branch from interval 2 into a sibling sim_dir without modifying original
+        let branched = reopened
+            .branch_to_dir(2, &branch_dir)
+            .expect("branch_to_dir");
+        assert_eq!(branched.saved_intervals(), vec![0, 1, 2]);
+        assert_eq!(reopened.saved_intervals(), vec![0, 1, 2, 3]);
+
+        let _ = fs::remove_dir_all(&tmp);
+        let _ = fs::remove_dir_all(&branch_dir);
+    }
+}

@@ -1532,6 +1532,221 @@ impl HfieldModel {
             })
             .collect()
     }
+
+    /// Locate the packaged `hfield_model.nc` file relative to the current directory, executable,
+    /// or compile-time workspace root.
+    pub fn default_model_path() -> Option<std::path::PathBuf> {
+        let rel = std::path::Path::new("cratermaker")
+            .join("components")
+            .join("morphology")
+            .join("hfield_model.nc");
+
+        let mut roots = Vec::new();
+        if let Ok(cwd) = std::env::current_dir() {
+            roots.push(cwd);
+        }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+        {
+            roots.push(dir.to_path_buf());
+        }
+        roots.push(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+
+        for start in roots {
+            let mut cur: Option<&std::path::Path> = Some(start.as_path());
+            while let Some(dir) = cur {
+                let cand = dir.join(&rel);
+                if cand.is_file() {
+                    return Some(cand);
+                }
+                let direct = dir.join("hfield_model.nc");
+                if direct.is_file() {
+                    return Some(direct);
+                }
+                cur = dir.parent();
+            }
+        }
+        None
+    }
+
+    /// Load the packaged default `hfield_model.nc` directly in pure Rust via GDAL's NetCDF multidimensional driver.
+    pub fn load_default() -> Result<Self> {
+        let path = Self::default_model_path().ok_or_else(|| {
+            CratermakerError::NotFound(
+                "Could not locate packaged cratermaker/components/morphology/hfield_model.nc"
+                    .to_string(),
+            )
+        })?;
+        Self::from_nc_file(&path)
+    }
+
+    /// Load an [`HfieldModel`] directly from a NetCDF4 (`hfield_model.nc`) file via GDAL's
+    /// multidimensional raster API, handling both packed `Int16` (`scale_factor` + `_FillValue`)
+    /// and unpacked `Float32`/`Float64` eigenvector arrays.
+    pub fn from_nc_file(path: &std::path::Path) -> Result<Self> {
+        use gdal::cpl::CslStringList;
+        use gdal::raster::GdalType;
+        use gdal::{Dataset, DatasetOptions, GdalOpenFlags};
+
+        if !path.exists() {
+            return Err(CratermakerError::NotFound(format!(
+                "H-field model file not found: {}",
+                path.display()
+            )));
+        }
+
+        let opts = DatasetOptions {
+            open_flags: GdalOpenFlags::GDAL_OF_READONLY | GdalOpenFlags::GDAL_OF_MULTIDIM_RASTER,
+            allowed_drivers: None,
+            open_options: None,
+            sibling_files: None,
+        };
+        let ds = Dataset::open_ex(path, opts)?;
+        let root = ds.root_group()?;
+
+        let morph_arr = root.open_md_array("morphology_type", CslStringList::new())?;
+        let morphology_types = morph_arr.read_as_string_array()?;
+
+        let diam_arr = root.open_md_array("diameter_km", CslStringList::new())?;
+        let diam_dims: Vec<usize> = diam_arr
+            .dimensions()?
+            .into_iter()
+            .map(|d| d.size())
+            .collect();
+        if diam_dims.len() != 1 {
+            return Err(CratermakerError::DimensionMismatch(format!(
+                "diameter_km must be 1-D, got {diam_dims:?}"
+            )));
+        }
+        let diameters_km: Vec<f64> = diam_arr.read_as(vec![0], diam_dims)?;
+        let diameters_m = Array1::from_iter(diameters_km.into_iter().map(|d| d * 1.0e3));
+
+        let knode_arr = root.open_md_array("k_node", CslStringList::new())?;
+        let knode_dims: Vec<usize> = knode_arr
+            .dimensions()?
+            .into_iter()
+            .map(|d| d.size())
+            .collect();
+        if knode_dims.len() != 1 {
+            return Err(CratermakerError::DimensionMismatch(format!(
+                "k_node must be 1-D, got {knode_dims:?}"
+            )));
+        }
+        let k_nodes_vec: Vec<i64> = knode_arr.read_as(vec![0], knode_dims)?;
+        let k_nodes = Array1::from_vec(k_nodes_vec);
+
+        let eval_arr = root.open_md_array("eigenvalue", CslStringList::new())?;
+        let eval_dims: Vec<usize> = eval_arr
+            .dimensions()?
+            .into_iter()
+            .map(|d| d.size())
+            .collect();
+        if eval_dims.len() != 3 {
+            return Err(CratermakerError::DimensionMismatch(format!(
+                "eigenvalue must be 3-D, got {eval_dims:?}"
+            )));
+        }
+        let eval_vec: Vec<f64> = eval_arr.read_as(vec![0, 0, 0], eval_dims.clone())?;
+        let eigenvalue =
+            Array3::from_shape_vec((eval_dims[0], eval_dims[1], eval_dims[2]), eval_vec)
+                .map_err(|e| CratermakerError::DimensionMismatch(e.to_string()))?;
+
+        let var_arr = root.open_md_array("variance", CslStringList::new())?;
+        let var_dims: Vec<usize> = var_arr
+            .dimensions()?
+            .into_iter()
+            .map(|d| d.size())
+            .collect();
+        if var_dims.len() != 2 {
+            return Err(CratermakerError::DimensionMismatch(format!(
+                "variance must be 2-D, got {var_dims:?}"
+            )));
+        }
+        let var_vec: Vec<f64> = var_arr.read_as(vec![0, 0], var_dims.clone())?;
+        let variance = Array2::from_shape_vec((var_dims[0], var_dims[1]), var_vec)
+            .map_err(|e| CratermakerError::DimensionMismatch(e.to_string()))?;
+
+        let evec_raw_arr = root.open_md_array("eigenvector", CslStringList::new())?;
+        let evec_dims: Vec<usize> = evec_raw_arr
+            .dimensions()?
+            .into_iter()
+            .map(|d| d.size())
+            .collect();
+        if evec_dims.len() != 4 {
+            return Err(CratermakerError::DimensionMismatch(format!(
+                "eigenvector must be 4-D, got {evec_dims:?}"
+            )));
+        }
+
+        // Prefer GDAL's native unscaled view when available; fall back to explicit Int16/Float32 unpacking.
+        let evec_vec: Vec<f32> = if let Ok(unscaled) =
+            root.open_md_array("ARRAY:IF(UNSCALED=TRUE):/eigenvector", CslStringList::new())
+        {
+            let nodata = unscaled.no_data_value_as_double().map(|v| v as f32);
+            let mut vals: Vec<f32> = unscaled.read_as(vec![0, 0, 0, 0], evec_dims.clone())?;
+            if let Some(nd) = nodata
+                && !nd.is_nan()
+            {
+                for v in &mut vals {
+                    if *v == nd {
+                        *v = f32::NAN;
+                    }
+                }
+            }
+            vals
+        } else if evec_raw_arr.datatype().numeric_datatype() == i16::gdal_ordinal() {
+            let nodata_i16 = evec_raw_arr
+                .no_data_value_as_double()
+                .map(|v| v.round() as i16)
+                .unwrap_or(i16::MIN);
+            let scale = evec_raw_arr
+                .attribute("scale_factor")
+                .map(|a| a.read_as_f64())
+                .unwrap_or(3.125e-5);
+            let offset = evec_raw_arr
+                .attribute("add_offset")
+                .map(|a| a.read_as_f64())
+                .unwrap_or(0.0);
+            let raw: Vec<i16> = evec_raw_arr.read_as(vec![0, 0, 0, 0], evec_dims.clone())?;
+            raw.into_iter()
+                .map(|v| {
+                    if v == nodata_i16 {
+                        f32::NAN
+                    } else {
+                        ((v as f64) * scale + offset) as f32
+                    }
+                })
+                .collect()
+        } else {
+            let nodata = evec_raw_arr.no_data_value_as_double().map(|v| v as f32);
+            let mut vals: Vec<f32> = evec_raw_arr.read_as(vec![0, 0, 0, 0], evec_dims.clone())?;
+            if let Some(nd) = nodata
+                && !nd.is_nan()
+            {
+                for v in &mut vals {
+                    if *v == nd {
+                        *v = f32::NAN;
+                    }
+                }
+            }
+            vals
+        };
+
+        let eigenvector = Array4::from_shape_vec(
+            (evec_dims[0], evec_dims[1], evec_dims[2], evec_dims[3]),
+            evec_vec,
+        )
+        .map_err(|e| CratermakerError::DimensionMismatch(e.to_string()))?;
+
+        Self::from_dataset(
+            &morphology_types,
+            diameters_m.view(),
+            k_nodes.view(),
+            eigenvalue.view(),
+            eigenvector,
+            variance.view(),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -1626,5 +1841,34 @@ mod tests {
             finish_texture(x.view(), rho.view(), &s, 5),
             finish_texture(x.view(), rho.view(), &s, 5)
         );
+    }
+
+    #[test]
+    fn loads_packaged_hfield_model_via_gdal() {
+        let model = HfieldModel::load_default().expect("load packaged hfield_model.nc");
+        assert!(model.nodes_by_type.contains_key("simple"));
+        assert!(model.nodes_by_type.contains_key("transitional"));
+        assert!(model.nodes_by_type.contains_key("complex"));
+
+        // Verify Int16 scale_factor was applied (~[-1, 1], never raw int16 magnitudes > 100)
+        let max_abs = model
+            .eigenvector
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .map(f32::abs)
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_abs > 1e-3 && max_abs <= 2.0,
+            "unexpected eigenvector magnitude: {max_abs}"
+        );
+
+        // Draw a rim outline + field for a 40 km complex crater
+        let (rim, field) = model
+            .draw_hfield("complex", 40.0e3, 16, 64, &[0, 1, 100, 200], 42)
+            .expect("draw_hfield");
+        assert_eq!(rim.len(), 64);
+        assert_eq!(field.dim(), (64, 3));
+        assert!(rim.iter().all(|v| v.is_finite() && *v > 0.5 && *v < 1.8));
     }
 }
