@@ -1,7 +1,7 @@
 import unittest
 
 from cratermaker import Target
-from cratermaker.utils.general_utils import _create_catalogue
+from cratermaker.bindings import target_bindings
 
 
 class TestTarget(unittest.TestCase):
@@ -20,21 +20,28 @@ class TestTarget(unittest.TestCase):
             self.assertIsInstance(target.material, str)
             self.assertIsInstance(target.transition_scale_type, str)
 
-        # Test creating a target from a custom catalogue
-        body_properties = [
-            "name",
-            "radius",
-            "mass",
-            "material",
-            "transition_scale_type",
-        ]
-        body_values = [
-            ("Arrakis", 5995.0e3, 4.98e24, "Sand", "silicate"),
-            ("Salusa Secundus", 7200.0e3, 8.62e24, "Hard Rock", "silicate"),
-        ]
-        catalogue = _create_catalogue(body_properties, body_values)
+        # Verify built-in catalogue API and formatted string property
+        rust_cat = target_bindings.target_catalogue()
+        self.assertEqual(set(Target._catalogue.keys()), set(rust_cat.keys()))
+        self.assertIn("Moon", Target("Moon").catalogue)
+
+        # Test creating a target from a custom nested-dict catalogue
+        catalogue = {
+            "Arrakis": {
+                "radius": 5995.0e3,
+                "mass": 4.98e24,
+                "material": "Sand",
+                "transition_scale_type": "silicate",
+            },
+            "Salusa Secundus": {
+                "radius": 7200.0e3,
+                "mass": 8.62e24,
+                "material": "Hard Rock",
+                "transition_scale_type": "silicate",
+            },
+        }
         for planet, v in catalogue.items():
-            target = Target(name=planet, catalogue=catalogue)
+            target = Target(name=planet, catalogue={k: dict(val) for k, val in catalogue.items()})
             self.assertEqual(target.radius, v["radius"])
             self.assertEqual(target.mass, v["mass"])
             self.assertEqual(target.material, v["material"])

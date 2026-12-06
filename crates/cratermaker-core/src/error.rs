@@ -25,7 +25,7 @@ pub enum CratermakerError {
     #[error("{0}")]
     ConvergenceFailure(String),
 
-    /// Filesystem, Zarr, Arrow, Parquet, or JSON serialization/storage failure.
+    /// Filesystem, Zarr, Arrow, Parquet, ZIP, or JSON serialization/storage failure.
     #[error("{0}")]
     Storage(String),
 
@@ -46,6 +46,18 @@ impl From<std::io::Error> for CratermakerError {
 impl From<serde_json::Error> for CratermakerError {
     fn from(err: serde_json::Error) -> Self {
         Self::Storage(err.to_string())
+    }
+}
+
+impl From<zip::result::ZipError> for CratermakerError {
+    fn from(err: zip::result::ZipError) -> Self {
+        Self::Storage(err.to_string())
+    }
+}
+
+impl From<base64::DecodeError> for CratermakerError {
+    fn from(err: base64::DecodeError) -> Self {
+        Self::DataCorruption(err.to_string())
     }
 }
 

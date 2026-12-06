@@ -5,6 +5,7 @@ use cratermaker_core::target::{
     default_production_model as rust_default_production_model,
     default_projectile_model as rust_default_projectile_model,
     escape_velocity as rust_escape_velocity,
+    infer_body_name_from_radius as rust_infer_body_name_from_radius,
     infer_transition_scale_type as rust_infer_transition_scale_type,
     sphere_volume as rust_sphere_volume, surface_area as rust_surface_area,
     surface_gravity as rust_surface_gravity,
@@ -64,6 +65,12 @@ pub fn circumference(radius: f64) -> f64 {
 #[pyfunction]
 pub fn infer_transition_scale_type(material: &str) -> Option<&'static str> {
     rust_infer_transition_scale_type(material).map(|t| t.as_str())
+}
+
+/// Infer the closest solar system body name in [`TARGET_CATALOGUE`] from `radius_m` within relative tolerance `rel_tol`.
+#[pyfunction]
+pub fn infer_body_name_from_radius(radius_m: f64, rel_tol: f64) -> Option<&'static str> {
+    rust_infer_body_name_from_radius(radius_m, rel_tol)
 }
 
 /// Default projectile population model (`"asteroids"` or `"comets"`) for a catalogued target body.

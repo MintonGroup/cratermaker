@@ -49,20 +49,86 @@ class Rng(rng_bindings.Rng):
             size = np.broadcast_shapes(loc.shape, scale.shape)
         return loc + scale * self.standard_normal(size)
 
-    def choice(self, a: ArrayLike | int, size: int | tuple[int, ...] | None = None, p: ArrayLike | None = None) -> Any:
+    def choice(
+        self,
+        a: ArrayLike | int,
+        size: int | tuple[int, ...] | None = None,
+        replace: bool = True,
+        p: ArrayLike | None = None,
+    ) -> Any:
         """
-        Random elements of `a` (or of ``range(a)`` if `a` is an int), with replacement.
+        Random elements of `a` (or of ``range(a)`` if `a` is an int), with or without replacement.
 
         Uniform, or with the probabilities `p` (normalized to sum to 1) if given.
         """
+        is_int_pop = isinstance(a, (int, np.integer))
+        if is_int_pop:
+            n = int(a)
+        else:
+            a_arr = np.asarray(a)
+            if a_arr.ndim != 1:
+                raise ValueError("a must be one-dimensional")
+            n = len(a_arr)
+
+        if replace:
+            p_arr = np.ascontiguousarray(p, dtype=np.float64) if p is not None else None
+            idx = self.choice_indices(n, size, p_arr)
+            return idx if is_int_pop else a_arr[idx]
+
+        if n <= 0:
+            raise ValueError("cannot choose from an empty population")
+
+        scalar_out = size is None
+        if scalar_out:
+            shape: tuple[int, ...] = (1,)
+            count = 1
+        elif isinstance(size, (int, np.integer)):
+            if int(size) < 0:
+                raise ValueError(f"size must not be negative, got {size}")
+            shape = (int(size),)
+            count = int(size)
+        else:
+            shape = tuple(int(d) for d in size)
+            if any(d < 0 for d in shape):
+                raise ValueError(f"size must not be negative, got {size}")
+            count = int(np.prod(shape, dtype=np.int64))
+
         if p is not None:
-            p = np.ascontiguousarray(p, dtype=np.float64)
-        if isinstance(a, (int, np.integer)):
-            return self.choice_indices(int(a), size, p)
-        a = np.asarray(a)
-        if a.ndim != 1:
-            raise ValueError("a must be one-dimensional")
-        return a[self.choice_indices(len(a), size, p)]
+            p_arr = np.asarray(p, dtype=np.float64)
+            if p_arr.ndim != 1 or p_arr.size != n:
+                raise ValueError(f"p has {p_arr.size} entries, expected {n}")
+            if np.any(~np.isfinite(p_arr)) or np.any(p_arr < 0.0):
+                raise ValueError("weights must be finite and non-negative")
+            pos_idx = np.flatnonzero(p_arr > 0.0)
+            if pos_idx.size == 0:
+                raise ValueError("weights must not all be zero")
+            if count > pos_idx.size:
+                raise ValueError("Cannot take a larger sample than non-zero weights when 'replace=False'")
+            if count == 0:
+                draws = np.empty(0, dtype=np.int64)
+            else:
+                # Exponential race (Efraimidis & Spirakis 2006): exact sequential weighted sampling without replacement.
+                u = np.asarray(self.random(int(pos_idx.size)), dtype=np.float64)
+                keys = -np.log1p(-u) / p_arr[pos_idx]
+                order = np.argsort(keys, kind="stable")[:count]
+                draws = pos_idx[order].astype(np.int64, copy=False)
+        else:
+            if count > n:
+                raise ValueError("Cannot take a larger sample than population when 'replace=False'")
+            draws = np.empty(count, dtype=np.int64)
+            swaps: dict[int, int] = {}
+            for i in range(count):
+                j = int(self.integers(i, n))
+                vi = swaps.get(i, i)
+                vj = swaps.get(j, j)
+                swaps[j] = vi
+                draws[i] = vj
+
+        if scalar_out:
+            idx_val = int(draws[0])
+            return idx_val if is_int_pop else a_arr[idx_val]
+        idx_shaped = draws.reshape(shape)
+        return idx_shaped if is_int_pop else a_arr[idx_shaped]
 
     def __reduce__(self):
         return (type(self), (), self.state)

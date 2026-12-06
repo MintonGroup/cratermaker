@@ -25,6 +25,24 @@ pub const COUNTING_N_LAYER: usize = 8;
 /// Minimum number of mesh faces required in a crater tagging region for recognition.
 pub const MIN_FACE_FOR_COUNTING: usize = 100;
 
+/// Default evaluation grid point count for the SASH differential estimator.
+pub const DEFAULT_SASH_N_POINTS: usize = 500;
+/// Default logarithmic bin density per decade for the SASH estimator.
+pub const DEFAULT_SASH_BINS_PER_DECADE: f64 = 12.0;
+/// Default adaptive bin-width growth multiplier when fewer than [`DEFAULT_SASH_MIN_COUNT`] craters fall in a bin.
+pub const DEFAULT_SASH_GROWTH_RATE: f64 = 1.25;
+/// Default minimum crater count required before closing an adaptive SASH bin.
+pub const DEFAULT_SASH_MIN_COUNT: usize = 2;
+/// Default number of shifted histogram grids averaged in SASH.
+pub const DEFAULT_SASH_N_SHIFTS: usize = 60;
+/// Default number of local power-law slope refinement iterations in SASH.
+pub const DEFAULT_SASH_N_ITERATIONS: usize = 5;
+/// Default minimum fractional width (in base log-bin units) of the smallest SASH bin.
+pub const DEFAULT_SASH_SMALLEST_BIN_MIN_FRACTION: f64 = 0.3;
+/// Standard reference crater diameters `D` in meters (`0.1, 1, 4, 10, 20, 64 km`) used in `N(D)` chronology reporting.
+pub const STANDARD_REF_DIAMETERS_M: [f64; 6] =
+    [100.0, 1_000.0, 4_000.0, 10_000.0, 20_000.0, 64_000.0];
+
 /// Built-in crater equilibrium models expressed as `(name, f_geometric, label)`.
 pub fn equilibrium_models() -> [(&'static str, f64, &'static str); 3] {
     [
@@ -141,7 +159,7 @@ fn log_gamma_kernel(a: f64, x: f64) -> f64 {
         }
         -a * u * u * s
     } else {
-        a * (libm::log1p(u) - u)
+        a * (u.ln_1p() - u)
     };
     deviance + 0.5 * (a / TAU).ln() - stirling_rem
 }
@@ -225,7 +243,7 @@ pub fn gamma_ppf(p: f64, a: f64) -> f64 {
         return f64::INFINITY;
     }
     if (a - 1.0).abs() <= 1e-15 {
-        return -libm::log1p(-p);
+        return -(-p).ln_1p();
     }
 
     let mut x = if a >= 0.5 {
@@ -359,7 +377,7 @@ pub fn make_diameter_bins(d_min: f64, d_max: f64, binning: &str) -> Result<Vec<f
             .collect()
     };
 
-    // Match numpy searchsorted(bins, d_min, side="right") - 1 and searchsorted(bins, d_max, side="left") + 1
+    // Include one bin edge below d_min and one strictly above d_max
     let i0 = bins.partition_point(|&v| v <= d_min).saturating_sub(1);
     let i1 = (bins.partition_point(|&v| v < d_max) + 1).min(bins.len());
     Ok(bins[i0..i1].to_vec())
@@ -381,14 +399,23 @@ pub fn bin_bias_correction_scalar(beta: f64, slope_k: f64) -> f64 {
 /// Computed crater size-frequency distribution arrays.
 #[derive(Clone, Debug)]
 pub struct SfdData {
+    /// Canonical presentation identifier (`"cumulative"`, `"differential"`, `"relative"`, or `"hartmann"`).
     pub presentation: &'static str,
+    /// Estimator method used (`"step"`, `"points"`, `"binned"`, `"sash"`, or `"kde"`).
     pub method: String,
+    /// Representative crater diameters for each SFD evaluation point.
     pub x: Vec<f64>,
+    /// Evaluated SFD values at `x`.
     pub y: Vec<f64>,
+    /// Optional lower 1-sigma credible bounds corresponding to `y`.
     pub y_lo: Option<Vec<f64>>,
+    /// Optional upper 1-sigma credible bounds corresponding to `y`.
     pub y_hi: Option<Vec<f64>>,
+    /// Optional bin or step edges associated with the estimator.
     pub edges: Option<Vec<f64>>,
+    /// Optional raw or cumulative crater counts per point/bin.
     pub counts: Option<Vec<f64>>,
+    /// Number of valid craters included in the SFD calculation.
     pub n_craters: usize,
 }
 
@@ -405,7 +432,7 @@ fn clean_diameters(diameters: &[f64], d_min: Option<f64>, d_max: Option<f64>) ->
         .collect()
 }
 
-/// Histogram counts matching `numpy.histogram(sorted_or_unsorted_d, bins)` where the last bin is right-inclusive.
+/// Histogram counts over monotonically increasing bin edges where the final bin is right-inclusive.
 fn histogram_counts(diameters: &[f64], bins: &[f64]) -> Vec<usize> {
     let n_bins = bins.len().saturating_sub(1);
     let mut counts = vec![0usize; n_bins];
@@ -656,25 +683,32 @@ fn adaptive_sash_bins(
 /// Configuration parameters for the Shifted Adaptive Smooth Histogram (SASH) estimator.
 #[derive(Clone, Copy, Debug)]
 pub struct SashConfig {
+    /// Base logarithmic bin density per decade.
     pub bins_per_decade: f64,
+    /// Multiplicative bin-width expansion factor when count is below `min_count`.
     pub growth_rate: f64,
+    /// Minimum crater count sought per adaptive bin.
     pub min_count: usize,
+    /// Number of shifted histogram grids averaged across `[0, 1]` bin phases.
     pub n_shifts: usize,
+    /// Number of within-bin power-law slope refinement iterations.
     pub n_iterations: usize,
+    /// Number of log-spaced diameter evaluation points.
     pub n_points: usize,
+    /// Minimum fractional width of the first shifted bin at `d_min`.
     pub smallest_bin_min_fraction: f64,
 }
 
 impl Default for SashConfig {
     fn default() -> Self {
         Self {
-            bins_per_decade: 12.0,
-            growth_rate: 1.25,
-            min_count: 2,
-            n_shifts: 60,
-            n_iterations: 5,
-            n_points: 500,
-            smallest_bin_min_fraction: 0.3,
+            bins_per_decade: DEFAULT_SASH_BINS_PER_DECADE,
+            growth_rate: DEFAULT_SASH_GROWTH_RATE,
+            min_count: DEFAULT_SASH_MIN_COUNT,
+            n_shifts: DEFAULT_SASH_N_SHIFTS,
+            n_iterations: DEFAULT_SASH_N_ITERATIONS,
+            n_points: DEFAULT_SASH_N_POINTS,
+            smallest_bin_min_fraction: DEFAULT_SASH_SMALLEST_BIN_MIN_FRACTION,
         }
     }
 }
@@ -813,18 +847,22 @@ pub fn compute_sash_differential(
 /// Bandwidth rule for 1-D Gaussian KDE in `log10(D)` space.
 #[derive(Clone, Copy, Debug)]
 pub enum KdeBandwidth {
+    /// Silverman's rule of thumb `(3 n / 4)^(-1/5)`.
     Silverman,
+    /// Scott's rule `n^(-1/5)`.
     Scott,
+    /// Explicit positive dimensionless bandwidth multiplier relative to `std(log10 D)`.
     Scalar(f64),
 }
 
 impl KdeBandwidth {
+    /// Parse a named bandwidth rule (`"silverman"` or `"scott"`, case-insensitive).
     pub fn from_str_rule(name: &str) -> Result<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             "silverman" => Ok(Self::Silverman),
             "scott" => Ok(Self::Scott),
             _ => Err(CratermakerError::InvalidInput(format!(
-                "Unknown KDE bandwidth rule '{name}'. Expected 'silverman', 'scott', or a positive float."
+                "Unknown KDE bandwidth rule '{name}'. Expected 'silverman' or 'scott'."
             ))),
         }
     }
@@ -1172,6 +1210,159 @@ pub fn r_to_csfd_quadrature_nodes(d_start: f64, d_lim: f64) -> (Vec<f64>, Vec<f6
     (mids, widths)
 }
 
+/// Presentation mode for [`compute_sfd_summary`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SfdSummaryMode {
+    /// Cumulative size-frequency distribution `N(>D)` in `km^-2`.
+    Cumulative,
+    /// Relative (R-plot) dimensionless size-frequency distribution `R(D) = D^3 (-dN/dD)`.
+    Relative,
+}
+
+/// Single point on a summarized region SFD curve with 1-sigma Michael (2013) credible bounds.
+#[derive(Clone, Copy, Debug)]
+pub struct SfdCurvePoint {
+    /// Crater diameter in kilometers.
+    pub diameter_km: f64,
+    /// Central SFD density (`km^-2` for [`SfdSummaryMode::Cumulative`], dimensionless for [`SfdSummaryMode::Relative`]).
+    pub y: f64,
+    /// Lower 1-sigma Poisson credible bound.
+    pub y_lo: f64,
+    /// Upper 1-sigma Poisson credible bound.
+    pub y_hi: f64,
+}
+
+/// Front-end-agnostic SFD summary and standard `N(D)` densities for a counting region.
+#[derive(Clone, Debug)]
+pub struct RegionSfdSummary {
+    /// Effective counting area in `km^2` (clamped to at least `1e-6`).
+    pub area_km2: f64,
+    /// Number of finite positive crater diameters in `diameters_m`.
+    pub crater_count: usize,
+    /// Cumulative density `N(D >= 1 km)` per `10^6 km^2`.
+    pub n1_per_1e6km2: f64,
+    /// Cumulative density `N(D >= 10 km)` per `10^6 km^2`.
+    pub n10_per_1e6km2: f64,
+    /// Cumulative density `N(D >= 20 km)` per `10^6 km^2`.
+    pub n20_per_1e6km2: f64,
+    /// Binned SFD curve points ordered by diameter.
+    pub points: Vec<SfdCurvePoint>,
+}
+
+/// Compute standard `N(1)`/`N(10)`/`N(20)` densities (per `10^6 km^2`) and a binned SFD curve
+/// with Michael (2013) `"gamma_log"` 1-sigma credible bounds from SI crater `diameters_m` (m)
+/// and counting `area_m2` (`m^2`).
+pub fn compute_sfd_summary(
+    diameters_m: &[f64],
+    area_m2: f64,
+    mode: SfdSummaryMode,
+) -> RegionSfdSummary {
+    let area_km2 = if area_m2.is_finite() {
+        (area_m2 * 1.0e-6).max(1.0e-6)
+    } else {
+        1.0e-6
+    };
+    let area_m2_safe = area_km2 * 1.0e6;
+    let valid_m = clean_diameters(diameters_m, None, None);
+    let crater_count = valid_m.len();
+    if crater_count == 0 {
+        return RegionSfdSummary {
+            area_km2,
+            crater_count: 0,
+            n1_per_1e6km2: 0.0,
+            n10_per_1e6km2: 0.0,
+            n20_per_1e6km2: 0.0,
+            points: Vec::new(),
+        };
+    }
+
+    let (mut c1, mut c10, mut c20) = (0usize, 0usize, 0usize);
+    for &d in &valid_m {
+        if d >= 1_000.0 {
+            c1 += 1;
+            if d >= 10_000.0 {
+                c10 += 1;
+                if d >= 20_000.0 {
+                    c20 += 1;
+                }
+            }
+        }
+    }
+    let norm_1e6 = 1.0e6 / area_km2;
+    let n1_per_1e6km2 = c1 as f64 * norm_1e6;
+    let n10_per_1e6km2 = c10 as f64 * norm_1e6;
+    let n20_per_1e6km2 = c20 as f64 * norm_1e6;
+
+    let (sfd_res, x_to_km) = match mode {
+        SfdSummaryMode::Cumulative => {
+            let diameters_km: Vec<f64> = valid_m.iter().map(|&d| d * 1.0e-3).collect();
+            (
+                compute_cumulative(
+                    &diameters_km,
+                    area_km2,
+                    "binned",
+                    "pseudo-log",
+                    Some("gamma_log"),
+                    None,
+                    None,
+                    false,
+                ),
+                1.0,
+            )
+        }
+        SfdSummaryMode::Relative => (
+            compute_relative(
+                &valid_m,
+                area_m2_safe,
+                "binned",
+                "root-2",
+                Some("gamma_log"),
+                None,
+                None,
+                KdeBandwidth::Silverman,
+                &SashConfig::default(),
+            ),
+            1.0e-3,
+        ),
+    };
+
+    let mut points = Vec::new();
+    if let Ok(sfd) = sfd_res
+        && let (Some(ylo), Some(yhi)) = (&sfd.y_lo, &sfd.y_hi)
+    {
+        points.reserve(sfd.x.len());
+        for i in 0..sfd.x.len() {
+            let diameter_km = sfd.x[i] * x_to_km;
+            let y = sfd.y[i];
+            let y_lo = ylo[i];
+            let y_hi = yhi[i];
+            if diameter_km > 0.0
+                && diameter_km.is_finite()
+                && y > 0.0
+                && y.is_finite()
+                && y_lo.is_finite()
+                && y_hi.is_finite()
+            {
+                points.push(SfdCurvePoint {
+                    diameter_km,
+                    y,
+                    y_lo: y_lo.max(0.0),
+                    y_hi: y_hi.max(y),
+                });
+            }
+        }
+    }
+
+    RegionSfdSummary {
+        area_km2,
+        crater_count,
+        n1_per_1e6km2,
+        n10_per_1e6km2,
+        n20_per_1e6km2,
+        points,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1180,7 +1371,7 @@ mod tests {
     fn gamma_ppf_matches_reference_quantiles() {
         // Exact analytical value at a = 1: -ln(1 - p)
         let hi_0 = gamma_ppf(P_1SIGMA_UPPER_0, 1.0);
-        assert!((hi_0 - (-libm::log1p(-P_1SIGMA_UPPER_0))).abs() < 1e-14);
+        assert!((hi_0 - (-(-P_1SIGMA_UPPER_0).ln_1p())).abs() < 1e-14);
         assert!(hi_0 > 1.147 && hi_0 < 1.149);
 
         // N = 1 -> Gamma(2, 1): P(2, x) = 1 - (1 + x) exp(-x)
@@ -1334,5 +1525,27 @@ mod tests {
         let (mids, widths) = r_to_csfd_quadrature_nodes(100.0, 1000.0);
         assert_eq!(mids.len(), widths.len());
         assert!(!mids.is_empty() && mids.windows(2).all(|w| w[1] > w[0]));
+
+        let summary_cum = compute_sfd_summary(&diameters, area, SfdSummaryMode::Cumulative);
+        assert_eq!(summary_cum.crater_count, 200);
+        assert!((summary_cum.area_km2 - 100.0).abs() < 1e-12);
+        assert!(!summary_cum.points.is_empty());
+        assert!(
+            summary_cum
+                .points
+                .iter()
+                .all(|p| p.y_lo < p.y && p.y < p.y_hi)
+        );
+        // Total cumulative density at smallest bin must equal 200 / 100 km^2 = 2.0 km^-2
+        assert!((summary_cum.points[0].y - 2.0).abs() < 1e-12);
+
+        let summary_rel = compute_sfd_summary(&diameters, area, SfdSummaryMode::Relative);
+        assert!(!summary_rel.points.is_empty());
+        assert!(
+            summary_rel
+                .points
+                .iter()
+                .all(|p| p.y_lo < p.y && p.y < p.y_hi)
+        );
     }
 }

@@ -3,7 +3,7 @@ import unittest
 import numpy as np
 
 from cratermaker import Projectile, Target
-from cratermaker.utils.general_utils import _create_catalogue
+from cratermaker.bindings import projectile_bindings
 
 
 class TestProjectile(unittest.TestCase):
@@ -92,19 +92,18 @@ class TestProjectile(unittest.TestCase):
     def test_defaults(self):
         inner = ["Mercury", "Venus", "Earth", "Moon", "Vesta", "Ceres"]
         outer = ["Europa", "Umbriel", "Titan", "Triton", "Pluto", "Charon"]
-        unknown = ["Arrakis", "Salusa Secundus"]
-        body_properties = [
-            "name",
-            "radius",
-            "mass",
-            "material",
-            "transition_scale_type",
+        unknown_targets = [
+            Target(name="Arrakis", radius=5995.0e3, mass=4.98e24, material="Sand", transition_scale_type="silicate"),
+            Target(name="Salusa Secundus", radius=7200.0e3, mass=8.62e24, material="Hard Rock", transition_scale_type="silicate"),
         ]
-        body_values = [
-            ("Arrakis", 5995.0e3, 4.98e24, "Sand", "silicate"),
-            ("Salusa Secundus", 7200.0e3, 8.62e24, "Hard Rock", "silicate"),
-        ]
-        catalogue = _create_catalogue(body_properties, body_values)
+
+        # Real projectile velocity catalogues match Rust bindings and format cleanly via .catalogue
+        p_moon = Projectile("asteroids", target="Moon")
+        self.assertEqual(p_moon._catalogue, projectile_bindings.asteroid_velocities())
+        self.assertIn("Moon", p_moon.catalogue)
+        p_eur = Projectile("comets", target="Europa")
+        self.assertEqual(p_eur._catalogue, projectile_bindings.comet_velocities())
+        self.assertIn("Europa", p_eur.catalogue)
 
         for target in inner:
             projectile = Projectile(target=target)
@@ -114,12 +113,11 @@ class TestProjectile(unittest.TestCase):
             projectile = Projectile(target=target)
             self.assertEqual(projectile.target.name, target)
             self.assertEqual(projectile.population, "comets")
-        for planet in unknown:
-            target = Target(name=planet, catalogue=catalogue)
+        for target in unknown_targets:
             with self.assertRaises(ValueError):
                 Projectile(target=target)
             projectile = Projectile("generic", target=target)
-            self.assertEqual(projectile.target.name, planet)
+            self.assertEqual(projectile.target.name, target.name)
             self.assertEqual(projectile.population, "generic")
 
     def test_deterministic_mode_and_small_body_velocities(self):

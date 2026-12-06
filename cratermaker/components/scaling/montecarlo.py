@@ -4,7 +4,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from cratermaker.bindings import scaling_bindings
+from cratermaker.bindings import projectile_bindings, scaling_bindings
 from cratermaker.components.projectile import Projectile
 from cratermaker.components.scaling import Scaling
 from cratermaker.components.target import Target
@@ -286,7 +286,8 @@ class MonteCarloScaling(Scaling):
         Convert one or more final crater diameters (m) to nominal projectile diameters (m) without advancing ``self.rng``.
         """
         v_vert = (
-            float(self.projectile.mean_velocity) * math.sin(math.radians(45.0))
+            float(self.projectile.mean_velocity)
+            * math.sin(math.radians(float(projectile_bindings.DEFAULT_NOMINAL_ANGLE)))
             if self.projectile.monte_carlo
             else float(self.projectile.vertical_velocity)
         )
@@ -414,8 +415,16 @@ class MonteCarloScaling(Scaling):
             projectile_density=float(projectile.density),
             mean_velocity=float(projectile.projectile_mean_velocity),
             monte_carlo=bool(self.monte_carlo),
-            nominal_angle=45.0 if projectile.projectile_angle is None else float(projectile.projectile_angle),
-            nominal_direction=0.0 if projectile.projectile_direction is None else float(projectile.projectile_direction),
+            nominal_angle=(
+                float(projectile_bindings.DEFAULT_NOMINAL_ANGLE)
+                if projectile.projectile_angle is None
+                else float(projectile.projectile_angle)
+            ),
+            nominal_direction=(
+                float(projectile_bindings.DEFAULT_NOMINAL_DIRECTION)
+                if projectile.projectile_direction is None
+                else float(projectile.projectile_direction)
+            ),
         )
 
     @property

@@ -15,7 +15,7 @@ from uxarray import INT_FILL_VALUE, UxDataset
 if TYPE_CHECKING:
     from pyproj import CRS, Transformer
 
-from cratermaker.bindings import surface_bindings
+from cratermaker.bindings import basicmoon_bindings, surface_bindings
 from cratermaker.components.surface import (
     _VARIABLE_ALIASES,
     Surface,
@@ -492,7 +492,11 @@ class LocalSurface(_LocalSurfaceExportMixin, _LocalSurfaceRasterMixin, _LocalSur
             )
         return
 
-    def slope_collapse(self, critical_slope_angle: FloatLike = 40.0, track_regolith: bool = True) -> NDArray:
+    def slope_collapse(
+        self,
+        critical_slope_angle: FloatLike = basicmoon_bindings.DEFAULT_CRITICAL_SLOPE_ANGLE,
+        track_regolith: bool = True,
+    ) -> NDArray:
         """
         Collapse all slopes larger than the critical slope angle.
 

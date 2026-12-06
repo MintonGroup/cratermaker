@@ -1,32 +1,120 @@
-//! Collapsible Left Sidebar (`ui_left.rs`):
-//! Organized into **two main collapsible group cards** per user specification:
-//! 1. **Top Collapsible Card (`Domain & Surface`)**: Non-collapsible sections for
-//!    `Target`, `Surface`, `Subsurface`, and `Counting` (`Target` & `Surface` lock once a grid exists).
-//! 2. **Bottom Collapsible Card (`Impactors & Cratering`)**: Non-collapsible sections for
-//!    `Projectile`, `Scaling`, `Production`, and `Morphology` (remain editable between intervals).
+//! Collapsible Left Sidebar & Floating `Target & Surface Setup` Viewport Dialog (`ui_left.rs`):
+//! 1. **Floating Viewport Dialog (`build_target_surface_dialog`)**: Active only when building or
+//!    rebuilding a surface grid, positioned over the central 3D viewport to indicate that building
+//!    a surface replaces any existing surface.
+//! 2. **Left Sidebar (`build_left_sidebar`)**:
+//!    - Top collapsible card: `Subsurface & Counting`
+//!    - Second collapsible card: `Impactors & Cratering` (`Projectile`, `Scaling`, `Production`, `Morphology`)
+//!    - Bottom execution card: **3-Way Slider Toggle (`Emplace` | `Populate` | `Run`)** with the
+//!      red circular trigger button, `N > D` vs `Time range`, `Number of intervals` vs `Time interval`,
+//!      and Pause / Resume controls.
 
 use crate::app::{CratermakerApp, Message};
 use crate::viewport::{CapTarget, PolygonTarget, ViewportTool};
+use crate::{EmplaceSizeMode, ExecutionMode};
+use cratermaker_core::counting::sfd::STANDARD_REF_DIAMETERS_M;
 use cratermaker_core::scaling::MATERIAL_CATALOGUE;
 use cratermaker_core::simulation::{
-    MorphologyModelKind, ProductionModelKind, ProjectileModelKind, RunScheduleMode,
-    ScalingModelKind, SurfaceModelKind,
+    IntervalSubdivisionMode, MorphologyModelKind, ProductionModelKind, ProjectileModelKind,
+    RunScheduleMode, ScalingModelKind, SurfaceModelKind,
 };
 use cratermaker_core::subsurface::TransportMode;
 use cratermaker_core::target::TARGET_CATALOGUE;
 use iced::widget::{
-    Column, Space, button, checkbox, column, container, pick_list, progress_bar, row, rule,
-    scrollable, slider, text, text_input, toggler,
+    Column, Space, button, center, checkbox, column, container, opaque, pick_list, progress_bar,
+    row, rule, scrollable, slider, text, text_input, toggler,
 };
-use iced::{Alignment, Element, Length, Theme};
+use iced::{Alignment, Border, Color, Element, Length, Theme};
 
-/// Messages emitted by the Left Component Configuration Sidebar.
+const LEFT_SIDEBAR_WIDTH: f32 = 336.0;
+const SETUP_DIALOG_WIDTH: f32 = 640.0;
+const SETUP_BACKDROP_ALPHA: f32 = 0.62;
+const LABEL_COL_WIDTH: f32 = 94.0;
+const EXEC_TOGGLE_LABEL_WIDTH: f32 = 52.0;
+const ZAHNLE_CASE_PICKER_WIDTH: f32 = 90.0;
+const TRIGGER_BUTTON_SIZE: f32 = 36.0;
+const PROGRESS_BAR_GIRTH: f32 = 6.0;
+
+/// Standard reference diameters `D` for `N > D` selection (`Populate` and `Run` modes),
+/// backed by [`STANDARD_REF_DIAMETERS_M`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefDiameterChoice {
+    /// `D = 0.1 km` (`100 m`).
+    M100,
+    /// `D = 1 km` (`1,000 m`).
+    Km1,
+    /// `D = 4 km` (`4,000 m`).
+    Km4,
+    /// `D = 10 km` (`10,000 m`).
+    Km10,
+    /// `D = 20 km` (`20,000 m`).
+    Km20,
+    /// `D = 64 km` (`64,000 m`).
+    Km64,
+    /// Custom user-specified reference diameter `D` (`km`).
+    Custom,
+}
+
+impl RefDiameterChoice {
+    const STANDARD_VARIANTS: [Self; 6] = [
+        Self::M100,
+        Self::Km1,
+        Self::Km4,
+        Self::Km10,
+        Self::Km20,
+        Self::Km64,
+    ];
+
+    /// All selectable reference diameter choices in dropdown order.
+    pub const ALL: [Self; 7] = [
+        Self::M100,
+        Self::Km1,
+        Self::Km4,
+        Self::Km10,
+        Self::Km20,
+        Self::Km64,
+        Self::Custom,
+    ];
+
+    /// Match `d_m` (meters) against [`STANDARD_REF_DIAMETERS_M`], falling back to [`Self::Custom`].
+    pub fn from_meters(d_m: f64) -> Self {
+        for (variant, &std_m) in Self::STANDARD_VARIANTS
+            .into_iter()
+            .zip(STANDARD_REF_DIAMETERS_M.iter())
+        {
+            if (d_m - std_m).abs() <= 1.0e-3 * std_m {
+                return variant;
+            }
+        }
+        Self::Custom
+    }
+
+    /// Standard reference diameter in meters from [`STANDARD_REF_DIAMETERS_M`], or `None` for [`Self::Custom`].
+    pub fn meters(self) -> Option<f64> {
+        Self::STANDARD_VARIANTS
+            .iter()
+            .position(|&v| v == self)
+            .map(|idx| STANDARD_REF_DIAMETERS_M[idx])
+    }
+}
+
+impl std::fmt::Display for RefDiameterChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.meters() {
+            Some(d_m) if d_m < 1_000.0 => write!(f, "D = {:.1} km ({:.0} m)", d_m * 1e-3, d_m),
+            Some(d_m) => write!(f, "D = {:.0} km", d_m * 1e-3),
+            None => f.write_str("Custom D (km)"),
+        }
+    }
+}
+
+/// Messages emitted by the Left Sidebar & Floating Target/Surface Setup Dialog.
 #[derive(Debug, Clone)]
 pub enum LeftMsg {
     ToggleTopCard,
     ToggleBottomCard,
 
-    // Target (locked when grid_locked)
+    // Target & Surface Setup (in floating viewport dialog)
     TargetBodySelected(String),
     TargetRadiusKmInput(String),
     TargetMassKgInput(String),
@@ -34,7 +122,6 @@ pub enum LeftMsg {
     TargetTransitionSelected(String),
     TargetDensityInput(String),
 
-    // Surface (locked when grid_locked)
     SurfaceModelSelected(SurfaceModelKind),
     SurfaceGridLevelChanged(f32),
     SurfacePixInput(String),
@@ -106,7 +193,7 @@ pub enum LeftMsg {
     ZoneStandoffInput(String),
     ClearProtectedZones,
 
-    // Morphology & Manual Emplace (always editable)
+    // Morphology (always editable)
     MorphologyModelSelected(MorphologyModelKind),
     ToggleRays(bool),
     ToggleSlopeCollapse(bool),
@@ -118,87 +205,108 @@ pub enum LeftMsg {
     ToggleRegBreccia(bool),
     ToggleRegDiffusion(bool),
     ToggleRegSlope(bool),
+
+    // 3-Way Execution Card (`Emplace` | `Populate` | `Run`)
+    ExecutionModeSelected(ExecutionMode),
+
+    // Emplace mode controls
+    EmplaceSizeModeSelected(EmplaceSizeMode),
     ManualDiamKmInput(String),
+    ManualVelocityKmsInput(String),
+    ManualAngleInput(String),
+    ManualDirectionInput(String),
     ManualLonInput(String),
     ManualLatInput(String),
     ManualMorphOverrideSelected(String),
     EmplaceManualNow,
 
-    // Simulation Runner (Phase 2 execution controls)
-    ToggleRunnerCard,
+    // Populate mode controls
+    PopulateModeSelected(RunScheduleMode),
+    PopulateDChoiceSelected(RefDiameterChoice),
+    PopulateCustomDKmInput(String),
+    PopulateNInput(String),
+    PopulateTimeStartInput(String),
+    PopulateTimeEndInput(String),
+    ExecutePopulateNow,
+
+    // Run mode controls
     RunnerModeSelected(RunScheduleMode),
+    RunnerSubdivisionSelected(IntervalSubdivisionMode),
+    RunnerDChoiceSelected(RefDiameterChoice),
+    RunnerCustomDKmInput(String),
     RunnerTimeStartInput(String),
     RunnerTimeEndInput(String),
-    RunnerDRefInput(String),
     RunnerNStartInput(String),
     RunnerNEndInput(String),
     RunnerNIntervalInput(String),
+    RunnerTimeIntervalInput(String),
     RunnerSeedInput(String),
     RunnerToggleBranch(bool),
     RunnerToggleLiveIntra(bool),
-    RunOrStopSimulation,
-    AdvanceOneInterval,
-    SampleOneCrater,
+    StartRunNow,
+    PauseSimulation,
+    ResumeSimulation,
+    DiscardPausedRun,
 }
 
 const TRANSITION_TYPES: [&str; 2] = ["silicate", "ice"];
 const TRANSPORT_MODES: [&str; 2] = ["inverted_stratigraphy", "well_mixed"];
 const ZAHNLE_CASES: [&str; 2] = ["A", "B"];
 const MORPH_OVERRIDES: [&str; 5] = ["auto", "normal", "flat", "concentric", "multiring"];
-const RUN_MODES: [RunScheduleMode; 2] = [RunScheduleMode::Time, RunScheduleMode::NumberDensity];
 
+/// Build the collapsible Left Sidebar (`Subsurface & Counting`, `Impactors & Cratering`,
+/// and the pinned 3-Way `Emplace | Populate | Run` execution card).
 pub fn build_left_sidebar(app: &CratermakerApp) -> Element<'_, Message> {
-    let top_card = build_domain_surface_card(app);
+    let top_card = build_subsurface_counting_card(app);
     let bottom_card = build_impactors_cratering_card(app);
-    let runner_card = build_simulation_runner_card(app);
+    let exec_card = build_three_way_execution_card(app);
 
     container(
         column![
             scrollable(column![top_card, bottom_card].spacing(10).padding([10, 10]),)
                 .height(Length::Fill),
             rule::horizontal(1),
-            container(runner_card).padding([8, 10]),
+            container(exec_card).padding([8, 10]),
         ]
         .height(Length::Fill),
     )
-    .width(Length::Fixed(334.0))
+    .width(Length::Fixed(LEFT_SIDEBAR_WIDTH))
     .height(Length::Fill)
     .into()
 }
 
-fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
+/// Floating `Target & Surface Setup` dialog rendered directly over the central 3D viewport
+/// when creating or rebuilding a surface mesh.
+pub fn build_target_surface_dialog(app: &CratermakerApp) -> Element<'_, Message> {
     let v = &app.viewer;
-    let locked = v.grid_locked;
     let busy = app.worker.is_some();
-    let badge: Element<'_, Message> = if locked {
-        text("[Locked Grid]").size(11).style(text::warning).into()
-    } else {
-        text("[Setup Mode]").size(11).style(text::secondary).into()
-    };
 
-    let header_btn = button(
-        row![
-            text(if app.left_top_expanded {
-                "▼ DOMAIN & SURFACE"
-            } else {
-                "▶ DOMAIN & SURFACE"
-            })
-            .size(12),
-            Space::new().width(Length::Fill),
-            badge,
-        ]
-        .align_y(Alignment::Center),
-    )
-    .width(Length::Fill)
-    .padding([7, 10])
-    .style(button::subtle)
-    .on_press(Message::Left(LeftMsg::ToggleTopCard));
-
-    if !app.left_top_expanded {
-        return card_box(column![header_btn]);
+    // If user clicked "Pick Local Cap on Globe", step aside into a compact top prompt banner
+    // so the globe underneath is unobstructed for clicking and dragging!
+    if app.active_tool == ViewportTool::DrawCap(CapTarget::SurfaceLocal) {
+        return container(
+            container(
+                row![
+                    text("Click center and drag outward on the globe to size the Local Surface Cap...")
+                        .size(12),
+                    Space::new().width(Length::Fill),
+                    button(text("Back to Setup").size(11.5))
+                        .padding([4, 10])
+                        .style(button::secondary)
+                        .on_press(Message::SetViewportTool(ViewportTool::Navigate)),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .padding([8, 14])
+            .width(Length::Fill)
+            .style(container::bordered_box),
+        )
+        .padding([12, 20])
+        .width(Length::Fill)
+        .into();
     }
 
-    // ---- 1. TARGET (non-collapsible section) ----
     let mut body_names: Vec<String> = TARGET_CATALOGUE
         .iter()
         .map(|e| e.name.to_string())
@@ -212,61 +320,31 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
     } else {
         "Custom".to_string()
     };
-
     let mat_names: Vec<String> = MATERIAL_CATALOGUE.iter().map(|m| m.0.to_string()).collect();
-
-    let body_selector: Element<'_, Message> = if locked {
-        locked_value_pill(&v.config.target.name)
-    } else {
-        pick_list(body_names, Some(current_body), |s| {
-            Message::Left(LeftMsg::TargetBodySelected(s))
-        })
-        .width(Length::Fill)
-        .text_size(12)
-        .into()
-    };
-
-    let mat_selector: Element<'_, Message> = if locked {
-        locked_value_pill(&v.config.target.material)
-    } else {
-        pick_list(
-            mat_names.clone(),
-            Some(v.config.target.material.clone()),
-            |s| Message::Left(LeftMsg::TargetMaterialSelected(s)),
-        )
-        .width(Length::Fill)
-        .text_size(12)
-        .into()
-    };
-
     let trans_opts: Vec<String> = TRANSITION_TYPES.iter().map(|s| (*s).to_string()).collect();
-    let trans_selector: Element<'_, Message> = if locked {
-        locked_value_pill(&v.config.target.transition_scale_type)
-    } else {
-        pick_list(
-            trans_opts,
-            Some(v.config.target.transition_scale_type.clone()),
-            |s| Message::Left(LeftMsg::TargetTransitionSelected(s)),
-        )
-        .width(Length::Fill)
-        .text_size(12)
-        .into()
-    };
 
     let g_ms2 = v.config.target.gravity();
     let vesc_kms = v.config.target.escape_velocity() * 1.0e-3;
 
-    let target_sec = column![
-        section_header("1. TARGET", locked),
-        labeled_control("Body", body_selector),
+    let target_col = column![
+        section_header("TARGET BODY"),
+        labeled_control(
+            "Body",
+            pick_list(body_names, Some(current_body), |s| {
+                Message::Left(LeftMsg::TargetBodySelected(s))
+            })
+            .width(Length::Fill)
+            .text_size(12)
+            .into(),
+        ),
         two_col_inputs(
             "Radius (km)",
             &app.inputs.target_radius_km,
-            !locked,
+            !busy,
             |s| Message::Left(LeftMsg::TargetRadiusKmInput(s)),
             "Mass (kg)",
             &app.inputs.target_mass_kg,
-            !locked,
+            !busy,
             |s| Message::Left(LeftMsg::TargetMassKgInput(s)),
         ),
         text(format!(
@@ -274,14 +352,31 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
         ))
         .size(11)
         .style(text::secondary),
-        labeled_control("Material", mat_selector),
+        labeled_control(
+            "Material",
+            pick_list(mat_names, Some(v.config.target.material.clone()), |s| {
+                Message::Left(LeftMsg::TargetMaterialSelected(s))
+            },)
+            .width(Length::Fill)
+            .text_size(12)
+            .into(),
+        ),
         row![
-            column![text("Transition type").size(11), trans_selector]
-                .spacing(2)
-                .width(Length::FillPortion(1)),
             column![
-                text("Density (kg/m³)").size(11),
-                num_input(&app.inputs.target_density, !locked, |s| {
+                text("Transition type").size(10.5).style(text::secondary),
+                pick_list(
+                    trans_opts,
+                    Some(v.config.target.transition_scale_type.clone()),
+                    |s| Message::Left(LeftMsg::TargetTransitionSelected(s)),
+                )
+                .width(Length::Fill)
+                .text_size(12),
+            ]
+            .spacing(2)
+            .width(Length::FillPortion(1)),
+            column![
+                text("Density (kg/m³)").size(10.5).style(text::secondary),
+                num_input(&app.inputs.target_density, !busy, |s| {
                     Message::Left(LeftMsg::TargetDensityInput(s))
                 }),
             ]
@@ -290,88 +385,74 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
         ]
         .spacing(6),
     ]
-    .spacing(5);
+    .spacing(6)
+    .width(Length::FillPortion(1));
 
-    // ---- 2. SURFACE (non-collapsible section) ----
-    let surf_model_el: Element<'_, Message> = if locked {
-        locked_value_pill(v.config.surface.model.as_str())
-    } else {
-        pick_list(
-            &SurfaceModelKind::ALL[..],
-            Some(v.config.surface.model),
-            |m| Message::Left(LeftMsg::SurfaceModelSelected(m)),
-        )
-        .width(Length::Fill)
-        .text_size(12)
-        .into()
-    };
-
-    let mut surf_sec = column![
-        section_header("2. SURFACE", locked),
-        text(format!(
-            "Simulation directory: {}",
-            v.config
-                .sim_dir
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("workspace")
-        ))
-        .size(11)
-        .style(text::secondary),
-        labeled_control("Mesh type", surf_model_el),
+    let mut surf_col = column![
+        section_header("SURFACE MESH"),
+        labeled_control(
+            "Mesh type",
+            pick_list(
+                &SurfaceModelKind::ALL[..],
+                Some(v.config.surface.model),
+                |m| Message::Left(LeftMsg::SurfaceModelSelected(m)),
+            )
+            .width(Length::Fill)
+            .text_size(12)
+            .into(),
+        ),
     ]
-    .spacing(5);
+    .spacing(6)
+    .width(Length::FillPortion(1));
 
     match v.config.surface.model {
         SurfaceModelKind::Icosphere => {
             let gl = v.config.surface.grid_level;
             let nf = v.config.surface.estimated_faces(v.config.target.radius_m);
             let px_km = v.config.surface.estimated_pix_m(v.config.target.radius_m) * 1e-3;
-            surf_sec = surf_sec.push(
-                text(format!("Grid level: {gl} ({nf} faces, ~{px_km:.1} km/px)"))
-                    .size(11)
-                    .style(text::secondary),
-            );
-            if !locked {
-                surf_sec = surf_sec.push(
+            surf_col = surf_col
+                .push(
+                    text(format!("Grid level: {gl} ({nf} faces, ~{px_km:.1} km/px)"))
+                        .size(11)
+                        .style(text::secondary),
+                )
+                .push(
                     slider(1.0..=12.0, gl as f32, |val| {
                         Message::Left(LeftMsg::SurfaceGridLevelChanged(val))
                     })
                     .step(1.0),
                 );
-            }
         }
         SurfaceModelKind::HiResLocal | SurfaceModelKind::DataSurface => {
-            surf_sec = surf_sec
+            surf_col = surf_col
                 .push(two_col_inputs(
                     "Pixel size (m)",
                     &app.inputs.surface_pix_m,
-                    !locked,
+                    !busy,
                     |s| Message::Left(LeftMsg::SurfacePixInput(s)),
                     "Cap radius (km)",
                     &app.inputs.surface_local_rad_km,
-                    !locked,
+                    !busy,
                     |s| Message::Left(LeftMsg::SurfaceLocalRadiusKmInput(s)),
                 ))
                 .push(two_col_inputs(
                     "Center longitude (°)",
                     &app.inputs.surface_local_lon,
-                    !locked,
+                    !busy,
                     |s| Message::Left(LeftMsg::SurfaceLocalLonInput(s)),
                     "Center latitude (°)",
                     &app.inputs.surface_local_lat,
-                    !locked,
+                    !busy,
                     |s| Message::Left(LeftMsg::SurfaceLocalLatInput(s)),
                 ))
                 .push(single_col_input(
                     "Superdomain scale (-1 = auto)",
                     &app.inputs.surface_super_scale,
-                    !locked,
+                    !busy,
                     |s| Message::Left(LeftMsg::SurfaceSuperdomainScaleInput(s)),
-                ));
-            if !locked {
-                surf_sec = surf_sec.push(
-                    button(text("Pick Local Cap on Globe").size(11))
+                ))
+                .push(
+                    button(text("Pick Local Cap on Globe").size(11.5))
                         .padding([4, 8])
                         .width(Length::Fill)
                         .style(button::secondary)
@@ -379,18 +460,17 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
                             CapTarget::SurfaceLocal,
                         ))),
                 );
-            }
             if v.config.surface.model == SurfaceModelKind::DataSurface {
-                surf_sec = surf_sec.push(
-                    text(format!(
-                        "Elevation rasters: {} selected",
-                        v.config.surface.dem_files.len()
-                    ))
-                    .size(11)
-                    .style(text::secondary),
-                );
-                if !locked {
-                    surf_sec = surf_sec.push(
+                surf_col = surf_col
+                    .push(
+                        text(format!(
+                            "Elevation rasters: {} selected",
+                            v.config.surface.dem_files.len()
+                        ))
+                        .size(11)
+                        .style(text::secondary),
+                    )
+                    .push(
                         row![
                             button(text("Add DEM...").size(11))
                                 .padding([4, 8])
@@ -405,39 +485,183 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
                         ]
                         .spacing(6),
                     );
-                }
             }
         }
         SurfaceModelKind::Arbitrary => {
-            surf_sec = surf_sec.push(single_col_input(
+            surf_col = surf_col.push(single_col_input(
                 "Target face count",
                 &app.inputs.surface_arb_faces,
-                !locked,
+                !busy,
                 |s| Message::Left(LeftMsg::SurfaceArbitraryFacesInput(s)),
             ));
         }
     }
 
-    if !locked {
-        surf_sec = surf_sec.push(
-            button(text("Build Surface Grid").size(12))
-                .padding([6, 10])
-                .width(Length::Fill)
-                .style(button::primary)
-                .on_press_maybe((!busy).then_some(Message::Left(LeftMsg::BuildSurfaceGrid))),
-        );
+    let warning_banner: Element<'_, Message> = if v.grid_locked {
+        container(
+            text(
+                "Warning: Building a new surface grid will replace the active surface and delete existing simulation intervals in the target directory.",
+            )
+            .size(11.5)
+            .style(text::danger),
+        )
+        .padding([7, 10])
+        .width(Length::Fill)
+        .style(container::rounded_box)
+        .into()
     } else {
-        surf_sec = surf_sec.push(
-            text(format!(
-                "Active mesh: {} vertices • Use Reset menu to unlock & regrid",
-                v.scene.n_vertices()
-            ))
-            .size(10.5)
+        container(
+            text(
+                "Configure the target body and surface mesh below, then build the surface grid to begin modeling.",
+            )
+            .size(11.5)
             .style(text::secondary),
+        )
+        .padding([7, 10])
+        .width(Length::Fill)
+        .style(container::rounded_box)
+        .into()
+    };
+
+    let simdir_row = row![
+        text(format!(
+            "Simulation directory: {}",
+            v.config.sim_dir.display()
+        ))
+        .size(11.5)
+        .style(text::secondary),
+        Space::new().width(Length::Fill),
+        button(text("Browse...").size(11.5))
+            .padding([4, 9])
+            .style(button::secondary)
+            .on_press_maybe((!busy).then_some(Message::SetSimDirDialog)),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let mut action_row = row![Space::new().width(Length::Fill)]
+        .spacing(8)
+        .align_y(Alignment::Center);
+    if v.grid_locked {
+        action_row = action_row.push(
+            button(text("Cancel").size(12))
+                .padding([6, 12])
+                .style(button::secondary)
+                .on_press_maybe((!busy).then_some(Message::CloseSurfaceSetupDialog)),
         );
     }
+    let build_label = if busy {
+        "Building Surface Grid..."
+    } else if v.grid_locked {
+        "Replace Existing & Build Surface Grid"
+    } else {
+        "Build Surface Grid"
+    };
+    action_row = action_row.push(
+        button(text(build_label).size(12.5))
+            .padding([7, 16])
+            .style(if v.grid_locked {
+                button::danger
+            } else {
+                button::primary
+            })
+            .on_press_maybe((!busy).then_some(Message::Left(LeftMsg::BuildSurfaceGrid))),
+    );
 
-    // ---- 3. SUBSURFACE (non-collapsible section, always editable) ----
+    let mut card_col = column![
+        row![
+            text("Target & Surface Setup").size(15.5),
+            Space::new().width(Length::Fill),
+            text(if v.grid_locked {
+                "[Rebuilding Destroys Current Surface]"
+            } else {
+                "[Initial Surface Setup]"
+            })
+            .size(11)
+            .style(if v.grid_locked {
+                text::warning
+            } else {
+                text::secondary
+            }),
+        ]
+        .align_y(Alignment::Center),
+        warning_banner,
+        simdir_row,
+        rule::horizontal(1),
+        row![target_col, rule::vertical(1), surf_col]
+            .spacing(14)
+            .height(Length::Shrink),
+        rule::horizontal(1),
+        action_row,
+    ]
+    .spacing(10);
+
+    if busy {
+        card_col = card_col
+            .push(progress_bar(0.0..=1.0, app.worker_progress_frac).girth(PROGRESS_BAR_GIRTH));
+    }
+
+    opaque(
+        container(center(
+            container(card_col)
+                .width(Length::Fixed(SETUP_DIALOG_WIDTH))
+                .padding(18)
+                .style(|theme: &Theme| {
+                    let ext = theme.extended_palette();
+                    container::Style {
+                        background: Some(ext.background.weakest.color.into()),
+                        text_color: Some(ext.background.weakest.text),
+                        border: Border {
+                            color: ext.background.strong.color,
+                            width: 1.5,
+                            radius: 9.0.into(),
+                        },
+                        ..Default::default()
+                    }
+                }),
+        ))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_| container::Style {
+            background: Some(
+                Color {
+                    a: SETUP_BACKDROP_ALPHA,
+                    ..Color::BLACK
+                }
+                .into(),
+            ),
+            ..Default::default()
+        }),
+    )
+}
+
+fn build_subsurface_counting_card(app: &CratermakerApp) -> Element<'_, Message> {
+    let v = &app.viewer;
+    let busy = app.worker.is_some();
+
+    let header_btn = button(
+        row![
+            text(if app.left_top_expanded {
+                "▼ SUBSURFACE & COUNTING"
+            } else {
+                "▶ SUBSURFACE & COUNTING"
+            })
+            .size(12),
+            Space::new().width(Length::Fill),
+            text("[Live Editable]").size(11).style(text::secondary),
+        ]
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([7, 10])
+    .style(button::subtle)
+    .on_press(Message::Left(LeftMsg::ToggleTopCard));
+
+    if !app.left_top_expanded {
+        return card_box(column![header_btn]);
+    }
+
+    // ---- SUBSURFACE ----
     let tmode_str = match v.config.subsurface.transport_mode {
         TransportMode::InvertedStratigraphy => "inverted_stratigraphy".to_string(),
         TransportMode::WellMixed => "well_mixed".to_string(),
@@ -452,7 +676,7 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
         .collect();
 
     let mut sub_sec = column![
-        section_header("3. SUBSURFACE", false),
+        section_header("SUBSURFACE"),
         toggler(v.config.subsurface.enabled)
             .label("Enable stratigraphic composition")
             .on_toggle(|b| Message::Left(LeftMsg::ToggleSubsurface(b)))
@@ -521,9 +745,12 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
                 .spacing(4),
             )
             .push(
-                text("Regional / uniform material deposit:")
-                    .size(11)
-                    .style(text::secondary),
+                text(format!(
+                    "Material sources ({} active):",
+                    v.config.subsurface.deposits.len()
+                ))
+                .size(11)
+                .style(text::secondary),
             )
             .push(labeled_control(
                 "Deposit material",
@@ -549,7 +776,7 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
             .push(
                 row![
                     column![
-                        text("Age (Ma)").size(11),
+                        text("Age (Ma)").size(11).style(text::secondary),
                         num_input(&app.inputs.dep_age_ma, true, |s| {
                             Message::Left(LeftMsg::DepositAgeInput(s))
                         }),
@@ -613,9 +840,9 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
             );
     }
 
-    // ---- 4. COUNTING (non-collapsible section, always editable) ----
+    // ---- COUNTING ----
     let count_sec = column![
-        section_header("4. COUNTING", false),
+        section_header("COUNTING"),
         toggler(v.config.counting.enabled)
             .label("Enable crater counting")
             .on_toggle(|b| Message::Left(LeftMsg::ToggleCounting(b)))
@@ -654,19 +881,7 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
     card_box(
         column![
             header_btn,
-            container(
-                column![
-                    target_sec,
-                    rule::horizontal(1),
-                    surf_sec,
-                    rule::horizontal(1),
-                    sub_sec,
-                    rule::horizontal(1),
-                    count_sec,
-                ]
-                .spacing(9),
-            )
-            .padding([8, 10]),
+            container(column![sub_sec, rule::horizontal(1), count_sec].spacing(9)).padding([8, 10]),
         ]
         .spacing(2),
     )
@@ -674,7 +889,6 @@ fn build_domain_surface_card(app: &CratermakerApp) -> Element<'_, Message> {
 
 fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> {
     let v = &app.viewer;
-    let busy = app.worker.is_some();
 
     let header_btn = button(
         row![
@@ -698,9 +912,9 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
         return card_box(column![header_btn]);
     }
 
-    // ---- 5. PROJECTILE ----
+    // ---- PROJECTILE ----
     let mut proj_sec = column![
-        section_header("5. PROJECTILE", false),
+        section_header("PROJECTILE"),
         labeled_control(
             "Population",
             pick_list(
@@ -746,10 +960,10 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
         ));
     }
 
-    // ---- 6. SCALING ----
+    // ---- SCALING ----
     let mat_names: Vec<String> = MATERIAL_CATALOGUE.iter().map(|m| m.0.to_string()).collect();
     let scal_sec = column![
-        section_header("6. SCALING", false),
+        section_header("SCALING"),
         labeled_control(
             "Model",
             pick_list(
@@ -803,9 +1017,9 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
     ]
     .spacing(5);
 
-    // ---- 7. PRODUCTION ----
+    // ---- PRODUCTION ----
     let mut prod_sec = column![
-        section_header("7. PRODUCTION", false),
+        section_header("PRODUCTION"),
         labeled_control(
             "Chronology",
             pick_list(
@@ -842,8 +1056,8 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
                     row![
                         pick_list(zcases, Some(v.config.production.zahnle_case.clone()), |s| {
                             Message::Left(LeftMsg::ProductionZahnleCaseSelected(s))
-                        },)
-                        .width(Length::Fixed(90.0))
+                        })
+                        .width(Length::Fixed(ZAHNLE_CASE_PICKER_WIDTH))
                         .text_size(11),
                         checkbox(v.config.production.decay)
                             .label("Flux decay")
@@ -889,7 +1103,7 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
         .push(
             row![
                 column![
-                    text("Min diameter (m)").size(10.5),
+                    text("Min diameter (m)").size(10.5).style(text::secondary),
                     text_input("Auto", &app.inputs.smallest_crater_m)
                         .on_input(|s| Message::Left(LeftMsg::SmallestCraterInput(s)))
                         .size(11.5)
@@ -899,7 +1113,7 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
                 .spacing(2)
                 .width(Length::FillPortion(1)),
                 column![
-                    text("Max diameter (m)").size(10.5),
+                    text("Max diameter (m)").size(10.5).style(text::secondary),
                     text_input("Auto", &app.inputs.largest_crater_m)
                         .on_input(|s| Message::Left(LeftMsg::LargestCraterInput(s)))
                         .size(11.5)
@@ -966,17 +1180,9 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
             .align_y(Alignment::Center),
         );
 
-    // ---- 8. MORPHOLOGY & SINGLE-CRATER EMPLACEMENT ----
-    let morph_override_opts: Vec<String> =
-        MORPH_OVERRIDES.iter().map(|s| (*s).to_string()).collect();
-    let cur_morph_ov = v
-        .manual_crater
-        .morphology_override
-        .clone()
-        .unwrap_or_else(|| "auto".to_string());
-
+    // ---- MORPHOLOGY ----
     let morph_sec = column![
-        section_header("8. MORPHOLOGY", false),
+        section_header("MORPHOLOGY"),
         labeled_control(
             "Model",
             pick_list(
@@ -1051,63 +1257,6 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
                 .size(13),
         ]
         .spacing(10),
-        text("Manual crater emplacement:")
-            .size(11)
-            .style(text::secondary),
-        row![
-            column![
-                text("Diameter (km)").size(10.5),
-                num_input(&app.inputs.manual_diam_km, true, |s| {
-                    Message::Left(LeftMsg::ManualDiamKmInput(s))
-                }),
-            ]
-            .spacing(2)
-            .width(Length::FillPortion(1)),
-            column![
-                text("Longitude (°)").size(10.5),
-                num_input(&app.inputs.manual_lon, true, |s| {
-                    Message::Left(LeftMsg::ManualLonInput(s))
-                }),
-            ]
-            .spacing(2)
-            .width(Length::FillPortion(1)),
-            column![
-                text("Latitude (°)").size(10.5),
-                num_input(&app.inputs.manual_lat, true, |s| {
-                    Message::Left(LeftMsg::ManualLatInput(s))
-                }),
-            ]
-            .spacing(2)
-            .width(Length::FillPortion(1)),
-        ]
-        .spacing(5),
-        labeled_control(
-            "Morphology",
-            pick_list(morph_override_opts, Some(cur_morph_ov), |s| {
-                Message::Left(LeftMsg::ManualMorphOverrideSelected(s))
-            })
-            .width(Length::Fill)
-            .text_size(11)
-            .into(),
-        ),
-        row![
-            button(text("Emplace Now").size(11))
-                .padding([5, 8])
-                .width(Length::FillPortion(1))
-                .style(button::primary)
-                .on_press_maybe(
-                    (v.sim.is_some() && !busy).then_some(Message::Left(LeftMsg::EmplaceManualNow))
-                ),
-            button(text("Click/Drag Globe").size(11))
-                .padding([5, 8])
-                .width(Length::FillPortion(1))
-                .style(button::secondary)
-                .on_press_maybe(
-                    (v.sim.is_some() && !busy)
-                        .then_some(Message::SetViewportTool(ViewportTool::EmplaceCrater))
-                ),
-        ]
-        .spacing(6),
     ]
     .spacing(5);
 
@@ -1132,183 +1281,544 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
     )
 }
 
-fn build_simulation_runner_card(app: &CratermakerApp) -> Element<'_, Message> {
+/// Pinned bottom execution card featuring the **3-way slider toggle (`Emplace` | `Populate` | `Run`)**,
+/// red circular trigger button, and mid-run Pause / Resume controls.
+fn build_three_way_execution_card(app: &CratermakerApp) -> Element<'_, Message> {
     let v = &app.viewer;
     let running = app.worker.is_some();
+    let paused_counts = v.sim.as_ref().and_then(|s| s.paused_status_counts());
+    let is_paused = paused_counts.is_some();
     let read_only_watch = app.watch_monitor.is_some();
 
-    let badge: Element<'_, Message> = if running {
-        text("[Computing...]").size(11).style(text::warning).into()
-    } else if read_only_watch {
-        text("[Watching]").size(11).style(text::secondary).into()
-    } else {
-        text("[Ready]").size(11).style(text::secondary).into()
-    };
-
-    let header_btn = button(
+    let three_way_slider = container(
         row![
-            text(if app.left_runner_expanded {
-                "▼ SIMULATION RUNNER"
-            } else {
-                "▶ SIMULATION RUNNER"
-            })
-            .size(12),
-            Space::new().width(Length::Fill),
-            badge,
+            slider_segment_btn(
+                "Emplace",
+                v.execution_mode == ExecutionMode::Emplace,
+                Message::Left(LeftMsg::ExecutionModeSelected(ExecutionMode::Emplace)),
+            ),
+            slider_segment_btn(
+                "Populate",
+                v.execution_mode == ExecutionMode::Populate,
+                Message::Left(LeftMsg::ExecutionModeSelected(ExecutionMode::Populate)),
+            ),
+            slider_segment_btn(
+                "Run",
+                v.execution_mode == ExecutionMode::Run,
+                Message::Left(LeftMsg::ExecutionModeSelected(ExecutionMode::Run)),
+            ),
         ]
-        .align_y(Alignment::Center),
+        .spacing(3),
     )
+    .padding(3)
     .width(Length::Fill)
-    .padding([7, 10])
-    .style(button::subtle)
-    .on_press(Message::Left(LeftMsg::ToggleRunnerCard));
+    .style(container::rounded_box);
 
-    if !app.left_runner_expanded {
-        return card_box(column![header_btn]);
-    }
+    let mut body = column![three_way_slider].spacing(6);
 
-    let mut body = column![labeled_control(
-        "Schedule",
-        pick_list(&RUN_MODES[..], Some(v.schedule.mode), |m| {
-            Message::Left(LeftMsg::RunnerModeSelected(m))
-        })
-        .width(Length::Fill)
-        .text_size(11.5)
-        .into(),
-    )]
-    .spacing(5);
+    match v.execution_mode {
+        ExecutionMode::Emplace => {
+            let is_proj = v.emplace_size_mode == EmplaceSizeMode::Projectile;
+            let size_toggle = row![
+                text("Size by")
+                    .size(10.5)
+                    .width(Length::Fixed(EXEC_TOGGLE_LABEL_WIDTH))
+                    .style(text::secondary),
+                container(
+                    row![
+                        slider_segment_btn(
+                            "Crater",
+                            !is_proj,
+                            Message::Left(LeftMsg::EmplaceSizeModeSelected(
+                                EmplaceSizeMode::Crater,
+                            )),
+                        ),
+                        slider_segment_btn(
+                            "Projectile",
+                            is_proj,
+                            Message::Left(LeftMsg::EmplaceSizeModeSelected(
+                                EmplaceSizeMode::Projectile,
+                            )),
+                        ),
+                    ]
+                    .spacing(2),
+                )
+                .padding(2)
+                .width(Length::Fill)
+                .style(container::rounded_box),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
 
-    match v.schedule.mode {
-        RunScheduleMode::Time => {
-            body = body.push(two_col_inputs(
-                "Start age (Ma)",
-                &app.inputs.sched_time_start,
-                !running,
-                |s| Message::Left(LeftMsg::RunnerTimeStartInput(s)),
-                "End age (Ma)",
-                &app.inputs.sched_time_end,
-                !running,
-                |s| Message::Left(LeftMsg::RunnerTimeEndInput(s)),
-            ));
-        }
-        RunScheduleMode::NumberDensity => {
+            let morph_override_opts: Vec<String> =
+                MORPH_OVERRIDES.iter().map(|s| (*s).to_string()).collect();
+            let cur_morph_ov = v
+                .manual_crater
+                .morphology_override
+                .clone()
+                .unwrap_or_else(|| "auto".to_string());
+
+            let diam_label = if is_proj {
+                "Projectile D (km)"
+            } else {
+                "Crater D (km)"
+            };
+            let est_crater_km = v.current_emplace_crater_diameter_m() * 1e-3;
+
             body = body
-                .push(single_col_input(
-                    "Reference diameter (m)",
-                    &app.inputs.sched_d_ref,
+                .push(size_toggle)
+                .push(two_col_inputs(
+                    diam_label,
+                    &app.inputs.manual_diam_km,
                     !running,
-                    |s| Message::Left(LeftMsg::RunnerDRefInput(s)),
+                    |s| Message::Left(LeftMsg::ManualDiamKmInput(s)),
+                    "Velocity (km/s)",
+                    &app.inputs.manual_velocity_kms,
+                    !running,
+                    |s| Message::Left(LeftMsg::ManualVelocityKmsInput(s)),
                 ))
                 .push(two_col_inputs(
-                    "Start density (/10⁶ km²)",
-                    &app.inputs.sched_n_start,
+                    "Longitude (°)",
+                    &app.inputs.manual_lon,
                     !running,
-                    |s| Message::Left(LeftMsg::RunnerNStartInput(s)),
-                    "End density (/10⁶ km²)",
-                    &app.inputs.sched_n_end,
+                    |s| Message::Left(LeftMsg::ManualLonInput(s)),
+                    "Latitude (°)",
+                    &app.inputs.manual_lat,
                     !running,
-                    |s| Message::Left(LeftMsg::RunnerNEndInput(s)),
-                ));
-        }
-    }
-
-    body = body
-        .push(
-            row![
-                column![
-                    text("Intervals").size(10.5),
-                    num_input(&app.inputs.sched_ninterval, !running, |s| {
-                        Message::Left(LeftMsg::RunnerNIntervalInput(s))
-                    }),
-                ]
-                .spacing(2)
-                .width(Length::FillPortion(1)),
-                column![
-                    text("Random seed").size(10.5),
-                    text_input("Random", &app.inputs.seed_str)
-                        .on_input_maybe(
-                            (!running)
-                                .then_some(|s| { Message::Left(LeftMsg::RunnerSeedInput(s)) })
-                        )
-                        .size(11.5)
-                        .padding([3, 6])
-                        .width(Length::Fill),
-                ]
-                .spacing(2)
-                .width(Length::FillPortion(1)),
-            ]
-            .spacing(6),
-        )
-        .push(
-            row![
-                button(
-                    text(if v.branch_on_run {
-                        "⑂ Branch: On"
-                    } else {
-                        "⑂ Branch: Off"
+                    |s| Message::Left(LeftMsg::ManualLatInput(s)),
+                ))
+                .push(two_col_inputs(
+                    "Impact angle (°)",
+                    &app.inputs.manual_angle,
+                    !running,
+                    |s| Message::Left(LeftMsg::ManualAngleInput(s)),
+                    "Bearing (°)",
+                    &app.inputs.manual_direction,
+                    !running,
+                    |s| Message::Left(LeftMsg::ManualDirectionInput(s)),
+                ))
+                .push(labeled_control(
+                    "Morphology",
+                    pick_list(morph_override_opts, Some(cur_morph_ov), |s| {
+                        Message::Left(LeftMsg::ManualMorphOverrideSelected(s))
                     })
-                    .size(11),
+                    .width(Length::Fill)
+                    .text_size(11.5)
+                    .into(),
+                ))
+                .push(
+                    text(format!(
+                        "Footprint D ≈ {est_crater_km:.2} km • Drag globe = size • Wheel = velocity • Click = emplace"
+                    ))
+                    .size(10)
+                    .style(text::secondary),
                 )
-                .padding([4, 8])
-                .style(if v.branch_on_run {
-                    button::success
+                .push(
+                    row![
+                        red_circle_action_button(
+                            (!running && !read_only_watch)
+                                .then_some(Message::Left(LeftMsg::EmplaceManualNow)),
+                        ),
+                        column![
+                            text("Emplace Crater").size(12),
+                            text("Forms crater & advances interval +1")
+                                .size(10)
+                                .style(text::secondary),
+                        ]
+                        .spacing(1),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                );
+        }
+
+        ExecutionMode::Populate => {
+            let is_nd = v.populate_spec.mode == RunScheduleMode::NumberDensity;
+            let mode_toggle = row![
+                text("Draw by")
+                    .size(10.5)
+                    .width(Length::Fixed(EXEC_TOGGLE_LABEL_WIDTH))
+                    .style(text::secondary),
+                container(
+                    row![
+                        slider_segment_btn(
+                            "N > D",
+                            is_nd,
+                            Message::Left(LeftMsg::PopulateModeSelected(
+                                RunScheduleMode::NumberDensity,
+                            )),
+                        ),
+                        slider_segment_btn(
+                            "Time range",
+                            !is_nd,
+                            Message::Left(LeftMsg::PopulateModeSelected(RunScheduleMode::Time)),
+                        ),
+                    ]
+                    .spacing(2),
+                )
+                .padding(2)
+                .width(Length::Fill)
+                .style(container::rounded_box),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+
+            body = body.push(mode_toggle);
+
+            if is_nd {
+                body = body.push(labeled_control(
+                    "Reference D",
+                    pick_list(&RefDiameterChoice::ALL[..], Some(app.pop_d_choice), |ch| {
+                        Message::Left(LeftMsg::PopulateDChoiceSelected(ch))
+                    })
+                    .width(Length::Fill)
+                    .text_size(11.5)
+                    .into(),
+                ));
+                if app.pop_d_choice == RefDiameterChoice::Custom {
+                    body = body.push(two_col_inputs(
+                        "Diameter D (km)",
+                        &app.inputs.pop_custom_d_km,
+                        !running,
+                        |s| Message::Left(LeftMsg::PopulateCustomDKmInput(s)),
+                        "Count N (/10⁶ km²)",
+                        &app.inputs.pop_n_val,
+                        !running,
+                        |s| Message::Left(LeftMsg::PopulateNInput(s)),
+                    ));
                 } else {
-                    button::secondary
-                })
-                .on_press(Message::Left(LeftMsg::RunnerToggleBranch(!v.branch_on_run))),
-                Space::new().width(Length::Fill),
+                    body = body.push(single_col_input(
+                        "Cumulative density N > D (/10⁶ km²)",
+                        &app.inputs.pop_n_val,
+                        !running,
+                        |s| Message::Left(LeftMsg::PopulateNInput(s)),
+                    ));
+                }
+            } else {
+                body = body.push(two_col_inputs(
+                    "Start time (Ma)",
+                    &app.inputs.pop_time_start,
+                    !running,
+                    |s| Message::Left(LeftMsg::PopulateTimeStartInput(s)),
+                    "End time (Ma)",
+                    &app.inputs.pop_time_end,
+                    !running,
+                    |s| Message::Left(LeftMsg::PopulateTimeEndInput(s)),
+                ));
+            }
+
+            body = body.push(
                 checkbox(v.live_intra_interval)
                     .label("Live surface updates")
                     .on_toggle(|b| Message::Left(LeftMsg::RunnerToggleLiveIntra(b)))
                     .text_size(11)
                     .size(14),
+            );
+
+            body = body.push(build_run_or_pause_controls(
+                app,
+                running,
+                is_paused,
+                paused_counts,
+                read_only_watch,
+                "Generate Population",
+                "Applies population & advances interval +1",
+                Message::Left(LeftMsg::ExecutePopulateNow),
+            ));
+        }
+
+        ExecutionMode::Run => {
+            let is_nd = v.schedule.mode == RunScheduleMode::NumberDensity;
+            let span_toggle = row![
+                text("Span")
+                    .size(10.5)
+                    .width(Length::Fixed(EXEC_TOGGLE_LABEL_WIDTH))
+                    .style(text::secondary),
+                container(
+                    row![
+                        slider_segment_btn(
+                            "N > D",
+                            is_nd,
+                            Message::Left(LeftMsg::RunnerModeSelected(
+                                RunScheduleMode::NumberDensity,
+                            )),
+                        ),
+                        slider_segment_btn(
+                            "Time range",
+                            !is_nd,
+                            Message::Left(LeftMsg::RunnerModeSelected(RunScheduleMode::Time)),
+                        ),
+                    ]
+                    .spacing(2),
+                )
+                .padding(2)
+                .width(Length::Fill)
+                .style(container::rounded_box),
             ]
-            .align_y(Alignment::Center),
-        );
+            .spacing(6)
+            .align_y(Alignment::Center);
 
-    let run_btn = if running {
-        button(text("Stop Simulation").size(12))
-            .padding([6, 10])
-            .width(Length::Fill)
-            .style(button::danger)
-            .on_press(Message::Left(LeftMsg::RunOrStopSimulation))
-    } else {
-        button(text("Run Simulation").size(12))
-            .padding([6, 10])
-            .width(Length::Fill)
-            .style(button::primary)
-            .on_press_maybe(
-                (!read_only_watch).then_some(Message::Left(LeftMsg::RunOrStopSimulation)),
-            )
-    };
+            body = body.push(span_toggle);
 
-    body = body.push(run_btn).push(
-        row![
-            button(text("Advance +1 Interval").size(11))
-                .padding([4, 6])
-                .width(Length::FillPortion(1))
-                .style(button::secondary)
-                .on_press_maybe(
-                    (!running && !read_only_watch)
-                        .then_some(Message::Left(LeftMsg::AdvanceOneInterval))
-                ),
-            button(text("Sample +1 Crater").size(11))
-                .padding([4, 6])
-                .width(Length::FillPortion(1))
-                .style(button::secondary)
-                .on_press_maybe(
-                    (!running && !read_only_watch)
-                        .then_some(Message::Left(LeftMsg::SampleOneCrater))
-                ),
-        ]
-        .spacing(6),
-    );
+            if is_nd {
+                body = body.push(labeled_control(
+                    "Reference D",
+                    pick_list(&RefDiameterChoice::ALL[..], Some(app.run_d_choice), |ch| {
+                        Message::Left(LeftMsg::RunnerDChoiceSelected(ch))
+                    })
+                    .width(Length::Fill)
+                    .text_size(11.5)
+                    .into(),
+                ));
+                if app.run_d_choice == RefDiameterChoice::Custom {
+                    body = body.push(single_col_input(
+                        "Diameter D (km)",
+                        &app.inputs.sched_d_ref_km,
+                        !running,
+                        |s| Message::Left(LeftMsg::RunnerCustomDKmInput(s)),
+                    ));
+                }
+                body = body.push(two_col_inputs(
+                    "Start N (/10⁶ km²)",
+                    &app.inputs.sched_n_start,
+                    !running,
+                    |s| Message::Left(LeftMsg::RunnerNStartInput(s)),
+                    "End N (/10⁶ km²)",
+                    &app.inputs.sched_n_end,
+                    !running,
+                    |s| Message::Left(LeftMsg::RunnerNEndInput(s)),
+                ));
+            } else {
+                body = body.push(two_col_inputs(
+                    "Start time (Ma)",
+                    &app.inputs.sched_time_start,
+                    !running,
+                    |s| Message::Left(LeftMsg::RunnerTimeStartInput(s)),
+                    "End time (Ma)",
+                    &app.inputs.sched_time_end,
+                    !running,
+                    |s| Message::Left(LeftMsg::RunnerTimeEndInput(s)),
+                ));
+            }
 
-    if running {
-        body = body.push(progress_bar(0.0..=1.0, app.worker_progress_frac).girth(7.0));
+            let is_time_step = v.schedule.subdivision == IntervalSubdivisionMode::TimeInterval;
+            let subdiv_toggle = row![
+                text("Step by")
+                    .size(10.5)
+                    .width(Length::Fixed(EXEC_TOGGLE_LABEL_WIDTH))
+                    .style(text::secondary),
+                container(
+                    row![
+                        slider_segment_btn(
+                            "Intervals",
+                            !is_time_step,
+                            Message::Left(LeftMsg::RunnerSubdivisionSelected(
+                                IntervalSubdivisionMode::Count,
+                            )),
+                        ),
+                        slider_segment_btn(
+                            "Time interval",
+                            is_time_step,
+                            Message::Left(LeftMsg::RunnerSubdivisionSelected(
+                                IntervalSubdivisionMode::TimeInterval,
+                            )),
+                        ),
+                    ]
+                    .spacing(2),
+                )
+                .padding(2)
+                .width(Length::Fill)
+                .style(container::rounded_box),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+
+            body = body.push(subdiv_toggle).push(
+                row![
+                    if is_time_step {
+                        column![
+                            text("Time interval (Ma)").size(10.5).style(text::secondary),
+                            num_input(&app.inputs.sched_time_interval, !running, |s| {
+                                Message::Left(LeftMsg::RunnerTimeIntervalInput(s))
+                            }),
+                        ]
+                        .spacing(2)
+                        .width(Length::FillPortion(1))
+                    } else {
+                        column![
+                            text("Intervals").size(10.5).style(text::secondary),
+                            num_input(&app.inputs.sched_ninterval, !running, |s| {
+                                Message::Left(LeftMsg::RunnerNIntervalInput(s))
+                            }),
+                        ]
+                        .spacing(2)
+                        .width(Length::FillPortion(1))
+                    },
+                    column![
+                        text("Random seed").size(10.5).style(text::secondary),
+                        text_input("Random", &app.inputs.seed_str)
+                            .on_input_maybe(
+                                (!running)
+                                    .then_some(|s| Message::Left(LeftMsg::RunnerSeedInput(s))),
+                            )
+                            .size(11.5)
+                            .padding([3, 6])
+                            .width(Length::Fill),
+                    ]
+                    .spacing(2)
+                    .width(Length::FillPortion(1)),
+                ]
+                .spacing(6),
+            );
+
+            body = body.push(
+                row![
+                    button(
+                        text(if v.branch_on_run {
+                            "⑂ Branch: On"
+                        } else {
+                            "⑂ Branch: Off"
+                        })
+                        .size(11),
+                    )
+                    .padding([3, 8])
+                    .style(if v.branch_on_run {
+                        button::success
+                    } else {
+                        button::secondary
+                    })
+                    .on_press(Message::Left(LeftMsg::RunnerToggleBranch(!v.branch_on_run))),
+                    Space::new().width(Length::Fill),
+                    checkbox(v.live_intra_interval)
+                        .label("Live updates")
+                        .on_toggle(|b| Message::Left(LeftMsg::RunnerToggleLiveIntra(b)))
+                        .text_size(11)
+                        .size(14),
+                ]
+                .align_y(Alignment::Center),
+            );
+
+            body = body.push(build_run_or_pause_controls(
+                app,
+                running,
+                is_paused,
+                paused_counts,
+                read_only_watch,
+                "Run Simulation",
+                "Tracks chronology & saves intervals",
+                Message::Left(LeftMsg::StartRunNow),
+            ));
+        }
     }
 
-    card_box(column![header_btn, container(body).padding([8, 10])].spacing(2))
+    card_box(column![container(body).padding([8, 10])])
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_run_or_pause_controls<'a>(
+    app: &'a CratermakerApp,
+    running: bool,
+    is_paused: bool,
+    paused_counts: Option<(usize, usize, usize)>,
+    read_only_watch: bool,
+    action_title: &'a str,
+    action_subtitle: &'a str,
+    start_msg: Message,
+) -> Element<'a, Message> {
+    if running {
+        column![
+            row![
+                button(text("||  Pause Simulation").size(12))
+                    .padding([6, 12])
+                    .width(Length::Fill)
+                    .style(button::warning)
+                    .on_press(Message::Left(LeftMsg::PauseSimulation)),
+            ],
+            progress_bar(0.0..=1.0, app.worker_progress_frac).girth(PROGRESS_BAR_GIRTH),
+        ]
+        .spacing(5)
+        .into()
+    } else if is_paused {
+        let detail = if let Some((done, total, rem_iv)) = paused_counts {
+            if total > 0 {
+                format!("Paused in memory ({done}/{total} craters, {rem_iv} interval(s) left)")
+            } else {
+                format!("Paused in memory ({rem_iv} interval(s) left)")
+            }
+        } else {
+            "Paused in memory".to_string()
+        };
+        column![
+            text(detail).size(10.5).style(text::warning),
+            row![
+                button(text("|>  Resume").size(12))
+                    .padding([6, 12])
+                    .width(Length::FillPortion(2))
+                    .style(button::success)
+                    .on_press(Message::Left(LeftMsg::ResumeSimulation)),
+                button(text("Discard").size(11.5))
+                    .padding([6, 10])
+                    .width(Length::FillPortion(1))
+                    .style(button::secondary)
+                    .on_press(Message::Left(LeftMsg::DiscardPausedRun)),
+            ]
+            .spacing(6),
+        ]
+        .spacing(4)
+        .into()
+    } else {
+        row![
+            red_circle_action_button((!read_only_watch).then_some(start_msg)),
+            column![
+                text(action_title).size(12),
+                text(action_subtitle).size(10).style(text::secondary),
+            ]
+            .spacing(1),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .into()
+    }
+}
+
+fn slider_segment_btn(label: &str, active: bool, msg: Message) -> Element<'_, Message> {
+    button(
+        container(text(label).size(11.5))
+            .width(Length::Fill)
+            .align_x(Alignment::Center),
+    )
+    .padding([4, 6])
+    .width(Length::FillPortion(1))
+    .style(move |theme: &Theme, status| {
+        let mut st = if active {
+            button::primary(theme, status)
+        } else {
+            button::subtle(theme, status)
+        };
+        st.border.radius = 5.0.into();
+        st
+    })
+    .on_press(msg)
+    .into()
+}
+
+/// Tactile circular red button icon (`●`) used to trigger `Emplace`, `Populate`, and `Run`.
+fn red_circle_action_button(on_press: Option<Message>) -> Element<'static, Message> {
+    button(center(text("●").size(15)))
+        .width(Length::Fixed(TRIGGER_BUTTON_SIZE))
+        .height(Length::Fixed(TRIGGER_BUTTON_SIZE))
+        .padding(0)
+        .style(|theme: &Theme, status| {
+            let mut st = button::danger(theme, status);
+            st.border = Border {
+                color: Color::from_rgba(1.0, 0.82, 0.82, 0.55),
+                width: 1.5,
+                radius: (0.5 * TRIGGER_BUTTON_SIZE).into(),
+            };
+            st
+        })
+        .on_press_maybe(on_press)
+        .into()
 }
 
 fn card_box<'a>(content: Column<'a, Message>) -> Element<'a, Message> {
@@ -1318,20 +1828,9 @@ fn card_box<'a>(content: Column<'a, Message>) -> Element<'a, Message> {
         .into()
 }
 
-fn section_header<'a>(label: &'a str, locked: bool) -> Element<'a, Message> {
-    let mut r =
-        row![text(label).size(11), Space::new().width(Length::Fill),].align_y(Alignment::Center);
-    if locked {
-        r = r.push(text("LOCKED").size(10).style(text::warning));
-    }
-    r.into()
-}
-
-fn locked_value_pill(val: &str) -> Element<'static, Message> {
-    container(text(val.to_string()).size(12).style(text::secondary))
-        .padding([4, 8])
-        .width(Length::Fill)
-        .style(|theme: &Theme| container::rounded_box(theme))
+fn section_header(label: &str) -> Element<'_, Message> {
+    row![text(label).size(11), Space::new().width(Length::Fill)]
+        .align_y(Alignment::Center)
         .into()
 }
 
@@ -1339,7 +1838,7 @@ fn labeled_control<'a>(label: &'a str, widget: Element<'a, Message>) -> Element<
     row![
         text(label)
             .size(11)
-            .width(Length::Fixed(98.0))
+            .width(Length::Fixed(LABEL_COL_WIDTH))
             .style(text::secondary),
         widget,
     ]

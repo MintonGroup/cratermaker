@@ -45,6 +45,7 @@ pub fn compute_radial_gradient(
         .ok_or_else(|| CratermakerError::InvalidInput("face_bearing required".into()))?;
     let radgrad: Vec<f64> = (0..region.n_face)
         .into_par_iter()
+        .with_min_len(512)
         .map(|f| {
             let (grad_zonal, grad_meridional) = compute_one_face_gradient(f, variable, region);
             let bearing = local_radial_azimuth_rad(f, region, bearings[f]);
@@ -65,6 +66,7 @@ pub fn compute_azimuthal_gradient(
         .ok_or_else(|| CratermakerError::InvalidInput("face_bearing required".into()))?;
     let azgrad: Vec<f64> = (0..region.n_face)
         .into_par_iter()
+        .with_min_len(512)
         .map(|f| {
             let (grad_zonal, grad_meridional) = compute_one_face_gradient(f, variable, region);
             let bearing = local_radial_azimuth_rad(f, region, bearings[f]);
@@ -74,27 +76,11 @@ pub fn compute_azimuthal_gradient(
     Ok(Array1::from_vec(azgrad))
 }
 
-/// Computes the slope squared at a face using the Green-Gauss method.
+/// Computes the squared gradient magnitude `|∇h|² = (∂h/∂x)² + (∂h/∂y)²` at face `f`.
 ///
-/// For each face, this function estimates the gradient vector (∂h/∂x, ∂h/∂y)
-/// in the local tangent plane by summing contributions from all connected neighbors,
-/// using the Green-Gauss theorem applied to the face's surrounding edges.
-/// Returns the squared magnitude of this gradient as the slope squared.
-///
-/// For each neighbor, we take the vector (dx, dy) in the tangent plane and the elevation difference dh,
-/// and estimate the gradient using the Green-Gauss formula.
-/// Since we lack explicit (x, y) positions, we approximate dx, dy as unit vectors around the face.
-/// This provides a reasonable local coordinate system for gradient estimation.
-///
-/// # Arguments
-/// * `f` - Index of the face to compute the slope squared for.
-/// * `face_elevation` - The variable to compute the gradient for at each face (1D array).
-/// * `region` - Reference to the local surface data structure containing mesh information.
-///
-/// # Returns
-///
-/// The squared magnitude of the gradient vector at face `f`.
-///
+/// Evaluates [`compute_one_face_gradient`] via an edge-length-weighted 2×2 least-squares fit
+/// of directional finite differences across the interior dual edges incident on `f`, and returns
+/// the sum of squares of its zonal (East) and meridional (North) components.
 fn compute_face_slope_squared(
     f: usize,
     face_elevation: ArrayView1<'_, f64>,
@@ -104,25 +90,15 @@ fn compute_face_slope_squared(
     dh_dx * dh_dx + dh_dy * dh_dy
 }
 
-/// Computes the gradient vector (∂h/∂x, ∂h/∂y) at a face using the Green-Gauss method.
+/// Estimates the local tangent-plane gradient `(∂h/∂x, ∂h/∂y)` (zonal East, meridional North)
+/// at face `f` by solving an edge-length-weighted 2×2 least-squares directional-derivative system.
 ///
-/// For each face, this function estimates the gradient vector (∂h/∂x, ∂h/∂y)
-/// in the local tangent plane by summing contributions from all connected neighbors,
-/// using the Green-Gauss theorem applied to the face's surrounding edges.
-/// Returns the squared magnitude of this gradient as the slope squared.
-///
-/// For each neighbor, we take the vector (dx, dy) in the tangent plane and the elevation difference dh,
-/// and estimate the gradient using the Green-Gauss formula.
-///
-/// # Arguments
-/// * `f` - Index of the face to compute the gradient for.
-/// * `variable` - The variable to compute the gradient for at each face (1D array same length as number of faces).
-/// * `region` - Reference to the local surface data structure containing mesh information.
-///
-/// # Returns
-///
-/// A tuple representing the zonal and meridional components of the gradient vector at face `f`.
-///
+/// Each interior edge `e` connecting `f` to neighbor `other` with Voronoi edge length `L_e` and
+/// great-circle center spacing `d_e` contributes a directional finite difference
+/// `g_e = (variable[other] - variable[f]) / d_e` along forward azimuth unit vector
+/// `u_e = (sin θ_e, cos θ_e)`. Solving `(∑ L_e u_e u_eᵀ) ∇h = ∑ L_e g_e u_e` analytically yields
+/// an exact linear-field reconstruction on irregular spherical Voronoi meshes in zero heap allocations.
+/// Returns `(0.0, 0.0)` when fewer than two valid neighbors exist or the normal matrix is degenerate.
 #[inline(always)]
 fn compute_one_face_gradient(
     f: usize,
@@ -159,7 +135,11 @@ fn compute_one_face_gradient(
         };
         let distance = region.edge_face_distance[e];
         let length = region.edge_length[e];
-        if distance <= 0.0 || length <= 0.0 {
+        if !(distance > 0.0 && distance.is_finite() && length > 0.0 && length.is_finite()) {
+            continue;
+        }
+        let var_other = variable[other];
+        if !var_other.is_finite() || !var_f.is_finite() {
             continue;
         }
         n_neighbors += 1;
@@ -171,7 +151,7 @@ fn compute_one_face_gradient(
             region.face_lat[other].to_radians(),
         );
         let (dir_zonal, dir_meridional) = theta.sin_cos();
-        let derivative = (variable[other] - var_f) / distance;
+        let derivative = (var_other - var_f) / distance;
 
         m_zz += length * dir_zonal * dir_zonal;
         m_zm += length * dir_zonal * dir_meridional;
@@ -181,41 +161,59 @@ fn compute_one_face_gradient(
         weight_sum += length;
     }
 
-    if n_neighbors < 2 {
+    if n_neighbors == 0 || weight_sum <= 0.0 {
         return (0.0, 0.0);
     }
 
     let det = m_zz * m_mm - m_zm * m_zm;
-    if weight_sum > 0.0 && det > 1e-12 * weight_sum * weight_sum {
+    // Well-conditioned 2D stencil (`det > 1e-3 * tr(M)^2`, condition number < 1000).
+    if n_neighbors >= 2 && det > 1e-3 * weight_sum * weight_sum {
         return (
             (m_mm * dh_zonal - m_zm * dh_meridional) / det,
             (m_zz * dh_meridional - m_zm * dh_zonal) / det,
         );
     }
 
+    // Rank-1 fallback for boundary or nearly collinear neighbor configurations: project onto the
+    // resolved principal axis of `M` so quadratic curvature across antiparallel edges cannot blow up.
+    let diff = m_zz - m_mm;
+    let disc = (diff * diff + 4.0 * m_zm * m_zm).sqrt();
+    let lambda_max = 0.5 * (weight_sum + disc);
+    if lambda_max > 0.0 {
+        let (vx, vy) = if m_zz >= m_mm {
+            let ux = 0.5 * (diff + disc);
+            let uy = m_zm;
+            let n = ux.hypot(uy);
+            if n > 0.0 {
+                (ux / n, uy / n)
+            } else {
+                (1.0, 0.0)
+            }
+        } else {
+            let ux = m_zm;
+            let uy = 0.5 * (-diff + disc);
+            let n = ux.hypot(uy);
+            if n > 0.0 {
+                (ux / n, uy / n)
+            } else {
+                (0.0, 1.0)
+            }
+        };
+        let proj = (dh_zonal * vx + dh_meridional * vy) / lambda_max;
+        return (proj * vx, proj * vy);
+    }
+
     (0.0, 0.0)
 }
 
-/// Computes the square root of the maximum squared slope at each face in a surface mesh.
-///
-/// For each face in the given `face_indices` subset, this function calculates the steepest
-/// slope using pairs of neighboring faces, where slope is defined as the change in elevation
-/// divided by the great-circle (haversine) distance. The result is the maximum root-sum-square
-/// slope magnitude from adjacent neighbor pairs.
-///
-/// This function is designed to be parallel and returns a 1D array of slopes
-/// corresponding to the provided face indices.
-///
-/// # Arguments
-/// * `region` - Reference to the local surface data structure containing mesh information.
-///
-/// # Returns
-/// A 1D array of slope values, same length as `face_indices`.
-///
+/// Computes the local surface gradient magnitude `|∇h| = sqrt((∂h/∂x)² + (∂h/∂y)²)` (rise over run)
+/// at every face in `region` using the edge-length-weighted 2×2 least-squares directional-derivative
+/// solver in [`compute_one_face_gradient`].
 pub fn compute_slope(region: &LocalSurfaceView<'_>) -> ArrayResult {
     let n_face = region.n_face;
     let slope_vec: Vec<_> = (0..n_face)
         .into_par_iter()
+        .with_min_len(512)
         .map(|f| {
             let slope_sq = compute_face_slope_squared(f, region.face_elevation.view(), region);
             slope_sq.sqrt()
@@ -437,7 +435,8 @@ fn slope_collapse_field_inner(
             break;
         }
         for &f in &steep {
-            kappa[f] = diffmax * (1.0 + slope_sq[f] / critical_slope_sq[f]) * 10.0;
+            let ratio = (slope_sq[f] / critical_slope_sq[f]).min(25.0);
+            kappa[f] = diffmax * (1.0 + ratio) * 10.0;
         }
         diffuse_active_edges(
             &steep,

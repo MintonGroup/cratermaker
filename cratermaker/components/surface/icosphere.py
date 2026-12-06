@@ -9,12 +9,12 @@ from cratermaker.utils.general_utils import format_large_units, parameter
 
 @Surface.register("icosphere")
 class IcosphereSurface(Surface):
-    """
+    r"""
     Create a uniform grid configuration using an icosphere. This is the most accurate and efficient way to create a uniform grid, but is limited to a few resolutions.
 
     Parameters
     ----------
-    gridlevel : int, default 8
+    grid_level : int, default 8
         The subdivision level of the icosphere.
     target : Target, optional
         The target body or name of a known target body for the impact simulation.
@@ -22,13 +22,13 @@ class IcosphereSurface(Surface):
         Flag to indicate whether to reset the surface. Default is True.
     regrid : bool, optional
         Flag to indicate whether to regrid the surface. Default is False.
-    simdir : str | Path
-        |simdir|
+    sim_dir : str | Path, optional
+        |sim_dir|
 
     Returns
     -------
     IcosphereSurface
-        An instance of the IcosphereSurface class initialized with the given pixel size.
+        An instance of the IcosphereSurface class initialized with the given subdivision level.
 
     Notes
     -----
@@ -36,22 +36,24 @@ class IcosphereSurface(Surface):
 
     .. math::
 
-        n_{face} = 10 * 4^{gridlevel} + 2
+        n_{face} = 10 * 4^{\text{grid\_level}} + 2
 
     The number of nodes is given by the formula:
 
     .. math::
 
-        n_{node} = 20 * 4^{gridlevel}
+        n_{node} = 20 * 4^{\text{grid\_level}}
     """
 
     def __init__(
         self,
-        gridlevel: int | None = None,
         grid_level: int | None = None,
         target: Target | str | None = None,
         reset: bool = True,
         regrid: bool = False,
+        sim_dir: str | Path | None = None,
+        *,
+        gridlevel: int | None = None,
         simdir: str | Path | None = None,
         **kwargs: Any,
     ):
@@ -62,7 +64,7 @@ class IcosphereSurface(Surface):
 
             _warn_deprecated("gridlevel", "grid_level", external_only=True)
         level = grid_level if grid_level is not None else (gridlevel if gridlevel is not None else 8)
-        super().__init__(target=target, simdir=simdir, **kwargs)
+        super().__init__(target=target, sim_dir=sim_dir, simdir=simdir, **kwargs)
         self.grid_level = level
         self._load_from_files(reset=reset, regrid=regrid, **kwargs)
 

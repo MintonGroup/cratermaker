@@ -1,22 +1,34 @@
-//! Top Header Bar (`ui_header.rs`): workspace/file actions, presets, HPC & Reset dropdowns,
-//! active 3D Viewport Tool selector, Global/Local ENU projection toggle, and sidebar toggles.
+//! Top Header Bar (`ui_header.rs`): workspace/file actions, `Target & Surface...` setup launcher,
+//! presets, HPC & Reset dropdowns, active 3D Viewport Tool selector (`Navigate`, `Select`,
+//! `Draw Cap`, `Draw Polygon`), contextual `Create Local View` & `Default View` navigation buttons,
+//! Global/Local projection toggle, and sidebar toggles.
 
+use crate::ExecutionMode;
 use crate::app::{CratermakerApp, Message};
 use crate::camera::ViewMode;
 use crate::viewport::{CapTarget, PolygonTarget, ViewportTool};
 use iced::widget::{Space, button, container, pick_list, row, text};
 use iced::{Alignment, Element, Length, Theme};
 
-/// Actions in the `HPC ▾` header menu.
+const PRESET_PICKER_WIDTH: f32 = 168.0;
+const HPC_PICKER_WIDTH: f32 = 96.0;
+const RESET_PICKER_WIDTH: f32 = 82.0;
+
+/// Actions in the `HPC` header menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HpcAction {
+    /// Export `cratermaker.yaml`, `run_simulation.py`, and `submit_rcac.slurm`.
     ExportBundle,
+    /// Watch a local or `rsync`-mirrored simulation directory for completed intervals.
     WatchSimDir,
+    /// Stop active simulation directory polling.
     StopWatching,
 }
 
 impl HpcAction {
+    /// Menu entries when no directory watcher is active.
     pub const MENU_IDLE: [HpcAction; 2] = [Self::ExportBundle, Self::WatchSimDir];
+    /// Menu entries when a directory watcher is active.
     pub const MENU_WATCHING: [HpcAction; 3] =
         [Self::ExportBundle, Self::WatchSimDir, Self::StopWatching];
 }
@@ -31,35 +43,39 @@ impl std::fmt::Display for HpcAction {
     }
 }
 
-/// Two-tier Reset actions in the `Reset ▾` header menu.
+/// Two-tier Reset actions in the `Reset` header menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResetAction {
+    /// Reset craters and history back to pristine `Interval 0` while keeping the mesh.
     KeepGrid,
-    UnlockFullRegrid,
+    /// Reopen the `Target & Surface Setup` dialog to rebuild the surface mesh.
+    RebuildSurface,
 }
 
 impl ResetAction {
-    pub const ALL: [ResetAction; 2] = [Self::KeepGrid, Self::UnlockFullRegrid];
+    /// All selectable reset actions.
+    pub const ALL: [ResetAction; 2] = [Self::KeepGrid, Self::RebuildSurface];
 }
 
 impl std::fmt::Display for ResetAction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::KeepGrid => f.write_str("Reset Craters & Data (Keep Grid)"),
-            Self::UnlockFullRegrid => f.write_str("Unlock Target & Surface (Full Regrid)"),
+            Self::RebuildSurface => f.write_str("Rebuild Target & Surface..."),
         }
     }
 }
 
+/// Build the top workbench toolbar header element.
 pub fn build_header(app: &CratermakerApp) -> Element<'_, Message> {
     let v = &app.viewer;
     let busy = app.worker.is_some();
 
     let left_toggle = button(
         text(if app.left_open {
-            "◂ Setup"
+            "◂ Model"
         } else {
-            "▸ Setup"
+            "▸ Model"
         })
         .size(12),
     )
@@ -81,10 +97,14 @@ pub fn build_header(app: &CratermakerApp) -> Element<'_, Message> {
         .style(button::subtle)
         .on_press_maybe((!busy).then_some(Message::OpenDatasetDialog));
 
-    let simdir_btn = button(text("Simulation directory...").size(12))
+    let surface_setup_btn = button(text("Target & Surface...").size(12))
         .padding([4, 8])
-        .style(button::subtle)
-        .on_press_maybe((!busy && !v.grid_locked).then_some(Message::SetSimDirDialog));
+        .style(if app.show_surface_setup {
+            button::primary
+        } else {
+            button::secondary
+        })
+        .on_press_maybe((!busy).then_some(Message::OpenSurfaceSetupDialog));
 
     let selected_preset = v
         .selected_preset_idx
@@ -95,7 +115,7 @@ pub fn build_header(app: &CratermakerApp) -> Element<'_, Message> {
         Message::PresetSelected,
     )
     .placeholder("Presets")
-    .width(Length::Fixed(175.0))
+    .width(Length::Fixed(PRESET_PICKER_WIDTH))
     .text_size(12);
 
     let hpc_slice: &[HpcAction] = if app.watch_monitor.is_some() {
@@ -109,7 +129,7 @@ pub fn build_header(app: &CratermakerApp) -> Element<'_, Message> {
         } else {
             "HPC"
         })
-        .width(Length::Fixed(110.0))
+        .width(Length::Fixed(HPC_PICKER_WIDTH))
         .text_size(12);
 
     let reset_picker = pick_list(
@@ -118,10 +138,9 @@ pub fn build_header(app: &CratermakerApp) -> Element<'_, Message> {
         Message::ResetActionSelected,
     )
     .placeholder("Reset")
-    .width(Length::Fixed(86.0))
+    .width(Length::Fixed(RESET_PICKER_WIDTH))
     .text_size(12);
 
-    // Viewport Tool selector: explicit Navigate (hand) vs Select (wedge arrow) + drawing/emplace tools
     let tool = app.active_tool;
     let nav_active = matches!(tool, ViewportTool::Navigate);
     let sel_active = matches!(tool, ViewportTool::Select);
@@ -169,18 +188,6 @@ pub fn build_header(app: &CratermakerApp) -> Element<'_, Message> {
             PolygonTarget::AnalysisRegion,
         )));
 
-    let emplace_btn = button(text("Emplace").size(12))
-        .padding([4, 7])
-        .style(if emplace_active {
-            button::primary
-        } else {
-            button::subtle
-        })
-        .on_press_maybe(
-            (v.sim.is_some() && !busy)
-                .then_some(Message::SetViewportTool(ViewportTool::EmplaceCrater)),
-        );
-
     let is_global = v.camera.mode == ViewMode::Global;
     let global_btn = button(text("Global").size(12))
         .padding([4, 8])
@@ -200,7 +207,7 @@ pub fn build_header(app: &CratermakerApp) -> Element<'_, Message> {
         })
         .on_press(Message::SetViewMode(ViewMode::Local));
 
-    let reset_cam_btn = button(text("Reset View").size(12))
+    let reset_cam_btn = button(text("Reset Camera").size(12))
         .padding([4, 7])
         .style(button::subtle)
         .on_press(Message::ResetCamera);
@@ -226,7 +233,7 @@ pub fn build_header(app: &CratermakerApp) -> Element<'_, Message> {
         text("CRATERMAKER").size(13),
         new_btn,
         open_btn,
-        simdir_btn,
+        surface_setup_btn,
         preset_picker,
         hpc_picker,
         reset_picker,
@@ -235,10 +242,22 @@ pub fn build_header(app: &CratermakerApp) -> Element<'_, Message> {
         select_btn,
         draw_cap_btn,
         draw_poly_btn,
-        emplace_btn,
     ]
     .spacing(5)
     .align_y(Alignment::Center);
+
+    if v.execution_mode == ExecutionMode::Emplace || emplace_active {
+        bar = bar.push(
+            button(text("Emplace Pointer").size(12))
+                .padding([4, 7])
+                .style(if emplace_active {
+                    button::danger
+                } else {
+                    button::subtle
+                })
+                .on_press(Message::SetViewportTool(ViewportTool::EmplaceCrater)),
+        );
+    }
 
     if let ViewportTool::DrawPolygon(target) = tool
         && v.live_polygon_vertices.len() >= 3
@@ -248,6 +267,24 @@ pub fn build_header(app: &CratermakerApp) -> Element<'_, Message> {
                 .padding([4, 7])
                 .style(button::success)
                 .on_press(Message::CloseActivePolygon(target)),
+        );
+    }
+
+    if v.selected_cap().is_some() {
+        bar = bar.push(
+            button(text("Create Local View").size(12))
+                .padding([4, 8])
+                .style(button::success)
+                .on_press(Message::CreateLocalViewFromSelection),
+        );
+    }
+
+    if v.local_view_cap_override.is_some() {
+        bar = bar.push(
+            button(text("Default View").size(12))
+                .padding([4, 8])
+                .style(button::secondary)
+                .on_press(Message::ResetToDefaultView),
         );
     }
 

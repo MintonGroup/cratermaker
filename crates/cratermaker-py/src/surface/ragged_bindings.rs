@@ -1,101 +1,91 @@
+//! PyO3 bindings for variable-length per-face ragged arrays (`RaggedFaceData`) and CSR/Awkward marshaling.
+
 use crate::convert::{
     attrs_from_py, attrs_to_py, extract_opt_usize_indices, extract_usize_indices, py_to_json,
     to_py_err,
 };
-use cratermaker_core::surface::ragged::{RaggedCol, RaggedDtype, RaggedFaceData, RaggedSchema};
+use cratermaker_core::surface::ragged::{
+    RaggedCol, RaggedCsr, RaggedDtype, RaggedFaceData, RaggedSchema,
+};
 use numpy::{PyArray1, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString, PyTuple};
 use std::collections::BTreeMap;
 
+fn list_offset_json(form_key: &str, content: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "class": "ListOffsetArray",
+        "offsets": "i64",
+        "form_key": form_key,
+        "content": content,
+    })
+}
+
+fn record_fields_json(
+    prefix: &str,
+    fields: &BTreeMap<String, RaggedDtype>,
+) -> (Vec<String>, Vec<serde_json::Value>) {
+    let names = fields.keys().cloned().collect();
+    let contents = fields
+        .iter()
+        .map(|(k, dt)| {
+            serde_json::json!({
+                "class": "NumpyArray",
+                "primitive": dt.as_str(),
+                "form_key": format!("{prefix}__{k}"),
+            })
+        })
+        .collect();
+    (names, contents)
+}
+
 /// Build an Awkward Array `Form` JSON descriptor matching `awkward.from_buffers(...)`.
 fn awkward_form_json(schema: &RaggedSchema) -> serde_json::Value {
     match schema {
-        RaggedSchema::Scalar { dtype } => serde_json::json!({
-            "class": "ListOffsetArray",
-            "offsets": "i64",
-            "form_key": "outer",
-            "content": {
+        RaggedSchema::Scalar { dtype } => list_offset_json(
+            "outer",
+            serde_json::json!({
                 "class": "NumpyArray",
                 "primitive": dtype.as_str(),
-                "form_key": "values"
-            }
-        }),
+                "form_key": "values",
+            }),
+        ),
         RaggedSchema::Record { fields } => {
-            let mut contents = serde_json::Map::new();
-            for (k, dt) in fields {
-                contents.insert(
-                    k.clone(),
-                    serde_json::json!({
-                        "class": "NumpyArray",
-                        "primitive": dt.as_str(),
-                        "form_key": format!("outer__{k}")
-                    }),
-                );
-            }
-            serde_json::json!({
-                "class": "ListOffsetArray",
-                "offsets": "i64",
-                "form_key": "outer",
-                "content": {
+            let (names, contents) = record_fields_json("outer", fields);
+            list_offset_json(
+                "outer",
+                serde_json::json!({
                     "class": "RecordArray",
-                    "fields": fields.keys().cloned().collect::<Vec<_>>(),
-                    "contents": fields.keys().map(|k| contents[k].clone()).collect::<Vec<_>>()
-                }
-            })
+                    "fields": names,
+                    "contents": contents,
+                }),
+            )
         }
         RaggedSchema::NestedRecord {
             outer_fields,
             inner_field_name,
             inner_fields,
         } => {
-            let mut field_names: Vec<String> = outer_fields.keys().cloned().collect();
-            let mut contents: Vec<serde_json::Value> = outer_fields
-                .iter()
-                .map(|(k, dt)| {
-                    serde_json::json!({
-                        "class": "NumpyArray",
-                        "primitive": dt.as_str(),
-                        "form_key": format!("outer__{k}")
-                    })
-                })
-                .collect();
-
-            let inner_names: Vec<String> = inner_fields.keys().cloned().collect();
-            let inner_contents: Vec<serde_json::Value> = inner_fields
-                .iter()
-                .map(|(k, dt)| {
-                    serde_json::json!({
-                        "class": "NumpyArray",
-                        "primitive": dt.as_str(),
-                        "form_key": format!("inner__{k}")
-                    })
-                })
-                .collect();
-
+            let (mut field_names, mut contents) = record_fields_json("outer", outer_fields);
+            let (inner_names, inner_contents) = record_fields_json("inner", inner_fields);
             field_names.push(inner_field_name.clone());
-            contents.push(serde_json::json!({
-                "class": "ListOffsetArray",
-                "offsets": "i64",
-                "form_key": "inner",
-                "content": {
+            contents.push(list_offset_json(
+                "inner",
+                serde_json::json!({
                     "class": "RecordArray",
                     "fields": inner_names,
-                    "contents": inner_contents
-                }
-            }));
-
-            serde_json::json!({
-                "class": "ListOffsetArray",
-                "offsets": "i64",
-                "form_key": "outer",
-                "content": {
+                    "contents": inner_contents,
+                }),
+            ));
+            list_offset_json(
+                "outer",
+                serde_json::json!({
                     "class": "RecordArray",
                     "fields": field_names,
-                    "contents": contents
-                }
-            })
+                    "contents": contents,
+                }),
+            )
         }
     }
 }
@@ -140,6 +130,15 @@ fn extract_ragged_col(obj: &Bound<'_, PyAny>) -> PyResult<RaggedCol> {
     ))
 }
 
+fn extract_ragged_cols(cols: &Bound<'_, PyDict>) -> PyResult<BTreeMap<String, RaggedCol>> {
+    let mut map = BTreeMap::new();
+    for (k, v) in cols.iter() {
+        let name: String = k.extract()?;
+        map.insert(name, extract_ragged_col(&v)?);
+    }
+    Ok(map)
+}
+
 fn ragged_col_to_py<'py>(py: Python<'py>, col: RaggedCol) -> Bound<'py, PyAny> {
     match col {
         RaggedCol::F64(v) => PyArray1::from_vec(py, v).into_any(),
@@ -155,6 +154,17 @@ fn ragged_col_to_py<'py>(py: Python<'py>, col: RaggedCol) -> Bound<'py, PyAny> {
     }
 }
 
+fn ragged_cols_to_py_dict<'py>(
+    py: Python<'py>,
+    cols: BTreeMap<String, RaggedCol>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    for (k, col) in cols {
+        dict.set_item(k, ragged_col_to_py(py, col))?;
+    }
+    Ok(dict)
+}
+
 /// General-purpose Rust-backed ragged per-face data structure attached to a Cratermaker `Surface`.
 #[pyclass(
     name = "RaggedFaceData",
@@ -166,8 +176,25 @@ pub struct PyRaggedFaceData {
     pub(crate) inner: RaggedFaceData,
 }
 
+impl PyRaggedFaceData {
+    fn pack_csr_and_form(
+        &self,
+        py: Python<'_>,
+        face_indices: &Option<PyReadonlyArray1<'_, i64>>,
+    ) -> PyResult<(RaggedCsr, String)> {
+        let fi = extract_opt_usize_indices(face_indices)?;
+        let inner = &self.inner;
+        let csr = py
+            .detach(|| inner.to_csr(fi.as_deref()))
+            .map_err(to_py_err)?;
+        let form_json = awkward_form_json(&csr.schema).to_string();
+        Ok((csr, form_json))
+    }
+}
+
 #[pymethods]
 impl PyRaggedFaceData {
+    /// Create a 1-level scalar ragged container of length `n_face`.
     #[staticmethod]
     #[pyo3(signature = (n_face, dtype="uint64", attrs=None))]
     pub fn scalar(n_face: usize, dtype: &str, attrs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
@@ -177,6 +204,7 @@ impl PyRaggedFaceData {
         })
     }
 
+    /// Create a 1-level record ragged container of length `n_face`.
     #[staticmethod]
     #[pyo3(signature = (n_face, fields, attrs=None))]
     pub fn record(
@@ -190,6 +218,7 @@ impl PyRaggedFaceData {
         })
     }
 
+    /// Create a 2-level nested record ragged container of length `n_face`.
     #[staticmethod]
     #[pyo3(signature = (n_face, outer_fields, inner_field_name, inner_fields, attrs=None))]
     pub fn nested(
@@ -212,6 +241,7 @@ impl PyRaggedFaceData {
         })
     }
 
+    /// Convert a dense `(n_face, n_layer)` `uint64` tag matrix (ignoring zeros) into a scalar ragged container.
     #[staticmethod]
     #[pyo3(signature = (dense, attrs=None))]
     pub fn from_dense_u64<'py>(
@@ -233,37 +263,45 @@ impl PyRaggedFaceData {
         Ok(Self { inner })
     }
 
+    /// Number of faces in this container.
     #[getter]
     pub fn n_face(&self) -> usize {
         self.inner.n_face()
     }
 
+    /// Copy of the JSON-compatible metadata dictionary attached to this container.
     #[getter]
     pub fn attrs<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         attrs_to_py(py, self.inner.attrs())
     }
 
+    /// Insert or overwrite a metadata attribute on this container.
     pub fn set_attr(&mut self, key: String, value: &Bound<'_, PyAny>) {
         self.inner.attrs_mut().insert(key, py_to_json(value));
     }
 
+    /// Number of outer elements stored on each face.
     pub fn face_lengths<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<u64>> {
         PyArray1::from_vec(py, self.inner.face_lengths())
     }
 
+    /// Sum of outer element counts across all faces.
     pub fn total_outer_len(&self) -> usize {
         self.inner.total_outer_len()
     }
 
+    /// Remove all stored elements from every face while retaining schema and attributes.
     pub fn clear(&mut self) {
         self.inner.clear();
     }
 
+    /// Append `tag` (`uint64`) to every face in `face_indices`.
     pub fn push_u64(&mut self, face_indices: PyReadonlyArray1<'_, i64>, tag: u64) -> PyResult<()> {
         let fi = extract_usize_indices(&face_indices)?;
         self.inner.push_u64(&fi, tag).map_err(to_py_err)
     }
 
+    /// Remove all occurrences of `remove_ids` from the selected (or all) faces.
     #[pyo3(signature = (remove_ids, face_indices=None))]
     pub fn remove_u64(
         &mut self,
@@ -275,6 +313,7 @@ impl PyRaggedFaceData {
         self.inner.remove_u64(rem, fi.as_deref()).map_err(to_py_err)
     }
 
+    /// Return sorted unique `uint64` values across the selected (or all) faces.
     #[pyo3(signature = (face_indices=None))]
     pub fn unique_u64<'py>(
         &self,
@@ -289,6 +328,7 @@ impl PyRaggedFaceData {
         Ok(PyArray1::from_vec(py, out))
     }
 
+    /// Return `true` if `tag` is present on at least one of the selected (or all) faces.
     #[pyo3(signature = (tag, face_indices=None))]
     pub fn contains_u64(
         &self,
@@ -301,15 +341,13 @@ impl PyRaggedFaceData {
             .map_err(to_py_err)
     }
 
+    /// Replace all record columns for `face_idx`.
     pub fn set_face_record(&mut self, face_idx: usize, cols: &Bound<'_, PyDict>) -> PyResult<()> {
-        let mut map = BTreeMap::new();
-        for (k, v) in cols.iter() {
-            let name: String = k.extract()?;
-            map.insert(name, extract_ragged_col(&v)?);
-        }
+        let map = extract_ragged_cols(cols)?;
         self.inner.set_face_record(face_idx, map).map_err(to_py_err)
     }
 
+    /// Replace all outer/inner nested record columns and offsets for `face_idx`.
     pub fn set_face_nested(
         &mut self,
         face_idx: usize,
@@ -317,16 +355,8 @@ impl PyRaggedFaceData {
         inner_offsets: PyReadonlyArray1<'_, u64>,
         inner_cols: &Bound<'_, PyDict>,
     ) -> PyResult<()> {
-        let mut omap = BTreeMap::new();
-        for (k, v) in outer_cols.iter() {
-            let name: String = k.extract()?;
-            omap.insert(name, extract_ragged_col(&v)?);
-        }
-        let mut imap = BTreeMap::new();
-        for (k, v) in inner_cols.iter() {
-            let name: String = k.extract()?;
-            imap.insert(name, extract_ragged_col(&v)?);
-        }
+        let omap = extract_ragged_cols(outer_cols)?;
+        let imap = extract_ragged_cols(inner_cols)?;
         self.inner
             .set_face_nested(face_idx, omap, inner_offsets.as_slice()?.to_vec(), imap)
             .map_err(to_py_err)
@@ -339,26 +369,14 @@ impl PyRaggedFaceData {
         py: Python<'py>,
         face_indices: Option<PyReadonlyArray1<'_, i64>>,
     ) -> PyResult<Bound<'py, PyTuple>> {
-        let fi = extract_opt_usize_indices(&face_indices)?;
-        let inner = &self.inner;
-        let csr = py
-            .detach(|| inner.to_csr(fi.as_deref()))
-            .map_err(to_py_err)?;
-        let form_json = awkward_form_json(&csr.schema).to_string();
-
+        let (csr, form_json) = self.pack_csr_and_form(py, &face_indices)?;
         let outer_off = PyArray1::from_vec(py, csr.outer_offsets).into_any();
-        let outer_dict = PyDict::new(py);
-        for (k, col) in csr.outer_cols {
-            outer_dict.set_item(k, ragged_col_to_py(py, col))?;
-        }
+        let outer_dict = ragged_cols_to_py_dict(py, csr.outer_cols)?;
         let inner_off = match csr.inner_offsets {
             Some(v) => PyArray1::from_vec(py, v).into_any(),
             None => py.None().into_bound(py),
         };
-        let inner_dict = PyDict::new(py);
-        for (k, col) in csr.inner_cols {
-            inner_dict.set_item(k, ragged_col_to_py(py, col))?;
-        }
+        let inner_dict = ragged_cols_to_py_dict(py, csr.inner_cols)?;
         let attrs_dict = attrs_to_py(py, &csr.attrs)?;
         PyTuple::new(
             py,
@@ -381,19 +399,16 @@ impl PyRaggedFaceData {
         face_indices: Option<PyReadonlyArray1<'_, i64>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let ak = py.import("awkward")?;
-        let fi = extract_opt_usize_indices(&face_indices)?;
-        let inner = &self.inner;
-        let csr = py
-            .detach(|| inner.to_csr(fi.as_deref()))
-            .map_err(to_py_err)?;
-        let form_str = awkward_form_json(&csr.schema).to_string();
+        let (csr, form_str) = self.pack_csr_and_form(py, &face_indices)?;
         let form = ak
             .getattr("forms")?
             .call_method1("from_json", (form_str,))?;
 
         let buffers = PyDict::new(py);
-        let outer_i64: Vec<i64> = csr.outer_offsets.iter().map(|&x| x as i64).collect();
-        buffers.set_item("outer-offsets", PyArray1::from_vec(py, outer_i64))?;
+        let to_i64_offsets = |off: &[u64]| -> Bound<'py, PyArray1<i64>> {
+            PyArray1::from_iter(py, off.iter().map(|&x| x as i64))
+        };
+        buffers.set_item("outer-offsets", to_i64_offsets(&csr.outer_offsets))?;
         if csr.outer_cols.len() == 1 && csr.outer_cols.contains_key("values") {
             let col = csr.outer_cols.into_values().next().unwrap();
             buffers.set_item("values-data", ragged_col_to_py(py, col))?;
@@ -403,8 +418,7 @@ impl PyRaggedFaceData {
             }
         }
         if let Some(ioff) = csr.inner_offsets {
-            let inner_i64: Vec<i64> = ioff.iter().map(|&x| x as i64).collect();
-            buffers.set_item("inner-offsets", PyArray1::from_vec(py, inner_i64))?;
+            buffers.set_item("inner-offsets", to_i64_offsets(&ioff))?;
             for (k, col) in csr.inner_cols {
                 buffers.set_item(format!("inner__{k}-data"), ragged_col_to_py(py, col))?;
             }

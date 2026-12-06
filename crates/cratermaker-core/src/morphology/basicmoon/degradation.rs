@@ -10,9 +10,6 @@ use std::f64::consts::PI;
 /// This combines the mare-scale model of Minton et al. (2019) for small craters with the highlands-scale model of
 /// Riedel et al. (2020) for large craters, joined by a smoothly broken power law at a breakpoint radius of 500 m.
 ///
-/// The arithmetic mirrors the original Python implementation term by term (same operation order and `powf` calls) so that
-/// results match it bit for bit.
-///
 /// # Arguments
 ///
 /// * `diameter` - Final crater diameter (meters).
@@ -25,6 +22,7 @@ pub fn degradation_function(diameter: f64, fe: f64) -> f64 {
     degradation_function_with_params(diameter, &DegradationParams::with_fe(fe))
 }
 
+/// Evaluate the per-crater diffusive degradation state `K_d` (`m^2`) using explicit [`DegradationParams`].
 pub fn degradation_function_with_params(diameter: f64, params: &DegradationParams) -> f64 {
     let kd1 = params.breakpoint_coefficient();
     params.smooth_broken(diameter / 2.0, kd1)
@@ -35,6 +33,7 @@ pub fn degradation_function_array(diameter: ArrayView1<'_, f64>, fe: f64) -> Arr
     degradation_function_array_with_params(diameter, &DegradationParams::with_fe(fe))
 }
 
+/// Vectorized form of [`degradation_function_with_params`] over an array of diameters.
 pub fn degradation_function_array_with_params(
     diameter: ArrayView1<'_, f64>,
     params: &DegradationParams,
@@ -53,6 +52,7 @@ pub fn subpixel_degradation_quadrature(
     subpixel_degradation_quadrature_with_params(dc_min, dc_max, &DegradationParams::with_fe(fe))
 }
 
+/// Build subpixel degradation Gauss-Legendre abscissas and kernel weights with explicit [`DegradationParams`].
 pub fn subpixel_degradation_quadrature_with_params(
     dc_min: f64,
     dc_max: f64,

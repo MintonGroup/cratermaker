@@ -38,7 +38,7 @@ const RIM_SMOOTH_K: usize = 30;
 /// ... and averaged over this half-width (reference radii) along the radius.
 const RIM_SMOOTH_R: f64 = 0.02;
 /// The highest wavenumber of the fitted outline of the crest.
-pub const KMAX_RIM: usize = 8;
+pub use crate::morphology::realmoon::KMAX_RIM;
 /// The floor is the lowest point of the mean profile within this fraction of the crest radius.
 pub const FLOOR_RHO: f64 = 0.5;
 /// The finest radial spacing of the grid (reference radii). On coarser meshes it is [`FACES_PER_RADIAL_BIN`] of a face, so that
@@ -233,9 +233,7 @@ fn interpolate(line: &[f64], x: f64) -> f64 {
     line[j] * (1.0 - f) + line[j + 1] * f
 }
 
-/// The Fourier series of wavenumbers up to `kmax` fitted to `y` at the bearings `theta` (radians), robustly: points beyond
-/// [`OUTLINE_CLIP`] robust standard deviations (1.4826 times the median absolute residual) of the fit are dropped and the fit
-/// repeated. Returns the coefficients (the mean, then the cosine and sine of each wavenumber).
+/// Largest azimuthal gap (radians) around the full circle among sorted bearing indices `rows`.
 fn max_azimuthal_gap(theta: &[f64], rows: &[usize]) -> f64 {
     if rows.len() <= 1 {
         return std::f64::consts::TAU;
@@ -330,6 +328,9 @@ fn qr_least_squares(mut a: Array2<f64>, mut b: Vec<f64>, rtol: f64) -> Option<Ve
     Some(x)
 }
 
+/// The Fourier series of wavenumbers up to `kmax` fitted to `y` at the bearings `theta` (radians), robustly: points beyond
+/// [`OUTLINE_CLIP`] robust standard deviations (`1.4826` times the median absolute residual) of the fit are dropped and the fit
+/// repeated. Returns the coefficients (the mean, then the cosine and sine of each wavenumber).
 fn robust_fourier_fit(theta: &[f64], y: &[f64], kmax: usize, min_sigma: f64) -> Option<Vec<f64>> {
     if theta.len() < 3 {
         return None;

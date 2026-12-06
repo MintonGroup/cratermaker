@@ -1,7 +1,5 @@
 import datetime
-import inspect
 import os
-import re
 import sys
 from pathlib import Path
 
@@ -157,8 +155,10 @@ def html_page_context(app, pagename, templatename, context, doctree):
 
 
 rst_prolog = """
+.. |sim_dir| replace:: The main project simulation directory. If None, an ephemeral temporary directory is used and cleaned up automatically when the simulation closes.
 .. |simdir| replace:: The main project simulation directory. If None, an ephemeral temporary directory is used and cleaned up automatically when the simulation closes.
 .. |rng| replace:: A :py:class:`~cratermaker.core.rng.Rng` random number generator (a ChaCha8 stream computed in Rust). If None, a new generator is created using ``seed`` if it is provided.
+.. |seed| replace:: The seed for the RNG, an integer in [0, 2**64). If None, a new RNG is seeded from operating-system entropy.
 .. |rng_seed| replace:: The seed for the RNG, an integer in [0, 2**64). If None, a new RNG is seeded from operating-system entropy.
 .. |rng_state| replace:: The state of the random number generator (the dict of :py:attr:`~cratermaker.core.rng.Rng.state`). If None, a new state is created.
 .. |kwargs| replace:: Additional keyword arguments that are either ignored or passed to internal functions as needed.
@@ -203,7 +203,7 @@ rst_prolog = """
 .. |surface.face_variables| replace:: :py:attr:`~cratermaker.components.surface.Surface.face_variables`
 .. |Target| replace:: :py:class:`~cratermaker.components.target.Target`
 .. |Crater| replace:: :py:class:`~cratermaker.components.crater.Crater`
-.. |Crater.maker| replace:: :py:meth:`Crater.maker() <cratermaker.components.crater.Crater.maker>`
+.. |Crater.maker| replace:: :py:class:`~cratermaker.components.crater.Crater`
 .. |Crater.from_file| replace:: :py:meth:`Crater.from_file() <cratermaker.components.crater.Crater.from_file>`
 .. |crater.diameter| replace:: :py:attr:`~cratermaker.components.crater.CraterFixed.diameter`
 .. |crater.projectile_diameter| replace:: :py:attr:`~cratermaker.components.crater.CraterFixed.projectile_diameter`

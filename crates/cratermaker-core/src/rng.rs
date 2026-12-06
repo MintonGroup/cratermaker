@@ -48,13 +48,13 @@ impl RngState {
         }
         if seed_hex.len() != 64 || !seed_hex.is_ascii() {
             return Err(CratermakerError::InvalidInput(
-                "rng_state['seed'] must be 64 hex digits".into(),
+                "RngState seed hex must be 64 hex digits".into(),
             ));
         }
         let mut seed = [0u8; 32];
         for (i, slot) in seed.iter_mut().enumerate() {
             *slot = u8::from_str_radix(&seed_hex[2 * i..2 * i + 2], 16).map_err(|_| {
-                CratermakerError::InvalidInput("rng_state['seed'] must be 64 hex digits".into())
+                CratermakerError::InvalidInput("RngState seed hex must be 64 hex digits".into())
             })?;
         }
         Ok(Self {
@@ -122,15 +122,21 @@ pub fn standard_normal_cdf(x: f64) -> f64 {
     0.5 * libm::erfc(-x * FRAC_1_SQRT_2)
 }
 
-/// Standard normal quantile function $\Phi^{-1}(p)$ for $p \in (0, 1)$, evaluated to full 53-bit IEEE-754
-/// precision via Acklam's rational initial approximation followed by two Halley steps against `libm::erfc`.
-#[allow(clippy::excessive_precision)]
+/// Standard normal quantile function $\Phi^{-1}(p)$ evaluated to full 53-bit IEEE-754 precision via the
+/// U.S. Government public-domain Abramowitz & Stegun (1964, NBS AMS 55, §26.2.23) rational approximation
+/// refined by three Halley steps against `libm::erfc`.
+///
+/// Boundary behavior: `p <= 0.0` returns `-infinity`, `p >= 1.0` returns `+infinity`, `p == 0.5` returns `0.0`,
+/// and `NaN` propagates.
 pub fn standard_normal_inv_cdf(p: f64) -> f64 {
+    if p.is_nan() {
+        return f64::NAN;
+    }
     if p <= 0.0 {
-        return if p < 0.0 { f64::NAN } else { f64::NEG_INFINITY };
+        return f64::NEG_INFINITY;
     }
     if p >= 1.0 {
-        return if p > 1.0 { f64::NAN } else { f64::INFINITY };
+        return f64::INFINITY;
     }
     if p == 0.5 {
         return 0.0;
@@ -139,57 +145,86 @@ pub fn standard_normal_inv_cdf(p: f64) -> f64 {
     let upper = p > 0.5;
     let tail_p = if upper { 1.0 - p } else { p };
 
-    // Acklam's rational approximation on `tail_p in (0, 0.5]` (`x <= 0`)
-    let mut x = if tail_p >= 0.02425 {
-        let q = tail_p - 0.5;
-        let r = q * q;
-        let num = ((((-3.969683028665376e1 * r + 2.209460984245205e2) * r - 2.759285104469687e2)
-            * r
-            + 1.383577518672690e2)
-            * r
-            - 3.066479806614716e1)
-            * r
-            + 2.506628277459239;
-        let den = ((((-5.447609879822406e1 * r + 1.615858368580409e2) * r - 1.556989798598866e2)
-            * r
-            + 6.680131188771972e1)
-            * r
-            - 1.328068155288572e1)
-            * r
-            + 1.0;
-        q * num / den
-    } else {
-        let q = (-2.0 * tail_p.ln()).sqrt();
-        let num = ((((-7.784894002430293e-3 * q - 3.223964580411365e-1) * q - 2.400758277161838)
-            * q
-            - 2.549732539343734)
-            * q
-            + 4.374664141464968)
-            * q
-            + 2.938163982698783;
-        let den = (((7.784695709041462e-3 * q + 3.224671290700398e-1) * q + 2.445134137142996) * q
-            + 3.754408661907416)
-            * q
-            + 1.0;
-        num / den
-    };
+    // Abramowitz & Stegun (1964, NBS AMS 55, §26.2.23) rational approximation on `tail_p in (0, 0.5)`.
+    const C0: f64 = 2.515_517;
+    const C1: f64 = 0.802_853;
+    const C2: f64 = 0.010_328;
+    const D1: f64 = 1.432_788;
+    const D2: f64 = 0.189_269;
+    const D3: f64 = 0.001_308;
 
-    // Refine to machine precision via Halley's method on `Phi(x) - tail_p = 0` (`x < 0` avoids `1 - p` cancellation)
+    let t = (-2.0 * tail_p.ln()).sqrt();
+    let num = (C2 * t + C1) * t + C0;
+    let den = ((D3 * t + D2) * t + D1) * t + 1.0;
+    let mut x = -(t - num / den);
+
+    // Refine to full f64 machine precision via three cubic Halley steps on `Phi(x) - tail_p = 0` (`x < 0`
+    // avoids `1 - p` cancellation; deep subnormal tails scale numerator and PDF together to avoid underflow).
     let inv_sqrt_2pi = 1.0 / TAU.sqrt();
-    for _ in 0..2 {
-        let pdf = inv_sqrt_2pi * (-0.5 * x * x).exp();
-        if pdf <= f64::MIN_POSITIVE {
+    for _ in 0..3 {
+        let err = standard_normal_cdf(x) - tail_p;
+        if err == 0.0 {
             break;
         }
-        let err = standard_normal_cdf(x) - tail_p;
-        let u = err / pdf;
+        let u = if x < -36.0 {
+            let scale = 512.0_f64.exp();
+            (err * scale) / (inv_sqrt_2pi * (512.0 - 0.5 * x * x).exp())
+        } else {
+            let pdf = inv_sqrt_2pi * (-0.5 * x * x).exp();
+            if pdf <= 0.0 {
+                break;
+            }
+            err / pdf
+        };
         let denom = 1.0 + 0.5 * x * u;
-        if denom > 0.0 {
+        if denom > 0.0 && u.is_finite() {
             x -= u / denom;
         }
     }
 
     if upper { -x } else { x }
+}
+
+/// Draw `n` deviates from the normal distribution with `mean` and `std_dev` truncated to `[low, high]`.
+///
+/// Precomputes the standardized tail bounds once for the entire batch while producing the exact same
+/// sequence of draws as calling [`truncated_normal`] `n` times.
+pub fn truncated_normals<R: Rng + ?Sized>(
+    rng: &mut R,
+    mean: f64,
+    std_dev: f64,
+    low: f64,
+    high: f64,
+    n: usize,
+) -> Result<Vec<f64>> {
+    let a = (low - mean) / std_dev;
+    let b = (high - mean) / std_dev;
+    if !(std_dev > 0.0 && std_dev.is_finite() && low.is_finite() && high.is_finite() && a < b) {
+        return Err(CratermakerError::InvalidInput(format!(
+            "truncated normal needs a positive finite scale and lower < upper: scale={std_dev}, lower={low}, upper={high}"
+        )));
+    }
+    let flip = a > 0.0;
+    let (lo, hi) = if flip { (-b, -a) } else { (a, b) };
+    let cdf_lo = standard_normal_cdf(lo);
+    let cdf_hi = standard_normal_cdf(hi);
+    let cdf_span = cdf_hi - cdf_lo;
+
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let q = random(rng);
+        let raw = if cdf_hi > cdf_lo {
+            let p = if flip { 1.0 - q } else { q };
+            let x = standard_normal_inv_cdf(
+                (cdf_lo + p * cdf_span).clamp(f64::MIN_POSITIVE, 1.0 - f64::EPSILON),
+            );
+            (if flip { -x } else { x }) * std_dev + mean
+        } else {
+            low + q * (high - low)
+        };
+        out.push(raw.clamp(low, high));
+    }
+    Ok(out)
 }
 
 /// A deviate of the normal distribution of mean `loc` and standard deviation `scale` truncated to `[lower, upper]`,
@@ -234,7 +269,7 @@ pub fn integer<R: Rng + ?Sized>(rng: &mut R, low: i128, high: i128) -> Result<i6
     }
     if low < i64::MIN as i128 || high - 1 > i64::MAX as i128 {
         return Err(CratermakerError::InvalidInput(format!(
-            "integer range [{low}, {high}) does not fit in int64"
+            "integer range [{low}, {high}) does not fit in i64"
         )));
     }
     Ok(rng.random_range(low..high) as i64)
@@ -289,7 +324,7 @@ pub fn choice_indices<R: Rng + ?Sized>(
         Some(w) => {
             if w.len() != n {
                 return Err(CratermakerError::DimensionMismatch(format!(
-                    "p has {} entries but the population has {n}",
+                    "weights slice has {} entries, expected {n}",
                     w.len()
                 )));
             }
@@ -353,6 +388,13 @@ mod tests {
 
     #[test]
     fn standard_normal_cdf_and_inv_cdf_round_trip() {
+        assert_eq!(standard_normal_inv_cdf(0.0), f64::NEG_INFINITY);
+        assert_eq!(standard_normal_inv_cdf(-0.5), f64::NEG_INFINITY);
+        assert_eq!(standard_normal_inv_cdf(1.0), f64::INFINITY);
+        assert_eq!(standard_normal_inv_cdf(1.5), f64::INFINITY);
+        assert_eq!(standard_normal_inv_cdf(0.5), 0.0);
+        assert!(standard_normal_inv_cdf(f64::NAN).is_nan());
+
         for i in -80..=0 {
             let x = i as f64 * 0.1;
             let p = standard_normal_cdf(x);
@@ -365,5 +407,27 @@ mod tests {
             let x_rec = standard_normal_inv_cdf(p);
             assert!((x_rec - x).abs() < 1e-12, "x={x}, p={p}, x_rec={x_rec}");
         }
+        // Extreme lower tail across normal f64 probabilities down to ~1e-299
+        for x in [-15.0, -25.0, -37.0] {
+            let p = standard_normal_cdf(x);
+            let x_rec = standard_normal_inv_cdf(p);
+            assert!((x_rec - x).abs() < 1e-13, "x={x}, p={p}, x_rec={x_rec}");
+        }
+        // Deep subnormal tail (`p ~ 2.9e-315` has ~30 mantissa bits): forward CDF round-trips within 1 subnormal ULP
+        let p_sub = standard_normal_cdf(-38.0);
+        let x_sub = standard_normal_inv_cdf(p_sub);
+        assert!((x_sub + 38.0).abs() < 1e-9, "x_sub={x_sub}");
+        assert!((standard_normal_cdf(x_sub) - p_sub).abs() <= f64::from_bits(1));
+    }
+
+    #[test]
+    fn truncated_normals_matches_scalar_draws() {
+        let mut rng_a = new_rng(Some(123), 0);
+        let mut rng_b = new_rng(Some(123), 0);
+        let batch = truncated_normals(&mut rng_a, 2.0, 0.5, 2.5, 4.0, 32).unwrap();
+        let scalar: Vec<f64> = (0..32)
+            .map(|_| truncated_normal(&mut rng_b, 2.0, 0.5, 2.5, 4.0).unwrap())
+            .collect();
+        assert_eq!(batch, scalar);
     }
 }

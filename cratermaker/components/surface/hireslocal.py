@@ -8,7 +8,7 @@ from matplotlib.axes import Axes
 from numpy.typing import ArrayLike, NDArray
 from uxarray import UxDataArray
 
-from cratermaker.bindings import surface_bindings
+from cratermaker.bindings import basicmoon_bindings, scaling_bindings, surface_bindings
 from cratermaker.components.morphology import Morphology
 from cratermaker.components.surface import LocalSurface, Surface
 from cratermaker.components.target import Target
@@ -24,11 +24,11 @@ _PIX_THRESHOLD_FACTOR = surface_bindings.HIRESLOCAL_PIX_THRESHOLD_FACTOR
 @Surface.register("hireslocal")
 class HiResLocalSurface(Surface):
     """
-    Create a uniform grid configuration with the given pixel size.
+    Create a variable-resolution global grid with a high-resolution uniform local patch.
 
     Parameters
     ----------
-    pix : FloatLike
+    resolution : FloatLike
         The approximate face size inside the local region in meters.
     local_radius : FloatLike
         The radius of the local region in meters.
@@ -46,8 +46,8 @@ class HiResLocalSurface(Surface):
         Flag to indicate whether to reset the surface. Default is True.
     regrid : bool, optional
         Flag to indicate whether to regrid the surface. Default is False.
-    simdir : str | Path
-        |simdir|
+    sim_dir : str | Path, optional
+        |sim_dir|
 
     Returns
     -------
@@ -57,16 +57,18 @@ class HiResLocalSurface(Surface):
 
     def __init__(
         self,
-        pix: FloatLike | None = None,
+        resolution: FloatLike | None = None,
         local_radius: FloatLike = None,
         local_location: PairOfFloats | None = None,
-        resolution: FloatLike | None = None,
         superdomain_scale_factor: FloatLike | None = None,
         superdomain_function_slope: FloatLike | None = None,
         superdomain_function_exponent: FloatLike | None = None,
         target: Target | str | None = None,
         reset: bool = True,
         regrid: bool = False,
+        sim_dir: str | Path | None = None,
+        *,
+        pix: FloatLike | None = None,
         simdir: str | Path | None = None,
         **kwargs: Any,
     ):
@@ -84,7 +86,7 @@ class HiResLocalSurface(Surface):
         object.__setattr__(self, "_superdomain_scale_factor", None)
         object.__setattr__(self, "_superdomain_function_slope", None)
         object.__setattr__(self, "_superdomain_function_exponent", None)
-        super().__init__(target=target, simdir=simdir, **kwargs)
+        super().__init__(target=target, sim_dir=sim_dir, simdir=simdir, **kwargs)
 
         self.resolution = pix
         self.local_radius = local_radius
@@ -492,14 +494,15 @@ class HiResLocalSurface(Surface):
             |kwargs|
         """
         morphology = Morphology.maker(morphology, surface=self, target=self.target, **kwargs)
-        fe_val = float(getattr(morphology, "fe", 100.0))
+        default_fe = getattr(basicmoon_bindings, "DEFAULT_FE", basicmoon_bindings.DEFAULT_DEGRADATION_FE)
+        fe_val = float(getattr(morphology, "fe", default_fe))
         deg_params = (
             morphology._degradation_params_dict()
             if hasattr(morphology, "_degradation_params_dict")
             else None
         )
         rust_final_scaling = getattr(morphology.scaling, "_final_scaling", None)
-        transition_nominal = float(getattr(morphology.scaling, "transition_nominal", 19.0e3))
+        transition_nominal = float(getattr(morphology.scaling, "transition_nominal", scaling_bindings.LUNAR_TRANSITION_DIAMETER))
         slope, exponent = surface_bindings.fit_superdomain_parameters(
             float(self.target.radius),
             float(self.pix),
@@ -911,7 +914,10 @@ class LocalHiResLocalSurface(LocalSurface):
             self.local_overlap.apply_diffusion(kdiff, track_regolith=track_regolith)
         return
 
-    def slope_collapse(self, critical_slope_angle: FloatLike = 40.0) -> NDArray:
+    def slope_collapse(
+        self,
+        critical_slope_angle: FloatLike = basicmoon_bindings.DEFAULT_CRITICAL_SLOPE_ANGLE,
+    ) -> NDArray:
         """
         Collapse all slopes larger than the critical slope angle.
 

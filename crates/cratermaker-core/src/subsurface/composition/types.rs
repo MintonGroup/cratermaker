@@ -4,40 +4,77 @@ use super::physics::abramov_melt_fraction;
 use crate::{CratermakerError, Result};
 use serde::{Deserialize, Serialize};
 
-/// Fast, stateless SplitMix64 hash mapping a `u64` seed to a uniform `f64` in `[0.0, 1.0)`.
+/// Default bulk density (`kg/m^3`) for a tracked subsurface material.
+pub const DEFAULT_MATERIAL_DENSITY: f64 = 2800.0;
+/// Default thermal conductivity (`W/(m K)`) for a tracked subsurface material.
+pub const DEFAULT_MATERIAL_CONDUCTIVITY: f64 = 2.5;
+/// Default normal albedo (`[0, 1]`) for a tracked subsurface material.
+pub const DEFAULT_MATERIAL_ALBEDO: f64 = 0.15;
+/// Default fragmented-fraction threshold defining contiguous surficial regolith.
+pub const DEFAULT_REGOLITH_THRESHOLD: f64 = 0.5;
+/// Default fraction of excavated impact melt quenched into distal glass spherules (Huang et al., 2018).
+pub const DEFAULT_GLASS_FRACTION: f64 = 0.05;
+/// Default minimum ejecta landing distance (`r / R`) for newly formed glass spherules (Huang et al., 2018).
+pub const DEFAULT_GLASS_ONSET_RADIUS_RATIO: f64 = 10.0;
+/// Default shock-destruction radius multiple (`r_shock / r_melt`, >5 GPa Zone III; Huang et al., 2018).
+pub const DEFAULT_SHOCK_RADIUS_RATIO: f64 = 1.5;
+/// Default specific melting energy (`J/kg`) in Abramov et al. (2012) melt scaling.
+pub const DEFAULT_MELT_ENERGY_J_KG: f64 = 3.4e6;
+/// Default surface sampling depth (m) for age-tracked regolith/glass distributions.
+pub const DEFAULT_AGE_SAMPLE_DEPTH_M: f64 = 0.10;
+/// Default Gaussian kernel bandwidth `sigma` (Ma) for smoothed age probability density curves.
+pub const DEFAULT_AGE_SIGMA_MA: f64 = 50.0;
+/// Default number of evaluation points on smoothed age probability density curves.
+pub const DEFAULT_AGE_PDF_POINTS: usize = 601;
+/// Default primary crater excavation depth-to-diameter ratio (`z_exc / D`).
+pub const DEFAULT_EXCAVATION_RATIO: f64 = 0.1;
+/// Default secondary-crater / ballistic-sedimentation mixing scale factor.
+pub const DEFAULT_SECONDARY_MIXING_FACTOR: f64 = 0.1;
+/// Default maximum number of explicit layers retained per [`super::column::FaceColumn`] before compression.
+pub const DEFAULT_MAX_LAYERS_PER_FACE: usize = 64;
+/// Default minimum explicit layer thickness (m) before automatic merging into the adjacent layer.
+pub const DEFAULT_MIN_LAYER_THICKNESS_M: f64 = 1.0e-4;
+/// Default L1 composition/fragmentation tolerance below which adjacent layers merge automatically.
+pub const DEFAULT_MERGE_TOLERANCE_M: f64 = 1.0e-3;
+
+/// Stateless XXH3-64 hash mapping a `u64` seed to a uniform `f64` in `[0.0, 1.0)`.
 ///
-/// Replaces per-face `ChaCha12Rng::seed_from_u64` key-schedule setup for single-draw Poisson sampling.
+/// Replaces per-face PRNG key-schedule setup for single-draw Poisson overturning.
 #[inline]
-pub(super) fn splitmix64_unit_f64(seed: u64) -> f64 {
-    let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^= z >> 31;
+pub(super) fn hash_unit_f64(seed: u64) -> f64 {
+    let z = xxhash_rust::xxh3::xxh3_64(&seed.to_le_bytes());
     ((z >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
 }
 
 pub(super) fn default_albedo() -> f64 {
-    0.15
+    DEFAULT_MATERIAL_ALBEDO
 }
 
-/// Metadata describing a tracked material in a [`CompositionStack`].
+/// Metadata describing a tracked material in a [`super::stack::CompositionStack`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MaterialSpec {
+    /// Unique material identifier (e.g. `"anorthosite"`, `"basalt"`, `"impact glass"`).
     pub name: String,
+    /// Bulk density (`kg/m^3`).
     pub bulk_density: f64,
+    /// Thermal conductivity (`W/(m K)`).
     pub conductivity: f64,
+    /// Optical normal albedo in `[0.0, 1.0]`.
     #[serde(default = "default_albedo")]
     pub albedo: f64,
+    /// Whether this material represents a fluid/lava flow unit.
     pub flow: bool,
+    /// Whether emplacement ages of this material are tracked in [`AgeBinConfig`] histograms.
     pub track_age: bool,
 }
 
 impl MaterialSpec {
+    /// Construct a [`MaterialSpec`] with standard silicate crust defaults.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
-            bulk_density: 2800.0,
-            conductivity: 2.5,
+            bulk_density: DEFAULT_MATERIAL_DENSITY,
+            conductivity: DEFAULT_MATERIAL_CONDUCTIVITY,
             albedo: default_albedo(),
             flow: false,
             track_age: false,
@@ -225,7 +262,7 @@ pub struct CraterEventInfo {
     pub gravity: f64,
     /// Great-circle distance (m) from the crater center to the local region center (`HiResLocalSurface`), if available.
     pub distance_from_local: Option<f64>,
-    /// Optional FNV-1a hash of the crater's name (via [`hash_crater_name`]) for named-crater glass rules.
+    /// Optional XXH3-64 hash of the crater's name (via [`hash_crater_name`]) for named-crater glass rules.
     pub crater_name_hash: Option<u64>,
 }
 

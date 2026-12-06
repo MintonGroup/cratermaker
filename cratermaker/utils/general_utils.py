@@ -1,4 +1,5 @@
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 from warnings import warn
@@ -186,37 +187,49 @@ def _set_properties(
     return matched, unmatched
 
 
-def _create_catalogue(header, values):
-    """
-    Create and return a catalogue of properties or items based on the given inputs.
+_SHP_ALT_NAMES: dict[str, str] = {
+    "face_elevation": "faceelev",
+    "face_distance": "facedis",
+    "face_bearing": "facebearng",
+    "face_indices": "faceindx",
+    "projectile_": "proj",
+    "morphology_": "morph",
+    "diameter": "diam",
+    "longitude": "lon",
+    "latitude": "lat",
+    "density": "dens",
+    "velocity": "vel",
+    "direction": "dir",
+    "location": "loc",
+    "angle": "ang",
+    "transient_": "tr",
+    "semimajor_axis": "a",
+    "semiminor_axis": "b",
+    "orientation": "orient",
+    "measured_": "meas",
+    "degradation_state": "kdeg",
+}
 
-    This function generates a catalogue, which could be a collection of properties, configurations,
-    or any other set of items, based on the provided arguments.
 
-    Parameters
-    ----------
-    args : various
-        The arguments that determine the contents of the catalogue. The type and number of arguments
-        can vary based on the intended use of the catalogue.
-
-    Returns
-    -------
-    catalogue_type
-        A catalogue of items or properties. The exact type of this catalogue (e.g., dict, list, custom object)
-        depends on the implementation.
-
-    Notes
-    -----
-    The catalogues built by this function are the built-in catalogues for material properties and target bodie
-    """
-    # Create the catalogue dictionary using the class variables
-    catalogue = {tab[0]: dict(zip(header, tab, strict=False)) for tab in values}
-
-    # Remove the first key from each dictionary in the catalogue
-    for k in list(catalogue):
-        del catalogue[k][header[0]]
-
-    return catalogue
+def shp_key_fix(columns: Sequence[str]) -> dict[str, str]:
+    """Map column names to unique <=10-character uppercase ESRI Shapefile field names."""
+    used: set[str] = set()
+    mapping: dict[str, str] = {}
+    for col in columns:
+        key = col
+        for long, short in _SHP_ALT_NAMES.items():
+            if long in key:
+                key = key.replace(long, short)
+        base = key[:10].upper()
+        cand = base
+        suffix = 1
+        while cand in used:
+            s = str(suffix)
+            cand = f"{base[: 10 - len(s)]}{s}"
+            suffix += 1
+        used.add(cand)
+        mapping[col] = cand
+    return mapping
 
 
 def normalize_coords(location: tuple[FloatLike, FloatLike]) -> tuple[float, float]:
@@ -578,8 +591,9 @@ def _warn_deprecated(old: str, new: str, *, stacklevel: int = 3, external_only: 
     )
 
 
-def _warn_deprecated_maker(cls: type, *, stacklevel: int = 3) -> None:
+def _warn_deprecated_maker(cls: type, *, stacklevel: int = 2) -> None:
     """Emit a ``DeprecationWarning`` for ``Component.maker(...)`` only when called externally."""
+    depth = 2
     frame = sys._getframe(1).f_back
     while (
         frame is not None
@@ -588,10 +602,11 @@ def _warn_deprecated_maker(cls: type, *, stacklevel: int = 3) -> None:
         and frame.f_locals.get("cls") is cls
     ):
         frame = frame.f_back
+        depth += 1
     if frame is not None and frame.f_globals.get("__name__", "").startswith("cratermaker."):
         return
     warn(
         f"'{cls.__name__}.maker(...)' is deprecated and will be removed in a future release; use '{cls.__name__}(...)' instead.",
         DeprecationWarning,
-        stacklevel=stacklevel,
+        stacklevel=max(stacklevel, depth),
     )

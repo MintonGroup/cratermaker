@@ -3,15 +3,16 @@
 use crate::Result;
 use crate::impact::{Given, Impact, ImpactModel, SizeKind};
 use crate::morphology::basicmoon::{
-    BasicMoonCrater, ejecta_rim_function, scarp_function, upliftfunc, volume_integrand,
+    BasicMoonCrater, REBOUND_ONSET, ejecta_rim_function, scarp_function, upliftfunc,
+    volume_integrand,
 };
-use crate::morphology::{smootherstep, standard_normal};
+use crate::morphology::{smootherstep, smoothstep, standard_normal};
 use crate::scaling::LUNAR_TRANSITION_DIAMETER;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use std::f64::consts::TAU;
 
-/// 8-point Gauss-Legendre nodes and weights on [-1, 1] (matching `np.polynomial.legendre.leggauss(8)`).
+/// 8-point Gauss-Legendre quadrature nodes and weights on `[-1, 1]`.
 pub(crate) const GL8_NODES: [f64; 8] = [
     -0.9602898564975363,
     -0.7966664774136267,
@@ -214,8 +215,10 @@ pub fn estimate_volume(
 // the excavated ejecta blanket; volume conservation therefore transitions smoothly over 250-500 km into the multiring ejecta.
 // Other craters start from an ejecta thickness at the rim of 0.3 of the rim height with a -3 power-law fall-off (the volume
 // budget of fresh craters), which volume conservation then adjusts.
-const SIMPLE_X_MIN: f64 = 114.29288745466218;
-const SIMPLE_FLOOR_X_MAX: f64 = 15869.094334407944;
+/// Lower lunar-equivalent diameter bound (m) of the simple-crater baseline morphometry fits; extrapolated by geometric similarity below.
+pub const SIMPLE_X_MIN: f64 = 114.29288745466218;
+/// Upper lunar-equivalent diameter bound (m) of the simple-crater baseline morphometry fits at the onset of complex craters.
+pub const COMPLEX_X_MAX: f64 = 15869.094334407944;
 const SIMPLE_RIM_X_MAX: f64 = 12863.21277570362;
 const SIMPLE_FLOOR_COEFFS: [f64; 3] = [-3.979752385199293, 1.54381759221194, -0.03334186751664677];
 const SIMPLE_RIM_COEFFS: [f64; 3] = [-3.5542617608388096, 1.0093247782469095, 0.00444650891791272];
@@ -243,31 +246,43 @@ fn loglog_quadratic(c: &[f64; 3], x: f64, x_min: f64, x_max: f64) -> f64 {
     (c[0] + c[1] * lx + c[2] * lx * lx).exp() * (x / xc)
 }
 
+/// Nominal `(floor_depth, rim_height)` in meters for a fresh simple (`simple == true`) or post-relaxation
+/// non-simple (`simple == false`) crater of the given lunar-equivalent `diameter` (m).
+pub fn nominal_relief(simple: bool, diameter: f64) -> (f64, f64) {
+    if simple {
+        (
+            loglog_quadratic(&SIMPLE_FLOOR_COEFFS, diameter, SIMPLE_X_MIN, COMPLEX_X_MAX),
+            loglog_quadratic(&SIMPLE_RIM_COEFFS, diameter, SIMPLE_X_MIN, SIMPLE_RIM_X_MAX),
+        )
+    } else {
+        let dc = diameter.clamp(NON_SIMPLE_X_MIN, NON_SIMPLE_X_MAX);
+        let scale = if diameter < NON_SIMPLE_X_MIN {
+            diameter / NON_SIMPLE_X_MIN
+        } else if diameter > NON_SIMPLE_X_MAX {
+            (diameter / NON_SIMPLE_X_MAX).powf(non_simple_vertical_slope())
+        } else {
+            1.0
+        };
+        (
+            loglog_quadratic(&NON_SIMPLE_FLOOR_COEFFS, dc, dc, dc) * scale,
+            loglog_quadratic(&NON_SIMPLE_RIM_COEFFS, dc, dc, dc) * scale,
+        )
+    }
+}
+
 /// The nominal rim-to-floor relief (m) of a fresh simple crater of the given diameter (m), from the fits of its floor depth and
 /// rim height (scaled by geometric similarity beyond the diameters of the data).
 pub fn nominal_simple_relief(diameter: f64) -> f64 {
-    loglog_quadratic(
-        &SIMPLE_FLOOR_COEFFS,
-        diameter,
-        SIMPLE_X_MIN,
-        SIMPLE_FLOOR_X_MAX,
-    ) + loglog_quadratic(&SIMPLE_RIM_COEFFS, diameter, SIMPLE_X_MIN, SIMPLE_RIM_X_MAX)
+    let (floor_depth, rim_height) = nominal_relief(true, diameter);
+    floor_depth + rim_height
 }
 
 /// The nominal post-relaxation rim-to-floor relief (m) of a non-simple lunar crater or basin of the given diameter (m): the fits
 /// of its floor depth and rim height, scaled by geometric similarity below their diameters and by the post-relaxation vertical
 /// slope above them.
 pub fn nominal_nonsimple_relief(diameter: f64) -> f64 {
-    let dc = diameter.clamp(NON_SIMPLE_X_MIN, NON_SIMPLE_X_MAX);
-    let relief = loglog_quadratic(&NON_SIMPLE_FLOOR_COEFFS, dc, dc, dc)
-        + loglog_quadratic(&NON_SIMPLE_RIM_COEFFS, dc, dc, dc);
-    if diameter < NON_SIMPLE_X_MIN {
-        relief * diameter / NON_SIMPLE_X_MIN
-    } else if diameter > NON_SIMPLE_X_MAX {
-        relief * (diameter / NON_SIMPLE_X_MAX).powf(non_simple_vertical_slope())
-    } else {
-        relief
-    }
+    let (floor_depth, rim_height) = nominal_relief(false, diameter);
+    floor_depth + rim_height
 }
 
 /// Solve for the volume-conserving `(frac_ejrim, ejprofile)` pair for a `BasicMoonCrater`.
@@ -480,24 +495,92 @@ pub fn solve_ejecta_volume_balance(
     (frac_out, ejp_out)
 }
 
-/// Sampled morphometric parameters for a `BasicMoonCrater`.
+/// Solve for the volume-conserving `(frac_ejrim, ejprofile)` pair directly from scalar axisymmetric
+/// crater profile parameters without requiring the caller to assemble a [`BasicMoonCrater`] struct.
+#[allow(clippy::too_many_arguments)]
+pub fn solve_ejecta_volume_balance_for_radius(
+    radius: f64,
+    floor_elevation: f64,
+    floor_radius: f64,
+    wall_curvature: f64,
+    floor_blend: f64,
+    rim_width: f64,
+    rim_height: f64,
+    frac_ejrim: f64,
+    ejprofile: f64,
+    peak_height: f64,
+    peak_width: f64,
+    peak_ring_radius: f64,
+    scarp_radius: f64,
+    scarp_height: f64,
+    scarp_width: f64,
+    ejecta_truncation: f64,
+    rebound: f64,
+) -> (f64, f64) {
+    let crater = BasicMoonCrater {
+        diameter: 2.0 * radius,
+        radius,
+        transient_radius: None,
+        floor_elevation,
+        floor_radius,
+        wall_curvature,
+        floor_blend,
+        rim_width,
+        rim_height,
+        frac_ejrim,
+        ejprofile,
+        peak_height,
+        peak_width,
+        peak_ring_radius,
+        peak_center_distance: 0.0,
+        peak_center_bearing: 0.0,
+        peak_elongation: 1.0,
+        peak_elongation_bearing: 0.0,
+        peak_seed: 0,
+        floor_tilt: 0.0,
+        floor_tilt_bearing: 0.0,
+        level_floor: false,
+        scarp_radius,
+        scarp_height,
+        scarp_width,
+    };
+    solve_ejecta_volume_balance(&crater, ejecta_truncation, rebound)
+}
+
+/// Sampled morphometric parameters for a [`BasicMoonCrater`].
 #[derive(Clone, Copy, Debug)]
 pub struct SampledBasicMoonMorphometry {
+    /// Rim-crest height above the reference plane (m).
     pub rim_height: f64,
+    /// Radial width parameter of the rim flank (m).
     pub rim_width: f64,
+    /// Crater floor elevation relative to the reference plane (m, non-positive).
     pub floor_elevation: f64,
+    /// Flat floor radius (m).
     pub floor_radius: f64,
+    /// Dimensionless wall curvature parameter in `[0, 1]`.
     pub wall_curvature: f64,
+    /// Dimensionless floor-to-wall fillet blend parameter in `[0, 1]`.
     pub floor_blend: f64,
+    /// Fraction of rim height composed of ejecta in `[0, 1]`.
     pub frac_ejrim: f64,
+    /// Exterior ejecta thickness power-law exponent (negative).
     pub ejprofile: f64,
+    /// Axisymmetric central-peak or peak-ring height above the floor (m).
     pub peak_height: f64,
+    /// Gaussian radial width of the central peak or peak ring (m).
     pub peak_width: f64,
+    /// Radial offset of the peak ring crest from the crater center (m; `0` for central peaks).
     pub peak_ring_radius: f64,
+    /// Floor tilt angle from horizontal (degrees).
     pub floor_tilt: f64,
+    /// Down-dip azimuth of the floor tilt (degrees clockwise from north).
     pub floor_tilt_bearing: f64,
+    /// Multiring basin fault-scarp crest radius (m; `0` if absent).
     pub scarp_radius: f64,
+    /// Multiring basin fault-scarp height (m).
     pub scarp_height: f64,
+    /// Multiring basin inward-facing fault-scarp width (m).
     pub scarp_width: f64,
 }
 
@@ -571,14 +654,8 @@ fn eval_morph_fit(
 }
 
 #[inline]
-fn smoothstep_unit(x: f64) -> f64 {
-    let t = x.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-#[inline]
 fn log_step(diameter: f64, lo: f64, hi: f64) -> f64 {
-    smoothstep_unit((diameter / lo).ln() / (hi / lo).ln())
+    smoothstep((diameter / lo).ln() / (hi / lo).ln())
 }
 
 /// How far the central peak of a crater of the given diameter (m) has opened into a peak ring: 0 for a central peak below
@@ -587,25 +664,41 @@ pub fn peak_ring_fraction(diameter: f64) -> f64 {
     log_step(diameter, 200e3, 300e3)
 }
 
-/// Morphometric parameters of a `BasicMoonCrater` that are given rather than sampled (see
+/// Morphometric parameters of a [`BasicMoonCrater`] that are given rather than sampled (see
 /// [`sample_basicmoon_morphometry`]).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MorphometryOverrides {
+    /// Explicit rim height override (m).
     pub rim_height: Option<f64>,
+    /// Explicit rim width override (m).
     pub rim_width: Option<f64>,
+    /// Explicit floor elevation override (m).
     pub floor_elevation: Option<f64>,
+    /// Explicit floor radius override (m).
     pub floor_radius: Option<f64>,
+    /// Explicit wall curvature override (`[0, 1]`).
     pub wall_curvature: Option<f64>,
+    /// Explicit floor-to-wall blend override (`[0, 1]`).
     pub floor_blend: Option<f64>,
+    /// Explicit ejecta rim fraction override (`[0, 1]`).
     pub frac_ejrim: Option<f64>,
+    /// Explicit ejecta power-law exponent override.
     pub ejprofile: Option<f64>,
+    /// Explicit central-peak / peak-ring height override (m).
     pub peak_height: Option<f64>,
+    /// Explicit central-peak / peak-ring width override (m).
     pub peak_width: Option<f64>,
+    /// Explicit peak-ring radius override (m).
     pub peak_ring_radius: Option<f64>,
+    /// Explicit floor tilt override (degrees).
     pub floor_tilt: Option<f64>,
+    /// Explicit floor tilt azimuth override (degrees).
     pub floor_tilt_bearing: Option<f64>,
+    /// Explicit multiring scarp radius override (m).
     pub scarp_radius: Option<f64>,
+    /// Explicit multiring scarp height override (m).
     pub scarp_height: Option<f64>,
+    /// Explicit multiring scarp width override (m).
     pub scarp_width: Option<f64>,
 }
 
@@ -696,7 +789,7 @@ pub fn sample_basicmoon_morphometry(
             fit_scale: FitScale::LogLog,
             scatter: ScatterModel::LogNormal,
             x_min: SIMPLE_X_MIN,
-            x_max: SIMPLE_FLOOR_X_MAX,
+            x_max: COMPLEX_X_MAX,
             x_ref: 8.389456184881865,
             upper_slope: 1.0,
         }
@@ -749,8 +842,8 @@ pub fn sample_basicmoon_morphometry(
             alpha: 1.9553060602140493,
             fit_scale: FitScale::LogLog,
             scatter: ScatterModel::Normal,
-            x_min: 114.29288745466218,
-            x_max: 15869.094334407944,
+            x_min: SIMPLE_X_MIN,
+            x_max: COMPLEX_X_MAX,
             x_ref: 0.0,
             upper_slope: 1.0,
         }
@@ -774,8 +867,8 @@ pub fn sample_basicmoon_morphometry(
             alpha: -0.46252594459213675,
             fit_scale: FitScale::LogLog,
             scatter: ScatterModel::LogNormal,
-            x_min: 114.29288745466218,
-            x_max: 15869.094334407944,
+            x_min: SIMPLE_X_MIN,
+            x_max: COMPLEX_X_MAX,
             x_ref: 8.389456184881865,
             upper_slope: 1.0,
         }
@@ -803,8 +896,8 @@ pub fn sample_basicmoon_morphometry(
             alpha: 0.0,
             fit_scale: FitScale::LogX,
             scatter: ScatterModel::Normal,
-            x_min: 114.29288745466218,
-            x_max: 15869.094334407944,
+            x_min: SIMPLE_X_MIN,
+            x_max: COMPLEX_X_MAX,
             x_ref: 0.0,
             upper_slope: 1.0,
         }
@@ -832,8 +925,8 @@ pub fn sample_basicmoon_morphometry(
             alpha: 0.0,
             fit_scale: FitScale::LogX,
             scatter: ScatterModel::Normal,
-            x_min: 114.29288745466218,
-            x_max: 15869.094334407944,
+            x_min: SIMPLE_X_MIN,
+            x_max: COMPLEX_X_MAX,
             x_ref: 0.0,
             upper_slope: 1.0,
         }
@@ -1054,7 +1147,7 @@ pub fn sample_basicmoon_morphometry(
     let rebound = if scarp_radius > 0.0 {
         1.0
     } else {
-        log_step(d_eq, 250e3, 500e3)
+        log_step(d_eq, REBOUND_ONSET.0, REBOUND_ONSET.1)
     };
     if conserve_volume && rebound < 1.0 {
         let mut crater = sampled.crater(diameter, morphology_type);
@@ -1068,6 +1161,48 @@ pub fn sample_basicmoon_morphometry(
 }
 
 impl SampledBasicMoonMorphometry {
+    /// Canonical parameter names in the exact order returned by [`Self::to_array`].
+    pub const PARAMETER_NAMES: [&'static str; 16] = [
+        "rim_height",
+        "rim_width",
+        "floor_elevation",
+        "floor_radius",
+        "wall_curvature",
+        "floor_blend",
+        "frac_ejrim",
+        "ejprofile",
+        "peak_height",
+        "peak_width",
+        "peak_ring_radius",
+        "floor_tilt",
+        "floor_tilt_bearing",
+        "scarp_radius",
+        "scarp_height",
+        "scarp_width",
+    ];
+
+    /// Pack the 16 morphometric parameters into a fixed-size array ordered by [`Self::PARAMETER_NAMES`].
+    #[inline]
+    pub fn to_array(&self) -> [f64; 16] {
+        [
+            self.rim_height,
+            self.rim_width,
+            self.floor_elevation,
+            self.floor_radius,
+            self.wall_curvature,
+            self.floor_blend,
+            self.frac_ejrim,
+            self.ejprofile,
+            self.peak_height,
+            self.peak_width,
+            self.peak_ring_radius,
+            self.floor_tilt,
+            self.floor_tilt_bearing,
+            self.scarp_radius,
+            self.scarp_height,
+            self.scarp_width,
+        ]
+    }
     /// The basic crater of these parameters with the given diameter (m) and morphology type, its peak round and centered.
     pub fn crater(&self, diameter: f64, morphology_type: &str) -> BasicMoonCrater {
         BasicMoonCrater {
@@ -1150,26 +1285,42 @@ pub fn realmoon_peak_height(diameter: f64, relief: f64, deviate: Option<f64>) ->
 /// The parameters of the central peak or peak ring of a realmoon crater, and the seeds of its shape.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RealMoonPeak {
+    /// Summit height of the central peak or peak-ring massifs above the floor (m).
     pub peak_height: f64,
+    /// Gaussian radial envelope width of the peak or peak ring (m).
     pub peak_width: f64,
+    /// Radius of the peak-ring crest from the crater center (m; `0` for isolated central peaks).
     pub peak_ring_radius: f64,
+    /// Horizontal offset distance of the peak center from the crater center (m).
     pub peak_center_distance: f64,
+    /// Azimuth of the peak-center offset (degrees clockwise from north).
     pub peak_center_bearing: f64,
+    /// Major-to-minor axis ratio of the central peak (`>= 1.0`).
     pub peak_elongation: f64,
+    /// Azimuth of the central-peak major axis (degrees clockwise from north).
     pub peak_elongation_bearing: f64,
+    /// Deterministic PRNG seed for 3-D central-peak column synthesis.
     pub peak_seed: u64,
+    /// Deterministic PRNG seed for H-field rim/wall/texture synthesis.
     pub hfield_seed: u64,
 }
 
 /// Values of [`RealMoonPeak`] that are given rather than drawn.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RealMoonPeakGiven {
+    /// Optional explicit summit height override (m).
     pub peak_height: Option<f64>,
+    /// Optional explicit peak-center offset distance override (m).
     pub peak_center_distance: Option<f64>,
+    /// Optional explicit peak-center offset bearing override (degrees).
     pub peak_center_bearing: Option<f64>,
+    /// Optional explicit central-peak elongation ratio override.
     pub peak_elongation: Option<f64>,
+    /// Optional explicit central-peak elongation bearing override (degrees).
     pub peak_elongation_bearing: Option<f64>,
+    /// Optional explicit 3-D peak noise seed override.
     pub peak_seed: Option<u64>,
+    /// Optional explicit H-field seed override.
     pub hfield_seed: Option<u64>,
 }
 
@@ -1209,6 +1360,35 @@ pub fn sample_realmoon_peak_scaled<R: rand::Rng + ?Sized>(
     monte_carlo: bool,
     given: &RealMoonPeakGiven,
 ) -> Result<RealMoonPeak> {
+    sample_realmoon_peak_from_scalars(
+        rng,
+        diameter,
+        transition_diameter,
+        morphology_type,
+        m.rim_height,
+        m.floor_elevation,
+        m.peak_width,
+        m.peak_ring_radius,
+        monte_carlo,
+        given,
+    )
+}
+
+/// Sample a [`RealMoonPeak`] directly from scalar `(rim_height, floor_elevation, peak_width, peak_ring_radius)`
+/// values without constructing a full [`SampledBasicMoonMorphometry`] struct.
+#[allow(clippy::too_many_arguments)]
+pub fn sample_realmoon_peak_from_scalars<R: rand::Rng + ?Sized>(
+    rng: &mut R,
+    diameter: f64,
+    transition_diameter: f64,
+    morphology_type: &str,
+    rim_height: f64,
+    floor_elevation: f64,
+    peak_width: f64,
+    peak_ring_radius: f64,
+    monte_carlo: bool,
+    given: &RealMoonPeakGiven,
+) -> Result<RealMoonPeak> {
     let radius = 0.5 * diameter;
     let dtr_scale = if transition_diameter.is_finite() && transition_diameter > 0.0 {
         transition_diameter / LUNAR_TRANSITION_DIAMETER
@@ -1217,14 +1397,14 @@ pub fn sample_realmoon_peak_scaled<R: rand::Rng + ?Sized>(
     };
     let d_eq = diameter / dtr_scale;
     let (peak_height, peak_width, peak_ring_radius) = match given.peak_height {
-        Some(h) => (h, m.peak_width, m.peak_ring_radius),
+        Some(h) => (h, peak_width, peak_ring_radius),
         None if matches!(morphology_type, "transitional" | "complex" | "multiring") => {
             let deviate = monte_carlo.then(|| crate::rng::standard_normal(rng));
             let f = peak_ring_fraction(d_eq);
             (
-                realmoon_peak_height(d_eq, m.rim_height - m.floor_elevation, deviate),
+                realmoon_peak_height(d_eq, rim_height - floor_elevation, deviate),
                 ((1.0 - f) * REALMOON_PEAK_WIDTH + f * REALMOON_PEAK_RING_WIDTH) * radius,
-                m.peak_ring_radius,
+                peak_ring_radius,
             )
         }
         None => (0.0, 0.0, 0.0),
@@ -1283,8 +1463,11 @@ pub fn sample_realmoon_peak_scaled<R: rand::Rng + ?Sized>(
 /// its central peak or peak ring and seeds.
 #[derive(Clone, Copy, Debug)]
 pub struct NewCrater {
+    /// Sampled impact kinematics, cavity scaling, and morphological regime.
     pub impact: Impact,
+    /// Sampled axisymmetric baseline morphometry.
     pub morphometry: SampledBasicMoonMorphometry,
+    /// Sampled 3-D central peak / peak ring and H-field seeds when `realmoon` is enabled.
     pub peak: Option<RealMoonPeak>,
 }
 

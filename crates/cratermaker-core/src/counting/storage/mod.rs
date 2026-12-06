@@ -51,6 +51,7 @@ pub struct CountingStore {
 }
 
 impl CountingStore {
+    /// Open an existing Parquet counting store at `root_dir` or initialize a new one.
     pub fn open_or_create(root_dir: impl AsRef<Path>, shard_size: Option<usize>) -> Result<Self> {
         let root_dir = root_dir.as_ref().to_path_buf();
         fs::create_dir_all(&root_dir).map_err(|e| {
@@ -507,6 +508,7 @@ impl CountingStore {
         Ok(())
     }
 
+    /// Return `(observed_intervals, emplaced_intervals)` recorded in the store manifest.
     pub fn get_saved_interval_numbers(&self) -> (Vec<i64>, Vec<i64>) {
         (
             self.manifest.observed_intervals.clone(),
@@ -514,6 +516,7 @@ impl CountingStore {
         )
     }
 
+    /// Query saved scalar time variables for a single `interval` or for all intervals (`None`).
     pub fn get_time_variables(
         &self,
         interval: Option<i64>,
@@ -602,7 +605,7 @@ impl CountingStore {
         if out_ids.is_empty() {
             return Ok(CraterTable::default());
         }
-        // Sort by id (matches Counting.to_xarray) and drop all-null columns
+        // Sort rows ascending by crater ID and omit all-null columns
         let mut order: Vec<usize> = (0..out_ids.len()).collect();
         order.sort_unstable_by_key(|&i| out_ids[i]);
         let sorted_ids: Vec<u64> = order.iter().map(|&i| out_ids[i]).collect();

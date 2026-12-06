@@ -147,6 +147,7 @@ fn ray_patterns_point(
 /// * `bearings` - 1D array of initial bearing angles (radians, clockwise north).
 /// * `crater_diameter` - Crater diameter (meters).
 /// * `seed` - Deterministic RNG seed for the crater's ray pattern.
+/// * `fe` - Distal ray and secondary-degradation extent in crater radii.
 ///
 /// # Returns
 ///
@@ -168,6 +169,7 @@ pub fn ray_patterns(
     )
 }
 
+/// Evaluate `(ejecta_intensity, degradation_intensity)` ray patterns with explicit [`RayParams`].
 pub fn ray_patterns_with_params(
     radial_distances: ArrayView1<'_, f64>,
     bearings: ArrayView1<'_, f64>,
@@ -308,6 +310,7 @@ pub fn ray_patterns_with_params(
     ej.par_iter_mut()
         .zip(diff.par_iter_mut())
         .enumerate()
+        .with_min_len(512)
         .for_each(|(i, (ej_dst, diff_dst))| {
             let (e, d) = ray_patterns_point(
                 radial_distances[i],
@@ -340,6 +343,7 @@ pub fn ray_intensity(
     Ok(ej)
 }
 
+/// Evaluate ejecta-thickness ray intensity values with explicit [`RayParams`].
 pub fn ray_intensity_with_params(
     radial_distances: ArrayView1<'_, f64>,
     bearings: ArrayView1<'_, f64>,

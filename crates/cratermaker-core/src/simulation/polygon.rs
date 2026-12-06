@@ -1,7 +1,10 @@
 //! Spherical region geometry (Caps & Polygons) for regional subsurface deposits,
 //! local ENU extraction, crater filtering, and CSFD area computation.
 
-use crate::surface::geodesy::compute_one_distance;
+use crate::surface::geodesy::{
+    compute_one_distance, lonlat_deg_to_unit_xyz, unit_xyz_to_lonlat_deg,
+};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 
@@ -105,22 +108,6 @@ impl RegionShape {
 }
 
 #[inline]
-fn lonlat_deg_to_unit_xyz(lon_deg: f64, lat_deg: f64) -> [f64; 3] {
-    let lon = lon_deg.to_radians();
-    let lat = lat_deg.to_radians();
-    let (slat, clat) = lat.sin_cos();
-    let (slon, clon) = lon.sin_cos();
-    [clat * clon, clat * slon, slat]
-}
-
-#[inline]
-fn unit_xyz_to_lonlat_deg(v: [f64; 3]) -> (f64, f64) {
-    let lon = v[1].atan2(v[0]).to_degrees();
-    let lat = v[2].clamp(-1.0, 1.0).asin().to_degrees();
-    (lon, lat)
-}
-
-#[inline]
 fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
@@ -152,6 +139,76 @@ fn polygon_unit_centroid(vertices_lonlat: &[(f64, f64)]) -> Option<[f64; 3]> {
     Some([sum[0] / norm, sum[1] / norm, sum[2] / norm])
 }
 
+/// Pre-projected gnomonic tangent-plane representation of a spherical polygon so batch point-in-polygon
+/// queries over millions of faces perform zero heap allocations or repeated centroid/basis calculations.
+struct ProjectedSphericalPolygon {
+    center: [f64; 3],
+    e1: [f64; 3],
+    e2: [f64; 3],
+    proj_verts: Vec<(f64, f64)>,
+}
+
+impl ProjectedSphericalPolygon {
+    fn new(vertices_lonlat: &[(f64, f64)]) -> Option<Self> {
+        let center = polygon_unit_centroid(vertices_lonlat)?;
+        let ref_axis = if center[2].abs() < 0.9 {
+            [0.0, 0.0, 1.0]
+        } else {
+            [1.0, 0.0, 0.0]
+        };
+        let raw_e1 = cross3(ref_axis, center);
+        let n1 = dot3(raw_e1, raw_e1).sqrt();
+        if n1 <= 1e-15 {
+            return None;
+        }
+        let e1 = [raw_e1[0] / n1, raw_e1[1] / n1, raw_e1[2] / n1];
+        let e2 = cross3(center, e1);
+
+        let mut proj_verts = Vec::with_capacity(vertices_lonlat.len());
+        for &(vlon, vlat) in vertices_lonlat {
+            let v = lonlat_deg_to_unit_xyz(vlon, vlat);
+            let cv = dot3(center, v);
+            if cv <= 1e-9 {
+                return None;
+            }
+            proj_verts.push((dot3(v, e1) / cv, dot3(v, e2) / cv));
+        }
+
+        Some(Self {
+            center,
+            e1,
+            e2,
+            proj_verts,
+        })
+    }
+
+    #[inline]
+    fn contains_lonlat(&self, lon_deg: f64, lat_deg: f64) -> bool {
+        let p = lonlat_deg_to_unit_xyz(lon_deg, lat_deg);
+        let cp = dot3(self.center, p);
+        if cp <= 1e-9 {
+            return false;
+        }
+        let px = dot3(p, self.e1) / cp;
+        let py = dot3(p, self.e2) / cp;
+
+        let mut inside = false;
+        let n = self.proj_verts.len();
+        let mut j = n - 1;
+        for i in 0..n {
+            let (xi, yi) = self.proj_verts[i];
+            let (xj, yj) = self.proj_verts[j];
+            let intersects =
+                ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi) + xi);
+            if intersects {
+                inside = !inside;
+            }
+            j = i;
+        }
+        inside
+    }
+}
+
 /// Point-in-spherical-polygon test using gnomonic projection onto the tangent plane at the
 /// polygon's normalized 3D centroid. Because great circles map to exact straight line segments
 /// under gnomonic projection, this test is exact for any spherical polygon contained within a
@@ -161,60 +218,8 @@ pub fn point_in_spherical_polygon(
     lat_deg: f64,
     vertices_lonlat: &[(f64, f64)],
 ) -> bool {
-    if vertices_lonlat.len() < 3 {
-        return false;
-    }
-    let Some(c) = polygon_unit_centroid(vertices_lonlat) else {
-        return false;
-    };
-    let p = lonlat_deg_to_unit_xyz(lon_deg, lat_deg);
-    let cp = dot3(c, p);
-    if cp <= 1e-9 {
-        // Point is on or beyond the orthogonal horizon of the polygon's hemisphere.
-        return false;
-    }
-
-    // Orthonormal tangent basis (e1, e2) at centroid `c`
-    let ref_axis = if c[2].abs() < 0.9 {
-        [0.0, 0.0, 1.0]
-    } else {
-        [1.0, 0.0, 0.0]
-    };
-    let raw_e1 = cross3(ref_axis, c);
-    let n1 = dot3(raw_e1, raw_e1).sqrt();
-    if n1 <= 1e-15 {
-        return false;
-    }
-    let e1 = [raw_e1[0] / n1, raw_e1[1] / n1, raw_e1[2] / n1];
-    let e2 = cross3(c, e1);
-
-    let px = dot3(p, e1) / cp;
-    let py = dot3(p, e2) / cp;
-
-    let mut proj_verts = Vec::with_capacity(vertices_lonlat.len());
-    for &(vlon, vlat) in vertices_lonlat {
-        let v = lonlat_deg_to_unit_xyz(vlon, vlat);
-        let cv = dot3(c, v);
-        if cv <= 1e-9 {
-            return false;
-        }
-        proj_verts.push((dot3(v, e1) / cv, dot3(v, e2) / cv));
-    }
-
-    // Standard 2D Jordan ray-casting in gnomonic tangent coordinates
-    let mut inside = false;
-    let n = proj_verts.len();
-    let mut j = n - 1;
-    for i in 0..n {
-        let (xi, yi) = proj_verts[i];
-        let (xj, yj) = proj_verts[j];
-        let intersects = ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi) + xi);
-        if intersects {
-            inside = !inside;
-        }
-        j = i;
-    }
-    inside
+    ProjectedSphericalPolygon::new(vertices_lonlat)
+        .is_some_and(|poly| poly.contains_lonlat(lon_deg, lat_deg))
 }
 
 /// Exact area of a spherical cap (`m^2`) with surface arc radius `radius_m` on a sphere of `body_radius_m`.
@@ -294,7 +299,10 @@ pub fn select_faces_and_area(
         } => {
             let lon0 = lon_deg.to_radians();
             let lat0 = lat_deg.to_radians();
+            let r_cap = *radius_m;
             let faces: Vec<usize> = (0..n_face)
+                .into_par_iter()
+                .with_min_len(512)
                 .filter(|&f| {
                     compute_one_distance(
                         lon0,
@@ -302,10 +310,10 @@ pub fn select_faces_and_area(
                         face_lon[f].to_radians(),
                         face_lat[f].to_radians(),
                         body_radius_m,
-                    ) <= *radius_m
+                    ) <= r_cap
                 })
                 .collect();
-            let geom_area = spherical_cap_area_m2(*radius_m, body_radius_m);
+            let geom_area = spherical_cap_area_m2(r_cap, body_radius_m);
             let mesh_area: f64 = faces.iter().map(|&f| face_area_m2[f]).sum();
             (
                 faces,
@@ -317,9 +325,16 @@ pub fn select_faces_and_area(
             )
         }
         RegionShape::SphericalPolygon { vertices_lonlat } => {
-            let faces: Vec<usize> = (0..n_face)
-                .filter(|&f| point_in_spherical_polygon(face_lon[f], face_lat[f], vertices_lonlat))
-                .collect();
+            let faces: Vec<usize> =
+                if let Some(poly) = ProjectedSphericalPolygon::new(vertices_lonlat) {
+                    (0..n_face)
+                        .into_par_iter()
+                        .with_min_len(512)
+                        .filter(|&f| poly.contains_lonlat(face_lon[f], face_lat[f]))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
             let geom_area = spherical_polygon_area_m2(vertices_lonlat, body_radius_m);
             let mesh_area: f64 = faces.iter().map(|&f| face_area_m2[f]).sum();
             (
@@ -353,5 +368,21 @@ mod tests {
 
         let area = spherical_polygon_area_m2(&poly, 1737.53e3);
         assert!(area > 5.0e10 && area < 2.0e11, "area={area}");
+
+        let lons = vec![179.5, -179.5, 0.0];
+        let lats = vec![0.0, 0.0, 0.0];
+        let areas = vec![10.0, 10.0, 10.0];
+        let (sel, sel_area) = select_faces_and_area(
+            &RegionShape::SphericalPolygon {
+                vertices_lonlat: poly,
+            },
+            &lons,
+            &lats,
+            &areas,
+            None,
+            1737.53e3,
+        );
+        assert_eq!(sel, vec![0, 1]);
+        assert!((sel_area - area).abs() < 1e-6);
     }
 }

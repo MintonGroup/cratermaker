@@ -2,14 +2,14 @@
 //! CSV, and VTK XML PolyData (`.vtp`) scientific exporters.
 //!
 //! Provides:
-//! - Planetary spherical geographic and local Azimuthal Equidistant WKT2 spatial references
-//!   matching Cratermaker's `Surface.get_crs`.
+//! - Planetary spherical geographic and local Azimuthal Equidistant WKT2 spatial references.
 //! - Multi-tile raster warping, mosaicking, nodata filling, and bilinear sampling onto
 //!   spherical `(lon, lat)` meshes (`DataSurface` and `DataComposer` PDS raster painting).
-//! - Projected local GeoTIFF DEM export (`GTiff`, Float32, DEFLATE + Predictor=3) for QGIS / JMARS.
+//! - Projected local GeoTIFF DEM export (`GTiff`, Float32, DEFLATE + Predictor=3) for GIS clients.
 //! - OGR vector crater rim polygon export (`GeoJSON`, `GPKG`, `ESRI Shapefile`).
-//! - Craterstats / OpenCraterTools `.scc`, `.csv`, and `.vtp` mesh/ring exports.
+//! - Craterstats / OpenCraterTools `.scc`, `.csv`, `.parquet`, and `.vtp` mesh/ring exports.
 
+use crate::storage_common::DEFAULT_ZSTD_LEVEL;
 pub use crate::surface::geodesy::geodesic_ellipse_lonlat;
 use crate::surface::geodesy::{compute_one_distance, point_distance_bearing_proj};
 use crate::surface::grid::SurfaceGrid;
@@ -21,10 +21,15 @@ use gdal::vector::{
     Feature, Geometry, LayerAccess, LayerOptions, OGRFieldType, OGRwkbGeometryType,
 };
 use gdal::{Dataset, DriverManager};
-use std::f64::consts::SQRT_2;
+use rayon::prelude::*;
+use std::borrow::Cow;
+use std::f64::consts::{PI, SQRT_2};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::Path;
+
+/// Exact degree-to-radian conversion factor embedded in planetary WKT2 `ANGLEUNIT["degree", ...]`.
+const RADIANS_PER_DEGREE_WKT: f64 = PI / 180.0;
 
 /// Planetary spherical Geographic CRS WKT2 string (`Lon` East, `Lat` North in degrees).
 pub fn planetary_geographic_wkt(body_name: &str, radius_m: f64) -> String {
@@ -34,12 +39,12 @@ pub fn planetary_geographic_wkt(body_name: &str, radius_m: f64) -> String {
              ELLIPSOID[\"{body_name}\",{radius_m:.6},0,\
                  LENGTHUNIT[\"metre\",1]]],\
          PRIMEM[\"Reference_Meridian\",0,\
-             ANGLEUNIT[\"degree\",0.0174532925199433]],\
+             ANGLEUNIT[\"degree\",{RADIANS_PER_DEGREE_WKT:.16}]],\
          CS[ellipsoidal,2],\
              AXIS[\"geodetic longitude (Lon)\",east,ORDER[1],\
-                 ANGLEUNIT[\"degree\",0.0174532925199433]],\
+                 ANGLEUNIT[\"degree\",{RADIANS_PER_DEGREE_WKT:.16}]],\
              AXIS[\"geodetic latitude (Lat)\",north,ORDER[2],\
-                 ANGLEUNIT[\"degree\",0.0174532925199433]],\
+                 ANGLEUNIT[\"degree\",{RADIANS_PER_DEGREE_WKT:.16}]],\
          REMARK[\"Created by Cratermaker\"]]"
     )
 }
@@ -58,13 +63,13 @@ pub fn planetary_local_aeqd_wkt(
                  ELLIPSOID[\"{body_name}\",{radius_m:.6},0,\
                      LENGTHUNIT[\"metre\",1]]],\
              PRIMEM[\"Reference_Meridian\",0,\
-                 ANGLEUNIT[\"degree\",0.0174532925199433]]],\
+                 ANGLEUNIT[\"degree\",{RADIANS_PER_DEGREE_WKT:.16}]]],\
          CONVERSION[\"Sphere_Azimuthal_Equidistant\",\
              METHOD[\"Azimuthal Equidistant\",ID[\"EPSG\",1125]],\
              PARAMETER[\"Latitude of natural origin\",{lat0_deg},\
-                 ANGLEUNIT[\"degree\",0.0174532925199433],ID[\"EPSG\",8801]],\
+                 ANGLEUNIT[\"degree\",{RADIANS_PER_DEGREE_WKT:.16}],ID[\"EPSG\",8801]],\
              PARAMETER[\"Longitude of natural origin\",{lon0_deg},\
-                 ANGLEUNIT[\"degree\",0.0174532925199433],ID[\"EPSG\",8802]],\
+                 ANGLEUNIT[\"degree\",{RADIANS_PER_DEGREE_WKT:.16}],ID[\"EPSG\",8802]],\
              PARAMETER[\"False easting\",0,LENGTHUNIT[\"metre\",1],ID[\"EPSG\",8806]],\
              PARAMETER[\"False northing\",0,LENGTHUNIT[\"metre\",1],ID[\"EPSG\",8807]]],\
          CS[Cartesian,2],\
@@ -448,19 +453,23 @@ pub fn export_local_geotiff_dem(
     to_geog.transform_coords(&mut xs, &mut ys, &mut [])?;
 
     let nodata = -3.402_823_4e38_f32;
-    let mut raster = vec![nodata; total];
-    for i in 0..total {
-        if !inside[i] || !xs[i].is_finite() || !ys[i].is_finite() {
-            continue;
-        }
-        let nearest = kdtree.query_nearest(xs[i], ys[i].clamp(-90.0, 90.0));
-        if nearest >= 0 {
-            let val = face_values[nearest as usize];
-            if val.is_finite() {
-                raster[i] = val as f32;
+    let raster: Vec<f32> = (0..total)
+        .into_par_iter()
+        .with_min_len(512)
+        .map(|i| {
+            if !inside[i] || !xs[i].is_finite() || !ys[i].is_finite() {
+                return nodata;
             }
-        }
-    }
+            let nearest = kdtree.query_nearest(xs[i], ys[i].clamp(-90.0, 90.0));
+            if nearest >= 0 {
+                let val = face_values[nearest as usize];
+                if val.is_finite() {
+                    return val as f32;
+                }
+            }
+            nodata
+        })
+        .collect();
 
     let gtiff = DriverManager::get_driver_by_name("GTiff")?;
     let mut opts = RasterCreationOptions::default();
@@ -481,7 +490,7 @@ pub fn export_local_geotiff_dem(
     Ok(())
 }
 
-/// Summary record of a crater for vector/SCC/CSV/VTK export and GUI overlay rendering.
+/// Summary record of a crater for vector, SCC, CSV, Parquet, and VTK export.
 #[derive(Clone, Debug)]
 pub struct ExportCraterRecord {
     pub id: u64,
@@ -698,7 +707,16 @@ pub fn export_craters_scc(
     Ok(())
 }
 
-/// Export craters to a standard `.csv` catalog.
+/// Quote a string field according to RFC 4180 when it contains commas, double quotes, or line breaks.
+fn csv_quote_field(s: &str) -> Cow<'_, str> {
+    if s.contains([',', '"', '\n', '\r']) {
+        Cow::Owned(format!("\"{}\"", s.replace('"', "\"\"")))
+    } else {
+        Cow::Borrowed(s)
+    }
+}
+
+/// Export craters to an RFC 4180 `.csv` catalog.
 pub fn export_craters_csv(out_path: &Path, craters: &[ExportCraterRecord]) -> Result<()> {
     if let Some(parent) = out_path.parent()
         && !parent.as_os_str().is_empty()
@@ -711,9 +729,10 @@ pub fn export_craters_csv(out_path: &Path, craters: &[ExportCraterRecord]) -> Re
         "id,longitude,latitude,diameter_m,semimajor_m,semiminor_m,orientation_deg,depth_m,degradation_state,time_ma,morphology_type"
     )?;
     for c in craters {
+        let morph = csv_quote_field(&c.morphology_type);
         writeln!(
             w,
-            "{},{:.8},{:.8},{:.4},{:.4},{:.4},{:.3},{:.4},{:.6},{:.6},{}",
+            "{},{:.8},{:.8},{:.4},{:.4},{:.4},{:.3},{:.4},{:.6},{:.6},{morph}",
             c.id,
             c.lon_deg,
             c.lat_deg,
@@ -724,7 +743,6 @@ pub fn export_craters_csv(out_path: &Path, craters: &[ExportCraterRecord]) -> Re
             c.depth_m,
             c.degradation_state,
             c.time_ma,
-            c.morphology_type
         )?;
     }
     w.flush()?;
@@ -795,7 +813,9 @@ pub fn export_craters_parquet(out_path: &Path, craters: &[ExportCraterRecord]) -
     let batch = RecordBatch::try_new(schema.clone(), columns)
         .map_err(|e| CratermakerError::Storage(format!("Arrow RecordBatch error: {e}")))?;
     let props = WriterProperties::builder()
-        .set_compression(Compression::ZSTD(ZstdLevel::try_new(3).unwrap_or_default()))
+        .set_compression(Compression::ZSTD(
+            ZstdLevel::try_new(DEFAULT_ZSTD_LEVEL).unwrap_or_default(),
+        ))
         .build();
     let file = File::create(out_path)?;
     let mut writer = ArrowWriter::try_new(file, schema, Some(props))
@@ -941,50 +961,56 @@ fn fill_nan_nearest_or_mean(grid: &mut [f32], width: usize, height: usize) {
         return;
     }
 
-    // Iterative 4-neighbor diffusion fill for small nodata gaps, then fallback to mean
+    // Iterative 4-neighbor diffusion fill using two ping-pong buffers (zero per-pass allocations)
+    let mut src = grid.to_vec();
+    let mut dst = src.clone();
     for _ in 0..8 {
         let mut any_nan = false;
-        let prev = grid.to_vec();
         for r in 0..height {
             for c in 0..width {
                 let idx = r * width + c;
-                if prev[idx].is_finite() {
+                if src[idx].is_finite() {
+                    dst[idx] = src[idx];
                     continue;
                 }
                 let mut nsum = 0.0_f32;
                 let mut ncnt = 0u32;
-                if r > 0 && prev[(r - 1) * width + c].is_finite() {
-                    nsum += prev[(r - 1) * width + c];
+                if r > 0 && src[(r - 1) * width + c].is_finite() {
+                    nsum += src[(r - 1) * width + c];
                     ncnt += 1;
                 }
-                if r + 1 < height && prev[(r + 1) * width + c].is_finite() {
-                    nsum += prev[(r + 1) * width + c];
+                if r + 1 < height && src[(r + 1) * width + c].is_finite() {
+                    nsum += src[(r + 1) * width + c];
                     ncnt += 1;
                 }
-                if c > 0 && prev[r * width + c - 1].is_finite() {
-                    nsum += prev[r * width + c - 1];
+                if c > 0 && src[r * width + c - 1].is_finite() {
+                    nsum += src[r * width + c - 1];
                     ncnt += 1;
                 }
-                if c + 1 < width && prev[r * width + c + 1].is_finite() {
-                    nsum += prev[r * width + c + 1];
+                if c + 1 < width && src[r * width + c + 1].is_finite() {
+                    nsum += src[r * width + c + 1];
                     ncnt += 1;
                 }
                 if ncnt > 0 {
-                    grid[idx] = nsum / (ncnt as f32);
+                    dst[idx] = nsum / (ncnt as f32);
                 } else {
+                    dst[idx] = f32::NAN;
                     any_nan = true;
                 }
             }
         }
+        std::mem::swap(&mut src, &mut dst);
         if !any_nan {
+            grid.copy_from_slice(&src);
             return;
         }
     }
-    for v in grid.iter_mut() {
+    for v in &mut src {
         if !v.is_finite() {
             *v = fallback;
         }
     }
+    grid.copy_from_slice(&src);
 }
 
 fn invert_geotransform(gt: &[f64; 6]) -> Option<[f64; 6]> {
@@ -1082,6 +1108,25 @@ mod tests {
         let scc_p = dir.join("craters.scc");
         export_craters_scc(&scc_p, "Moon", r_moon, None, 1.0e12, &craters).unwrap();
         assert!(scc_p.exists());
+
+        let csv_p = dir.join("craters.csv");
+        let special_craters = vec![
+            ExportCraterRecord::circular(1, 15.0, 10.0, 42_000.0, 3_100.0, 0.05, 3800.0, "complex"),
+            ExportCraterRecord::circular(
+                2,
+                -20.0,
+                5.0,
+                18_000.0,
+                1_500.0,
+                0.02,
+                2500.0,
+                "complex, \"terraced\"",
+            ),
+        ];
+        export_craters_csv(&csv_p, &special_craters).unwrap();
+        let csv_txt = fs::read_to_string(&csv_p).unwrap();
+        assert!(csv_txt.contains(",complex\n"));
+        assert!(csv_txt.contains(",\"complex, \"\"terraced\"\"\"\n"));
 
         let vtp_p = dir.join("mesh.vtp");
         export_mesh_vtp(

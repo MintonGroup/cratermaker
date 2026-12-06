@@ -62,6 +62,16 @@ Or build the optimized Rust extension directly into your active virtual environm
 maturin develop --release
 ```
 
+#### Native 3D Desktop Workbench (`cratermaker-gui`)
+
+Source checkouts also include `cratermaker-gui`, a standalone cross-platform 3D simulation and visualization workbench built in pure Rust (`iced` + `wgpu`) on top of `cratermaker-core` (requires a system GDAL >= 3.8 installation). Launch it from the repository root with:
+
+```sh
+cargo run --release -p cratermaker-gui
+```
+
+or via the CLI (`cratermaker gui`).
+
 #### Building documentation pages
 
 The documentation is built with Sphinx. Install the documentation dependencies using `pip`:

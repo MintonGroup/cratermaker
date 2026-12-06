@@ -4,12 +4,14 @@ use super::age::{
     AGE_ENTRY_EPS, AgeEntry, add_age_entries_to_vol, age_entries_l1_diff, merge_age_entries,
     normalize_age_vols,
 };
-use super::types::non_positive_or_nan;
+use super::types::{DEFAULT_MATERIAL_ALBEDO, non_positive_or_nan};
 
 /// A single compositional stratum inside a [`FaceColumn`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layer {
+    /// Stratum thickness (m).
     pub thickness: f64,
+    /// Normalized material volume fractions summing to `1.0`.
     pub fractions: Box<[f64]>,
     /// Fragmented (regolith/breccia) fraction in `[0.0, 1.0]` (`0.0` = competent bedrock, `1.0` = fragmented).
     pub fragmented_fraction: f64,
@@ -30,6 +32,7 @@ pub struct FaceColumn {
 }
 
 impl FaceColumn {
+    /// Construct an empty [`FaceColumn`] over the semi-infinite `basement_id`.
     pub fn new(basement_id: usize) -> Self {
         Self {
             layers: Vec::new(),
@@ -607,6 +610,87 @@ impl FaceColumn {
             *v = (*v * inv).clamp(0.0, 1.0);
         }
         out
+    }
+
+    /// Zero-allocation thickness-weighted fraction of `mat_idx` averaged over the top `depth` meters.
+    /// If `depth <= 0.0`, returns the top explicit layer's fraction for `mat_idx` (or `1.0` if bare matching basement).
+    #[inline]
+    pub fn material_surface_fraction(&self, depth: f64, mat_idx: usize) -> f64 {
+        if non_positive_or_nan(depth) {
+            if let Some(top) = self.layers.last() {
+                return top.fractions.get(mat_idx).copied().unwrap_or(0.0);
+            }
+            return if self.basement_id == mat_idx {
+                1.0
+            } else {
+                0.0
+            };
+        }
+
+        let mut rem = depth;
+        let mut acc = 0.0_f64;
+        for layer in self.layers.iter().rev() {
+            if rem <= 0.0 {
+                break;
+            }
+            let take = layer.thickness.min(rem);
+            if let Some(&f) = layer.fractions.get(mat_idx) {
+                acc += take * f;
+            }
+            rem -= take;
+        }
+        if rem > 0.0 && self.basement_id == mat_idx {
+            acc += rem;
+        }
+        (acc / depth).clamp(0.0, 1.0)
+    }
+
+    /// Zero-allocation thickness-weighted surface albedo averaged over the top `depth` meters.
+    /// Returns [`DEFAULT_MATERIAL_ALBEDO`] when `albedos` is empty.
+    #[inline]
+    pub fn weighted_surface_albedo(&self, depth: f64, albedos: &[f64]) -> f64 {
+        if albedos.is_empty() {
+            return DEFAULT_MATERIAL_ALBEDO;
+        }
+        if non_positive_or_nan(depth) {
+            if let Some(top) = self.layers.last() {
+                return top
+                    .fractions
+                    .iter()
+                    .zip(albedos.iter())
+                    .map(|(&f, &a)| f * a)
+                    .sum::<f64>()
+                    .clamp(0.0, 1.0);
+            }
+            return albedos
+                .get(self.basement_id)
+                .copied()
+                .unwrap_or(DEFAULT_MATERIAL_ALBEDO)
+                .clamp(0.0, 1.0);
+        }
+
+        let mut rem = depth;
+        let mut weighted_sum = 0.0_f64;
+        for layer in self.layers.iter().rev() {
+            if rem <= 0.0 {
+                break;
+            }
+            let take = layer.thickness.min(rem);
+            let layer_alb: f64 = layer
+                .fractions
+                .iter()
+                .zip(albedos.iter())
+                .map(|(&f, &a)| f * a)
+                .sum();
+            weighted_sum += take * layer_alb;
+            rem -= take;
+        }
+        if rem > 0.0
+            && let Some(&base_alb) = albedos.get(self.basement_id)
+        {
+            weighted_sum += rem * base_alb;
+        }
+        (weighted_sum / depth).clamp(0.0, 1.0)
     }
 
     /// Return a top-down virtual drill core down to `max_depth` meters as `(thickness, fractions, fragmented_fraction)`.

@@ -5,7 +5,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from cratermaker.bindings import counting_bindings, scaling_bindings
+from cratermaker.bindings import basicmoon_bindings, counting_bindings, scaling_bindings
 from cratermaker.components.counting import Counting
 from cratermaker.components.crater import Crater
 from cratermaker.constants import FloatLike
@@ -62,7 +62,7 @@ class DepthCount(Counting):
     ):
         object.__setattr__(self, "_d_over_D_cutoff", float(counting_bindings.D_OVER_D_CUTOFF))
         object.__setattr__(self, "_Kv1", None)
-        object.__setattr__(self, "_gamma", 2.0)
+        object.__setattr__(self, "_gamma", float(getattr(basicmoon_bindings, "DEFAULT_DEG_GAMMA", 2.0)))
         if d_over_D_cutoff is not None:
             self.d_over_D_cutoff = d_over_D_cutoff
         if Kv1 is not None:

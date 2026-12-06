@@ -1,6 +1,6 @@
 //! Typed Zarr v3 array payloads, schemas, and adaptive XOR delta codecs.
 
-use crate::storage_common::{byte_shuffle, dir_disk_bytes};
+use crate::storage_common::{DEFAULT_SHARD_SIZE, DEFAULT_ZSTD_LEVEL, byte_shuffle, dir_disk_bytes};
 use crate::surface::ragged::RaggedSchema;
 use crate::{CratermakerError, Result};
 use rayon::prelude::*;
@@ -16,7 +16,7 @@ use zarrs::storage::ReadableWritableListableStorage;
 /// Fraction of changed elements at or below which we use `sparse_xor` instead of `dense_xor`.
 pub(super) const SPARSE_THRESHOLD: f64 = 0.25;
 /// Default Zstd compression level (fast + strong compression on byte-shuffled data).
-pub(super) const ZSTD_LEVEL: i32 = 3;
+pub(super) const ZSTD_LEVEL: i32 = DEFAULT_ZSTD_LEVEL;
 
 /// Typed contiguous array data stored in `SurfaceStore`.
 #[derive(Clone, Debug, PartialEq)]
@@ -319,7 +319,7 @@ impl Default for StoreManifest {
     fn default() -> Self {
         Self {
             format: "cratermaker-zarr-sharded-xor-v1".to_string(),
-            shard_size: Some(50),
+            shard_size: Some(DEFAULT_SHARD_SIZE),
             storage_precision: None,
             has_latest_exact: false,
             static_vars: BTreeMap::new(),

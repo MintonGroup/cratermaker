@@ -1,7 +1,11 @@
+//! PyO3 bindings for crater rim/floor measurement, recognition thresholds, and SFD statistics.
+
 use crate::convert::{PyCrater, getattr_optional, to_py_err};
 use cratermaker_core::counting::rim::RimMeasurement;
 use cratermaker_core::counting::sfd::{
-    KdeBandwidth, Presentation, SashConfig, SfdData,
+    DEFAULT_SASH_BINS_PER_DECADE, DEFAULT_SASH_GROWTH_RATE, DEFAULT_SASH_MIN_COUNT,
+    DEFAULT_SASH_N_ITERATIONS, DEFAULT_SASH_N_POINTS, DEFAULT_SASH_N_SHIFTS,
+    DEFAULT_SASH_SMALLEST_BIN_MIN_FRACTION, KdeBandwidth, Presentation, SashConfig, SfdData,
     completeness_diameter as completeness_diameter_rs,
     compute_count_errors as compute_count_errors_rs, compute_cumulative as compute_cumulative_rs,
     compute_differential as compute_differential_rs, compute_hartmann as compute_hartmann_rs,
@@ -205,6 +209,13 @@ pub fn tally_craters<'py>(
     Ok(d)
 }
 
+/// Discriminant code for [`cratermaker_core::counting::depthcount::CountedType::Simple`].
+pub const COUNTED_SIMPLE: i8 = 0;
+/// Discriminant code for [`cratermaker_core::counting::depthcount::CountedType::NonSimple`].
+pub const COUNTED_NON_SIMPLE: i8 = 1;
+/// Discriminant code for [`cratermaker_core::counting::depthcount::CountedType::Unknown`].
+pub const COUNTED_UNKNOWN: i8 = 2;
+
 /// The depth-to-diameter counting model (see `cratermaker_core::counting::depthcount`).
 #[pyclass(
     name = "DepthCountModel",
@@ -264,8 +275,8 @@ impl PyDepthCountModel {
                     measured_d_over_d: known(m[k]),
                     initial_d_over_d: known(i[k]),
                     morphology: match t[k] {
-                        0 => CountedType::Simple,
-                        1 => CountedType::NonSimple,
+                        COUNTED_SIMPLE => CountedType::Simple,
+                        COUNTED_NON_SIMPLE => CountedType::NonSimple,
                         _ => CountedType::Unknown,
                     },
                 })
@@ -409,7 +420,24 @@ pub fn compute_cumulative<'py>(
 
 /// Compute a differential crater size-frequency distribution `-dN/dD`.
 #[pyfunction]
-#[pyo3(signature = (diameters, area, method="sash", binning="root-2", error_method=Some("gamma_log"), d_min=None, d_max=None, bin_bias_correction=true, kde_bandwidth=None, n_points=500, bins_per_decade=12.0, growth_rate=1.25, min_count=2, n_shifts=60, n_iterations=5, smallest_bin_min_fraction=0.3))]
+#[pyo3(signature = (
+    diameters,
+    area,
+    method="sash",
+    binning="root-2",
+    error_method=Some("gamma_log"),
+    d_min=None,
+    d_max=None,
+    bin_bias_correction=true,
+    kde_bandwidth=None,
+    n_points=DEFAULT_SASH_N_POINTS,
+    bins_per_decade=DEFAULT_SASH_BINS_PER_DECADE,
+    growth_rate=DEFAULT_SASH_GROWTH_RATE,
+    min_count=DEFAULT_SASH_MIN_COUNT,
+    n_shifts=DEFAULT_SASH_N_SHIFTS,
+    n_iterations=DEFAULT_SASH_N_ITERATIONS,
+    smallest_bin_min_fraction=DEFAULT_SASH_SMALLEST_BIN_MIN_FRACTION
+))]
 #[allow(clippy::too_many_arguments)]
 pub fn compute_differential<'py>(
     py: Python<'py>,
@@ -462,7 +490,23 @@ pub fn compute_differential<'py>(
 
 /// Compute a relative crater size-frequency distribution (`R-plot`).
 #[pyfunction]
-#[pyo3(signature = (diameters, area, method="sash", binning="root-2", error_method=Some("gamma_log"), d_min=None, d_max=None, kde_bandwidth=None, n_points=500, bins_per_decade=12.0, growth_rate=1.25, min_count=2, n_shifts=60, n_iterations=5, smallest_bin_min_fraction=0.3))]
+#[pyo3(signature = (
+    diameters,
+    area,
+    method="sash",
+    binning="root-2",
+    error_method=Some("gamma_log"),
+    d_min=None,
+    d_max=None,
+    kde_bandwidth=None,
+    n_points=DEFAULT_SASH_N_POINTS,
+    bins_per_decade=DEFAULT_SASH_BINS_PER_DECADE,
+    growth_rate=DEFAULT_SASH_GROWTH_RATE,
+    min_count=DEFAULT_SASH_MIN_COUNT,
+    n_shifts=DEFAULT_SASH_N_SHIFTS,
+    n_iterations=DEFAULT_SASH_N_ITERATIONS,
+    smallest_bin_min_fraction=DEFAULT_SASH_SMALLEST_BIN_MIN_FRACTION
+))]
 #[allow(clippy::too_many_arguments)]
 pub fn compute_relative<'py>(
     py: Python<'py>,

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +14,18 @@ class counting_bindings:
     TAG_EXTENT: float
     COUNTING_N_LAYER: int
     MIN_FACE_FOR_COUNTING: int
+    MELOSH_GEOM_SATURATION_COEF: float
+    DEFAULT_SHARD_SIZE: int
+    DEFAULT_SASH_N_POINTS: int
+    DEFAULT_SASH_BINS_PER_DECADE: float
+    DEFAULT_SASH_GROWTH_RATE: float
+    DEFAULT_SASH_MIN_COUNT: int
+    DEFAULT_SASH_N_SHIFTS: int
+    DEFAULT_SASH_N_ITERATIONS: int
+    DEFAULT_SASH_SMALLEST_BIN_MIN_FRACTION: float
+    COUNTED_SIMPLE: int
+    COUNTED_NON_SIMPLE: int
+    COUNTED_UNKNOWN: int
 
     class DepthCountModel:
         def __init__(
@@ -174,7 +186,7 @@ class basicmoon_bindings:
     @staticmethod
     def sample_new_craters(*args: Any, **kwargs: Any) -> dict[str, Any]: ...
     @staticmethod
-    def nominal_relief(*args: Any, **kwargs: Any) -> float: ...
+    def nominal_relief(diameter: float, simple: bool) -> float: ...
     @staticmethod
     def ray_intensity(*args: Any, **kwargs: Any) -> NDArray[np.float64]: ...
     @staticmethod
@@ -303,39 +315,71 @@ class realmoon_bindings:
 
 class montecarlo_bindings:
     @staticmethod
-    def impact_angles(rng: Any, size: int) -> NDArray[np.float64]: ...
+    def impact_angles(rng: Any, n: int) -> NDArray[np.float64]: ...
     @staticmethod
-    def impact_directions(rng: Any, size: int) -> NDArray[np.float64]: ...
+    def impact_directions(rng: Any, n: int) -> NDArray[np.float64]: ...
     @staticmethod
     def impact_velocities(
         rng: Any,
-        mean_velocity: float,
-        escape_velocity: float,
-        size: int,
+        mean: float,
+        n: int,
+        escape: float | None = None,
     ) -> NDArray[np.float64]: ...
     @staticmethod
-    def random_locations(rng: Any, size: int) -> NDArray[np.float64]: ...
+    def random_locations(
+        rng: Any,
+        n: int,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
     @staticmethod
-    def random_locations_on_faces(*args: Any, **kwargs: Any) -> NDArray[np.float64]: ...
+    def random_locations_on_faces(
+        rng: Any,
+        face_node_connectivity: NDArray[np.int64],
+        node_x: NDArray[np.float64],
+        node_y: NDArray[np.float64],
+        node_z: NDArray[np.float64],
+        faces: NDArray[np.int64],
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
     @staticmethod
     def truncated_normal(
         rng: Any,
-        mean: float,
-        sd: float,
+        loc: float,
+        scale: float,
         lower: float,
         upper: float,
-        size: int,
+        n: int,
     ) -> NDArray[np.float64]: ...
     @staticmethod
-    def spanning_diameter_range(*args: Any, **kwargs: Any) -> tuple[float, float]: ...
+    def spanning_diameter_range(diameters: NDArray[np.float64]) -> tuple[float, float]: ...
     @staticmethod
-    def population_grids(*args: Any, **kwargs: Any) -> Any: ...
+    def population_grids(
+        time_start: float,
+        time_end: float,
+        dmin: float,
+        dmax: float,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
     @staticmethod
-    def sample_diameters(*args: Any, **kwargs: Any) -> NDArray[np.float64]: ...
+    def sample_diameters(
+        rng: Any,
+        diameters: NDArray[np.float64],
+        cumulative: NDArray[np.float64],
+        n: int,
+    ) -> NDArray[np.float64]: ...
     @staticmethod
-    def sample_population_times(*args: Any, **kwargs: Any) -> NDArray[np.float64]: ...
+    def sample_population_times(
+        rng: Any,
+        times: NDArray[np.float64],
+        diameters: NDArray[np.float64],
+        cumulative: NDArray[np.float64],
+        query: NDArray[np.float64],
+    ) -> NDArray[np.float64]: ...
     @staticmethod
-    def sample_population(*args: Any, **kwargs: Any) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+    def sample_population(
+        rng: Any,
+        times: NDArray[np.float64],
+        diameters: NDArray[np.float64],
+        cumulative: NDArray[np.float64],
+        area: float,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
 
 class production_bindings:
     DEFAULT_POWERLAW_CRATER_N1: float
@@ -343,6 +387,14 @@ class production_bindings:
     DEFAULT_POWERLAW_PROJ_N1: float
     DEFAULT_POWERLAW_PROJ_SLOPE: float
     ZAHNLE_DEFAULT_NJ15: float
+    DSTD_M: float
+    QMC_ANCHOR_UNANCHORED: int
+    QMC_ANCHOR_ND: int
+    QMC_ANCHOR_N1: int
+    QMC_ANCHOR_TIME: int
+    BRENTQ_XTOL: float
+    BRENTQ_RTOL: float
+    BRENTQ_MAXITER: int
 
     class ProductionModel:
         @property
@@ -405,7 +457,7 @@ class production_bindings:
         ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
 
     @staticmethod
-    def neukum_sfd_tables() -> dict[str, tuple[list[float], tuple[float, float]]]: ...
+    def neukum_sfd_tables() -> dict[str, list[float]]: ...
     @staticmethod
     def neukum_projectile_flux_ratios() -> dict[str, float]: ...
     @staticmethod
@@ -413,7 +465,7 @@ class production_bindings:
     @staticmethod
     def kuiper_belt_elbow_fluxes() -> dict[str, float]: ...
     @staticmethod
-    def robbins_fits() -> dict[str, dict[str, Any]]: ...
+    def robbins_fits() -> dict[str, tuple[float, float, float, float]]: ...
     @staticmethod
     def protected_zone_mask(
         diameters: NDArray[np.float64],
@@ -435,6 +487,30 @@ class production_bindings:
     def solve_quasimc_times_model(*args: Any, **kwargs: Any) -> NDArray[np.float64]: ...
     @staticmethod
     def solve_quasimc_times_custom(*args: Any, **kwargs: Any) -> NDArray[np.float64]: ...
+    @staticmethod
+    def brentq(
+        f: Callable[[float], float],
+        xa: float,
+        xb: float,
+        xtol: float = ...,
+        rtol: float = ...,
+        maxiter: int = ...,
+    ) -> float: ...
+
+class rootfind_bindings:
+    BRENTQ_XTOL: float
+    BRENTQ_RTOL: float
+    BRENTQ_MAXITER: int
+
+    @staticmethod
+    def brentq(
+        f: Callable[[float], float],
+        xa: float,
+        xb: float,
+        xtol: float = ...,
+        rtol: float = ...,
+        maxiter: int = ...,
+    ) -> float: ...
 
 class rng_bindings:
     class Rng:
@@ -443,23 +519,30 @@ class rng_bindings:
         def state(self) -> dict[str, Any]: ...
         @state.setter
         def state(self, value: dict[str, Any]) -> None: ...
-        def uniform(self, low: float = 0.0, high: float = 1.0, size: Any = None) -> Any: ...
-        def standard_normal(self, size: Any = None) -> Any: ...
-        def normal(self, loc: float = 0.0, scale: float = 1.0, size: Any = None) -> Any: ...
+        def random(self, size: int | Sequence[int] | None = None) -> Any: ...
+        def standard_normal(self, size: int | Sequence[int] | None = None) -> Any: ...
         def integers(
             self,
             low: int,
             high: int | None = None,
-            size: Any = None,
-            endpoint: bool = False,
+            size: int | Sequence[int] | None = None,
         ) -> Any: ...
-        def poisson(self, lam: float = 1.0, size: Any = None) -> Any: ...
-        def choice(self, a: Any, size: Any = None, replace: bool = True, p: Any = None) -> Any: ...
+        def poisson(
+            self,
+            lam: float = 1.0,
+            size: int | Sequence[int] | None = None,
+        ) -> Any: ...
+        def choice_indices(
+            self,
+            n: int,
+            size: int | Sequence[int] | None = None,
+            p: NDArray[np.float64] | None = None,
+        ) -> Any: ...
 
     @staticmethod
     def crater_id(values: Sequence[float | None]) -> int: ...
     @staticmethod
-    def crater_ids(rows: NDArray[np.float64]) -> NDArray[np.uint64]: ...
+    def crater_ids(values: NDArray[np.float64]) -> NDArray[np.uint64]: ...
     @staticmethod
     def crater_id_fields() -> list[str]: ...
 
@@ -499,8 +582,8 @@ class scaling_bindings:
         @staticmethod
         def final_to_transient(
             factors: tuple[float, float, float, float],
-            final_diameter: float,
-            morphology_type: str,
+            diameter: float,
+            morphology_type_name: str,
         ) -> float: ...
         def transient_to_final(
             self,
@@ -513,6 +596,16 @@ class scaling_bindings:
     class ImpactModel:
         def __init__(self, *args: Any, **kwargs: Any) -> None: ...
         def sample(self, rng: Any, kind: str, sizes: NDArray[np.float64]) -> dict[str, Any]: ...
+        def sample_one(
+            self,
+            rng: Any,
+            kind: str,
+            size: float,
+            velocity: float | None = None,
+            angle: float | None = None,
+            direction: float | None = None,
+            morphology_type: str | None = None,
+        ) -> dict[str, Any]: ...
 
     @staticmethod
     def material_catalogue() -> dict[str, dict[str, float]]: ...
@@ -531,6 +624,22 @@ class subsurface_bindings:
     SEC_D_MIN: float
     SEC_H_RATIO: float
     SEC_KP1: float
+    DEFAULT_MATERIAL_DENSITY: float
+    DEFAULT_MATERIAL_CONDUCTIVITY: float
+    DEFAULT_MATERIAL_ALBEDO: float
+    DEFAULT_REGOLITH_THRESHOLD: float
+    DEFAULT_GLASS_FRACTION: float
+    DEFAULT_GLASS_ONSET_RADIUS_RATIO: float
+    DEFAULT_SHOCK_RADIUS_RATIO: float
+    DEFAULT_MELT_ENERGY_J_KG: float
+    DEFAULT_AGE_SAMPLE_DEPTH_M: float
+    DEFAULT_AGE_SIGMA_MA: float
+    DEFAULT_AGE_PDF_POINTS: int
+    DEFAULT_EXCAVATION_RATIO: float
+    DEFAULT_SECONDARY_MIXING_FACTOR: float
+    DEFAULT_MAX_LAYERS_PER_FACE: int
+    DEFAULT_MIN_LAYER_THICKNESS_M: float
+    DEFAULT_MERGE_TOLERANCE_M: float
 
     @staticmethod
     def abramov_melt_fraction(
@@ -569,13 +678,25 @@ class subsurface_bindings:
         @property
         def breccia_material(self) -> str | None: ...
         def memory_bytes(self) -> int: ...
-        def add_material(self, *args: Any, **kwargs: Any) -> None: ...
+        def add_material(
+            self,
+            name: str,
+            bulk_density: float = ...,
+            conductivity: float = ...,
+            albedo: float = ...,
+            flow: bool = False,
+            track_age: bool = False,
+        ) -> int: ...
         def set_basement(self, material: str, fragmented: float = 0.0) -> None: ...
-        def set_basement_per_face(self, ids: NDArray[np.int64], fragmented: float = 0.0) -> None: ...
+        def set_basement_per_face(
+            self,
+            basement_ids: NDArray[np.int64],
+            fragmented: float = 0.0,
+        ) -> None: ...
         def add_initial_layer(
             self,
             material: str,
-            thickness: NDArray[np.float64],
+            thicknesses: NDArray[np.float64],
             fragmented: float = 0.0,
         ) -> None: ...
         def set_age_bins(self, time_start: float, time_end: float, bin_width: float) -> None: ...
@@ -591,7 +712,7 @@ class subsurface_bindings:
         def set_compression(self, *args: Any, **kwargs: Any) -> None: ...
         def set_secondary_mixing_factor(self, factor: float) -> None: ...
         def set_secondary_mixing_params(self, *args: Any, **kwargs: Any) -> None: ...
-        def apply_vertical_mixing(self, depths: NDArray[np.float64]) -> None: ...
+        def apply_vertical_mixing(self, mixing_depths: NDArray[np.float64]) -> None: ...
         def apply_poisson_mixing(
             self,
             face_indices: NDArray[np.int64],
@@ -601,7 +722,7 @@ class subsurface_bindings:
         ) -> int: ...
         def apply_poisson_mixing_binned(
             self,
-            bin_face_indices: Sequence[NDArray[np.int64]],
+            bin_indices: Sequence[NDArray[np.int64]],
             bin_depths: Sequence[NDArray[np.float64]],
             bin_probs: Sequence[NDArray[np.float64]],
             seed: int,
@@ -634,17 +755,17 @@ class subsurface_bindings:
         def surface_fraction(
             self,
             material: str,
-            depth: float,
+            depth: float = 0.0,
             face_indices: NDArray[np.int64] | None = None,
         ) -> NDArray[np.float64]: ...
         def surface_albedo(
             self,
-            depth: float,
+            depth: float = 0.0,
             face_indices: NDArray[np.int64] | None = None,
         ) -> NDArray[np.float64]: ...
         def regolith_thickness(
             self,
-            threshold: float,
+            threshold: float = ...,
             face_indices: NDArray[np.int64] | None = None,
         ) -> NDArray[np.float64]: ...
         def fragmented_thickness(
@@ -658,7 +779,7 @@ class subsurface_bindings:
         ) -> NDArray[np.float64]: ...
         def surface_fragmented_fraction(
             self,
-            depth: float,
+            depth: float = 0.0,
             face_indices: NDArray[np.int64] | None = None,
         ) -> NDArray[np.float64]: ...
         def sample_core(
@@ -681,20 +802,34 @@ class subsurface_bindings:
         ) -> NDArray[np.float64]: ...
         def to_ragged(self) -> surface_bindings.RaggedFaceData: ...
         @staticmethod
-        def from_ragged(ragged: surface_bindings.RaggedFaceData) -> subsurface_bindings.CompositionStack: ...
+        def from_ragged(
+            rdata: surface_bindings.RaggedFaceData,
+        ) -> subsurface_bindings.CompositionStack: ...
 
 class surface_bindings:
     HIRESLOCAL_PIX_THRESHOLD_FACTOR: float
+    DEFAULT_SHARD_SIZE: int
 
     class SphericalKDTree:
-        def __init__(self, lon_deg: NDArray[np.float64], lat_deg: NDArray[np.float64]) -> None: ...
-        def query_nearest(self, lon_deg: float, lat_deg: float) -> int: ...
-        def query_nearest_batch(
+        def __init__(
             self,
-            lon_deg: NDArray[np.float64],
-            lat_deg: NDArray[np.float64],
+            x: NDArray[np.float64],
+            y: NDArray[np.float64],
+            z: NDArray[np.float64],
+            radius: float = 1.0,
+        ) -> None: ...
+        def query_nearest(self, lon_deg: float, lat_deg: float) -> int: ...
+        def query_radius(
+            self,
+            lon_deg: float,
+            lat_deg: float,
+            angle_rad: float,
         ) -> NDArray[np.int64]: ...
-        def query_radius(self, lon_deg: float, lat_deg: float, radius_rad: float) -> NDArray[np.int64]: ...
+        def query_nearest_many(
+            self,
+            lons_deg: NDArray[np.float64],
+            lats_deg: NDArray[np.float64],
+        ) -> NDArray[np.int64]: ...
 
     class RaggedFaceData:
         @staticmethod
@@ -812,7 +947,7 @@ class surface_bindings:
     @staticmethod
     def save_grid_store(*args: Any, **kwargs: Any) -> None: ...
     @staticmethod
-    def load_surface_grid(*args: Any, **kwargs: Any) -> dict[str, Any]: ...
+    def load_surface_grid(path: str | Path) -> tuple[dict[str, Any], dict[str, Any]]: ...
     @staticmethod
     def read_grid_attrs(path: str | Path) -> dict[str, Any]: ...
     @staticmethod
@@ -821,7 +956,7 @@ class surface_bindings:
     def load_grid_region(path: str | Path, name: str) -> dict[str, Any] | None: ...
     @staticmethod
     def build_icosphere_voronoi(
-        grid_level: int,
+        gridlevel: int,
         fill_value: int,
     ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.int64]]: ...
     @staticmethod
@@ -834,7 +969,7 @@ class surface_bindings:
     def build_spherical_voronoi_from_hull(
         points: NDArray[np.float64],
         simplices: NDArray[np.int32],
-        tolerance: float,
+        merge_tolerance: float,
         fill_value: int,
     ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.int64]]: ...
     @staticmethod
@@ -905,9 +1040,9 @@ class surface_bindings:
     @staticmethod
     def distribute_points_deserno(
         distance: float,
-        radius: float,
-        lon_range: tuple[float, float],
-        lat_range: tuple[float, float],
+        radius: float = 1.0,
+        lon_range: tuple[float, float] = (-180.0, 180.0),
+        lat_range: tuple[float, float] = (-90.0, 90.0),
     ) -> NDArray[np.float64]: ...
     @staticmethod
     def merge_coincident_nodes(
@@ -918,7 +1053,7 @@ class surface_bindings:
         fill_value: int,
     ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.int64]] | None: ...
     @staticmethod
-    def apply_diffusion(*args: Any, **kwargs: Any) -> None: ...
+    def apply_diffusion(*args: Any, **kwargs: Any) -> NDArray[np.float64]: ...
     @staticmethod
     def build_local_connectivity(*args: Any, **kwargs: Any) -> Any: ...
     @staticmethod
@@ -960,11 +1095,16 @@ class surface_bindings:
 
 class target_bindings:
     GRAVITATIONAL_CONSTANT: float
+    LUNAR_RADIUS_M: float
+    LUNAR_MASS_KG: float
+    LUNAR_SURFACE_GRAVITY: float
 
     @staticmethod
     def target_catalogue() -> dict[str, dict[str, Any]]: ...
     @staticmethod
     def infer_transition_scale_type(material: str) -> str | None: ...
+    @staticmethod
+    def infer_body_name_from_radius(radius_m: float, rel_tol: float) -> str | None: ...
     @staticmethod
     def surface_gravity(mass: float, radius: float) -> float: ...
     @staticmethod
@@ -981,7 +1121,7 @@ class target_bindings:
     def default_production_model(
         target_name: str,
         explicit_neukum: bool = False,
-        requested_version: str | None = None,
+        version: str | None = None,
     ) -> tuple[str, str] | None: ...
 
 class projectile_bindings:

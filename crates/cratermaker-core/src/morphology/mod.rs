@@ -1,3 +1,6 @@
+//! Crater topographic profiles, morphometry scaling, H-field textures, central peaks,
+//! ray systems, and mesh crater emplacement.
+
 pub mod basicmoon;
 pub mod central_peak;
 pub mod form_crater;
@@ -19,6 +22,7 @@ pub struct OverlapReservationTracker {
 }
 
 impl OverlapReservationTracker {
+    /// Construct an empty [`OverlapReservationTracker`].
     pub fn new() -> Self {
         Self::default()
     }

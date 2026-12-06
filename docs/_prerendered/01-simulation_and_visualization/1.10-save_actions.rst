@@ -25,16 +25,65 @@ Track custom surface telemetry during a simulation with save actions
 
 When running simulations, you often want to compute custom diagnostics on intermediate states without having to reload every saved interval afterward. Cratermaker's ``save_actions`` hook lets you register any Python callable to run automatically each time an interval is saved.
 
-In this example, we register a custom ``save_action`` that measures and logs the evolving **RMS topographic roughness** (standard deviation of local elevation), **mean regolith thickness**, and **observed crater count** at every interval during a 3.7 Ga lunar simulation. We then combine Cratermaker's built-in ``"hillshade"`` panel with a custom panel plotting our recorded telemetry via :py:meth:`~cratermaker.core.simulation.Simulation.plot_panels`.
+In this example, we register custom ``save_action`` functions that run at every interval of a 4.2 Ga lunar simulation. The first replaces the default action: instead of writing a hillshade image file at every interval, it captures each hillshade frame in memory so that they can be stitched into an animation. The second measures the evolving **RMS topographic roughness** (standard deviation of local elevation) and the statistical distribution of **regolith thickness**. The third uses :py:meth:`~cratermaker.core.simulation.Simulation.plot_panels` to combine a hillshade overlaid with regolith thickness with two custom panels that plot the telemetry recorded so far. Stitched together, these frames make a second animation in which the time series build up as the simulation runs.
 
-.. GENERATED FROM PYTHON SOURCE LINES 11-83
+.. GENERATED FROM PYTHON SOURCE LINES 11-62
+
+.. code-block:: Python
+
+
+    import matplotlib.animation as animation
+    import matplotlib.pyplot as plt
+    import matplotlib.ticker as ticker
+    import numpy as np
+
+    from cratermaker import Simulation
+
+    simdir = "simdata-1_10"
+    AGE = 4200.0  # Total simulation time in My
+    N_INTERVALS = 100
+    REGOLITH_CMAP = "YlOrBr"
+    FPS = 10
+
+    sim = Simulation(
+        surface="hireslocal",
+        local_location=(0, 0),
+        resolution=1000.0,
+        local_radius=250.0e3,
+        sim_dir=simdir,
+        overwrite=True,
+        seed=87398452,
+        save_observed=False,
+        save_emplaced=False,
+        # With save_actions="default", Cratermaker saves a hillshade image of the surface to sim.plot_dir at every
+        # interval. Here we start from an empty list and instead register our own actions below that capture each frame
+        # in memory and stitch them into animations. To go back to saving the individual hillshade image files, set
+        # save_actions="default" and remove the add_save_action({capture_hillshade_frame: {}}) line below. The other
+        # custom actions added with add_save_action run alongside the default ones either way.
+        save_actions=[],
+    )
+
+
+    def grab_frame(fig) -> np.ndarray:
+        """Render a figure into an RGB array and close it."""
+        fig.canvas.draw()
+        frame = np.asarray(fig.canvas.buffer_rgba())[..., :3].copy()
+        plt.close(fig)
+        return frame
+
+
+    def frames_to_animation(frames: list[np.ndarray]) -> animation.ArtistAnimation:
+        """Stitch a list of RGB frames into a looping Matplotlib animation."""
+        h, w = frames[0].shape[:2]
+        fig = plt.figure(figsize=(w / 100.0, h / 100.0), dpi=100)
+        ax = fig.add_axes((0.0, 0.0, 1.0, 1.0))
+        ax.axis("off")
+        artists = [[ax.imshow(frame, animated=True)] for frame in frames]
+        return animation.ArtistAnimation(fig, artists, interval=1000 / FPS, repeat_delay=2000, blit=True)
 
 
 
-.. image-sg:: /auto_examples/01-simulation_and_visualization/images/sphx_glr_1.10-save_actions_001.png
-   :alt: Time (elapsed): 3700 My   Time (BP): 0 My, Surface Roughness & Regolith Growth
-   :srcset: /auto_examples/01-simulation_and_visualization/images/sphx_glr_1.10-save_actions_001.png
-   :class: sphx-glr-single-img
+
 
 
 .. rst-class:: sphx-glr-script-out
@@ -43,109 +92,356 @@ In this example, we register a custom ``save_action`` that measures and logs the
 
     Creating a new grid
     Center of local region: (0.0, 0.0)
-    Radius of local region: 20.00 km
-    Local region pixel size: 200.0 m
-    Generated 31417 points in the local region.
-    Generated 34705 points in the superdomain region.
-    [iv  0] elapsed=0.00 Ga | RMS elev=   0.0 m | mean regolith=  0.0 m | observed=0
-    [iv  1] elapsed=0.02 Ga | RMS elev=   6.4 m | mean regolith=  1.1 m | observed=1
-    [iv  2] elapsed=0.05 Ga | RMS elev=  10.1 m | mean regolith=  5.1 m | observed=2
-    [iv  3] elapsed=0.08 Ga | RMS elev=  13.3 m | mean regolith=  7.1 m | observed=4
-    [iv  4] elapsed=0.12 Ga | RMS elev=  22.6 m | mean regolith=  9.2 m | observed=5
-    [iv  5] elapsed=0.17 Ga | RMS elev=  18.4 m | mean regolith= 12.2 m | observed=4
-    [iv  6] elapsed=0.25 Ga | RMS elev=  18.5 m | mean regolith= 12.8 m | observed=4
-    [iv  7] elapsed=0.42 Ga | RMS elev=  17.3 m | mean regolith= 24.8 m | observed=5
-    [iv  8] elapsed=1.19 Ga | RMS elev=   9.7 m | mean regolith= 30.7 m | observed=2
-    [iv  9] elapsed=2.44 Ga | RMS elev=   7.3 m | mean regolith= 31.8 m | observed=1
-    [iv 10] elapsed=3.70 Ga | RMS elev=   7.1 m | mean regolith= 33.6 m | observed=1
-
-    (<Figure size 1792x832 with 3 Axes>, [<Axes: >, <Axes: title={'center': 'Surface Roughness & Regolith Growth'}, xlabel='Elapsed Time (Ga)', ylabel='RMS Elevation Roughness (m)'>])
+    Radius of local region: 250.0 km
+    Local region pixel size: 1.000 km
+    Generated 196321 points in the local region.
+    Generated 52314 points in the superdomain region.
 
 
 
 
+.. GENERATED FROM PYTHON SOURCE LINES 63-68
 
-|
+Animate the default hillshade plot
+----------------------------------
+
+This action makes the same hillshade plot as the default save action, but captures it in memory rather than saving it
+to an image file.
+
+.. GENERATED FROM PYTHON SOURCE LINES 68-80
 
 .. code-block:: Python
 
 
-    import numpy as np
+    hillshade_frames: list[np.ndarray] = []
 
-    from cratermaker import Simulation
 
-    simdir = "simdata-1_10"
+    def capture_hillshade_frame(interval: int | None = None, **_kwargs) -> None:
+        """Render the hillshade plot of the current interval into an in-memory frame."""
+        ax = sim.plot(plot_style="hillshade", interval=interval, show=False, save=False, close_when_done=False)
+        hillshade_frames.append(grab_frame(ax.figure))
 
-    sim = Simulation(
-        surface="hireslocal",
-        local_location=(0, 0),
-        resolution=200.0,
-        local_radius=20.0e3,
-        sim_dir=simdir,
-        overwrite=True,
-        save_actions=[],
-        seed=87398452,
-    )
 
-    # Record custom surface diagnostics at each saved interval
+    sim.add_save_action({capture_hillshade_frame: {}})
+
+
+
+
+
+
+
+
+.. GENERATED FROM PYTHON SOURCE LINES 81-88
+
+Record surface telemetry and plot it as it builds up
+----------------------------------------------------
+
+At each interval we record the RMS elevation roughness and summary statistics of the regolith thickness
+distribution (the mean and the 5th, 16th, 84th, and 95th percentiles) on the local region. The two custom panel
+functions plot the history up to the requested interval, with the x-axis fixed to the whole simulation so that the
+curves grow from left to right as the animation plays.
+
+.. GENERATED FROM PYTHON SOURCE LINES 88-213
+
+.. code-block:: Python
+
+
     history: list[dict[str, float]] = []
 
 
-    def record_surface_telemetry(interval: int | None = None, **_kwargs) -> None:
-        """Compute RMS elevation roughness and mean regolith thickness on the local surface."""
+    def local_regolith_thickness() -> np.ndarray:
+        """Regolith thickness on the local region (zero before the first crater creates the variable)."""
         local = sim.surface.local
-        elev = np.asarray(local.face_elevation, dtype=np.float64)
         if "regolith_thickness" in local.uxds:
-            reg = np.asarray(local.uxds["regolith_thickness"].values, dtype=np.float64)
-        else:
-            reg = np.zeros_like(elev)
+            return np.asarray(local.uxds["regolith_thickness"].values, dtype=np.float64)
+        return np.zeros(local.n_face)
+
+
+    def record_surface_telemetry(interval: int | None = None, **_kwargs) -> None:
+        """Compute RMS elevation roughness and regolith thickness statistics on the local surface."""
+        elev = np.asarray(sim.surface.local.face_elevation, dtype=np.float64)
+        reg = local_regolith_thickness()
+        p05, p16, p84, p95 = np.percentile(reg, [5.0, 16.0, 84.0, 95.0])
         row = {
             "interval": int(sim.interval if interval is None else interval),
-            "elapsed_gy": float(sim.elapsed_time) * 1e-3,
+            "elapsed_my": float(sim.elapsed_time),
             "rms_elev_m": float(np.std(elev)),
             "mean_regolith_m": float(np.mean(reg)),
-            "n_observed": int(sim.n_observed),
+            "p05_regolith_m": float(p05),
+            "p16_regolith_m": float(p16),
+            "p84_regolith_m": float(p84),
+            "p95_regolith_m": float(p95),
         }
         history.append(row)
         print(
-            f"[iv {row['interval']:2d}] elapsed={row['elapsed_gy']:.2f} Ga | "
-            f"RMS elev={row['rms_elev_m']:6.1f} m | mean regolith={row['mean_regolith_m']:5.1f} m | "
-            f"observed={row['n_observed']}"
+            f"[iv {row['interval']:3d}] elapsed={row['elapsed_my']:6.0f} My | "
+            f"RMS elev={row['rms_elev_m']:6.1f} m | mean regolith={row['mean_regolith_m']:5.1f} m"
         )
 
 
+    def history_column(key: str, interval: int) -> np.ndarray:
+        """Return one column of the telemetry history, up to and including ``interval``.
+
+        The initial state (zero elapsed time) is left out, because it cannot be shown on the logarithmic time axis.
+        """
+        return np.array([r[key] for r in history if 0 < r["interval"] <= interval], dtype=np.float64)
+
+
+    def set_time_axis(ax) -> None:
+        """Fix the time axis to span the whole simulation.
+
+        The impact flux declines steeply with time, so most of the change happens early on. A logarithmic time axis
+        spreads out this early evolution while still showing the whole simulation.
+        """
+        ax.set_xscale("log")
+        ax.set_xlim(1.0, AGE)
+        ax.xaxis.set_major_formatter(ticker.LogFormatter())
+        ax.set_xlabel("Elapsed Time (My)")
+
+
+    def plot_rms_roughness(_sim, ax, interval) -> None:
+        """Custom panel plotting the RMS elevation roughness vs. time."""
+        rms_m = history_column("rms_elev_m", interval)
+        ax.plot(history_column("elapsed_my", interval), rms_m, color="#2b8cbe", lw=2.0)
+        set_time_axis(ax)
+        ax.set_ylim(10.0, 4000.0)
+        ax.set_yscale("log")
+        # Label with plain numbers, including minor ticks when the range spans less than a decade
+        ax.yaxis.set_major_formatter(ticker.LogFormatter())
+        ax.yaxis.set_minor_formatter(ticker.LogFormatter(labelOnlyBase=False))
+        ax.set_ylabel("RMS Elevation Roughness (m)")
+        ax.set_title("Surface Roughness")
+        ax.tick_params(direction="in", top=True, right=True)
+
+
+    def plot_regolith_thickness(_sim, ax, interval) -> None:
+        """Custom panel plotting the regolith thickness distribution vs. time."""
+        color = plt.get_cmap(REGOLITH_CMAP)(0.75)
+        t_my = history_column("elapsed_my", interval)
+        p95 = history_column("p95_regolith_m", interval)
+        ax.fill_between(t_my, history_column("p05_regolith_m", interval), p95, color=color, alpha=0.18, lw=0, label="5th–95th pct")
+        ax.fill_between(
+            t_my,
+            history_column("p16_regolith_m", interval),
+            history_column("p84_regolith_m", interval),
+            color=color,
+            alpha=0.38,
+            lw=0,
+            label="16th–84th pct",
+        )
+        ax.plot(t_my, history_column("mean_regolith_m", interval), color=color, lw=2.0, label="Mean")
+        set_time_axis(ax)
+        ax.set_ylim(0.0, 4000.0)
+        ax.set_ylabel("Regolith Thickness (m)")
+        ax.set_title("Regolith Growth")
+        ax.tick_params(direction="in", top=True, right=True)
+        ax.legend(loc="lower right", frameon=False, fontsize=9)
+
+
+    panel_frames: list[np.ndarray] = []
+
+
+    def capture_panels_frame(interval: int | None = None, **_kwargs) -> None:
+        """Render the multi-panel telemetry figure of the current interval into an in-memory frame."""
+        regolith_overlay = {
+            "variable": local_regolith_thickness(),
+            "variable_name": "Regolith Thickness",
+            "units": "m",
+            "cmap": REGOLITH_CMAP,
+            "blend_mode": "overlay",
+            "vmin": 0.0,
+            "vmax": 4000.0,
+        }
+        fig, _ = sim.plot_panels(
+            panels=[("hillshade", regolith_overlay), plot_rms_roughness, plot_regolith_thickness],
+            interval=interval,
+            figsize=(15.0, 5.0),
+            dpi=100,
+            width_ratios=[1.0, 1.0, 1.0],
+            show=False,
+            save=False,
+        )
+        panel_frames.append(grab_frame(fig))
+
+
+    # Save actions run in the order they were added, so the telemetry is recorded before the panels are drawn
     sim.add_save_action({record_surface_telemetry: {}})
+    sim.add_save_action({capture_panels_frame: {}})
 
-    sim.run(age=3700, n_intervals=10)
-
-
-    def plot_telemetry(_sim, ax, _interval) -> None:
-        """Custom panel plotting the RMS topographic roughness and mean regolith thickness."""
-        t_gy = [r["elapsed_gy"] for r in history]
-        rms_m = [r["rms_elev_m"] for r in history]
-        reg_m = [r["mean_regolith_m"] for r in history]
-
-        ax.plot(t_gy, rms_m, "-o", color="#2b8cbe", lw=1.8, ms=4.5, label="RMS elevation (m)")
-        ax.set_xlabel("Elapsed Time (Ga)")
-        ax.set_ylabel("RMS Elevation Roughness (m)", color="#2b8cbe")
-        ax.tick_params(direction="in", top=True)
-
-        ax2 = ax.twinx()
-        ax2.plot(t_gy, reg_m, "--s", color="#d95f02", lw=1.6, ms=4.0, label="Mean regolith (m)")
-        ax2.set_ylabel("Mean Regolith Thickness (m)", color="#d95f02")
-        ax2.tick_params(direction="in")
-
-        lines = ax.get_lines() + ax2.get_lines()
-        ax.legend(lines, [line.get_label() for line in lines], loc="upper left", frameon=False, fontsize=9)
-        ax.set_title("Surface Roughness & Regolith Growth")
+    sim.run(age=AGE, n_intervals=N_INTERVALS)
 
 
-    sim.plot_panels(["hillshade", plot_telemetry], show=True, save=False)
+
+
+
+.. rst-class:: sphx-glr-script-out
+
+ .. code-block:: none
+
+    [iv   0] elapsed=     0 My | RMS elev=   0.0 m | mean regolith=  0.0 m
+    [iv   1] elapsed=     1 My | RMS elev=1805.0 m | mean regolith=1121.6 m
+    [iv   2] elapsed=     3 My | RMS elev=1839.3 m | mean regolith=1168.8 m
+    [iv   3] elapsed=     4 My | RMS elev=1836.8 m | mean regolith=1171.3 m
+    [iv   4] elapsed=     6 My | RMS elev=1835.3 m | mean regolith=1176.7 m
+    [iv   5] elapsed=     8 My | RMS elev=1841.3 m | mean regolith=1194.1 m
+    [iv   6] elapsed=     9 My | RMS elev=1841.1 m | mean regolith=1194.7 m
+    [iv   7] elapsed=    11 My | RMS elev=1840.9 m | mean regolith=1200.8 m
+    [iv   8] elapsed=    12 My | RMS elev=1841.4 m | mean regolith=1202.0 m
+    [iv   9] elapsed=    14 My | RMS elev=1842.7 m | mean regolith=1216.1 m
+    [iv  10] elapsed=    15 My | RMS elev=1848.9 m | mean regolith=1231.0 m
+    [iv  11] elapsed=    17 My | RMS elev=1848.5 m | mean regolith=1231.6 m
+    [iv  12] elapsed=    19 My | RMS elev=1851.1 m | mean regolith=1236.3 m
+    [iv  13] elapsed=    20 My | RMS elev=1865.7 m | mean regolith=1237.8 m
+    [iv  14] elapsed=    22 My | RMS elev=1865.5 m | mean regolith=1242.7 m
+    [iv  15] elapsed=    24 My | RMS elev=1867.1 m | mean regolith=1256.3 m
+    [iv  16] elapsed=    26 My | RMS elev=1867.3 m | mean regolith=1259.8 m
+    [iv  17] elapsed=    27 My | RMS elev=1868.6 m | mean regolith=1264.2 m
+    [iv  18] elapsed=    29 My | RMS elev=1874.8 m | mean regolith=1263.7 m
+    [iv  19] elapsed=    31 My | RMS elev=1862.2 m | mean regolith=1278.3 m
+    [iv  20] elapsed=    33 My | RMS elev=1862.2 m | mean regolith=1279.7 m
+    [iv  21] elapsed=    35 My | RMS elev=1860.6 m | mean regolith=1282.0 m
+    [iv  22] elapsed=    36 My | RMS elev=1862.4 m | mean regolith=1285.6 m
+    [iv  23] elapsed=    38 My | RMS elev=1869.3 m | mean regolith=1287.6 m
+    [iv  24] elapsed=    40 My | RMS elev=1871.2 m | mean regolith=1294.6 m
+    [iv  25] elapsed=    42 My | RMS elev=1893.7 m | mean regolith=1315.6 m
+    [iv  26] elapsed=    44 My | RMS elev=1891.9 m | mean regolith=1336.2 m
+    [iv  27] elapsed=    46 My | RMS elev=1882.8 m | mean regolith=1388.9 m
+    [iv  28] elapsed=    48 My | RMS elev=3429.3 m | mean regolith=1661.0 m
+    [iv  29] elapsed=    50 My | RMS elev=3430.7 m | mean regolith=1665.7 m
+    [iv  30] elapsed=    52 My | RMS elev=3443.6 m | mean regolith=1668.2 m
+    [iv  31] elapsed=    54 My | RMS elev=3411.3 m | mean regolith=1740.2 m
+    [iv  32] elapsed=    57 My | RMS elev=3443.3 m | mean regolith=1732.4 m
+    [iv  33] elapsed=    59 My | RMS elev=3446.0 m | mean regolith=1730.8 m
+    [iv  34] elapsed=    61 My | RMS elev=3447.4 m | mean regolith=1731.8 m
+    [iv  35] elapsed=    63 My | RMS elev=3489.3 m | mean regolith=1777.4 m
+    [iv  36] elapsed=    66 My | RMS elev=3490.9 m | mean regolith=1782.9 m
+    [iv  37] elapsed=    68 My | RMS elev=3494.4 m | mean regolith=1790.4 m
+    [iv  38] elapsed=    70 My | RMS elev=3494.4 m | mean regolith=1792.5 m
+    [iv  39] elapsed=    73 My | RMS elev=3488.0 m | mean regolith=1799.8 m
+    [iv  40] elapsed=    75 My | RMS elev=3489.2 m | mean regolith=1802.7 m
+    [iv  41] elapsed=    78 My | RMS elev=3488.1 m | mean regolith=1803.1 m
+    [iv  42] elapsed=    80 My | RMS elev=3489.0 m | mean regolith=1806.1 m
+    [iv  43] elapsed=    83 My | RMS elev=3487.0 m | mean regolith=1807.6 m
+    [iv  44] elapsed=    85 My | RMS elev=3405.5 m | mean regolith=2369.7 m
+    [iv  45] elapsed=    88 My | RMS elev=3406.5 m | mean regolith=2376.7 m
+    [iv  46] elapsed=    91 My | RMS elev=3404.6 m | mean regolith=2377.2 m
+    [iv  47] elapsed=    93 My | RMS elev=3402.0 m | mean regolith=2378.6 m
+    [iv  48] elapsed=    96 My | RMS elev=3403.2 m | mean regolith=2382.9 m
+    [iv  49] elapsed=    99 My | RMS elev=3404.3 m | mean regolith=2387.7 m
+    [iv  50] elapsed=   102 My | RMS elev=3402.9 m | mean regolith=2397.3 m
+    [iv  51] elapsed=   105 My | RMS elev=3404.1 m | mean regolith=2413.3 m
+    [iv  52] elapsed=   108 My | RMS elev=3401.6 m | mean regolith=2431.1 m
+    [iv  53] elapsed=   111 My | RMS elev=3404.7 m | mean regolith=2429.6 m
+    [iv  54] elapsed=   114 My | RMS elev=3404.4 m | mean regolith=2429.5 m
+    [iv  55] elapsed=   118 My | RMS elev=3406.5 m | mean regolith=2437.0 m
+    [iv  56] elapsed=   121 My | RMS elev=3406.8 m | mean regolith=2448.4 m
+    [iv  57] elapsed=   124 My | RMS elev=3407.3 m | mean regolith=2453.9 m
+    [iv  58] elapsed=   128 My | RMS elev=3426.8 m | mean regolith=2446.6 m
+    [iv  59] elapsed=   132 My | RMS elev=3427.8 m | mean regolith=2447.1 m
+    [iv  60] elapsed=   135 My | RMS elev=3650.4 m | mean regolith=2425.1 m
+    [iv  61] elapsed=   139 My | RMS elev=3650.2 m | mean regolith=2428.1 m
+    [iv  62] elapsed=   143 My | RMS elev=3650.8 m | mean regolith=2429.9 m
+    [iv  63] elapsed=   147 My | RMS elev=3673.3 m | mean regolith=2596.5 m
+    [iv  64] elapsed=   151 My | RMS elev=3673.8 m | mean regolith=2601.3 m
+    [iv  65] elapsed=   155 My | RMS elev=3670.4 m | mean regolith=2603.4 m
+    [iv  66] elapsed=   160 My | RMS elev=3669.6 m | mean regolith=2603.4 m
+    [iv  67] elapsed=   164 My | RMS elev=3669.3 m | mean regolith=2603.3 m
+    [iv  68] elapsed=   169 My | RMS elev=3660.2 m | mean regolith=2609.8 m
+    [iv  69] elapsed=   174 My | RMS elev=3665.5 m | mean regolith=2617.6 m
+    [iv  70] elapsed=   178 My | RMS elev=3668.4 m | mean regolith=2619.0 m
+    [iv  71] elapsed=   184 My | RMS elev=3692.0 m | mean regolith=2751.3 m
+    [iv  72] elapsed=   189 My | RMS elev=3691.6 m | mean regolith=2751.0 m
+    [iv  73] elapsed=   194 My | RMS elev=3691.3 m | mean regolith=2751.5 m
+    [iv  74] elapsed=   200 My | RMS elev=3690.9 m | mean regolith=2751.4 m
+    [iv  75] elapsed=   206 My | RMS elev=3691.0 m | mean regolith=2752.0 m
+    [iv  76] elapsed=   212 My | RMS elev=3680.2 m | mean regolith=2755.2 m
+    [iv  77] elapsed=   219 My | RMS elev=3681.0 m | mean regolith=2761.3 m
+    [iv  78] elapsed=   226 My | RMS elev=3681.7 m | mean regolith=2763.9 m
+    [iv  79] elapsed=   233 My | RMS elev=3683.8 m | mean regolith=2773.7 m
+    [iv  80] elapsed=   240 My | RMS elev=3717.9 m | mean regolith=2795.8 m
+    [iv  81] elapsed=   248 My | RMS elev=3718.3 m | mean regolith=2794.2 m
+    [iv  82] elapsed=   257 My | RMS elev=3717.2 m | mean regolith=2793.4 m
+    [iv  83] elapsed=   266 My | RMS elev=3721.0 m | mean regolith=2795.0 m
+    [iv  84] elapsed=   275 My | RMS elev=3720.0 m | mean regolith=2795.0 m
+    [iv  85] elapsed=   285 My | RMS elev=3696.7 m | mean regolith=2831.1 m
+    [iv  86] elapsed=   296 My | RMS elev=3695.1 m | mean regolith=2836.7 m
+    [iv  87] elapsed=   308 My | RMS elev=3698.2 m | mean regolith=2884.1 m
+    [iv  88] elapsed=   321 My | RMS elev=3710.7 m | mean regolith=2902.2 m
+    [iv  89] elapsed=   335 My | RMS elev=3712.3 m | mean regolith=2916.4 m
+    [iv  90] elapsed=   351 My | RMS elev=3712.5 m | mean regolith=2915.4 m
+    [iv  91] elapsed=   368 My | RMS elev=3718.1 m | mean regolith=2928.6 m
+    [iv  92] elapsed=   388 My | RMS elev=3701.6 m | mean regolith=2951.3 m
+    [iv  93] elapsed=   412 My | RMS elev=3700.2 m | mean regolith=2952.5 m
+    [iv  94] elapsed=   439 My | RMS elev=3700.7 m | mean regolith=2955.3 m
+    [iv  95] elapsed=   473 My | RMS elev=3700.0 m | mean regolith=2955.3 m
+    [iv  96] elapsed=   518 My | RMS elev=3701.0 m | mean regolith=2954.0 m
+    [iv  97] elapsed=   582 My | RMS elev=3700.1 m | mean regolith=2954.3 m
+    [iv  98] elapsed=   698 My | RMS elev=3698.5 m | mean regolith=2953.2 m
+    [iv  99] elapsed=  1346 My | RMS elev=3698.3 m | mean regolith=2953.8 m
+    [iv 100] elapsed=  4200 My | RMS elev=3698.3 m | mean regolith=2957.9 m
+
+
+
+
+.. GENERATED FROM PYTHON SOURCE LINES 214-218
+
+Stitch the frames into animations
+---------------------------------
+
+Each animation is also saved as an MP4 file in the simulation's plot directory (this requires ``ffmpeg``).
+
+.. GENERATED FROM PYTHON SOURCE LINES 218-223
+
+.. code-block:: Python
+
+
+    sim.plot_dir.mkdir(parents=True, exist_ok=True)
+    hillshade_anim = frames_to_animation(hillshade_frames)
+    hillshade_anim.save(sim.plot_dir / "hillshade.mp4", fps=FPS)
+
+
+
+
+.. video:: /auto_examples/01-simulation_and_visualization/images/sphx_glr_1.10-save_actions_001.mp4
+   :class: sphx-glr-single-img
+   :height: 800
+   :width: 800
+   :autoplay:
+   :loop:
+
+
+
+
+
+
+.. GENERATED FROM PYTHON SOURCE LINES 224-229
+
+.. code-block:: Python
+
+
+    panels_anim = frames_to_animation(panel_frames)
+    panels_anim.save(sim.plot_dir / "telemetry.mp4", fps=FPS)
+
+    plt.show()
+
+
+
+.. video:: /auto_examples/01-simulation_and_visualization/images/sphx_glr_1.10-save_actions_002.mp4
+   :class: sphx-glr-single-img
+   :height: 500
+   :width: 1500
+   :autoplay:
+   :loop:
+
+
+
+
+
 
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 18.556 seconds)
+   **Total running time of the script:** (4 minutes 51.256 seconds)
 
 
 .. _sphx_glr_download_auto_examples_01-simulation_and_visualization_1.10-save_actions.py:

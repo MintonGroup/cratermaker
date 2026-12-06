@@ -253,44 +253,7 @@ class _CountingExportMixin:
 
         from cratermaker.components.crater import _convert_tuple_vars
         from cratermaker.constants import VECTOR_DRIVER_TO_EXTENSION_MAP
-
-        def shp_key_fix(columns: list[str]) -> dict[str, str]:
-            """Map column names to unique <=10-character uppercase ESRI Shapefile field names."""
-            alt_names = {
-                "projectile_": "proj",
-                "morphology_": "morph",
-                "diameter": "diam",
-                "longitude": "lon",
-                "latitude": "lat",
-                "density": "dens",
-                "velocity": "vel",
-                "direction": "dir",
-                "location": "loc",
-                "angle": "ang",
-                "transient_": "tr",
-                "semimajor_axis": "a",
-                "semiminor_axis": "b",
-                "orientation": "orient",
-                "measured_": "meas",
-                "degradation_state": "kdeg",
-            }
-            used: set[str] = set()
-            mapping: dict[str, str] = {}
-            for col in columns:
-                key = col
-                for long, short in alt_names.items():
-                    if long in key:
-                        key = key.replace(long, short)
-                base = key[:10].upper()
-                cand = base
-                suffix = 1
-                while cand in used:
-                    s = str(suffix)
-                    cand = f"{base[: 10 - len(s)]}{s}"
-                    suffix += 1
-                used.add(cand)
-                mapping[col] = cand
-            return mapping
+        from cratermaker.utils.general_utils import shp_key_fix
 
         if driver.upper() == "SHP":
             driver = "ESRI Shapefile"

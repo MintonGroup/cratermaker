@@ -1,7 +1,10 @@
+//! PyO3 bindings for Zarr v3 keyframe-sharded surface variable and ragged-data persistence.
+
 use crate::convert::{
     attrs_from_py, attrs_to_py, extract_time_variables, time_variables_to_py, to_py_err,
 };
 use crate::surface::ragged_bindings::PyRaggedFaceData;
+use cratermaker_core::DEFAULT_SHARD_SIZE;
 use cratermaker_core::surface::storage::{SurfaceStore, VarData, VarPayload};
 use numpy::ndarray::{ArrayD, IxDyn};
 use numpy::{PyArrayDyn, PyReadonlyArrayDyn};
@@ -161,8 +164,9 @@ pub struct PySurfaceStore {
 
 #[pymethods]
 impl PySurfaceStore {
+    /// Open or create a sharded Zarr v3 surface store at `store_dir`.
     #[new]
-    #[pyo3(signature = (store_dir, shard_size=Some(50), storage_precision=None))]
+    #[pyo3(signature = (store_dir, shard_size=Some(DEFAULT_SHARD_SIZE), storage_precision=None))]
     pub fn new(
         py: Python<'_>,
         store_dir: String,
@@ -175,6 +179,7 @@ impl PySurfaceStore {
         Ok(Self { inner })
     }
 
+    /// Persist static (time-invariant) surface variables in the store.
     pub fn save_static(&mut self, py: Python<'_>, vars: &Bound<'_, PyDict>) -> PyResult<()> {
         let payloads = py_dict_to_payloads(vars)?;
         let inner = &mut self.inner;
@@ -182,6 +187,7 @@ impl PySurfaceStore {
             .map_err(to_py_err)
     }
 
+    /// Persist dynamic surface variables for `interval`, returning `true` if a new keyframe was written.
     #[pyo3(signature = (interval, vars, time_variables=None))]
     pub fn save_interval(
         &mut self,
@@ -197,6 +203,7 @@ impl PySurfaceStore {
             .map_err(to_py_err)
     }
 
+    /// Load dynamic (and optionally static) surface variables at `interval`.
     #[pyo3(signature = (interval, var_names=None, include_static=true))]
     pub fn load_interval<'py>(
         &self,
@@ -212,6 +219,7 @@ impl PySurfaceStore {
         payloads_to_py_dict(py, payloads)
     }
 
+    /// Step incrementally from `from_interval` (`current_state`) to `to_interval` via XOR deltas.
     #[pyo3(signature = (from_interval, to_interval, current_state, var_names=None))]
     pub fn step_interval<'py>(
         &self,
@@ -229,10 +237,12 @@ impl PySurfaceStore {
         payloads_to_py_dict(py, next)
     }
 
+    /// Return sorted interval numbers currently saved in the store.
     pub fn get_saved_interval_numbers(&self) -> Vec<i64> {
         self.inner.get_saved_interval_numbers()
     }
 
+    /// Return `interval -> {name -> value}` scalar time variables recorded in the store.
     #[pyo3(signature = (interval=None))]
     pub fn get_time_variables<'py>(
         &self,
@@ -242,12 +252,14 @@ impl PySurfaceStore {
         time_variables_to_py(py, self.inner.get_time_variables(interval))
     }
 
+    /// Delete all saved surface intervals at or after `interval`.
     pub fn truncate_from(&mut self, py: Python<'_>, interval: i64) -> PyResult<()> {
         let inner = &mut self.inner;
         py.detach(|| inner.truncate_from(interval))
             .map_err(to_py_err)
     }
 
+    /// Persist named [`PyRaggedFaceData`] entries at `interval`.
     pub fn save_ragged_interval(
         &mut self,
         py: Python<'_>,
@@ -265,10 +277,12 @@ impl PySurfaceStore {
             .map_err(to_py_err)
     }
 
+    /// List all ragged variable names persisted at `interval`.
     pub fn list_ragged_names(&self, interval: i64) -> Vec<String> {
         self.inner.list_ragged_names(interval)
     }
 
+    /// Load named (or all) [`PyRaggedFaceData`] entries persisted at `interval`.
     #[pyo3(signature = (interval, names=None))]
     pub fn load_ragged_interval<'py>(
         &self,

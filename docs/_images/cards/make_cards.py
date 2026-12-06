@@ -34,8 +34,6 @@ from pathlib import Path
 
 import numpy as np
 from common import (
-    CARD_DPI,
-    CARD_SIZE_IN,
     OUT_DIR,
     SEED,
     WINDOW_SIZE,
@@ -46,7 +44,6 @@ from common import (
     run_dir,
     save_image_card,
     save_plot_card,
-    theme,
 )
 
 from cratermaker import Simulation
@@ -84,11 +81,11 @@ def local_sim(
     """
     local_radius = extent * radius
     return Simulation(
-        simdir=run_dir(name),
+        sim_dir=run_dir(name),
         surface="hireslocal",
         local_location=location,
         local_radius=local_radius,
-        pix=local_radius / npix,
+        resolution=local_radius / npix,
         seed=SEED,
         ask_overwrite=False,
         reset=reset,
@@ -138,12 +135,12 @@ def crater():
 
 @card
 def subsurface():
-    """Ejecta thickness draped over hillshade around a fresh crater."""
+    """Regolith thickness draped over hillshade around a fresh crater."""
     radius = 10.0e3
     sim = local_sim("subsurface", radius)
     sim.emplace(radius=radius, location=(0.0, 0.0))
     fig, (ax,) = card_axes()
-    plot_terrain(sim, ax, variable_name="ejecta_thickness", cmap="magma")
+    plot_terrain(sim, ax, variable_name="regolith_thickness", cmap="magma")
     save_image_card(fig, "subsurface")
 
 
@@ -248,10 +245,10 @@ def defaults():
     import matplotlib.pyplot as plt
     from matplotlib.patches import FancyBboxPatch
 
-    sim = Simulation(simdir=run_dir("defaults"), ask_overwrite=False, reset=True)
+    sim = Simulation(sim_dir=run_dir("defaults"), ask_overwrite=False, reset=True)
     nodes = [
         ("Target", f"{sim.target.name}"),
-        ("Surface", f"{sim.surface._component_name} (level {sim.surface.gridlevel})"),
+        ("Surface", f"{sim.surface._component_name} (level {sim.surface.grid_level})"),
         ("Production", f"{sim.production._component_name} ({sim.production.version})"),
         ("Projectile", sim.projectile._component_name),
         ("Scaling", sim.scaling._component_name),
@@ -419,17 +416,17 @@ def projectile():
     """Impact velocity distributions of the default projectile populations on several bodies."""
     import matplotlib.pyplot as plt
 
-    from cratermaker import Projectile
+    from cratermaker import Projectile, Rng
     from cratermaker.utils.montecarlo_utils import get_random_velocity
 
     bodies = ["Mercury", "Moon", "Mars", "Ceres", "Europa", "Pluto"]
-    rng = np.random.default_rng(SEED)
+    rng = Rng(seed=SEED)
     bins = np.geomspace(0.8, 100, 60)  # km/s
     centers = np.sqrt(bins[1:] * bins[:-1])
     curves = {}
     for body in bodies:
         proj = Projectile(target=body)
-        v = get_random_velocity(proj.projectile_mean_velocity, proj.target.escape_velocity, size=200000, rng=rng) * 1e-3
+        v = get_random_velocity(proj.mean_velocity, proj.target.escape_velocity, size=200000, rng=rng) * 1e-3
         # Density per log-velocity interval, so curves at 2 and 40 km/s have comparable shapes
         hist, _ = np.histogram(np.log10(v), bins=np.log10(bins), density=True)
         curves[body] = (proj._component_name, hist)

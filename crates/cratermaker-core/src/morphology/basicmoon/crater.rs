@@ -1,39 +1,53 @@
 //! `BasicMoonCrater` morphometric struct and breccia-lens geometry.
 
 use super::profile::basicmoon_parts_one;
-use crate::morphology::smootherstep;
+use crate::morphology::{smootherstep, smoothstep};
 
-/// Defines crater dimensions for surface modification computations.
-///
-/// Used to parameterize the final crater size in meters.
+/// Axisymmetric and 3-D peak/scarp morphometric parameters defining a lunar-like impact crater.
 #[derive(Clone, Copy, Debug)]
 pub struct BasicMoonCrater {
+    /// Rim-crest diameter at formation (m).
     pub diameter: f64,
+    /// Rim-crest radius at formation (m).
     pub radius: f64,
+    /// Optional transient cavity radius (m) used for simple-crater breccia-lens scaling.
     pub transient_radius: Option<f64>,
+    /// Crater floor elevation relative to the reference plane (m, non-positive).
     pub floor_elevation: f64,
+    /// Flat floor radius (m).
     pub floor_radius: f64,
+    /// Dimensionless wall curvature parameter in `[0, 1]`.
     pub wall_curvature: f64,
+    /// Dimensionless floor-to-wall fillet blend parameter in `[0, 1]`.
     pub floor_blend: f64,
+    /// Radial width parameter of the rim flank (m).
     pub rim_width: f64,
+    /// Rim-crest height above the reference plane (m).
     pub rim_height: f64,
+    /// Fraction of rim-crest height composed of ejecta in `[0, 1]`.
     pub frac_ejrim: f64,
+    /// Exterior ejecta thickness power-law exponent (negative).
     pub ejprofile: f64,
+    /// Height of the central peak or peak ring above the floor (m).
     pub peak_height: f64,
+    /// Gaussian radial width of the central peak or peak ring (m).
     pub peak_width: f64,
+    /// Radial offset of the peak-ring crest from the crater center (m; `0` for central peaks).
     pub peak_ring_radius: f64,
-    /// Offset of the center of the central peak or peak ring from the crater center: its distance (m) and bearing (degrees,
-    /// clockwise from north). Used by the realmoon peak model; the basic profile is axisymmetric.
+    /// Offset distance of the center of the central peak or peak ring from the crater center (m).
+    /// Used by the realmoon 3-D peak model; the basic profile is axisymmetric.
     pub peak_center_distance: f64,
+    /// Azimuth of the central-peak / peak-ring center offset (degrees clockwise from north).
     pub peak_center_bearing: f64,
-    /// Elongation of the central peak (the ratio of its long to its short axis, at least 1; peak rings stay circular) and the
-    /// bearing of its long axis (degrees, clockwise from north). Used by the realmoon peak model.
+    /// Ratio of the central peak's major axis to its minor axis (`>= 1.0`; peak rings remain circular).
     pub peak_elongation: f64,
+    /// Azimuth of the central peak's major axis (degrees clockwise from north).
     pub peak_elongation_bearing: f64,
     /// Seed of the noise of the realmoon peak model (the columns of the peak and the variation of their critical angle).
     pub peak_seed: u64,
-    /// Tilt of the crater floor from level (degrees) and the bearing it descends towards (degrees, clockwise from north).
+    /// Tilt of the crater floor from level (degrees).
     pub floor_tilt: f64,
+    /// Azimuth towards which the tilted crater floor descends (degrees clockwise from north).
     pub floor_tilt_bearing: f64,
     /// Whether the crater has a flat floor that is level (tilted by `floor_tilt`) rather than following the reference plane:
     /// true for transitional and complex craters, false for simple craters, which follow the local topography.
@@ -91,9 +105,9 @@ impl BasicMoonCrater {
         if self.diameter >= REBOUND_ONSET.1 {
             return 1.0;
         }
-        let u = ((self.diameter / REBOUND_ONSET.0).ln() / (REBOUND_ONSET.1 / REBOUND_ONSET.0).ln())
-            .clamp(0.0, 1.0);
-        u * u * (3.0 - 2.0 * u)
+        smoothstep(
+            (self.diameter / REBOUND_ONSET.0).ln() / (REBOUND_ONSET.1 / REBOUND_ONSET.0).ln(),
+        )
     }
 
     /// Ratio of the 1-D axisymmetric ejecta volume to the 1-D net cavity excavation volume on a flat plane (`1.0` when balanced,
@@ -184,8 +198,3 @@ impl BasicMoonCrater {
         }
     }
 }
-
-// Computes a either a crater and/or ejecta 1D profile array from input radial distances and reference elevations using the model of
-// Minton et al. (2026)
-//
-//

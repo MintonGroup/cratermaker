@@ -42,13 +42,13 @@ class DataSurface(HiResLocalSurface):
         Flag to indicate whether to reset the surface. Default is True.
     regrid : bool, optional
         Flag to indicate whether to regrid the surface. Default is False.
-    simdir : str | Path
-        |simdir|
-    pix : FloatLike | None, optional
-        The approximate face size inside the local region in meters. This will be used to determine the target resolution of the DEM data to be used. The actual resolution may be different based on the available DEM data. Note that if you provide a list of DEM files using the `dem_file_list` parameter, this value will be ignored. If None, is set, and no file(s) are provided, a default resolution that creates approximately 1e6 faces in the local region will be used.
+    sim_dir : str | Path, optional
+        |sim_dir|
+    resolution : FloatLike | None, optional
+        The approximate face size inside the local region in meters. This will be used to determine the target resolution of the DEM data to be used. The actual resolution may be different based on the available DEM data. Note that if you provide a list of DEM files using the `dem_file_list` parameter, this value will be ignored. If None is set and no file(s) are provided, a default resolution that creates approximately 1e6 faces in the local region will be used.
     dem_file_list : list of str | Path, optional
         A list of one or more DEM files or urls links to files to be used for the local region. If not provided, a set of files will be determined based on the location and radius of the region. It will chose a set of files that fully covers the local region with approximately 1e6 faces.
-    superdomain_dem_file :  str | Path, optional
+    superdomain_dem_file : str | Path, optional
         A global DEM file or url link to a file to be used for the superdomain region. If not provided, a default global DEM file will be used based on the target body.
     **kwargs : Any
         |kwargs|
@@ -72,11 +72,13 @@ class DataSurface(HiResLocalSurface):
         target: Target | str | None = None,
         reset: bool = True,
         regrid: bool = False,
-        simdir: str | Path | None = None,
-        pix: FloatLike | None = None,
+        sim_dir: str | Path | None = None,
         resolution: FloatLike | None = None,
         dem_file_list: list[str] | list[Path] | None = None,
         superdomain_dem_file: str | Path | None = None,
+        *,
+        pix: FloatLike | None = None,
+        simdir: str | Path | None = None,
         **kwargs: Any,
     ):
         from cratermaker.utils.general_utils import _warn_deprecated, coerce_length
@@ -115,6 +117,7 @@ class DataSurface(HiResLocalSurface):
             target=target,
             reset=reset,
             regrid=regrid,
+            sim_dir=sim_dir,
             simdir=simdir,
             **kwargs,
         )

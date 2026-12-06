@@ -5,7 +5,7 @@ How it works
 ------------
 1. Examples remain clean user-facing scripts (no environment checks or Sphinx boilerplate).
 2. Any gallery example calling ``show3d()`` or instantiating ``Simulation(...)`` with a real surface
-   (i.e. excluding dummy ``gridlevel=0`` setups) is automatically managed by this extension. This can
+   (i.e. excluding dummy ``grid_level=0`` setups) is automatically managed by this extension. This can
    also be overridden per file with a ``# cratermaker: prerender=true|false`` comment.
 3. Local pre-render build (``make -C docs prerender`` or ``CRATERMAKER_PRERENDER=1``):
    - Unchanged examples with an up-to-date cache in ``docs/_prerendered/`` are restored first so only new or
@@ -102,7 +102,7 @@ def compute_text_md5(source: str | bytes) -> str:
     else:
         raw_text = source
     normalized = io.StringIO(raw_text, newline=None).read()
-    return hashlib.md5(normalized.encode("utf-8", errors="surrogateescape")).hexdigest()
+    return hashlib.md5(normalized.encode("utf-8", errors="surrogateescape"), usedforsecurity=False).hexdigest()
 
 
 def _file_text_md5(src_file: Path) -> str:
@@ -153,9 +153,10 @@ def _is_lfs_pointer(file_path: Path) -> bool:
             return False
         with file_path.open("rb") as f:
             header = f.read(len(_LFS_POINTER_PREFIX))
-        return header == _LFS_POINTER_PREFIX
     except OSError:
         return False
+    else:
+        return header == _LFS_POINTER_PREFIX
 
 
 def _matching_images(images_dir: Path, stem: str) -> list[Path]:
@@ -184,7 +185,7 @@ def _iter_gallery_pairs(app: Sphinx) -> list[tuple[Path, Path]]:
         examples_dirs = [examples_dirs]
     if isinstance(gallery_dirs, (str, Path)):
         gallery_dirs = [gallery_dirs]
-    return [((srcdir / ex).resolve(), (srcdir / gal).resolve()) for ex, gal in zip(examples_dirs, gallery_dirs)]
+    return [((srcdir / ex).resolve(), (srcdir / gal).resolve()) for ex, gal in zip(examples_dirs, gallery_dirs, strict=True)]
 
 
 def _iter_prerender_candidates(examples_root: Path) -> list[tuple[Path, bool]]:

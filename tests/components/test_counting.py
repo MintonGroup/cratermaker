@@ -47,8 +47,8 @@ class TestCounting(unittest.TestCase):
                 counting = Counting(surface=surface)
                 morphology = Morphology(counting=counting, ejecta_truncation=4.0)
                 diameter = crater[surface_type]["diameter"]
-                crater1 = Crater.maker(diameter=diameter, location=local_location)
-                crater2 = Crater.maker(diameter=2 * diameter, location=local_location)
+                crater1 = Crater(diameter=diameter, location=local_location)
+                crater2 = Crater(diameter=2 * diameter, location=local_location)
                 morphology.emplace(crater1)
                 self.assertEqual(counting.n_observed, 1, msg=f"Failed for surface type {surface_type}")
                 self.assertEqual(counting.n_emplaced, 1, msg=f"Failed for surface type {surface_type}")
@@ -99,8 +99,8 @@ class TestCounting(unittest.TestCase):
         import xarray as xr
 
         morphology = Morphology("realmoon", seed=17)
-        c1 = morphology.Crater.maker(final_diameter=1200.0, location=(10.0, -20.0), morphology=morphology, conserve_volume=False)
-        c2 = morphology.Crater.maker(
+        c1 = morphology.Crater(final_diameter=1200.0, location=(10.0, -20.0), morphology=morphology, conserve_volume=False)
+        c2 = morphology.Crater(
             final_diameter=45e3,
             location=(30.0, 40.0),
             morphology=morphology,
@@ -156,7 +156,7 @@ class TestCounting(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             surface = Surface("icosphere", grid_level=4, sim_dir=simdir)
             morphology = Morphology("realmoon", surface=surface, sim_dir=simdir, seed=17)
-            crater = morphology.Crater.maker(final_diameter=500e3, location=(25.0, 30.0), conserve_volume=False)
+            crater = morphology.Crater(final_diameter=500e3, location=(25.0, 30.0), conserve_volume=False)
             ds = Counting.to_xarray([crater])
 
             with patch.object(Surface, "maker", side_effect=AssertionError("Surface.maker should not be called")):
@@ -274,12 +274,12 @@ class TestCounting(unittest.TestCase):
             self.assertAlmostEqual(k_meas_c, 0.12, delta=0.025)
 
             # 3. Visibility scaling across sizes and Monte Carlo depth scatter
-            c_50m = morphology.Crater.maker(diameter=50.0, morphology=morphology, morphology_type="simple", monte_carlo=False, conserve_volume=False)
-            c_5km = morphology.Crater.maker(diameter=5000.0, morphology=morphology, morphology_type="simple", monte_carlo=False, conserve_volume=False)
-            c_deep = morphology.Crater.maker(
+            c_50m = morphology.Crater(diameter=50.0, morphology=morphology, morphology_type="simple", monte_carlo=False, conserve_volume=False)
+            c_5km = morphology.Crater(diameter=5000.0, morphology=morphology, morphology_type="simple", monte_carlo=False, conserve_volume=False)
+            c_deep = morphology.Crater(
                 diameter=1000.0, floor_elevation=-220.0, rim_height=50.0, morphology=morphology, morphology_type="simple", conserve_volume=False
             )
-            c_shallow = morphology.Crater.maker(
+            c_shallow = morphology.Crater(
                 diameter=1000.0, floor_elevation=-120.0, rim_height=30.0, morphology=morphology, morphology_type="simple", conserve_volume=False
             )
             self.assertLess(counting.visibility_function(c_50m) / c_50m.radius**2, counting.visibility_function(c_5km) / c_5km.radius**2)
@@ -449,7 +449,7 @@ class TestCountingParquetStore(unittest.TestCase):
             self.assertLess(dtr_earth, dtr_moon)
             self.assertLess(dtr_europa, dtr_moon)
             # Visibility threshold for an untyped 5 km crater differs between Earth (complex) and Moon (simple)
-            c5 = Crater.maker(diameter=5000.0)
+            c5 = Crater(diameter=5000.0)
             c5._morphology_type = "unknown"
             self.assertNotAlmostEqual(c_moon.visibility_function(c5), c_earth.visibility_function(c5))
 

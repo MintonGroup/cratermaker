@@ -30,10 +30,12 @@ pub const NEUKUM_MOON: [f64; 12] = [
     -3.0768, -3.557528, 0.781027, 1.021521, -0.156012, -0.444058, 0.019977, 0.086850, -0.005874,
     -0.006809, 8.25e-4, 5.54e-5,
 ];
+/// Martian Neukum production polynomial coefficients, `log10 N(>D) = sum a_i log10(D/km)^i`, for `N` per km² at 1 Gy.
 pub const NEUKUM_MARS: [f64; 12] = [
     -3.384, -3.197, 1.257, 0.7915, -0.4861, -0.3630, 0.1016, 6.756e-2, -1.181e-2, -4.753e-3,
     6.233e-4, 5.805e-5,
 ];
+/// Projectile R-plot polynomial coefficients from Ivanov et al. (2001).
 pub const NEUKUM_PROJECTILE: [f64; 15] = [
     0.0,
     1.375458,
@@ -302,6 +304,43 @@ pub enum ProductionModel {
     },
 }
 
+/// Front-end-agnostic SI summary of a [`ProductionModel`]'s parameters.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProductionParametersSi {
+    /// Canonical lowercase model identifier (`"neukum"`, `"robbins"`, `"powerlaw"`, `"zahnle"`, `"kuiperbelt"`).
+    pub model: &'static str,
+    /// Size-frequency polynomial coefficients (`Neukum` only).
+    pub sfd_coef: Option<Vec<f64>>,
+    /// Valid polynomial diameter range `(d_min_m, d_max_m)` in meters (`Neukum` only).
+    pub sfd_range_m: Option<(f64, f64)>,
+    /// Exponential chronology amplitude (`Neukum` and `Robbins`).
+    pub cexp: Option<f64>,
+    /// Linear chronology coefficient (`Neukum` and `Robbins`).
+    pub clin: Option<f64>,
+    /// Quadratic chronology coefficient (`Robbins` only).
+    pub cquad: Option<f64>,
+    /// Exponential chronology time constant in Gy (`Neukum` and `Robbins`, with `1 / beta` precomputed for `Robbins`).
+    pub tau: Option<f64>,
+    /// Multiplicative flux ratio (`Neukum` only).
+    pub flux_multiplier: Option<f64>,
+    /// Whether diameters represent projectiles (`Neukum` and `PowerLaw`).
+    pub projectile: Option<bool>,
+    /// Reference cumulative density at `D = 1 m` per m² per My (`PowerLaw` only).
+    pub n1_coef: Option<f64>,
+    /// Cumulative power-law exponent (`PowerLaw` only).
+    pub slope: Option<f64>,
+    /// Whether outer Solar System impact rate decays as `1/t` (`Zahnle` and `KuiperBelt`).
+    pub decay: Option<bool>,
+    /// Present-day Jupiter impact rate for `d > 1.5 km` in `yr^-1` (`Zahnle` only).
+    pub nj_15: Option<f64>,
+    /// Target ecliptic-comet impact probability relative to Jupiter (`Zahnle` only).
+    pub p_ec: Option<f64>,
+    /// Target radius in meters (`Zahnle` only).
+    pub target_radius_m: Option<f64>,
+    /// Cumulative projectile flux at `d >= 2 km` in `m^-2 My^-1` (`KuiperBelt` only).
+    pub elbow_flux: Option<f64>,
+}
+
 /// The entry of a named table, matched without regard to case.
 fn lookup<T: Copy>(
     table: &[(&'static str, T)],
@@ -459,7 +498,7 @@ impl ProductionModel {
     pub fn power_law(n1_coef: f64, slope: f64, projectile: bool) -> Result<Self> {
         if !(n1_coef >= 0.0 && n1_coef.is_finite()) {
             return Err(CratermakerError::InvalidInput(
-                "N1_coef must be positive".into(),
+                "power-law reference density must be non-negative".into(),
             ));
         }
         Ok(ProductionModel::PowerLaw {
@@ -477,10 +516,10 @@ impl ProductionModel {
         nj_15: f64,
         target_radius: f64,
     ) -> Result<Self> {
-        let (_, p_ec) = lookup(&ZAHNLE_PEC, version, "ZahnleProduction version")?;
+        let (_, p_ec) = lookup(&ZAHNLE_PEC, version, "Zahnle target body")?;
         if !nj_15.is_finite() || nj_15 <= 0.0 {
             return Err(CratermakerError::InvalidInput(
-                "nj_15 must be a positive float".into(),
+                "nj_15 flux parameter must be positive".into(),
             ));
         }
         if !target_radius.is_finite() || target_radius <= 0.0 {
@@ -502,9 +541,123 @@ impl ProductionModel {
         let (_, elbow_flux) = lookup(
             &kuiper_belt_elbow_fluxes(),
             version,
-            "KuiperBeltProduction version",
+            "Kuiper Belt target body",
         )?;
         Ok(ProductionModel::KuiperBelt { elbow_flux, decay })
+    }
+
+    /// Canonical lowercase name of the production model variant.
+    pub fn model_name(&self) -> &'static str {
+        match self {
+            ProductionModel::Neukum { .. } => "neukum",
+            ProductionModel::Robbins { .. } => "robbins",
+            ProductionModel::PowerLaw { .. } => "powerlaw",
+            ProductionModel::Zahnle { .. } => "zahnle",
+            ProductionModel::KuiperBelt { .. } => "kuiperbelt",
+        }
+    }
+
+    /// Valid diameter range `(d_min_m, d_max_m)` in SI meters before power-law extrapolation.
+    pub fn valid_diameter_m(&self) -> (f64, f64) {
+        match self {
+            ProductionModel::Neukum { d_range_km, .. } => {
+                (d_range_km.0 * 1.0e3, d_range_km.1 * 1.0e3)
+            }
+            ProductionModel::Robbins { .. } => (10.0, 1.0e6),
+            ProductionModel::PowerLaw { .. }
+            | ProductionModel::Zahnle { .. }
+            | ProductionModel::KuiperBelt { .. } => (0.0, f64::INFINITY),
+        }
+    }
+
+    /// Exponential chronology decay time constant `tau = 1 / beta` (Gy) for [`ProductionModel::Robbins`].
+    pub fn robbins_tau(&self) -> Option<f64> {
+        match self {
+            ProductionModel::Robbins { coef } => Some(1.0 / coef[1]),
+            _ => None,
+        }
+    }
+
+    /// Underlying polynomial or chronology coefficient slice, if applicable.
+    pub fn coefficients(&self) -> Option<&[f64]> {
+        match self {
+            ProductionModel::Neukum { coef, .. } => Some(coef.as_slice()),
+            ProductionModel::Robbins { coef } => Some(coef.as_slice()),
+            _ => None,
+        }
+    }
+
+    /// Return all model parameters converted to SI units (`m`, `My`/`Gy` as documented).
+    pub fn parameters_si(&self) -> ProductionParametersSi {
+        let mut out = ProductionParametersSi {
+            model: self.model_name(),
+            sfd_coef: None,
+            sfd_range_m: None,
+            cexp: None,
+            clin: None,
+            cquad: None,
+            tau: None,
+            flux_multiplier: None,
+            projectile: None,
+            n1_coef: None,
+            slope: None,
+            decay: None,
+            nj_15: None,
+            p_ec: None,
+            target_radius_m: None,
+            elbow_flux: None,
+        };
+        match self {
+            ProductionModel::Neukum {
+                coef,
+                d_range_km,
+                cexp,
+                clin,
+                tau,
+                flux_multiplier,
+                projectile,
+            } => {
+                out.sfd_coef = Some(coef.clone());
+                out.sfd_range_m = Some((d_range_km.0 * 1.0e3, d_range_km.1 * 1.0e3));
+                out.cexp = Some(*cexp);
+                out.clin = Some(*clin);
+                out.tau = Some(*tau);
+                out.flux_multiplier = Some(*flux_multiplier);
+                out.projectile = Some(*projectile);
+            }
+            ProductionModel::Robbins { coef } => {
+                out.cexp = Some(coef[0]);
+                out.tau = Some(1.0 / coef[1]);
+                out.clin = Some(coef[2]);
+                out.cquad = Some(coef[3]);
+            }
+            ProductionModel::PowerLaw {
+                n1_coef,
+                slope,
+                projectile,
+            } => {
+                out.n1_coef = Some(*n1_coef);
+                out.slope = Some(*slope);
+                out.projectile = Some(*projectile);
+            }
+            ProductionModel::Zahnle {
+                decay,
+                nj_15,
+                p_ec,
+                target_radius,
+                ..
+            } => {
+                out.decay = Some(*decay);
+                out.nj_15 = Some(*nj_15);
+                out.p_ec = Some(*p_ec);
+                out.target_radius_m = Some(*target_radius);
+            }
+            ProductionModel::KuiperBelt { elbow_flux, decay } => {
+                out.elbow_flux = Some(*elbow_flux);
+                out.decay = Some(*decay);
+            }
+        }
+        out
     }
 
     /// Typed generator kind ([`GeneratorType::Crater`] or [`GeneratorType::Projectile`]).

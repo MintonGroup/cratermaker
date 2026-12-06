@@ -265,15 +265,15 @@ class TestProduction(unittest.TestCase):
 
         prod = Production(production="neukum", version="Moon", seed=42)
         craters = [
-            Crater.maker(name="Imb_Erat_Border", diameter=20e3, location=(0.0, 0.0), production_time=(3200.0, 0.0), production_sequence=100),
-            Crater.maker(name="Erat_Cop_Border", diameter=20e3, location=(5.0, 0.0), production_time=(800.0, 15.0), production_sequence=200),
+            Crater(name="Imb_Erat_Border", diameter=20e3, location=(0.0, 0.0), production_time=(3200.0, 0.0), production_sequence=100),
+            Crater(name="Erat_Cop_Border", diameter=20e3, location=(5.0, 0.0), production_time=(800.0, 15.0), production_sequence=200),
         ]
         for k in range(40):
             craters.append(
-                Crater.maker(name=f"Erat_{k}", diameter=5e3, location=(1.0, 1.0), production_sequence=150)
+                Crater(name=f"Erat_{k}", diameter=5e3, location=(1.0, 1.0), production_sequence=150)
             )
             craters.append(
-                Crater.maker(name=f"Cop_{k}", diameter=5e3, location=(2.0, 2.0), production_sequence=250)
+                Crater(name=f"Cop_{k}", diameter=5e3, location=(2.0, 2.0), production_sequence=250)
             )
 
         prod.quasimc_craters = craters
@@ -324,7 +324,7 @@ class TestProduction(unittest.TestCase):
             )
             # Place a deterministic 31 km crater (like Schubert C) right at the center of the protected zone
             sim.quasimc_craters = [
-                Crater.maker(
+                Crater(
                     name="Schubert C",
                     diameter=31e3,
                     location=(0.0, 0.0),
@@ -489,6 +489,37 @@ class TestProduction(unittest.TestCase):
 
         self.assertIsInstance(npf.N_unit, str)
         self.assertIsInstance(npf.N_D_units, str)
+
+    def test_custom_python_subclass_root_finding(self):
+        from unittest.mock import patch
+
+        from scipy.optimize import brentq as scipy_brentq
+
+        from cratermaker.bindings import production_bindings
+
+        class CustomSeparable(Production):
+            def _csfd(self, diameter, **kwargs):
+                return 1e-3 * (np.asarray(diameter, dtype=np.float64) ** -2.0)
+
+            def _chronology(self, time_start, time_end, **kwargs):
+                return np.asarray(time_start, dtype=np.float64) - np.asarray(time_end, dtype=np.float64)
+
+        custom = CustomSeparable(target="Moon")
+        n_ref = float(custom.function(diameter=500.0, time_start=1250.0, time_end=0.0))
+        self.assertAlmostEqual(float(custom.age_from_D_N(500.0, n_ref)), 1250.0, places=5)
+        self.assertAlmostEqual(float(custom.D_from_N_age(n_ref, 1250.0)), 500.0, places=5)
+
+        calls = 0
+
+        def fake_rust_brentq(f, a, b, xtol=2e-12):
+            nonlocal calls
+            calls += 1
+            return float(scipy_brentq(f, a, b, xtol=xtol))
+
+        with patch.object(production_bindings, "brentq", fake_rust_brentq, create=True):
+            self.assertAlmostEqual(float(custom.age_from_D_N(500.0, n_ref)), 1250.0, places=5)
+            self.assertAlmostEqual(float(custom.D_from_N_age(n_ref, 1250.0)), 500.0, places=5)
+        self.assertEqual(calls, 2)
 
 
 if __name__ == "__main__":

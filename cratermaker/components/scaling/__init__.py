@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from cratermaker.bindings import scaling_bindings
 from cratermaker.constants import FloatLike
 from cratermaker.core.base import ComponentBase, import_components
 from cratermaker.core.rng import Rng
@@ -175,7 +176,7 @@ class Scaling(ComponentBase):
         is_scalar = np.ndim(final_diameter) == 0
         arr = np.asarray(final_diameter, dtype=np.float64)
         flat = arr.ravel()
-        d_tr = float(getattr(self, "transition_nominal", 14.4e3))
+        d_tr = float(getattr(self, "transition_nominal", scaling_bindings.LUNAR_TRANSITION_DIAMETER))
         out = np.array(
             [
                 float(self.final_to_projectile(float(d), morphology_type="simple" if float(d) < d_tr else "complex"))

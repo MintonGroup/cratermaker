@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from cratermaker.bindings import counting_bindings
+from cratermaker.bindings import basicmoon_bindings, counting_bindings
 from cratermaker.components.counting._export import _CountingExportMixin
 from cratermaker.components.counting._plotting import (
     _CountingPlotMixin,
@@ -31,6 +31,8 @@ if TYPE_CHECKING:
 
 _N_LAYER = counting_bindings.COUNTING_N_LAYER
 _MIN_FACE_FOR_COUNTING = counting_bindings.MIN_FACE_FOR_COUNTING
+_DEFAULT_DEG_KV1 = float(getattr(basicmoon_bindings, "DEFAULT_DEG_KV1", 0.17))
+_DEFAULT_DEG_GAMMA = float(getattr(basicmoon_bindings, "DEFAULT_DEG_GAMMA", 2.0))
 
 
 
@@ -495,7 +497,13 @@ class Counting(_CountingStorageMixin, _CountingExportMixin, _CountingPlotMixin, 
     def measure_degradation_state(self, crater: Crater, **kwargs: Any) -> float: ...
 
     @abstractmethod
-    def visibility_function(self, crater: Crater, Kv1: float = 0.17, gamma: float = 2.0, **kwargs: Any) -> float: ...
+    def visibility_function(
+        self,
+        crater: Crater,
+        Kv1: float = _DEFAULT_DEG_KV1,
+        gamma: float = _DEFAULT_DEG_GAMMA,
+        **kwargs: Any,
+    ) -> float: ...
 
     @property
     def counting_area(self) -> float:

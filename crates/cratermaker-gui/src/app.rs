@@ -1,31 +1,33 @@
-//! Top-level Iced application state, message routing, modal dialogs, async worker polling,
-//! and dual-sidebar workbench layout for `cratermaker-gui`.
+//! Top-level Iced application state, message routing, keyboard shortcuts (`Cmd/Ctrl+Z`,
+//! `Delete`/`Backspace`), floating `Target & Surface Setup` viewport dialog, modal dialogs,
+//! async worker polling, and dual-sidebar workbench layout for `cratermaker-gui`.
 
 use crate::camera::{RegionCap, ViewMode};
-use crate::colormap::Colormap;
 use crate::datasource::{ActiveWorkerHandle, WatchedDirMonitor, WorkerJob, WorkerUpdate};
 use crate::exporters::{
     CraterExportFormat, SurfaceExportFormat, export_borehole_matplotlib_bundle,
-    export_csfd_matplotlib_bundle, export_filtered_craters, export_repro_scripts,
-    export_surface_data,
+    export_csfd_matplotlib_bundle, export_filtered_craters, export_hpc_bundle,
+    export_repro_scripts, export_surface_data,
 };
 use crate::scene::PresetEntry;
 use crate::ui_bottom::{BottomMsg, PlaybackSpeed, build_bottom_dock};
 use crate::ui_header::{HpcAction, ResetAction, build_header};
-use crate::ui_left::{LeftMsg, build_left_sidebar};
+use crate::ui_left::{LeftMsg, RefDiameterChoice, build_left_sidebar, build_target_surface_dialog};
 use crate::ui_right::{RightMsg, build_right_sidebar};
-use crate::viewport::{PolygonTarget, ViewportInteraction, ViewportTool, terrain_viewport};
+use crate::viewport::{
+    CapTarget, PolygonTarget, ViewportInteraction, ViewportTool, terrain_viewport,
+};
 use crate::wgpu_renderer::TerrainGpuRenderer;
-use crate::{CliOptions, ViewerState, save_rgba8_png};
+use crate::{CliOptions, EmplaceSizeMode, ExecutionMode, ViewerState, save_rgba8_png};
 
-use cratermaker_core::impact::{
-    DEFAULT_ASTEROID_DENSITY, DEFAULT_COMET_DENSITY, DEFAULT_GENERIC_DENSITY,
-    DEFAULT_GENERIC_VELOCITY, lookup_asteroid_velocity, lookup_comet_velocity,
-};
 use cratermaker_core::simulation::{
-    ProjectileModelKind, RegionShape, Simulation, SubsurfaceDepositSpec, load_quasimc_csv,
+    RegionShape, Simulation, SubsurfaceDepositSpec, estimate_crater_diameter_m,
+    estimate_projectile_diameter_m, load_quasimc_csv,
 };
-use cratermaker_core::subsurface::{MaterialSpec, TransportMode};
+use cratermaker_core::subsurface::{
+    DEFAULT_MATERIAL_ALBEDO, DEFAULT_MATERIAL_CONDUCTIVITY, DEFAULT_MATERIAL_DENSITY, MaterialSpec,
+    TransportMode,
+};
 
 use iced::keyboard;
 use iced::widget::{
@@ -35,14 +37,27 @@ use iced::{Border, Color, Element, Event, Length, Subscription, Task, Theme};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+const MIN_MATERIAL_DENSITY_KG_M3: f64 = 100.0;
+const DEFAULT_SLURM_CPUS: usize = 64;
+const UI_SCREENSHOT_SETTLE_DELAY: Duration = Duration::from_millis(360);
+const WATCH_DIR_POLL_INTERVAL: Duration = Duration::from_millis(1200);
+const HIGH_RES_EXPORT_WIDTH: u32 = 2560;
+const HIGH_RES_EXPORT_HEIGHT: u32 = 1600;
+const MODAL_DIALOG_WIDTH: f32 = 470.0;
+const MODAL_BACKDROP_ALPHA: f32 = 0.55;
+const MIN_PLAYBACK_FPS: f32 = 0.25;
+
 /// User-selectable 2D UI theme (`System` follows OS dark/light mode, or any built-in Iced theme).
 #[derive(Clone, Debug, PartialEq)]
 pub enum UiThemeChoice {
+    /// Follow operating system appearance.
     System,
+    /// Explicit built-in Iced [`Theme`].
     Builtin(Theme),
 }
 
 impl UiThemeChoice {
+    /// Return all selectable UI themes in picker order.
     pub fn all() -> Vec<Self> {
         let mut list = vec![
             Self::System,
@@ -57,6 +72,7 @@ impl UiThemeChoice {
         list
     }
 
+    /// Parse a theme name (`"System"`, `"Dark"`, `"Light"`, etc.), falling back to [`Self::System`].
     pub fn from_name(name: &str) -> Self {
         let trimmed = name.trim();
         if trimmed.is_empty()
@@ -74,6 +90,7 @@ impl UiThemeChoice {
         Self::System
     }
 
+    /// Convert to an `Option<Theme>` (`None` delegates to Iced's OS theme detection).
     pub fn to_iced_theme(&self) -> Option<Theme> {
         match self {
             Self::System => None,
@@ -159,23 +176,37 @@ pub struct FormTextBuffers {
 
     pub morph_fe: String,
     pub morph_soften: String,
+
+    // Emplace mode inputs
     pub manual_diam_km: String,
+    pub manual_velocity_kms: String,
+    pub manual_angle: String,
+    pub manual_direction: String,
     pub manual_lon: String,
     pub manual_lat: String,
 
-    pub manual_vmin: String,
-    pub manual_vmax: String,
+    // Populate mode inputs
+    pub pop_custom_d_km: String,
+    pub pop_n_val: String,
+    pub pop_time_start: String,
+    pub pop_time_end: String,
 
+    // Run mode inputs
     pub sched_time_start: String,
     pub sched_time_end: String,
-    pub sched_d_ref: String,
+    pub sched_d_ref_km: String,
     pub sched_n_start: String,
     pub sched_n_end: String,
     pub sched_ninterval: String,
+    pub sched_time_interval: String,
     pub seed_str: String,
+
+    pub manual_vmin: String,
+    pub manual_vmax: String,
 }
 
 impl FormTextBuffers {
+    /// Synchronize all form string buffers from `v`.
     pub fn sync_from_viewer(&mut self, v: &ViewerState) {
         let c = &v.config;
         self.target_radius_km = format!("{:.2}", c.target.radius_m * 1e-3);
@@ -194,8 +225,8 @@ impl FormTextBuffers {
         self.sub_max_layers = format!("{}", c.subsurface.max_layers_per_face);
         if self.new_mat_name.is_empty() {
             self.new_mat_name = "ejecta_unit".to_string();
-            self.new_mat_density = "2650".to_string();
-            self.new_mat_albedo = "0.14".to_string();
+            self.new_mat_density = format!("{DEFAULT_MATERIAL_DENSITY:.0}");
+            self.new_mat_albedo = format!("{DEFAULT_MATERIAL_ALBEDO:.2}");
         }
         self.dep_thickness_m = format!("{:.1}", v.pending_deposit.thickness_m);
         self.dep_fragmented = format!("{:.2}", v.pending_deposit.fragmented);
@@ -241,34 +272,54 @@ impl FormTextBuffers {
 
         self.morph_fe = format!("{:.1}", c.morphology.fe);
         self.morph_soften = format!("{:.2}", c.morphology.ejecta_soften_factor);
-        self.manual_diam_km = format!(
-            "{:.2}",
-            v.manual_crater.diameter_m.unwrap_or(25_000.0) * 1e-3
+
+        let size_m = match v.emplace_size_mode {
+            EmplaceSizeMode::Crater => v.manual_crater.diameter_m.unwrap_or(25_000.0),
+            EmplaceSizeMode::Projectile => v.manual_crater.projectile_diameter_m.unwrap_or(1_500.0),
+        };
+        self.manual_diam_km = format!("{:.3}", size_m * 1e-3);
+        self.manual_velocity_kms =
+            format!("{:.2}", v.manual_crater.velocity_m_s.unwrap_or(vel) * 1e-3);
+        self.manual_angle = format!(
+            "{:.1}",
+            v.manual_crater.angle_deg.unwrap_or(c.projectile.angle_deg)
+        );
+        self.manual_direction = format!(
+            "{:.1}",
+            v.manual_crater
+                .direction_deg
+                .unwrap_or(c.projectile.direction_deg)
         );
         self.manual_lon = format!("{:.2}", v.manual_crater.lon_deg);
         self.manual_lat = format!("{:.2}", v.manual_crater.lat_deg);
 
-        self.manual_vmin = format!("{:.2}", v.manual_vmin);
-        self.manual_vmax = format!("{:.2}", v.manual_vmax);
+        self.pop_custom_d_km = format!("{:.2}", v.populate_spec.d_ref_m * 1e-3);
+        self.pop_n_val = format!("{:.1}", v.populate_spec.n_per_1e6km2);
+        self.pop_time_start = format!("{:.1}", v.populate_spec.time_start_ma);
+        self.pop_time_end = format!("{:.1}", v.populate_spec.time_end_ma);
 
         self.sched_time_start = format!("{:.1}", v.schedule.time_start_ma);
         self.sched_time_end = format!("{:.1}", v.schedule.time_end_ma);
-        self.sched_d_ref = format!("{:.0}", v.schedule.d_ref_m);
+        self.sched_d_ref_km = format!("{:.2}", v.schedule.d_ref_m * 1e-3);
         self.sched_n_start = format!("{:.1}", v.schedule.n_start_per_1e6km2);
         self.sched_n_end = format!("{:.1}", v.schedule.n_end_per_1e6km2);
         self.sched_ninterval = format!("{}", v.schedule.ninterval);
+        self.sched_time_interval = format!("{:.1}", v.schedule.time_interval_ma);
         self.seed_str = c.seed.map(|s| s.to_string()).unwrap_or_default();
+
+        self.manual_vmin = format!("{:.2}", v.manual_vmin);
+        self.manual_vmax = format!("{:.2}", v.manual_vmax);
     }
 }
 
-/// Modal dialog overlays rendered over the main workspace.
+/// Modal dialog overlays rendered over the entire window.
 #[derive(Clone, Debug)]
 pub enum ModalState {
     ConfirmResetKeepGrid,
-    ConfirmUnlockFullRegrid,
     ConfirmOverwriteFutureIntervals {
         from_interval: i64,
         intervals: Vec<(f64, f64)>,
+        track_chronology: bool,
     },
     ExportHpcBundle {
         account: String,
@@ -282,12 +333,15 @@ pub enum ModalState {
     },
 }
 
+/// Top-level message enum routed through [`CratermakerApp::update`].
 #[derive(Debug, Clone)]
 pub enum Message {
     ToggleLeftSidebar,
     ToggleRightSidebar,
     ThemeSelected(UiThemeChoice),
     NewSimulation,
+    OpenSurfaceSetupDialog,
+    CloseSurfaceSetupDialog,
     OpenDatasetDialog,
     OpenDatasetPicked(Option<PathBuf>),
     SetSimDirDialog,
@@ -298,6 +352,12 @@ pub enum Message {
 
     SetViewportTool(ViewportTool),
     CloseActivePolygon(PolygonTarget),
+    CreateLocalViewFromSelection,
+    ResetToDefaultView,
+    DeleteSelectedItems,
+    ClearSelection,
+    UndoAction,
+    EscapePressed,
     SetViewMode(ViewMode),
     ResetCamera,
     ShiftChanged(bool),
@@ -321,12 +381,18 @@ pub enum Message {
     // Modal interactions
     CloseModal,
     ConfirmKeepGridResetNow,
-    ConfirmFullUnlockNow,
-    ConfirmOverwriteAndRun(Vec<(f64, f64)>),
-    BranchAndRunInstead(Vec<(f64, f64)>),
+    ConfirmOverwriteAndRun {
+        intervals: Vec<(f64, f64)>,
+        track_chronology: bool,
+    },
+    BranchAndRunInstead {
+        intervals: Vec<(f64, f64)>,
+        track_chronology: bool,
+    },
     BranchFolderPicked {
         dir: Option<PathBuf>,
         intervals: Vec<(f64, f64)>,
+        track_chronology: bool,
     },
     HpcModalAccount(String),
     HpcModalPartition(String),
@@ -348,6 +414,7 @@ pub enum Message {
     UiScreenshotCaptured(iced::window::Screenshot),
 }
 
+/// File-save dialog target category.
 #[derive(Debug, Clone, Copy)]
 pub enum ExportDialogKind {
     Craters(CraterExportFormat),
@@ -357,6 +424,7 @@ pub enum ExportDialogKind {
     BoreholeScript,
 }
 
+/// Folder-picker export target category.
 #[derive(Debug, Clone)]
 pub enum FolderExportKind {
     ReproScripts,
@@ -368,6 +436,7 @@ pub enum FolderExportKind {
     },
 }
 
+/// Root Iced application owning [`ViewerState`], form text buffers, modal dialogs, and worker state.
 pub struct CratermakerApp {
     pub viewer: ViewerState,
     pub inputs: FormTextBuffers,
@@ -376,7 +445,10 @@ pub struct CratermakerApp {
     pub right_open: bool,
     pub left_top_expanded: bool,
     pub left_bottom_expanded: bool,
-    pub left_runner_expanded: bool,
+    /// Floating `Target & Surface Setup` dialog over the central 3D viewport.
+    pub show_surface_setup: bool,
+    pub pop_d_choice: RefDiameterChoice,
+    pub run_d_choice: RefDiameterChoice,
     pub active_tool: ViewportTool,
     pub shift_held: bool,
     pub playback_playing: bool,
@@ -392,6 +464,7 @@ pub struct CratermakerApp {
 }
 
 impl CratermakerApp {
+    /// Boot the application from parsed [`CliOptions`].
     pub fn boot(cli: CliOptions) -> (Self, Task<Message>) {
         let ui_screenshot_path = cli.ui_screenshot_path.clone();
         let ui_theme = cli
@@ -405,6 +478,9 @@ impl CratermakerApp {
             fallback.status_text = format!("Warning: {err}");
             fallback
         });
+        let show_surface_setup = !viewer.grid_locked;
+        let pop_d_choice = RefDiameterChoice::from_meters(viewer.populate_spec.d_ref_m);
+        let run_d_choice = RefDiameterChoice::from_meters(viewer.schedule.d_ref_m);
         let mut inputs = FormTextBuffers::default();
         inputs.sync_from_viewer(&viewer);
         (
@@ -416,7 +492,9 @@ impl CratermakerApp {
                 right_open: true,
                 left_top_expanded: true,
                 left_bottom_expanded: true,
-                left_runner_expanded: true,
+                show_surface_setup,
+                pop_d_choice,
+                run_d_choice,
                 active_tool: ViewportTool::Navigate,
                 shift_held: false,
                 playback_playing: false,
@@ -434,24 +512,43 @@ impl CratermakerApp {
         )
     }
 
+    /// Dynamic window title string.
     pub fn title(&self) -> String {
         format!("Cratermaker — {}", self.viewer.scene.title)
     }
 
+    /// Active Iced UI [`Theme`] (`None` follows OS theme).
     pub fn theme(&self) -> Option<Theme> {
         self.ui_theme.to_iced_theme()
     }
 
+    /// Keyboard, animation frame, and window event subscriptions.
     pub fn subscription(&self) -> Subscription<Message> {
         let mut subs = Vec::new();
-        subs.push(iced::event::listen_with(
-            |event, _status, _id| match event {
-                Event::Keyboard(keyboard::Event::ModifiersChanged(mods)) => {
-                    Some(Message::ShiftChanged(mods.shift()))
+        subs.push(iced::event::listen_with(|event, status, _id| match event {
+            Event::Keyboard(keyboard::Event::ModifiersChanged(mods)) => {
+                Some(Message::ShiftChanged(mods.shift()))
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
+                if status == iced::event::Status::Ignored =>
+            {
+                match key {
+                    keyboard::Key::Named(
+                        keyboard::key::Named::Delete | keyboard::key::Named::Backspace,
+                    ) => Some(Message::DeleteSelectedItems),
+                    keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                        Some(Message::EscapePressed)
+                    }
+                    keyboard::Key::Character(ch)
+                        if modifiers.command() && ch.eq_ignore_ascii_case("z") =>
+                    {
+                        Some(Message::UndoAction)
+                    }
+                    _ => None,
                 }
-                _ => None,
-            },
-        ));
+            }
+            _ => None,
+        }));
 
         if self.worker.is_some() || self.watch_monitor.is_some() || self.playback_playing {
             subs.push(iced::window::frames().map(|_| Message::PollBackgroundTick));
@@ -463,6 +560,7 @@ impl CratermakerApp {
         Subscription::batch(subs)
     }
 
+    /// Process a single [`Message`] and return any follow-up async [`Task`].
     pub fn update(&mut self, msg: Message) -> Task<Message> {
         match msg {
             Message::ToggleLeftSidebar => {
@@ -478,8 +576,22 @@ impl CratermakerApp {
                 self.playback_playing = false;
                 self.watch_monitor = None;
                 self.active_tool = ViewportTool::Navigate;
+                self.viewer.show_emplace_cursor = false;
                 self.viewer.reset_to_unlocked_preview(false);
+                self.show_surface_setup = true;
                 self.inputs.sync_from_viewer(&self.viewer);
+            }
+            Message::OpenSurfaceSetupDialog => {
+                self.playback_playing = false;
+                self.show_surface_setup = true;
+            }
+            Message::CloseSurfaceSetupDialog => {
+                if self.viewer.grid_locked {
+                    self.show_surface_setup = false;
+                    if self.active_tool == ViewportTool::DrawCap(CapTarget::SurfaceLocal) {
+                        self.active_tool = ViewportTool::Navigate;
+                    }
+                }
             }
             Message::OpenDatasetDialog => {
                 return Task::perform(
@@ -502,6 +614,7 @@ impl CratermakerApp {
                 if let Err(e) = self.viewer.open_external_path(&path) {
                     self.viewer.status_text = format!("Open error: {e}");
                 } else {
+                    self.show_surface_setup = false;
                     self.inputs.sync_from_viewer(&self.viewer);
                 }
             }
@@ -528,6 +641,7 @@ impl CratermakerApp {
                     if let Err(e) = self.viewer.select_preset(idx) {
                         self.viewer.status_text = format!("Load error: {e}");
                     } else {
+                        self.show_surface_setup = false;
                         self.inputs.sync_from_viewer(&self.viewer);
                     }
                 }
@@ -562,18 +676,17 @@ impl CratermakerApp {
                                 .into();
                     }
                 }
-                ResetAction::UnlockFullRegrid => {
-                    if self.viewer.grid_locked {
-                        self.active_modal = Some(ModalState::ConfirmUnlockFullRegrid);
-                    } else {
-                        self.viewer.status_text = "Target & Surface are already unlocked.".into();
-                    }
+                ResetAction::RebuildSurface => {
+                    self.playback_playing = false;
+                    self.show_surface_setup = true;
                 }
             },
             Message::SetViewportTool(tool) => {
                 self.active_tool = tool;
+                self.viewer.show_emplace_cursor = tool == ViewportTool::EmplaceCrater;
                 self.viewer.live_polygon_vertices.clear();
                 self.viewer.live_cap_preview = None;
+                self.viewer.select_marquee_rect = None;
                 self.viewer.rebuild_overlays();
                 self.viewer.status_text = match tool {
                     ViewportTool::Navigate => {
@@ -581,7 +694,7 @@ impl CratermakerApp {
                             .into()
                     }
                     ViewportTool::Select => {
-                        "Select mode (arrow cursor): Left-click on the surface to inspect face, crater & 1D borehole."
+                        "Select mode (arrow cursor): Click or drag a selection box over caps, polygons, craters, boreholes, or faces."
                             .into()
                     }
                     ViewportTool::DrawCap(t) => format!(
@@ -593,15 +706,51 @@ impl CratermakerApp {
                         t.label()
                     ),
                     ViewportTool::EmplaceCrater => {
-                        "Emplace Crater tool: click (or click-drag radius) on the 3D surface to form a crater."
+                        "Emplace circle pointer: move to position • click-drag to resize diameter • scroll wheel for velocity • single-click to emplace (+1 interval)."
                             .into()
                     }
                 };
             }
             Message::CloseActivePolygon(target) => {
                 if self.viewer.close_polygon(target).is_some() {
-                    self.active_tool = ViewportTool::Navigate;
+                    self.active_tool = match target {
+                        PolygonTarget::AnalysisRegion => ViewportTool::Select,
+                        PolygonTarget::SubsurfaceDeposit => ViewportTool::Navigate,
+                    };
                     self.inputs.sync_from_viewer(&self.viewer);
+                }
+            }
+            Message::CreateLocalViewFromSelection => {
+                if let Some(cap) = self.viewer.selected_cap() {
+                    self.viewer.create_local_view_from_cap(cap);
+                }
+            }
+            Message::ResetToDefaultView => {
+                self.viewer.reset_to_default_view();
+            }
+            Message::DeleteSelectedItems => {
+                self.viewer.delete_selected_items();
+            }
+            Message::ClearSelection => {
+                self.viewer.selected_items.clear();
+                self.viewer.rebuild_overlays();
+                self.viewer.refresh_status_text();
+            }
+            Message::UndoAction => {
+                self.viewer.undo_last_action();
+                self.inputs.sync_from_viewer(&self.viewer);
+            }
+            Message::EscapePressed => {
+                if !self.viewer.live_polygon_vertices.is_empty() {
+                    self.viewer.live_polygon_vertices.clear();
+                    self.viewer.rebuild_overlays();
+                } else if self.viewer.select_marquee_rect.is_some() {
+                    self.viewer.select_marquee_rect = None;
+                } else if self.show_surface_setup && self.viewer.grid_locked {
+                    self.show_surface_setup = false;
+                } else if !self.viewer.selected_items.is_empty() {
+                    self.viewer.selected_items.clear();
+                    self.viewer.rebuild_overlays();
                 }
             }
             Message::SetViewMode(mode) => {
@@ -700,17 +849,17 @@ impl CratermakerApp {
                     }
                 }
             }
-            Message::ConfirmFullUnlockNow => {
+            Message::ConfirmOverwriteAndRun {
+                intervals,
+                track_chronology,
+            } => {
                 self.active_modal = None;
-                self.watch_monitor = None;
-                self.viewer.reset_to_unlocked_preview(true);
-                self.inputs.sync_from_viewer(&self.viewer);
+                self.launch_intervals_on_current_sim(intervals, track_chronology);
             }
-            Message::ConfirmOverwriteAndRun(intervals) => {
-                self.active_modal = None;
-                self.launch_intervals_on_current_sim(intervals);
-            }
-            Message::BranchAndRunInstead(intervals) => {
+            Message::BranchAndRunInstead {
+                intervals,
+                track_chronology,
+            } => {
                 self.active_modal = None;
                 self.viewer.branch_on_run = true;
                 return Task::perform(
@@ -719,12 +868,17 @@ impl CratermakerApp {
                             .set_title("Choose Empty Folder for Branched Simulation Directory")
                             .pick_folder()
                     },
-                    move |dir| Message::BranchFolderPicked { dir, intervals },
+                    move |dir| Message::BranchFolderPicked {
+                        dir,
+                        intervals,
+                        track_chronology,
+                    },
                 );
             }
             Message::BranchFolderPicked {
                 dir: Some(new_dir),
                 intervals,
+                track_chronology,
             } => {
                 if let Some(ref mut sim) = self.viewer.sim {
                     let cur_iv = sim.config.interval;
@@ -732,7 +886,7 @@ impl CratermakerApp {
                         Ok(branched) => {
                             self.viewer.attach_simulation(Box::new(branched));
                             self.inputs.sync_from_viewer(&self.viewer);
-                            self.launch_intervals_on_current_sim(intervals);
+                            self.launch_intervals_on_current_sim(intervals, track_chronology);
                         }
                         Err(e) => {
                             self.viewer.status_text = format!("Branch failed: {e}");
@@ -771,7 +925,11 @@ impl CratermakerApp {
                     walltime,
                 }) = self.active_modal.take()
                 {
-                    let n_cpus = cpus.trim().parse::<usize>().unwrap_or(64).max(1);
+                    let n_cpus = cpus
+                        .trim()
+                        .parse::<usize>()
+                        .unwrap_or(DEFAULT_SLURM_CPUS)
+                        .max(1);
                     let kind = FolderExportKind::HpcBundle {
                         account,
                         partition,
@@ -827,6 +985,7 @@ impl CratermakerApp {
                     let _ = mon.check_for_updates();
                     if path.is_dir() {
                         let _ = self.viewer.open_external_path(&path);
+                        self.show_surface_setup = false;
                         self.inputs.sync_from_viewer(&self.viewer);
                     }
                     self.watch_monitor = Some(mon);
@@ -843,7 +1002,7 @@ impl CratermakerApp {
                 if self.ui_screenshot_path.is_some() {
                     return Task::perform(
                         async move {
-                            std::thread::sleep(Duration::from_millis(360));
+                            std::thread::sleep(UI_SCREENSHOT_SETTLE_DELAY);
                             id
                         },
                         Message::TriggerUiScreenshot,
@@ -881,16 +1040,49 @@ impl CratermakerApp {
                 self.viewer.camera.zoom(lines);
             }
             ViewportInteraction::Hover { x, y, w, h } => {
-                self.viewer.cursor_lonlat = self.viewer.pick_viewport_lonlat(x, y, w, h);
-                if !self.viewer.live_polygon_vertices.is_empty() {
+                let picked = self.viewer.pick_viewport_lonlat(x, y, w, h);
+                self.viewer.cursor_lonlat = picked;
+                if self.active_tool == ViewportTool::EmplaceCrater {
+                    if let Some((lon, lat)) = picked {
+                        self.viewer.manual_crater.lon_deg = lon;
+                        self.viewer.manual_crater.lat_deg = lat;
+                        self.inputs.manual_lon = format!("{lon:.2}");
+                        self.inputs.manual_lat = format!("{lat:.2}");
+                    }
+                    self.viewer.rebuild_overlays();
+                } else if !self.viewer.live_polygon_vertices.is_empty() {
                     self.viewer.rebuild_overlays();
                 }
                 self.viewer.refresh_status_text();
             }
-            ViewportInteraction::InspectClick { x, y, w, h } => {
-                if let Some((lon, lat)) = self.viewer.pick_viewport_lonlat(x, y, w, h) {
-                    self.viewer.inspect_lonlat(lon, lat);
-                }
+            ViewportInteraction::SelectClick {
+                x,
+                y,
+                w,
+                h,
+                additive,
+            } => {
+                self.viewer.select_at_screen(x, y, w, h, additive);
+            }
+            ViewportInteraction::SelectBoxMove {
+                start_x,
+                start_y,
+                cur_x,
+                cur_y,
+            } => {
+                self.viewer.select_marquee_rect = Some((start_x, start_y, cur_x, cur_y));
+            }
+            ViewportInteraction::SelectBoxEnd {
+                start_x,
+                start_y,
+                end_x,
+                end_y,
+                w,
+                h,
+                additive,
+            } => {
+                self.viewer
+                    .select_in_screen_box(start_x, start_y, end_x, end_y, w, h, additive);
             }
             ViewportInteraction::CapDragStart { target, x, y, w, h } => {
                 self.viewer.begin_cap_drag(target, x, y, w, h);
@@ -899,8 +1091,14 @@ impl CratermakerApp {
                 self.viewer.update_cap_drag(x, y, w, h);
             }
             ViewportInteraction::CapDragEnd { .. } => {
-                if self.viewer.finish_cap_drag().is_some() {
-                    self.active_tool = ViewportTool::Navigate;
+                if let Some((target, _)) = self.viewer.finish_cap_drag() {
+                    self.active_tool = match target {
+                        CapTarget::AnalysisFocus | CapTarget::ProtectedZone => ViewportTool::Select,
+                        CapTarget::SurfaceLocal | CapTarget::SubsurfaceDeposit => {
+                            ViewportTool::Navigate
+                        }
+                    };
+                    self.viewer.show_emplace_cursor = false;
                     self.inputs.sync_from_viewer(&self.viewer);
                 }
             }
@@ -909,20 +1107,47 @@ impl CratermakerApp {
             }
             ViewportInteraction::PolygonClose { target } => {
                 if self.viewer.close_polygon(target).is_some() {
-                    self.active_tool = ViewportTool::Navigate;
+                    self.active_tool = match target {
+                        PolygonTarget::AnalysisRegion => ViewportTool::Select,
+                        PolygonTarget::SubsurfaceDeposit => ViewportTool::Navigate,
+                    };
                     self.inputs.sync_from_viewer(&self.viewer);
                 }
             }
-            ViewportInteraction::EmplaceStart { x, y, w, h } => {
-                self.viewer.begin_emplace_drag(x, y, w, h);
+            ViewportInteraction::EmplacePress { x, y, w, h } => {
+                self.viewer.begin_emplace_press(x, y, w, h);
             }
-            ViewportInteraction::EmplaceMove { x, y, w, h } => {
-                self.viewer.update_emplace_drag(x, y, w, h);
+            ViewportInteraction::EmplaceDragDiameter { x, y, dx, dy, w, h } => {
+                self.viewer.drag_emplace_diameter(x, y, dx, dy, w, h);
+                let size_m = match self.viewer.emplace_size_mode {
+                    EmplaceSizeMode::Crater => {
+                        self.viewer.manual_crater.diameter_m.unwrap_or(25_000.0)
+                    }
+                    EmplaceSizeMode::Projectile => self
+                        .viewer
+                        .manual_crater
+                        .projectile_diameter_m
+                        .unwrap_or(1_500.0),
+                };
+                self.inputs.manual_diam_km = format!("{:.3}", size_m * 1e-3);
             }
-            ViewportInteraction::EmplaceEnd { x, y, w, h } => {
-                if let Some(spec) = self.viewer.finish_emplace_drag(x, y, w, h) {
-                    self.inputs.sync_from_viewer(&self.viewer);
+            ViewportInteraction::EmplaceDragFinish => {
+                self.viewer.finish_emplace_drag_only();
+            }
+            ViewportInteraction::EmplaceSingleClick { x, y, w, h } => {
+                if let Some((lon, lat)) = self.viewer.pick_viewport_lonlat(x, y, w, h) {
+                    self.viewer.manual_crater.lon_deg = lon;
+                    self.viewer.manual_crater.lat_deg = lat;
+                    self.inputs.manual_lon = format!("{lon:.2}");
+                    self.inputs.manual_lat = format!("{lat:.2}");
+                    let spec = self.viewer.manual_crater.clone();
                     self.emplace_manual_crater_spec(&spec);
+                }
+            }
+            ViewportInteraction::EmplaceVelocityScroll(lines) => {
+                self.viewer.scroll_emplace_velocity(lines);
+                if let Some(v_ms) = self.viewer.manual_crater.velocity_m_s {
+                    self.inputs.manual_velocity_kms = format!("{:.2}", v_ms * 1e-3);
                 }
             }
         }
@@ -937,15 +1162,13 @@ impl CratermakerApp {
                 self.left_bottom_expanded = !self.left_bottom_expanded;
             }
             LeftMsg::TargetBodySelected(name) => {
-                if !self.viewer.grid_locked {
-                    if name != "Custom" {
-                        self.viewer.config.apply_target_defaults(&name);
-                    } else {
-                        self.viewer.config.target.name = "Custom".to_string();
-                    }
-                    self.viewer.refresh_setup_preview();
-                    self.inputs.sync_from_viewer(&self.viewer);
+                if name != "Custom" {
+                    self.viewer.config.apply_target_defaults(&name);
+                } else {
+                    self.viewer.config.target.name = "Custom".to_string();
                 }
+                self.viewer.refresh_setup_preview();
+                self.inputs.sync_from_viewer(&self.viewer);
             }
             LeftMsg::TargetRadiusKmInput(s) => {
                 self.inputs.target_radius_km = s.clone();
@@ -965,10 +1188,8 @@ impl CratermakerApp {
                 }
             }
             LeftMsg::TargetMaterialSelected(mat) => {
-                if !self.viewer.grid_locked {
-                    self.viewer.config.apply_material_preset(&mat);
-                    self.inputs.sync_from_viewer(&self.viewer);
-                }
+                self.viewer.config.apply_material_preset(&mat);
+                self.inputs.sync_from_viewer(&self.viewer);
             }
             LeftMsg::TargetTransitionSelected(tr) => {
                 self.viewer.config.target.transition_scale_type = tr;
@@ -982,16 +1203,12 @@ impl CratermakerApp {
                 }
             }
             LeftMsg::SurfaceModelSelected(m) => {
-                if !self.viewer.grid_locked {
-                    self.viewer.config.surface.model = m;
-                    self.viewer.refresh_setup_preview();
-                }
+                self.viewer.config.surface.model = m;
+                self.viewer.refresh_setup_preview();
             }
             LeftMsg::SurfaceGridLevelChanged(gl) => {
-                if !self.viewer.grid_locked {
-                    self.viewer.config.surface.grid_level = (gl.round() as usize).clamp(1, 12);
-                    self.viewer.refresh_setup_preview();
-                }
+                self.viewer.config.surface.grid_level = (gl.round() as usize).clamp(1, 12);
+                self.viewer.refresh_setup_preview();
             }
             LeftMsg::SurfacePixInput(s) => {
                 self.inputs.surface_pix_m = s.clone();
@@ -1058,6 +1275,7 @@ impl CratermakerApp {
             }
             LeftMsg::BuildSurfaceGrid => {
                 if self.worker.is_none() {
+                    self.watch_monitor = None;
                     let cfg = self.viewer.config.clone();
                     self.worker_progress_frac = 0.25;
                     self.viewer.status_text = format!(
@@ -1072,10 +1290,7 @@ impl CratermakerApp {
                 }
             }
             LeftMsg::ToggleSubsurface(en) => {
-                self.viewer.config.subsurface.enabled = en;
-                if let Some(ref mut sim) = self.viewer.sim {
-                    sim.config.subsurface.enabled = en;
-                }
+                self.set_config_and_sim(|c| c.subsurface.enabled = en);
             }
             LeftMsg::TransportModeSelected(s) => {
                 let tm = if s == "well_mixed" {
@@ -1083,10 +1298,7 @@ impl CratermakerApp {
                 } else {
                     TransportMode::InvertedStratigraphy
                 };
-                self.viewer.config.subsurface.transport_mode = tm;
-                if let Some(ref mut sim) = self.viewer.sim {
-                    sim.config.subsurface.transport_mode = tm;
-                }
+                self.set_config_and_sim(|c| c.subsurface.transport_mode = tm);
             }
             LeftMsg::InitialRegolithInput(s) => {
                 self.inputs.sub_init_regolith = s.clone();
@@ -1101,10 +1313,7 @@ impl CratermakerApp {
                 if let Ok(v) = s.trim().parse::<f64>()
                     && v >= 0.0
                 {
-                    self.viewer.config.subsurface.secondary_mixing_factor = v;
-                    if let Some(ref mut sim) = self.viewer.sim {
-                        sim.config.subsurface.secondary_mixing_factor = v;
-                    }
+                    self.set_config_and_sim(|c| c.subsurface.secondary_mixing_factor = v);
                 }
             }
             LeftMsg::MaxLayersInput(s) => {
@@ -1112,10 +1321,7 @@ impl CratermakerApp {
                 if let Ok(v) = s.trim().parse::<usize>()
                     && v >= 2
                 {
-                    self.viewer.config.subsurface.max_layers_per_face = v;
-                    if let Some(ref mut sim) = self.viewer.sim {
-                        sim.config.subsurface.max_layers_per_face = v;
-                    }
+                    self.set_config_and_sim(|c| c.subsurface.max_layers_per_face = v);
                 }
             }
             LeftMsg::NewMaterialNameInput(s) => self.inputs.new_mat_name = s,
@@ -1137,19 +1343,19 @@ impl CratermakerApp {
                         .new_mat_density
                         .trim()
                         .parse::<f64>()
-                        .unwrap_or(2700.0)
-                        .max(100.0);
+                        .unwrap_or(DEFAULT_MATERIAL_DENSITY)
+                        .max(MIN_MATERIAL_DENSITY_KG_M3);
                     let alb = self
                         .inputs
                         .new_mat_albedo
                         .trim()
                         .parse::<f64>()
-                        .unwrap_or(0.12)
+                        .unwrap_or(DEFAULT_MATERIAL_ALBEDO)
                         .clamp(0.0, 1.0);
                     let spec = MaterialSpec {
                         name: name.clone(),
                         bulk_density: rho,
-                        conductivity: 1.6,
+                        conductivity: DEFAULT_MATERIAL_CONDUCTIVITY,
                         albedo: alb,
                         flow: false,
                         track_age: false,
@@ -1227,32 +1433,11 @@ impl CratermakerApp {
                 }
             }
             LeftMsg::ProjectileModelSelected(m) => {
-                let target = self.viewer.config.target.name.clone();
-                self.set_config_and_sim(|c| {
-                    c.projectile.model = m;
-                    match m {
-                        ProjectileModelKind::Asteroids => {
-                            c.projectile.density = DEFAULT_ASTEROID_DENSITY;
-                            let v = lookup_asteroid_velocity(&target)
-                                .unwrap_or(DEFAULT_GENERIC_VELOCITY);
-                            c.projectile.mean_velocity = v;
-                            c.projectile.velocity = v;
-                        }
-                        ProjectileModelKind::Comets => {
-                            c.projectile.density = DEFAULT_COMET_DENSITY;
-                            let v =
-                                lookup_comet_velocity(&target).unwrap_or(DEFAULT_GENERIC_VELOCITY);
-                            c.projectile.mean_velocity = v;
-                            c.projectile.velocity = v;
-                        }
-                        ProjectileModelKind::Generic => {
-                            c.projectile.density = DEFAULT_GENERIC_DENSITY;
-                            c.projectile.mean_velocity = DEFAULT_GENERIC_VELOCITY;
-                            c.projectile.velocity = DEFAULT_GENERIC_VELOCITY;
-                        }
-                    }
-                });
+                self.set_config_and_sim(|c| c.set_projectile_population(m));
+                self.viewer.manual_crater.velocity_m_s =
+                    Some(self.viewer.config.projectile.mean_velocity);
                 self.inputs.sync_from_viewer(&self.viewer);
+                self.viewer.rebuild_overlays();
             }
             LeftMsg::ProjectileMonteCarloToggled(b) => {
                 self.set_config_and_sim(|c| c.projectile.monte_carlo = b);
@@ -1289,11 +1474,14 @@ impl CratermakerApp {
                 }
             }
             LeftMsg::ScalingModelSelected(m) => {
-                self.set_config_and_sim(|c| c.scaling.model = m);
+                self.set_config_and_sim(|c| c.set_scaling_model(m));
+                self.inputs.sync_from_viewer(&self.viewer);
+                self.viewer.rebuild_overlays();
             }
             LeftMsg::ScalingMaterialSelected(mat) => {
                 self.set_config_and_sim(|c| c.apply_material_preset(&mat));
                 self.inputs.sync_from_viewer(&self.viewer);
+                self.viewer.rebuild_overlays();
             }
             LeftMsg::ScalingK1Input(s) => {
                 self.inputs.scal_k1 = s.clone();
@@ -1301,6 +1489,7 @@ impl CratermakerApp {
                     && v > 0.0
                 {
                     self.set_config_and_sim(|c| c.scaling.k1 = v);
+                    self.viewer.rebuild_overlays();
                 }
             }
             LeftMsg::ScalingMuInput(s) => {
@@ -1309,6 +1498,7 @@ impl CratermakerApp {
                     && v > 0.0
                 {
                     self.set_config_and_sim(|c| c.scaling.mu = v);
+                    self.viewer.rebuild_overlays();
                 }
             }
             LeftMsg::ScalingYbarInput(s) => {
@@ -1317,6 +1507,7 @@ impl CratermakerApp {
                     && v >= 0.0
                 {
                     self.set_config_and_sim(|c| c.scaling.ybar = v);
+                    self.viewer.rebuild_overlays();
                 }
             }
             LeftMsg::ScalingSimpleEnlInput(s) => {
@@ -1461,39 +1652,208 @@ impl CratermakerApp {
             LeftMsg::ToggleRegSlope(b) => {
                 self.set_config_and_sim(|c| c.morphology.regolith_slope_collapse = b);
             }
+
+            // ---- 3-Way Slider Toggle (`Emplace` | `Populate` | `Run`) ----
+            LeftMsg::ExecutionModeSelected(mode) => {
+                self.viewer.execution_mode = mode;
+                if mode == ExecutionMode::Emplace {
+                    self.active_tool = ViewportTool::EmplaceCrater;
+                    self.viewer.show_emplace_cursor = true;
+                    self.viewer.status_text =
+                        "Emplace active: position circle over surface • drag to resize • scroll wheel for velocity • click or press ● to emplace (+1 interval)."
+                            .into();
+                } else {
+                    self.viewer.show_emplace_cursor = false;
+                    if self.active_tool == ViewportTool::EmplaceCrater {
+                        self.active_tool = ViewportTool::Navigate;
+                    }
+                }
+                self.viewer.rebuild_overlays();
+            }
+
+            LeftMsg::EmplaceSizeModeSelected(sm) => {
+                if self.viewer.emplace_size_mode != sm {
+                    let cur_crater_d =
+                        estimate_crater_diameter_m(&self.viewer.config, &self.viewer.manual_crater);
+                    self.viewer.emplace_size_mode = sm;
+                    match sm {
+                        EmplaceSizeMode::Crater => {
+                            self.viewer.manual_crater.diameter_m = Some(cur_crater_d);
+                            self.viewer.manual_crater.projectile_diameter_m = None;
+                            self.inputs.manual_diam_km = format!("{:.3}", cur_crater_d * 1e-3);
+                        }
+                        EmplaceSizeMode::Projectile => {
+                            let pd = estimate_projectile_diameter_m(
+                                &self.viewer.config,
+                                cur_crater_d,
+                                &self.viewer.manual_crater,
+                            );
+                            self.viewer.manual_crater.projectile_diameter_m = Some(pd);
+                            self.viewer.manual_crater.diameter_m = None;
+                            self.inputs.manual_diam_km = format!("{:.3}", pd * 1e-3);
+                        }
+                    }
+                    self.viewer.rebuild_overlays();
+                }
+            }
             LeftMsg::ManualDiamKmInput(s) => {
                 self.inputs.manual_diam_km = s.clone();
                 if let Ok(v) = s.trim().parse::<f64>()
-                    && v > 0.001
+                    && v > 1.0e-5
                 {
-                    self.viewer.manual_crater.diameter_m = Some(v * 1_000.0);
+                    let m = v * 1_000.0;
+                    match self.viewer.emplace_size_mode {
+                        EmplaceSizeMode::Crater => {
+                            self.viewer.manual_crater.diameter_m = Some(m);
+                            self.viewer.manual_crater.projectile_diameter_m = None;
+                        }
+                        EmplaceSizeMode::Projectile => {
+                            self.viewer.manual_crater.projectile_diameter_m = Some(m);
+                            self.viewer.manual_crater.diameter_m = None;
+                        }
+                    }
+                    self.viewer.rebuild_overlays();
+                }
+            }
+            LeftMsg::ManualVelocityKmsInput(s) => {
+                self.inputs.manual_velocity_kms = s.clone();
+                if let Ok(v) = s.trim().parse::<f64>()
+                    && v > 0.05
+                {
+                    self.viewer.manual_crater.velocity_m_s = Some(v * 1_000.0);
+                    self.viewer.rebuild_overlays();
+                }
+            }
+            LeftMsg::ManualAngleInput(s) => {
+                self.inputs.manual_angle = s.clone();
+                if let Ok(v) = s.trim().parse::<f64>() {
+                    self.viewer.manual_crater.angle_deg = Some(v.clamp(1.0, 90.0));
+                    self.viewer.rebuild_overlays();
+                }
+            }
+            LeftMsg::ManualDirectionInput(s) => {
+                self.inputs.manual_direction = s.clone();
+                if let Ok(v) = s.trim().parse::<f64>() {
+                    self.viewer.manual_crater.direction_deg = Some(v.rem_euclid(360.0));
                 }
             }
             LeftMsg::ManualLonInput(s) => {
                 self.inputs.manual_lon = s.clone();
                 if let Ok(v) = s.trim().parse::<f64>() {
                     self.viewer.manual_crater.lon_deg = v.clamp(-180.0, 180.0);
+                    self.viewer.rebuild_overlays();
                 }
             }
             LeftMsg::ManualLatInput(s) => {
                 self.inputs.manual_lat = s.clone();
                 if let Ok(v) = s.trim().parse::<f64>() {
                     self.viewer.manual_crater.lat_deg = v.clamp(-90.0, 90.0);
+                    self.viewer.rebuild_overlays();
                 }
             }
             LeftMsg::ManualMorphOverrideSelected(s) => {
                 self.viewer.manual_crater.morphology_override = (s != "auto").then_some(s);
+                self.viewer.rebuild_overlays();
             }
             LeftMsg::EmplaceManualNow => {
                 self.playback_playing = false;
                 let spec = self.viewer.manual_crater.clone();
                 self.emplace_manual_crater_spec(&spec);
             }
-            LeftMsg::ToggleRunnerCard => {
-                self.left_runner_expanded = !self.left_runner_expanded;
+
+            // ---- Populate Mode ----
+            LeftMsg::PopulateModeSelected(m) => {
+                self.viewer.populate_spec.mode = m;
             }
+            LeftMsg::PopulateDChoiceSelected(ch) => {
+                self.pop_d_choice = ch;
+                if let Some(d_m) = ch.meters() {
+                    self.viewer.populate_spec.d_ref_m = d_m;
+                    self.inputs.pop_custom_d_km = format!("{:.2}", d_m * 1e-3);
+                }
+            }
+            LeftMsg::PopulateCustomDKmInput(s) => {
+                self.inputs.pop_custom_d_km = s.clone();
+                if let Ok(v) = s.trim().parse::<f64>()
+                    && v > 0.0
+                {
+                    self.viewer.populate_spec.d_ref_m = v * 1_000.0;
+                }
+            }
+            LeftMsg::PopulateNInput(s) => {
+                self.inputs.pop_n_val = s.clone();
+                if let Ok(v) = s.trim().parse::<f64>()
+                    && v > 0.0
+                {
+                    self.viewer.populate_spec.n_per_1e6km2 = v;
+                }
+            }
+            LeftMsg::PopulateTimeStartInput(s) => {
+                self.inputs.pop_time_start = s.clone();
+                if let Ok(v) = s.trim().parse::<f64>()
+                    && v >= 0.0
+                {
+                    self.viewer.populate_spec.time_start_ma = v;
+                }
+            }
+            LeftMsg::PopulateTimeEndInput(s) => {
+                self.inputs.pop_time_end = s.clone();
+                if let Ok(v) = s.trim().parse::<f64>()
+                    && v >= 0.0
+                {
+                    self.viewer.populate_spec.time_end_ma = v;
+                }
+            }
+            LeftMsg::ExecutePopulateNow => {
+                self.playback_playing = false;
+                if self.worker.is_some() {
+                    return Task::none();
+                }
+                if let Err(e) = self.ensure_active_simulation() {
+                    self.viewer.status_text = format!("Simulation setup error: {e}");
+                    return Task::none();
+                }
+                let model = match self.viewer.config.production.build_model(
+                    &self.viewer.config.target.name,
+                    self.viewer.config.target.radius_m,
+                ) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        self.viewer.status_text = format!("Production error: {e}");
+                        return Task::none();
+                    }
+                };
+                match self.viewer.populate_spec.resolve_time_span(&model) {
+                    Ok((t0, t1)) => {
+                        return self.prepare_interval_execution(vec![(t0, t1)], false);
+                    }
+                    Err(e) => {
+                        self.viewer.status_text = format!("Populate error: {e}");
+                    }
+                }
+            }
+
+            // ---- Run Mode ----
             LeftMsg::RunnerModeSelected(m) => {
                 self.viewer.schedule.mode = m;
+            }
+            LeftMsg::RunnerSubdivisionSelected(sub) => {
+                self.viewer.schedule.subdivision = sub;
+            }
+            LeftMsg::RunnerDChoiceSelected(ch) => {
+                self.run_d_choice = ch;
+                if let Some(d_m) = ch.meters() {
+                    self.viewer.schedule.d_ref_m = d_m;
+                    self.inputs.sched_d_ref_km = format!("{:.2}", d_m * 1e-3);
+                }
+            }
+            LeftMsg::RunnerCustomDKmInput(s) => {
+                self.inputs.sched_d_ref_km = s.clone();
+                if let Ok(v) = s.trim().parse::<f64>()
+                    && v > 0.0
+                {
+                    self.viewer.schedule.d_ref_m = v * 1_000.0;
+                }
             }
             LeftMsg::RunnerTimeStartInput(s) => {
                 self.inputs.sched_time_start = s.clone();
@@ -1509,14 +1869,6 @@ impl CratermakerApp {
                     && v >= 0.0
                 {
                     self.viewer.schedule.time_end_ma = v;
-                }
-            }
-            LeftMsg::RunnerDRefInput(s) => {
-                self.inputs.sched_d_ref = s.clone();
-                if let Ok(v) = s.trim().parse::<f64>()
-                    && v > 0.0
-                {
-                    self.viewer.schedule.d_ref_m = v;
                 }
             }
             LeftMsg::RunnerNStartInput(s) => {
@@ -1543,6 +1895,14 @@ impl CratermakerApp {
                     self.viewer.schedule.ninterval = v;
                 }
             }
+            LeftMsg::RunnerTimeIntervalInput(s) => {
+                self.inputs.sched_time_interval = s.clone();
+                if let Ok(v) = s.trim().parse::<f64>()
+                    && v > 0.0
+                {
+                    self.viewer.schedule.time_interval_ma = v;
+                }
+            }
             LeftMsg::RunnerSeedInput(s) => {
                 self.inputs.seed_str = s.clone();
                 let seed = s.trim().parse::<u64>().ok();
@@ -1554,52 +1914,58 @@ impl CratermakerApp {
             LeftMsg::RunnerToggleLiveIntra(b) => {
                 self.viewer.live_intra_interval = b;
             }
-            LeftMsg::RunOrStopSimulation => {
+            LeftMsg::StartRunNow => {
                 self.playback_playing = false;
+                if self.worker.is_some() {
+                    return Task::none();
+                }
+                if let Err(e) = self.ensure_active_simulation() {
+                    self.viewer.status_text = format!("Simulation setup error: {e}");
+                    return Task::none();
+                }
+                match self.resolve_requested_intervals() {
+                    Ok(intervals) => return self.prepare_interval_execution(intervals, true),
+                    Err(e) => self.viewer.status_text = format!("Schedule error: {e}"),
+                }
+            }
+            LeftMsg::PauseSimulation => {
                 if let Some(ref w) = self.worker {
                     w.request_pause();
-                    self.viewer.status_text = "Stopping simulation...".into();
-                    return Task::none();
-                }
-                if let Err(e) = self.ensure_active_simulation() {
-                    self.viewer.status_text = format!("Simulation setup error: {e}");
-                    return Task::none();
-                }
-                match self.resolve_requested_intervals(false) {
-                    Ok(intervals) => return self.prepare_interval_execution(intervals),
-                    Err(e) => self.viewer.status_text = format!("Schedule error: {e}"),
+                    self.viewer.status_text =
+                        "Pausing simulation — retaining current craters & state in memory..."
+                            .into();
                 }
             }
-            LeftMsg::AdvanceOneInterval => {
+            LeftMsg::ResumeSimulation => {
                 self.playback_playing = false;
-                if self.worker.is_some() {
-                    return Task::none();
-                }
-                if let Err(e) = self.ensure_active_simulation() {
-                    self.viewer.status_text = format!("Simulation setup error: {e}");
-                    return Task::none();
-                }
-                match self.resolve_requested_intervals(true) {
-                    Ok(intervals) => return self.prepare_interval_execution(intervals),
-                    Err(e) => self.viewer.status_text = format!("Schedule error: {e}"),
-                }
-            }
-            LeftMsg::SampleOneCrater => {
-                self.playback_playing = false;
-                if self.worker.is_some() {
-                    return Task::none();
-                }
-                if let Err(e) = self.ensure_active_simulation() {
-                    self.viewer.status_text = format!("Simulation setup error: {e}");
-                    return Task::none();
-                }
-                if let Some(sim) = self.viewer.sim.take() {
-                    let sched = self.viewer.schedule.clone();
-                    self.worker_progress_frac = 0.5;
-                    self.worker = Some(ActiveWorkerHandle::spawn(WorkerJob::SampleOneCrater {
+                if self.worker.is_none()
+                    && self.viewer.sim.as_ref().is_some_and(|s| s.has_paused_run())
+                    && let Some(mut sim) = self.viewer.sim.take()
+                {
+                    sim.config = self.viewer.config.clone();
+                    let live_intra = self.viewer.live_intra_interval;
+                    self.worker_progress_frac = 0.05;
+                    self.viewer.status_text = "Resuming paused simulation...".into();
+                    self.worker = Some(ActiveWorkerHandle::spawn(WorkerJob::ResumePausedRun {
                         sim,
-                        schedule: sched,
+                        live_intra,
                     }));
+                }
+            }
+            LeftMsg::DiscardPausedRun => {
+                if let Some(ref mut sim) = self.viewer.sim {
+                    match sim.discard_paused_run() {
+                        Ok(()) => {
+                            self.viewer.sync_after_sim_mutation();
+                            self.inputs.sync_from_viewer(&self.viewer);
+                            self.viewer.status_text =
+                                "Discarded paused mid-interval state and restored last saved interval."
+                                    .into();
+                        }
+                        Err(e) => {
+                            self.viewer.status_text = format!("Discard error: {e}");
+                        }
+                    }
                 }
             }
         }
@@ -1627,12 +1993,7 @@ impl CratermakerApp {
                 self.viewer.set_sensing_depth(d as f64);
             }
             RightMsg::ColormapSelected(cm) => {
-                if cm == Colormap::MatteGrey {
-                    self.viewer.show_scalar_layer = false;
-                } else {
-                    self.viewer.show_scalar_layer = true;
-                    self.viewer.colormap = cm;
-                }
+                self.viewer.apply_colormap_choice(cm);
             }
             RightMsg::ToggleAutoRange(auto) => {
                 self.viewer.auto_scalar_range = auto;
@@ -1885,12 +2246,13 @@ impl CratermakerApp {
         if self.viewer.sim.is_none() {
             let sim = Simulation::create(self.viewer.config.clone()).map_err(|e| e.to_string())?;
             self.viewer.attach_simulation(Box::new(sim));
+            self.show_surface_setup = false;
             self.inputs.sync_from_viewer(&self.viewer);
         }
         Ok(())
     }
 
-    fn resolve_requested_intervals(&self, single_step: bool) -> Result<Vec<(f64, f64)>, String> {
+    fn resolve_requested_intervals(&self) -> Result<Vec<(f64, f64)>, String> {
         let model = self
             .viewer
             .config
@@ -1906,7 +2268,6 @@ impl CratermakerApp {
             .resolve_intervals(&model)
             .map_err(|e| e.to_string())?;
 
-        // If already past Interval 0 inside the schedule, pick up from current simulation time if applicable
         if let Some(ref sim) = self.viewer.sim
             && sim.config.interval > 0
         {
@@ -1920,14 +2281,14 @@ impl CratermakerApp {
                 all = remaining;
             }
         }
-
-        if single_step && !all.is_empty() {
-            all.truncate(1);
-        }
         Ok(all)
     }
 
-    fn prepare_interval_execution(&mut self, intervals: Vec<(f64, f64)>) -> Task<Message> {
+    fn prepare_interval_execution(
+        &mut self,
+        intervals: Vec<(f64, f64)>,
+        track_chronology: bool,
+    ) -> Task<Message> {
         let Some(ref sim) = self.viewer.sim else {
             return Task::none();
         };
@@ -1941,31 +2302,45 @@ impl CratermakerApp {
                             .set_title("Choose Folder for Branched Simulation Directory")
                             .pick_folder()
                     },
-                    move |dir| Message::BranchFolderPicked { dir, intervals },
+                    move |dir| Message::BranchFolderPicked {
+                        dir,
+                        intervals,
+                        track_chronology,
+                    },
                 );
             } else {
                 self.active_modal = Some(ModalState::ConfirmOverwriteFutureIntervals {
                     from_interval: cur_iv,
                     intervals,
+                    track_chronology,
                 });
                 return Task::none();
             }
         }
-        self.launch_intervals_on_current_sim(intervals);
+        self.launch_intervals_on_current_sim(intervals, track_chronology);
         Task::none()
     }
 
-    fn launch_intervals_on_current_sim(&mut self, intervals: Vec<(f64, f64)>) {
+    fn launch_intervals_on_current_sim(
+        &mut self,
+        intervals: Vec<(f64, f64)>,
+        track_chronology: bool,
+    ) {
         let Some(mut sim) = self.viewer.sim.take() else {
             return;
         };
         sim.config = self.viewer.config.clone();
         self.worker_progress_frac = 0.02;
-        self.viewer.status_text = format!("Running {} interval(s)...", intervals.len());
+        self.viewer.status_text = if track_chronology {
+            format!("Running {} interval(s)...", intervals.len())
+        } else {
+            "Populating surface...".to_string()
+        };
         let live_intra = self.viewer.live_intra_interval;
         self.worker = Some(ActiveWorkerHandle::spawn(WorkerJob::RunIntervals {
             sim,
             intervals,
+            track_chronology,
             live_intra,
         }));
     }
@@ -1997,14 +2372,19 @@ impl CratermakerApp {
         &mut self,
         spec: &cratermaker_core::simulation::ManualCraterSpec,
     ) {
+        if let Err(e) = self.ensure_active_simulation() {
+            self.viewer.status_text = format!("Emplace setup error: {e}");
+            return;
+        }
         if let Some(ref mut sim) = self.viewer.sim {
             sim.config = self.viewer.config.clone();
             match sim.emplace_crater(spec, true) {
                 Ok(Some(rec)) => {
+                    let iv = sim.config.interval;
                     self.viewer.sync_after_sim_mutation();
                     self.viewer.inspect_lonlat(rec.longitude, rec.latitude);
                     self.viewer.status_text = format!(
-                        "Emplaced crater #{} (D = {:.2} km, {}) at ({:+.2}°, {:+.2}°)",
+                        "Emplaced crater #{} (D = {:.2} km, {}) at ({:+.2}°, {:+.2}°) — advanced to Interval {iv}",
                         rec.id,
                         rec.diameter * 1e-3,
                         rec.morphology_type,
@@ -2014,7 +2394,7 @@ impl CratermakerApp {
                 }
                 Ok(None) => {
                     self.viewer.status_text =
-                        "Crater diameter was below mesh cell resolution — increase Diameter (km)."
+                        "Crater diameter was below mesh cell resolution — increase diameter."
                             .into();
                 }
                 Err(e) => {
@@ -2065,10 +2445,17 @@ impl CratermakerApp {
                 }
             }
             ExportDialogKind::ScreenshotPng => {
-                match TerrainGpuRenderer::render_headless_png(&mut self.viewer, 2560, 1600, path) {
+                match TerrainGpuRenderer::render_headless_png(
+                    &mut self.viewer,
+                    HIGH_RES_EXPORT_WIDTH,
+                    HIGH_RES_EXPORT_HEIGHT,
+                    path,
+                ) {
                     Ok(()) => {
-                        self.viewer.status_text =
-                            format!("Saved 2560x1600 3D PNG -> {}", path.display());
+                        self.viewer.status_text = format!(
+                            "Saved {HIGH_RES_EXPORT_WIDTH}x{HIGH_RES_EXPORT_HEIGHT} 3D PNG -> {}",
+                            path.display()
+                        );
                     }
                     Err(e) => self.viewer.status_text = format!("PNG render error: {e}"),
                 }
@@ -2119,34 +2506,25 @@ impl CratermakerApp {
                 cpus,
                 walltime,
             } => {
-                if let Some(ref sim) = self.viewer.sim {
-                    match sim.export_hpc_bundle(
-                        dir,
-                        &self.viewer.schedule,
-                        &account,
-                        &partition,
-                        cpus,
-                        &walltime,
-                    ) {
-                        Ok((_, _, slurm)) => {
-                            self.viewer.status_text =
-                                format!("Exported HPC SLURM bundle -> {}", slurm.display());
-                        }
-                        Err(e) => self.viewer.status_text = format!("HPC export failed: {e}"),
+                let cfg = self
+                    .viewer
+                    .sim
+                    .as_deref()
+                    .map_or(&self.viewer.config, |s| &s.config);
+                match export_hpc_bundle(
+                    dir,
+                    cfg,
+                    &self.viewer.schedule,
+                    &account,
+                    &partition,
+                    cpus,
+                    &walltime,
+                ) {
+                    Ok((_, _, slurm)) => {
+                        self.viewer.status_text =
+                            format!("Exported HPC SLURM bundle -> {}", slurm.display());
                     }
-                } else {
-                    match export_repro_scripts(dir, &self.viewer.config, &self.viewer.schedule) {
-                        Ok(_) => {
-                            let slurm = dir.join("submit_rcac.slurm");
-                            let script = format!(
-                                "#!/bin/bash\n#SBATCH --account={account}\n#SBATCH --partition={partition}\n#SBATCH --cpus-per-task={cpus}\n#SBATCH --time={walltime}\nexport RAYON_NUM_THREADS={cpus}\nexport OMP_NUM_THREADS=1\npython3 run_simulation.py\n"
-                            );
-                            let _ = std::fs::write(&slurm, script);
-                            self.viewer.status_text =
-                                format!("Exported HPC SLURM bundle -> {}", slurm.display());
-                        }
-                        Err(e) => self.viewer.status_text = format!("HPC export failed: {e}"),
-                    }
+                    Err(e) => self.viewer.status_text = format!("HPC export failed: {e}"),
                 }
             }
         }
@@ -2215,13 +2593,15 @@ impl CratermakerApp {
             self.worker_progress_frac = 0.0;
             if let Ok(sim) = sim_res {
                 self.viewer.attach_simulation(sim);
+                self.show_surface_setup = false;
                 self.inputs.sync_from_viewer(&self.viewer);
             }
             self.viewer.status_text = status;
         }
 
         if self.worker.is_none() && self.playback_playing {
-            let step_dt = Duration::from_secs_f32(1.0 / self.playback_speed.fps().max(0.25));
+            let step_dt =
+                Duration::from_secs_f32(1.0 / self.playback_speed.fps().max(MIN_PLAYBACK_FPS));
             if self.last_playback_step.elapsed() >= step_dt {
                 self.last_playback_step = Instant::now();
                 let n_iv = self.viewer.scene.intervals.len();
@@ -2240,7 +2620,7 @@ impl CratermakerApp {
         }
 
         if self.worker.is_none()
-            && self.last_watch_poll.elapsed() >= Duration::from_millis(1200)
+            && self.last_watch_poll.elapsed() >= WATCH_DIR_POLL_INTERVAL
             && let Some(ref mut mon) = self.watch_monitor
         {
             self.last_watch_poll = Instant::now();
@@ -2249,6 +2629,7 @@ impl CratermakerApp {
                 if let Ok(sim) = Simulation::open(&dir) {
                     let iv = sim.config.interval;
                     self.viewer.attach_simulation(Box::new(sim));
+                    self.show_surface_setup = false;
                     self.inputs.sync_from_viewer(&self.viewer);
                     self.viewer.status_text = format!(
                         "Watched simulation directory auto-reloaded Interval {iv} from {}",
@@ -2259,6 +2640,7 @@ impl CratermakerApp {
         }
     }
 
+    /// Render the complete 4-panel Cratermaker GUI layout (plus any active modal dialog).
     pub fn view(&self) -> Element<'_, Message> {
         let header = build_header(self);
         let viewport = terrain_viewport(
@@ -2267,6 +2649,15 @@ impl CratermakerApp {
             self.shift_held,
             Message::Viewport,
         );
+        let viewport_area: Element<'_, Message> = if self.show_surface_setup {
+            stack![viewport, build_target_surface_dialog(self)]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            viewport
+        };
+
         let bottom = build_bottom_dock(self);
 
         let mut center_row = row![].height(Length::Fill);
@@ -2275,7 +2666,7 @@ impl CratermakerApp {
                 .push(build_left_sidebar(self))
                 .push(rule::vertical(1));
         }
-        center_row = center_row.push(viewport);
+        center_row = center_row.push(viewport_area);
         if self.right_open {
             center_row = center_row
                 .push(rule::vertical(1))
@@ -2323,34 +2714,13 @@ fn build_modal_overlay(modal: &ModalState) -> Element<'_, Message> {
         .spacing(12)
         .into(),
 
-        ModalState::ConfirmUnlockFullRegrid => column![
-            text("Unlock Target & Surface (Full Regrid)?")
-                .size(15)
-                .style(text::danger),
-            text(
-                "Changing the target body or surface mesh topology invalidates existing simulation arrays. Confirming removes saved data inside the simulation directory and returns to unlocked setup mode."
-            )
-            .size(12),
-            row![
-                Space::new().width(Length::Fill),
-                button(text("Cancel").size(12))
-                    .style(button::secondary)
-                    .on_press(Message::CloseModal),
-                button(text("Delete Data & Unlock").size(12))
-                    .style(button::danger)
-                    .on_press(Message::ConfirmFullUnlockNow),
-            ]
-            .spacing(8),
-        ]
-        .spacing(12)
-        .into(),
-
         ModalState::ConfirmOverwriteFutureIntervals {
             from_interval,
             intervals,
+            track_chronology,
         } => column![
             text(format!(
-                "Resume from Interval {from_interval} — Branch or Overwrite?"
+                "Continue from Interval {from_interval} — Branch or Overwrite?"
             ))
             .size(15)
             .style(text::primary),
@@ -2365,10 +2735,16 @@ fn build_modal_overlay(modal: &ModalState) -> Element<'_, Message> {
                     .on_press(Message::CloseModal),
                 button(text("⑂ Branch to New Directory...").size(12))
                     .style(button::success)
-                    .on_press(Message::BranchAndRunInstead(intervals.clone())),
+                    .on_press(Message::BranchAndRunInstead {
+                        intervals: intervals.clone(),
+                        track_chronology: *track_chronology,
+                    }),
                 button(text("Overwrite Future Intervals").size(12))
                     .style(button::danger)
-                    .on_press(Message::ConfirmOverwriteAndRun(intervals.clone())),
+                    .on_press(Message::ConfirmOverwriteAndRun {
+                        intervals: intervals.clone(),
+                        track_chronology: *track_chronology,
+                    }),
             ]
             .spacing(8),
         ]
@@ -2453,7 +2829,7 @@ fn build_modal_overlay(modal: &ModalState) -> Element<'_, Message> {
     opaque(
         container(center(
             container(dialog_body)
-                .width(Length::Fixed(470.0))
+                .width(Length::Fixed(MODAL_DIALOG_WIDTH))
                 .padding(18)
                 .style(|theme: &Theme| {
                     let ext = theme.extended_palette();
@@ -2474,7 +2850,7 @@ fn build_modal_overlay(modal: &ModalState) -> Element<'_, Message> {
         .style(|_| container::Style {
             background: Some(
                 Color {
-                    a: 0.55,
+                    a: MODAL_BACKDROP_ALPHA,
                     ..Color::BLACK
                 }
                 .into(),

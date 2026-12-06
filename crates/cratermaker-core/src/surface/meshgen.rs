@@ -3,12 +3,12 @@
 
 use crate::morphology::basicmoon::{
     BasicMoonCrater, DegradationParams, MorphometryOverrides, MorphometrySettings,
-    degradation_function_with_params, rmax as basicmoon_rmax, sample_basicmoon_morphometry,
+    rmax_with_degradation, sample_basicmoon_morphometry,
 };
 use crate::rng::new_rng;
 use crate::rootfind::{BRENTQ_MAXITER, BRENTQ_RTOL, BRENTQ_XTOL, BrentqResult, brentq};
 use crate::scaling::FinalScaling;
-use crate::surface::kdtree::lonlat_deg_to_unit_xyz;
+use crate::surface::geodesy::{lonlat_deg_to_unit_xyz, unit_xyz_to_lonlat_deg};
 use crate::{CratermakerError, Result};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -17,26 +17,67 @@ use std::f64::consts::{PI, TAU};
 /// Minimum allowed `pix / target_radius` ratio for `HiResLocalSurface`.
 pub const HIRESLOCAL_PIX_THRESHOLD_FACTOR: f64 = 1.6e-7;
 
-/// Convert a unit-sphere Cartesian vector `[x, y, z]` to `(lon_deg, lat_deg)`.
-#[inline]
-fn unit_xyz_to_lonlat_deg(p: [f64; 3]) -> (f64, f64) {
-    (
-        p[1].atan2(p[0]).to_degrees(),
-        p[2].clamp(-1.0, 1.0).asin().to_degrees(),
-    )
-}
-
 /// Compute the outward-oriented unit-sphere circumcenter of a spherical triangle `(a, b, c)`.
+///
+/// For small triangles (`a · b > 0.5` and `a · c > 0.5`), evaluates the cross product in the
+/// orthonormal tangent frame `(e1, e2, a_hat)` using exact spherical chord depressions
+/// `cos(alpha) - 1 = -sin^2(alpha) / (1 + cos(alpha))`, avoiding catastrophic `f64` cancellation
+/// when `pix / radius << 1` (e.g. meter-scale `HiResLocalSurface` meshes on planetary bodies).
 #[inline]
 fn triangle_outward_circumcenter(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 3] {
-    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    let norm_unit = |p: [f64; 3]| -> [f64; 3] {
+        let n = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt().max(1e-30);
+        [p[0] / n, p[1] / n, p[2] / n]
+    };
+    let an = norm_unit(a);
+    let bn = norm_unit(b);
+    let cn = norm_unit(c);
+
+    let dot_ab = an[0] * bn[0] + an[1] * bn[1] + an[2] * bn[2];
+    let dot_ac = an[0] * cn[0] + an[1] * cn[1] + an[2] * cn[2];
+    if dot_ab > 0.5 && dot_ac > 0.5 {
+        let (e1, e2) = tangent_basis_ccw(an);
+        let db = [bn[0] - an[0], bn[1] - an[1], bn[2] - an[2]];
+        let dc = [cn[0] - an[0], cn[1] - an[1], cn[2] - an[2]];
+        let u1 = db[0] * e1[0] + db[1] * e1[1] + db[2] * e1[2];
+        let u2 = db[0] * e2[0] + db[1] * e2[1] + db[2] * e2[2];
+        let v1 = dc[0] * e1[0] + dc[1] * e1[1] + dc[2] * e1[2];
+        let v2 = dc[0] * e2[0] + dc[1] * e2[1] + dc[2] * e2[2];
+
+        let sin2_b = (u1 * u1 + u2 * u2).min(1.0);
+        let sin2_c = (v1 * v1 + v2 * v2).min(1.0);
+        let rb = -sin2_b / (1.0 + (1.0 - sin2_b).sqrt());
+        let rc = -sin2_c / (1.0 + (1.0 - sin2_c).sqrt());
+
+        let mut c1 = u2 * rc - rb * v2;
+        let mut c2 = rb * v1 - u1 * rc;
+        let mut cn_comp = u1 * v2 - u2 * v1;
+        let norm2 = c1 * c1 + c2 * c2 + cn_comp * cn_comp;
+        if norm2 > 1e-60 {
+            if cn_comp < 0.0 {
+                c1 = -c1;
+                c2 = -c2;
+                cn_comp = -cn_comp;
+            }
+            let inv = 1.0 / norm2.sqrt();
+            c1 *= inv;
+            c2 *= inv;
+            cn_comp *= inv;
+            let px = c1 * e1[0] + c2 * e2[0] + cn_comp * an[0];
+            let py = c1 * e1[1] + c2 * e2[1] + cn_comp * an[1];
+            let pz = c1 * e1[2] + c2 * e2[2] + cn_comp * an[2];
+            return norm_unit([px, py, pz]);
+        }
+    }
+
+    let ab = [bn[0] - an[0], bn[1] - an[1], bn[2] - an[2]];
+    let ac = [cn[0] - an[0], cn[1] - an[1], cn[2] - an[2]];
     let mut nx = ab[1] * ac[2] - ab[2] * ac[1];
     let mut ny = ab[2] * ac[0] - ab[0] * ac[2];
     let mut nz = ab[0] * ac[1] - ab[1] * ac[0];
     let norm2 = nx * nx + ny * ny + nz * nz;
     if norm2 > 1e-30 {
-        if nx * a[0] + ny * a[1] + nz * a[2] < 0.0 {
+        if nx * an[0] + ny * an[1] + nz * an[2] < 0.0 {
             nx = -nx;
             ny = -ny;
             nz = -nz;
@@ -44,11 +85,11 @@ fn triangle_outward_circumcenter(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64;
         let inv = 1.0 / norm2.sqrt();
         [nx * inv, ny * inv, nz * inv]
     } else {
-        let mx = a[0] + b[0] + c[0];
-        let my = a[1] + b[1] + c[1];
-        let mz = a[2] + b[2] + c[2];
-        let inv = 1.0 / (mx * mx + my * my + mz * mz).sqrt().max(1e-30);
-        [mx * inv, my * inv, mz * inv]
+        norm_unit([
+            an[0] + bn[0] + cn[0],
+            an[1] + bn[1] + cn[1],
+            an[2] + bn[2] + cn[2],
+        ])
     }
 }
 
@@ -847,15 +888,18 @@ pub fn fit_superdomain_parameters(
             };
             let lower_limit = radius * 1.0001;
             let upper_limit = antipode_distance;
-            let mut r_ext =
-                basicmoon_rmax(&crater, 1e-3, true, lower_limit, upper_limit).unwrap_or(radius);
-            let kd = degradation_function_with_params(diameter, deg_params);
-            if kd >= 5e-6 * min_face_area {
-                let r_deg = (fe * radius).min(upper_limit);
-                if r_deg > r_ext {
-                    r_ext = r_deg;
-                }
-            }
+            let mut eff_deg = *deg_params;
+            eff_deg.fe = fe;
+            let r_ext = rmax_with_degradation(
+                &crater,
+                1e-3,
+                true,
+                lower_limit,
+                upper_limit,
+                Some(min_face_area),
+                &eff_deg,
+            )
+            .unwrap_or(radius);
             if r_ext >= distance {
                 superdomain_size = diameter;
                 break;
@@ -900,6 +944,7 @@ pub fn rotate_point_cloud_from_north_pole(
 
     points
         .par_iter()
+        .with_min_len(512)
         .map(|&p| {
             // k = [kx, ky, 0]
             let k_dot_p = kx * p[0] + ky * p[1];
@@ -1051,5 +1096,30 @@ mod tests {
         assert_eq!(merged.0.len(), 3);
         assert_eq!(merged.3, 3);
         assert_eq!(merged.2, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn small_square_spherical_circumcenters_coincide() {
+        // 3 m square cell on the Moon (`d ~ 1.72e-6 rad`) at `(0°E, 0°N)` where `x ~ 1 - O(1e-12)`.
+        let d = 3.0 / 1_737_400.0;
+        let to_xyz = |lon_rad: f64, lat_rad: f64| -> [f64; 3] {
+            [
+                lat_rad.cos() * lon_rad.cos(),
+                lat_rad.cos() * lon_rad.sin(),
+                lat_rad.sin(),
+            ]
+        };
+        let p00 = to_xyz(0.0, 0.0);
+        let p10 = to_xyz(d, 0.0);
+        let p11 = to_xyz(d, d);
+        let p01 = to_xyz(0.0, d);
+
+        let c1 = triangle_outward_circumcenter(p00, p10, p11);
+        let c2 = triangle_outward_circumcenter(p00, p11, p01);
+        let dist =
+            ((c1[0] - c2[0]).powi(2) + (c1[1] - c2[1]).powi(2) + (c1[2] - c2[2]).powi(2)).sqrt();
+        // Without tangent-frame chord depression, `dist` was ~1.8e-10 rad (~0.32 mm, > 10x merge tol);
+        // with tangent-frame formulation it agrees to ~1e-16 rad.
+        assert!(dist < 1e-14, "circumcenter mismatch dist={dist:e}");
     }
 }

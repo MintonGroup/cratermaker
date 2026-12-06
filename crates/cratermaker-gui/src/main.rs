@@ -5,6 +5,10 @@ use cratermaker_gui::{CliOptions, ViewerState};
 
 fn main() -> Result<(), String> {
     let cli = CliOptions::parse_from_env()?;
+    if cli.show_help {
+        println!("{}", CliOptions::usage_text());
+        return Ok(());
+    }
     if cli.list_presets {
         for p in cratermaker_gui::scene::discover_presets() {
             println!("{}", p.label);

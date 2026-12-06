@@ -33,13 +33,7 @@ pub struct SphericalKDTree {
     nodes: Vec<KdNode>,
 }
 
-#[inline]
-pub(crate) fn lonlat_deg_to_unit_xyz(lon_deg: f64, lat_deg: f64) -> [f64; 3] {
-    let lon = lon_deg.to_radians();
-    let lat = lat_deg.to_radians();
-    let clat = lat.cos();
-    [clat * lon.cos(), clat * lon.sin(), lat.sin()]
-}
+pub use crate::surface::geodesy::lonlat_deg_to_unit_xyz;
 
 #[inline]
 fn dist2(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -50,6 +44,30 @@ fn dist2(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 impl SphericalKDTree {
+    /// Build a KD-tree directly from unit-sphere Cartesian vectors `[x, y, z]`.
+    pub fn from_unit_dirs(unit_dirs: &[[f64; 3]]) -> Self {
+        let n = unit_dirs.len();
+        let mut points: Vec<PointItem> = unit_dirs
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| {
+                let norm = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+                let xyz = if norm > 0.0 && norm.is_finite() {
+                    let inv = 1.0 / norm;
+                    [p[0] * inv, p[1] * inv, p[2] * inv]
+                } else {
+                    [0.0, 0.0, 0.0]
+                };
+                PointItem { xyz, idx: i as u32 }
+            })
+            .collect();
+        let mut nodes = Vec::with_capacity((n / LEAF_SIZE) * 2 + 1);
+        if n > 0 {
+            Self::build_node(&mut points, &mut nodes, 0, n);
+        }
+        Self { points, nodes }
+    }
+
     /// Build a KD-tree from 3D Cartesian coordinates normalized radially onto the unit sphere.
     pub fn from_xyz(x: &[f64], y: &[f64], z: &[f64], _radius: f64) -> Self {
         let n = x.len().min(y.len()).min(z.len());
@@ -125,6 +143,13 @@ impl SphericalKDTree {
             right,
         };
         node_idx
+    }
+
+    /// Return the index of the nearest point to `(lon_deg, lat_deg)`, or `None` if empty.
+    #[inline]
+    pub fn query_nearest_index(&self, lon_deg: f64, lat_deg: f64) -> Option<usize> {
+        let idx = self.query_nearest(lon_deg, lat_deg);
+        (idx >= 0).then_some(idx as usize)
     }
 
     /// Return the index of the nearest point to `(lon_deg, lat_deg)`.

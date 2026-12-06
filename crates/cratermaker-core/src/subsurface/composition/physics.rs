@@ -1,6 +1,6 @@
 //! Impact melt scaling, Maxwell Z-model streamtubes, Oberbeck mixing, and Poisson gardening.
 
-use super::types::{non_positive_or_nan, splitmix64_unit_f64};
+use super::types::{DEFAULT_SECONDARY_MIXING_FACTOR, hash_unit_f64, non_positive_or_nan};
 use ndarray::{Array1, Array2};
 use serde::{Deserialize, Serialize};
 
@@ -150,9 +150,13 @@ pub const SEC_KP1: f64 = 0.27;
 /// equivalent secondary-crater gardening conversion.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SecondaryMixingParams {
+    /// Maximum secondary crater diameter as a fraction of primary crater diameter (`D_s,max / D`).
     pub max_frac: f64,
+    /// Minimum secondary crater diameter (m).
     pub d_min: f64,
+    /// Secondary crater excavation depth-to-diameter ratio (`d_exc / D_s`).
     pub h_ratio: f64,
+    /// Proximal single-crater diffusive degradation coefficient `K_{d,1}`.
     pub kp1: f64,
 }
 
@@ -286,7 +290,7 @@ pub fn sample_secondary_poisson_depth_with_params(
 
     let face_seed = seed.wrapping_add(0xD1B5_4A32_D192_ED03)
         ^ (face_id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    let u: f64 = splitmix64_unit_f64(face_seed);
+    let u: f64 = hash_unit_f64(face_seed);
     if !(u > 0.0 && u < 1.0) {
         return 0.0;
     }
@@ -350,7 +354,7 @@ use crate::math::{geomspace as geomspace_vec, interp_clamped_bounds as interp_cl
 
 impl PoissonMixingPlan {
     /// Return the midpoint crater diameters for each active bin's secondary overturning term
-    /// (used only when a custom Python callable overrides the Rust `DegradationParams` formula).
+    /// when caller-supplied secondary degradation values override [`crate::morphology::basicmoon::DegradationParams`].
     pub fn secondary_midpoints(
         bin_face_counts: &[usize],
         bin_max_sizes: &[f64],
@@ -408,7 +412,7 @@ impl PoissonMixingPlan {
         custom_secondary_kd: Option<&[Option<Vec<f64>>]>,
     ) -> Self {
         let alpha = excavation_ratio;
-        let sec_scale = (secondary_mixing_factor / 0.1).max(0.0);
+        let sec_scale = (secondary_mixing_factor / DEFAULT_SECONDARY_MIXING_FACTOR).max(0.0);
         let fe = degradation_params.fe;
         let max_globe_r = std::f64::consts::PI * target_radius;
         let d_sec_cap = bin_max_sizes.last().copied().unwrap_or(100e3).max(100e3);

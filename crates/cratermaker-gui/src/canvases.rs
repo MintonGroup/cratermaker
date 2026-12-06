@@ -1,42 +1,81 @@
-//! 2D scientific telemetry canvases (`iced::widget::canvas`) for the Right Sidebar:
-//! 1. **1D Borehole Stratigraphy Column** (`BoreholeViewData` + `borehole_canvas_widget`).
-//! 2. **Quick-Look Log-Log CSFD / R-Plot** (`CsfdStats` + `csfd_canvas_widget`).
+//! 2D telemetry canvases (`iced::widget::canvas`) for the Right Sidebar:
+//! 1. **1D Borehole Stratigraphy Column** ([`BoreholeViewData`] + [`borehole_canvas_widget`]).
+//! 2. **Quick-Look Log-Log CSFD / R-Plot** ([`CsfdStats`] + [`csfd_canvas_widget`]).
 
 use crate::camera::RegionCap;
-use cratermaker_core::counting::sfd::{
-    KdeBandwidth, SashConfig, compute_cumulative, compute_relative,
-};
+use cratermaker_core::counting::sfd::{SfdSummaryMode, compute_sfd_summary};
 use cratermaker_core::simulation::{
     RegionShape, SimCraterRecord, Simulation, spherical_cap_area_m2, spherical_polygon_area_m2,
 };
+use cratermaker_core::subsurface::{
+    DEFAULT_REGOLITH_THRESHOLD, extract_regolith_fallback_borehole,
+};
+use cratermaker_core::target::surface_area;
 use iced::mouse;
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Stroke};
 use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Theme};
-use std::f64::consts::PI;
+
+const DEFAULT_BEDROCK_COLOR_RGB: [f32; 3] = [0.46, 0.48, 0.54];
+const BOREHOLE_CANVAS_HEIGHT: f32 = 138.0;
+const BOREHOLE_TOP_PAD: f32 = 14.0;
+const BOREHOLE_BASEMENT_HEIGHT: f32 = 24.0;
+const BOREHOLE_BOTTOM_PAD: f32 = 10.0;
+const BOREHOLE_MIN_COLUMN_HEIGHT: f32 = 32.0;
+const BOREHOLE_COL_X: f32 = 46.0;
+const BOREHOLE_COL_WIDTH: f32 = 42.0;
+const BOREHOLE_LABEL_GAP: f32 = 8.0;
+const BOREHOLE_MIN_LABEL_STEP_Y: f32 = 12.0;
+const BOREHOLE_STIPPLE_STEP_Y: f32 = 5.0;
+const BOREHOLE_BASEMENT_SHADE: f32 = 0.82;
+const FALLBACK_SCALE_DEPTH_M: f64 = 10.0;
+
+const CSFD_CANVAS_HEIGHT: f32 = 152.0;
+const CSFD_PAD_LEFT: f32 = 44.0;
+const CSFD_PAD_RIGHT: f32 = 10.0;
+const CSFD_PAD_TOP: f32 = 12.0;
+const CSFD_PAD_BOTTOM: f32 = 26.0;
+const CSFD_MIN_PLOT_SIZE: f32 = 20.0;
+const CSFD_MARKER_RADIUS: f32 = 2.7;
 
 /// Single stratigraphic layer (ordered top-down from `0 m` surface) for 1D borehole display.
 #[derive(Clone, Debug)]
 pub struct BoreholeLayerItem {
+    /// Dominant material label (including percentage when mixed).
     pub material_name: String,
+    /// Layer thickness in meters.
     pub thickness_m: f64,
+    /// Depth of layer top below surface in meters.
     pub depth_top_m: f64,
+    /// Depth of layer base below surface in meters.
     pub depth_bottom_m: f64,
+    /// Fragmented regolith/breccia fraction (`0.0..=1.0`).
     pub fragmented: f64,
+    /// Blended display RGB color (`0.0..=1.0`).
     pub color_rgb: [f32; 3],
 }
 
 /// Extracted 1D borehole stratigraphic column at an inspected mesh face.
 #[derive(Clone, Debug)]
 pub struct BoreholeViewData {
+    /// Mesh face index.
     pub face_idx: usize,
+    /// Face centroid longitude in degrees.
     pub lon_deg: f64,
+    /// Face centroid latitude in degrees.
     pub lat_deg: f64,
+    /// Surface elevation in meters.
     pub elevation_m: f64,
+    /// Surficial regolith thickness in meters.
     pub regolith_m: f64,
+    /// Total explicit layer depth above basement in meters.
     pub total_depth_m: f64,
+    /// Underlying semi-infinite basement material name.
     pub basement_name: String,
+    /// Fragmented fraction of the basement lithology.
     pub basement_fragmented: f64,
+    /// Display RGB color of the basement block.
     pub basement_color_rgb: [f32; 3],
+    /// Explicit stratigraphic layers ordered from surface downward.
     pub layers_top_down: Vec<BoreholeLayerItem>,
 }
 
@@ -68,114 +107,88 @@ pub fn material_color_rgb(name: &str, idx_hint: usize) -> [f32; 3] {
     }
 }
 
-/// Extract a 1D borehole stratigraphic column at `face_idx` from a live [`Simulation`].
+/// Extract a 1D borehole stratigraphic column at `face_idx` from a live [`Simulation`]
+/// by adapting `cratermaker_core::subsurface::BoreholeSummary` to UI palette colors.
 pub fn extract_borehole_from_sim(sim: &Simulation, face_idx: usize) -> Option<BoreholeViewData> {
     if face_idx >= sim.grid.n_face {
         return None;
     }
     let lon_deg = sim.grid.face_lon[face_idx];
     let lat_deg = sim.grid.face_lat[face_idx];
-    let elevation_m = sim.face_elevation[face_idx];
-    let regolith_m = sim.regolith_thickness[face_idx];
+    let elevation_m = sim
+        .face_elevation_slice()
+        .get(face_idx)
+        .copied()
+        .unwrap_or(0.0);
+    let regolith_m = sim
+        .regolith_thickness_slice()
+        .get(face_idx)
+        .copied()
+        .unwrap_or(0.0);
 
-    if let Some(ref stack) = sim.composition
-        && face_idx < stack.columns.len()
-    {
-        let col = &stack.columns[face_idx];
-        let b_name = stack
-            .materials
-            .get(col.basement_id)
-            .map(|m| m.name.clone())
-            .unwrap_or_else(|| "basement".to_string());
-        let b_color = material_color_rgb(&b_name, col.basement_id);
+    let summary = sim
+        .composition
+        .as_ref()
+        .and_then(|stack| stack.extract_borehole(face_idx))
+        .unwrap_or_else(|| {
+            extract_regolith_fallback_borehole(face_idx, regolith_m, &sim.config.target.material)
+        });
 
-        let mut layers_top_down = Vec::with_capacity(col.layers.len());
-        let mut cursor_depth = 0.0_f64;
-        for layer in col.layers.iter().rev() {
-            if layer.thickness <= 1.0e-6 {
-                continue;
-            }
-            // Pick dominant material name & blend RGB by volume fractions
-            let mut dom_idx = 0usize;
-            let mut dom_frac = -1.0_f64;
-            let mut rgb = [0.0_f32; 3];
-            for (m_i, &frac) in layer.fractions.iter().enumerate() {
-                let f = frac.max(0.0);
-                if f > dom_frac {
-                    dom_frac = f;
-                    dom_idx = m_i;
+    let basement_fragmented = sim
+        .composition
+        .as_ref()
+        .and_then(|stack| stack.columns.get(face_idx))
+        .map_or(0.0, |col| col.basement_fragmented);
+
+    let basement_color_rgb = match summary.basement_material_index {
+        Some(idx) => material_color_rgb(&summary.basement_name, idx),
+        None => DEFAULT_BEDROCK_COLOR_RGB,
+    };
+
+    let layers_top_down = summary
+        .layers
+        .into_iter()
+        .map(|layer| {
+            let color_rgb = if let Some(ref stack) = sim.composition
+                && layer.material_fractions.len() == stack.materials.len()
+            {
+                let mut rgb = [0.0_f32; 3];
+                for (m_i, &frac) in layer.material_fractions.iter().enumerate() {
+                    let w = frac.max(0.0) as f32;
+                    let c = material_color_rgb(&stack.materials[m_i].name, m_i);
+                    rgb[0] += c[0] * w;
+                    rgb[1] += c[1] * w;
+                    rgb[2] += c[2] * w;
                 }
-                let m_name = stack
-                    .materials
-                    .get(m_i)
-                    .map(|m| m.name.as_str())
-                    .unwrap_or("unit");
-                let c = material_color_rgb(m_name, m_i);
-                rgb[0] += c[0] * (f as f32);
-                rgb[1] += c[1] * (f as f32);
-                rgb[2] += c[2] * (f as f32);
+                rgb
+            } else {
+                material_color_rgb(
+                    &layer.material_name,
+                    layer.dominant_material_index.unwrap_or(0),
+                )
+            };
+            BoreholeLayerItem {
+                material_name: layer.material_name,
+                thickness_m: layer.thickness_m,
+                depth_top_m: layer.depth_top_m,
+                depth_bottom_m: layer.depth_bottom_m,
+                fragmented: layer.fragmented,
+                color_rgb,
             }
-            let mat_label = stack
-                .materials
-                .get(dom_idx)
-                .map(|m| {
-                    if dom_frac < 0.92 {
-                        format!("{} ({:.0}%)", m.name, dom_frac * 100.0)
-                    } else {
-                        m.name.clone()
-                    }
-                })
-                .unwrap_or_else(|| "mixed".to_string());
+        })
+        .collect();
 
-            let next_depth = cursor_depth + layer.thickness;
-            layers_top_down.push(BoreholeLayerItem {
-                material_name: mat_label,
-                thickness_m: layer.thickness,
-                depth_top_m: cursor_depth,
-                depth_bottom_m: next_depth,
-                fragmented: layer.fragmented_fraction,
-                color_rgb: rgb,
-            });
-            cursor_depth = next_depth;
-        }
-
-        return Some(BoreholeViewData {
-            face_idx,
-            lon_deg,
-            lat_deg,
-            elevation_m,
-            regolith_m,
-            total_depth_m: cursor_depth,
-            basement_name: b_name,
-            basement_fragmented: col.basement_fragmented,
-            basement_color_rgb: b_color,
-            layers_top_down,
-        });
-    }
-
-    // Fallback two-unit column (`Regolith` over `Bedrock`) when `CompositionStack` is disabled
-    let mut layers = Vec::new();
-    if regolith_m > 1.0e-3 {
-        layers.push(BoreholeLayerItem {
-            material_name: "regolith".to_string(),
-            thickness_m: regolith_m,
-            depth_top_m: 0.0,
-            depth_bottom_m: regolith_m,
-            fragmented: 1.0,
-            color_rgb: material_color_rgb("regolith", 0),
-        });
-    }
     Some(BoreholeViewData {
         face_idx,
         lon_deg,
         lat_deg,
         elevation_m,
         regolith_m,
-        total_depth_m: regolith_m.max(0.0),
-        basement_name: sim.config.target.material.clone(),
-        basement_fragmented: 0.0,
-        basement_color_rgb: [0.46, 0.48, 0.54],
-        layers_top_down: layers,
+        total_depth_m: summary.total_depth_m,
+        basement_name: summary.basement_name,
+        basement_fragmented,
+        basement_color_rgb,
+        layers_top_down,
     })
 }
 
@@ -183,7 +196,7 @@ pub fn extract_borehole_from_sim(sim: &Simulation, face_idx: usize) -> Option<Bo
 pub fn borehole_canvas_widget<'a, Message: 'a>(data: &BoreholeViewData) -> Element<'a, Message> {
     Canvas::new(BoreholeCanvasProgram { data: data.clone() })
         .width(Length::Fill)
-        .height(Length::Fixed(138.0))
+        .height(Length::Fixed(BOREHOLE_CANVAS_HEIGHT))
         .into()
 }
 
@@ -207,7 +220,6 @@ impl<Message> canvas::Program<Message> for BoreholeCanvasProgram {
         let h = bounds.height;
         let ext = theme.extended_palette();
 
-        // Semantic plot box background & subtle border
         frame.fill_rectangle(Point::ORIGIN, Size::new(w, h), ext.background.base.color);
         frame.stroke(
             &Path::rectangle(Point::ORIGIN, Size::new(w, h)),
@@ -216,20 +228,23 @@ impl<Message> canvas::Program<Message> for BoreholeCanvasProgram {
                 .with_width(1.0),
         );
 
-        let top_y = 14.0_f32;
-        let basement_h = 24.0_f32;
-        let avail_h = (h - top_y - basement_h - 10.0).max(32.0);
-        let col_x = 46.0_f32;
-        let col_w = 42.0_f32;
-        let label_x = col_x + col_w + 8.0;
+        let top_y = BOREHOLE_TOP_PAD;
+        let basement_h = BOREHOLE_BASEMENT_HEIGHT;
+        let avail_h =
+            (h - top_y - basement_h - BOREHOLE_BOTTOM_PAD).max(BOREHOLE_MIN_COLUMN_HEIGHT);
+        let col_x = BOREHOLE_COL_X;
+        let col_w = BOREHOLE_COL_WIDTH;
+        let label_x = col_x + col_w + BOREHOLE_LABEL_GAP;
 
         let total_d = self.data.total_depth_m.max(0.0);
-        let scale_depth = if total_d > 1.0e-4 { total_d } else { 10.0 };
+        let scale_depth = if total_d > 1.0e-4 {
+            total_d
+        } else {
+            FALLBACK_SCALE_DEPTH_M
+        };
 
-        // Draw explicit layers top-down
         let mut cur_y = top_y;
         if self.data.layers_top_down.is_empty() {
-            // Pure basement from surface `0 m`
             let full_h = avail_h + basement_h;
             let [r, g, b] = self.data.basement_color_rgb;
             frame.fill_rectangle(
@@ -279,8 +294,8 @@ impl<Message> canvas::Program<Message> for BoreholeCanvasProgram {
                 Color::from_rgb(r, g, b),
             );
 
-            // Fragmented regolith stipple lines if `fragmented >= 0.45`
-            if layer.fragmented >= 0.45 && draw_h >= 6.0 {
+            let is_regolith = layer.fragmented >= DEFAULT_REGOLITH_THRESHOLD;
+            if is_regolith && draw_h >= 6.0 {
                 let mut sy = cur_y + 3.0;
                 while sy < cur_y + draw_h - 1.5 {
                     let seg = Path::line(
@@ -293,7 +308,7 @@ impl<Message> canvas::Program<Message> for BoreholeCanvasProgram {
                             .with_color(Color::from_rgba(0.95, 0.95, 0.95, 0.30))
                             .with_width(1.0),
                     );
-                    sy += 5.0;
+                    sy += BOREHOLE_STIPPLE_STEP_Y;
                 }
             }
 
@@ -305,8 +320,8 @@ impl<Message> canvas::Program<Message> for BoreholeCanvasProgram {
             );
 
             let mid_y = cur_y + 0.5 * draw_h - 5.5;
-            if mid_y - last_label_y >= 12.0 {
-                let content = if layer.fragmented >= 0.5 {
+            if mid_y - last_label_y >= BOREHOLE_MIN_LABEL_STEP_Y {
+                let content = if is_regolith {
                     format!(
                         "{} ({}, fragmented)",
                         layer.material_name,
@@ -331,7 +346,6 @@ impl<Message> canvas::Program<Message> for BoreholeCanvasProgram {
             cur_y += draw_h;
         }
 
-        // Depth label at contact with basement
         frame.fill_text(canvas::Text {
             content: format_depth_m(total_d),
             position: Point::new(4.0, cur_y - 5.0),
@@ -340,12 +354,15 @@ impl<Message> canvas::Program<Message> for BoreholeCanvasProgram {
             ..canvas::Text::default()
         });
 
-        // Semi-infinite basement block at bottom
         let [br, bg, bb] = self.data.basement_color_rgb;
         frame.fill_rectangle(
             Point::new(col_x, cur_y),
             Size::new(col_w, basement_h),
-            Color::from_rgb(br * 0.82, bg * 0.82, bb * 0.82),
+            Color::from_rgb(
+                br * BOREHOLE_BASEMENT_SHADE,
+                bg * BOREHOLE_BASEMENT_SHADE,
+                bb * BOREHOLE_BASEMENT_SHADE,
+            ),
         );
         frame.stroke(
             &Path::rectangle(
@@ -381,11 +398,14 @@ fn format_depth_m(d: f64) -> String {
 /// Quick-look CSFD y-axis mode (`Right Sidebar -> Region Analysis & Quick-Look CSFD`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CsfdPlotMode {
+    /// Cumulative number density `N(>D)` (`km^-2`).
     Cumulative,
+    /// Relative R-plot density `R(D)`.
     RPlot,
 }
 
 impl CsfdPlotMode {
+    /// All selectable quick-look plot modes.
     pub const ALL: [CsfdPlotMode; 2] = [Self::Cumulative, Self::RPlot];
 }
 
@@ -401,26 +421,66 @@ impl std::fmt::Display for CsfdPlotMode {
 /// Single plotted bin/point on the quick-look CSFD / R-plot canvas.
 #[derive(Clone, Copy, Debug)]
 pub struct CsfdPoint {
+    /// Crater diameter in kilometers.
     pub d_km: f64,
+    /// Central SFD density value.
     pub y: f64,
+    /// Lower 1-sigma Michael (2013) Poisson credible bound.
     pub y_lo: f64,
+    /// Upper 1-sigma Michael (2013) Poisson credible bound.
     pub y_hi: f64,
 }
 
 /// Region-filtered crater statistics and binned SFD points for quick-look display & script export.
 #[derive(Clone, Debug)]
 pub struct CsfdStats {
+    /// Human-readable summary of the active counting region.
     pub region_label: String,
+    /// Counting region surface area in `km^2`.
     pub area_km2: f64,
+    /// Number of valid craters inside the region.
     pub crater_count: usize,
+    /// Cumulative density `N(D >= 1 km)` per `10^6 km^2`.
     pub n1_per_1e6km2: f64,
+    /// Cumulative density `N(D >= 10 km)` per `10^6 km^2`.
     pub n10_per_1e6km2: f64,
+    /// Cumulative density `N(D >= 20 km)` per `10^6 km^2`.
     pub n20_per_1e6km2: f64,
+    /// Active SFD presentation mode.
     pub mode: CsfdPlotMode,
+    /// Binned SFD curve points with credible bounds.
     pub points: Vec<CsfdPoint>,
 }
 
-/// Filter `craters` to `shape` and compute cumulative $N(1), N(10), N(20)$ plus binned CSFD or R-plot points.
+/// Resolve `RegionShape::LocalRegion` against `local_cap` when available.
+pub(crate) fn resolve_effective_region(
+    shape: &RegionShape,
+    local_cap: Option<RegionCap>,
+) -> RegionShape {
+    match (shape, local_cap) {
+        (RegionShape::LocalRegion, Some(cap)) => RegionShape::SphericalCap {
+            lon_deg: cap.lon_deg,
+            lat_deg: cap.lat_deg,
+            radius_m: cap.radius_m,
+        },
+        _ => shape.clone(),
+    }
+}
+
+/// Compute surface area (`m^2`) of a resolved [`RegionShape`] on a sphere of `body_radius_m`.
+pub(crate) fn region_area_m2(shape: &RegionShape, body_radius_m: f64) -> f64 {
+    let r0 = body_radius_m.max(1.0);
+    match shape {
+        RegionShape::FullDomain | RegionShape::LocalRegion => surface_area(r0),
+        RegionShape::SphericalCap { radius_m, .. } => spherical_cap_area_m2(*radius_m, r0),
+        RegionShape::SphericalPolygon { vertices_lonlat } => {
+            spherical_polygon_area_m2(vertices_lonlat, r0)
+        }
+    }
+}
+
+/// Filter `craters` to `shape` and delegate SFD binning and Michael (2013) credible bounds
+/// to `cratermaker_core::counting::sfd::compute_sfd_summary`.
 pub fn compute_region_csfd(
     craters: &[SimCraterRecord],
     shape: &RegionShape,
@@ -429,91 +489,42 @@ pub fn compute_region_csfd(
     mode: CsfdPlotMode,
 ) -> CsfdStats {
     let r0 = body_radius_m.max(1.0);
-    let effective_shape = match (shape, local_cap) {
-        (RegionShape::LocalRegion, Some(cap)) => RegionShape::SphericalCap {
-            lon_deg: cap.lon_deg,
-            lat_deg: cap.lat_deg,
-            radius_m: cap.radius_m,
-        },
-        _ => shape.clone(),
+    let effective_shape = resolve_effective_region(shape, local_cap);
+    let area_m2 = region_area_m2(&effective_shape, r0);
+
+    let diameters_m: Vec<f64> = craters
+        .iter()
+        .filter(|c| {
+            let (lon, lat) = c.effective_lonlat();
+            effective_shape.contains_lonlat(lon, lat, r0)
+        })
+        .map(SimCraterRecord::effective_diameter_m)
+        .collect();
+
+    let summary_mode = match mode {
+        CsfdPlotMode::Cumulative => SfdSummaryMode::Cumulative,
+        CsfdPlotMode::RPlot => SfdSummaryMode::Relative,
     };
+    let summary = compute_sfd_summary(&diameters_m, area_m2, summary_mode);
 
-    let area_m2 = match &effective_shape {
-        RegionShape::FullDomain | RegionShape::LocalRegion => 4.0 * PI * r0 * r0,
-        RegionShape::SphericalCap { radius_m, .. } => spherical_cap_area_m2(*radius_m, r0),
-        RegionShape::SphericalPolygon { vertices_lonlat } => {
-            spherical_polygon_area_m2(vertices_lonlat, r0)
-        }
-    }
-    .max(1.0);
-    let area_km2 = area_m2 * 1.0e-6;
-
-    let mut diams_m = Vec::new();
-    for c in craters {
-        let (lon, lat) = c.effective_lonlat();
-        let d = c.effective_diameter_m();
-        if d > 0.0 && d.is_finite() && effective_shape.contains_lonlat(lon, lat, r0) {
-            diams_m.push(d);
-        }
-    }
-
-    let crater_count = diams_m.len();
-    let norm_1e6 = 1.0e6 / area_km2;
-    let n1_per_1e6km2 = (diams_m.iter().filter(|&&d| d >= 1_000.0).count() as f64) * norm_1e6;
-    let n10_per_1e6km2 = (diams_m.iter().filter(|&&d| d >= 10_000.0).count() as f64) * norm_1e6;
-    let n20_per_1e6km2 = (diams_m.iter().filter(|&&d| d >= 20_000.0).count() as f64) * norm_1e6;
-
-    let sfd_res = match mode {
-        CsfdPlotMode::Cumulative => compute_cumulative(
-            &diams_m,
-            area_km2,
-            "binned",
-            "pseudo-log",
-            Some("gamma_log"),
-            None,
-            None,
-            false,
-        ),
-        CsfdPlotMode::RPlot => compute_relative(
-            &diams_m,
-            area_m2,
-            "binned",
-            "root-2",
-            Some("gamma_log"),
-            None,
-            None,
-            KdeBandwidth::Silverman,
-            &SashConfig::default(),
-        ),
-    };
-
-    let mut points = Vec::new();
-    if let Ok(sfd) = sfd_res {
-        let y_lo = sfd.y_lo.unwrap_or_default();
-        let y_hi = sfd.y_hi.unwrap_or_default();
-        for i in 0..sfd.x.len().min(sfd.y.len()) {
-            let d_km = sfd.x[i] * 1.0e-3;
-            let y = sfd.y[i];
-            if d_km > 0.0 && y > 0.0 && d_km.is_finite() && y.is_finite() {
-                let lo = y_lo.get(i).copied().filter(|&v| v > 0.0).unwrap_or(y * 0.7);
-                let hi = y_hi.get(i).copied().filter(|&v| v > 0.0).unwrap_or(y * 1.3);
-                points.push(CsfdPoint {
-                    d_km,
-                    y,
-                    y_lo: lo,
-                    y_hi: hi,
-                });
-            }
-        }
-    }
+    let points = summary
+        .points
+        .into_iter()
+        .map(|pt| CsfdPoint {
+            d_km: pt.diameter_km,
+            y: pt.y,
+            y_lo: pt.y_lo,
+            y_hi: pt.y_hi,
+        })
+        .collect();
 
     CsfdStats {
         region_label: shape.summary_label(),
-        area_km2,
-        crater_count,
-        n1_per_1e6km2,
-        n10_per_1e6km2,
-        n20_per_1e6km2,
+        area_km2: summary.area_km2,
+        crater_count: summary.crater_count,
+        n1_per_1e6km2: summary.n1_per_1e6km2,
+        n10_per_1e6km2: summary.n10_per_1e6km2,
+        n20_per_1e6km2: summary.n20_per_1e6km2,
         mode,
         points,
     }
@@ -525,7 +536,7 @@ pub fn csfd_canvas_widget<'a, Message: 'a>(stats: &CsfdStats) -> Element<'a, Mes
         stats: stats.clone(),
     })
     .width(Length::Fill)
-    .height(Length::Fixed(152.0))
+    .height(Length::Fixed(CSFD_CANVAS_HEIGHT))
     .into()
 }
 
@@ -557,14 +568,13 @@ impl<Message> canvas::Program<Message> for CsfdCanvasProgram {
                 .with_width(1.0),
         );
 
-        let pad_l = 44.0_f32;
-        let pad_r = 10.0_f32;
-        let pad_t = 12.0_f32;
-        let pad_b = 26.0_f32;
-        let pw = (w - pad_l - pad_r).max(20.0);
-        let ph = (h - pad_t - pad_b).max(20.0);
+        let pad_l = CSFD_PAD_LEFT;
+        let pad_r = CSFD_PAD_RIGHT;
+        let pad_t = CSFD_PAD_TOP;
+        let pad_b = CSFD_PAD_BOTTOM;
+        let pw = (w - pad_l - pad_r).max(CSFD_MIN_PLOT_SIZE);
+        let ph = (h - pad_t - pad_b).max(CSFD_MIN_PLOT_SIZE);
 
-        // Plot border
         frame.stroke(
             &Path::rectangle(Point::new(pad_l, pad_t), Size::new(pw, ph)),
             Stroke::default()
@@ -589,7 +599,11 @@ impl<Message> canvas::Program<Message> for CsfdCanvasProgram {
         let mut y_max = f64::NEG_INFINITY;
         for pt in &self.stats.points {
             let lx = pt.d_km.log10();
-            let ly_lo = pt.y_lo.min(pt.y).log10();
+            let ly_lo = if pt.y_lo > 0.0 {
+                pt.y_lo.min(pt.y).log10()
+            } else {
+                pt.y.log10()
+            };
             let ly_hi = pt.y_hi.max(pt.y).log10();
             x_min = x_min.min(lx);
             x_max = x_max.max(lx);
@@ -609,7 +623,6 @@ impl<Message> canvas::Program<Message> for CsfdCanvasProgram {
             ..ext.background.strong.color
         };
 
-        // Decade gridlines & tick labels
         let gx_start = lx0.ceil() as i32;
         let gx_end = lx1.floor() as i32;
         for kx in gx_start..=gx_end {
@@ -656,7 +669,6 @@ impl<Message> canvas::Program<Message> for CsfdCanvasProgram {
             ky += gy_step;
         }
 
-        // Axis titles
         frame.fill_text(canvas::Text {
             content: "Diameter (km)".to_string(),
             position: Point::new(pad_l + 0.34 * pw, h - 13.0),
@@ -676,7 +688,6 @@ impl<Message> canvas::Program<Message> for CsfdCanvasProgram {
             ..canvas::Text::default()
         });
 
-        // Connect points + draw error bars & markers
         let err_color = Color {
             a: 0.65,
             ..ext.warning.base.color
@@ -689,7 +700,8 @@ impl<Message> canvas::Program<Message> for CsfdCanvasProgram {
         for pt in &self.stats.points {
             let sx = map_x(pt.d_km.log10()).clamp(pad_l, pad_l + pw);
             let sy = map_y(pt.y.log10()).clamp(pad_t, pad_t + ph);
-            let sy_lo = map_y(pt.y_lo.log10()).clamp(pad_t, pad_t + ph);
+            let lo_log = if pt.y_lo > 0.0 { pt.y_lo.log10() } else { ly0 };
+            let sy_lo = map_y(lo_log).clamp(pad_t, pad_t + ph);
             let sy_hi = map_y(pt.y_hi.log10()).clamp(pad_t, pad_t + ph);
             frame.stroke(
                 &Path::line(Point::new(sx, sy_hi), Point::new(sx, sy_lo)),
@@ -705,7 +717,7 @@ impl<Message> canvas::Program<Message> for CsfdCanvasProgram {
             );
         }
         for p in pts_screen {
-            frame.fill(&Path::circle(p, 2.7), ext.warning.base.color);
+            frame.fill(&Path::circle(p, CSFD_MARKER_RADIUS), ext.warning.base.color);
         }
 
         vec![frame.into_geometry()]

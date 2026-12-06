@@ -44,12 +44,12 @@ pub fn sample_diameters<R: Rng + ?Sized>(
     }
     if diameters.iter().any(|&d| !(d > 0.0 && d.is_finite())) {
         return Err(CratermakerError::InvalidInput(
-            "All values in the 'diameters' argument must be positive".into(),
+            "All values in diameters must be positive".into(),
         ));
     }
     if cumulative.iter().any(|&c| !(c > 0.0 && c.is_finite())) {
         return Err(CratermakerError::InvalidInput(
-            "All values in the 'cdf' argument must be positive".into(),
+            "All values in cumulative counts must be non-negative".into(),
         ));
     }
     // Sort by decreasing diameter, so the cumulative number increases along the table

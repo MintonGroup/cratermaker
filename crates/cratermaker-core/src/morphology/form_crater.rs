@@ -15,11 +15,9 @@
 //! 6. Add the crater and ejecta to the surface.
 //! 7. Add the crater's central peak or peak ring, if its model has one (see [`crate::morphology::central_peak`]).
 //! 8. Optionally collapse slopes steeper than the critical slope.
-//!
-//! Each step follows the original Python implementation (`Morphology.form_crater` together with
-//! `BasicMoonMorphology.compute_ejecta` and the `LocalSurface` methods it calls).
 
 use crate::ArrayResult;
+use crate::math::smoothstep;
 use crate::morphology::basicmoon::{
     BasicMoonCrater, DEFAULT_EJECTA_SOFTEN_FACTOR, DegradationParams, RayParams, basicmoon_profile,
     degradation_function_with_params, ray_intensity_with_params, ray_patterns_with_params,
@@ -27,9 +25,10 @@ use crate::morphology::basicmoon::{
 use crate::morphology::central_peak::{CentralPeak, PeakModel, central_peak};
 use crate::morphology::realmoon::{RealMoonField, compute_min_wavelength_rho, realmoon_profile};
 use crate::subsurface::composition::{
-    CraterEventInfo, CraterTransportConfig, FaceColumn, apply_crater_transport,
-    apply_interior_melt_sheet, apply_lateral_transport, apply_structural_deformation,
-    oberbeck_mixing_ratio, sample_secondary_poisson_depth_with_params,
+    CraterEventInfo, CraterTransportConfig, DEFAULT_REGOLITH_THRESHOLD,
+    DEFAULT_SECONDARY_MIXING_FACTOR, FaceColumn, apply_crater_transport, apply_interior_melt_sheet,
+    apply_lateral_transport, apply_structural_deformation, oberbeck_mixing_ratio,
+    sample_secondary_poisson_depth_with_params,
 };
 use crate::surface::{
     DiffusionTopology, LocalSurfaceView, apply_diffusion_with_topology, fit_reference_plane,
@@ -180,6 +179,7 @@ pub trait CraterProfile: Sync {
 
 /// The basic lunar crater model (Minton et al. 2026).
 pub struct BasicMoonModel<'c> {
+    /// Axisymmetric crater parameters.
     pub crater: &'c BasicMoonCrater,
 }
 
@@ -255,7 +255,9 @@ impl CraterProfile for BasicMoonModel<'_> {
 
 /// The realistic lunar crater model: the basic profile warped by the rim outline, plus the field of variation of the crater.
 pub struct RealMoonModel<'a> {
+    /// Baseline morphometric crater parameters.
     pub crater: &'a BasicMoonCrater,
+    /// Azimuthal rim outline, wall levels, scarp outline, and H-field texture.
     pub field: RealMoonField<'a>,
 }
 
@@ -391,33 +393,51 @@ impl CraterProfile for RealMoonModel<'_> {
 /// The geometry of the local region a crater is formed on. Connectivity arrays use local indices, with negative values for
 /// entries that fall outside the region.
 pub struct CraterRegionView<'a> {
+    /// Per-face areas (`m^2`).
     pub face_area: ArrayView1<'a, f64>,
+    /// Per-face center longitudes (radians).
     pub face_lon: ArrayView1<'a, f64>,
+    /// Per-face center latitudes (radians).
     pub face_lat: ArrayView1<'a, f64>,
-    /// Distance from the crater center (m)
+    /// Great-circle distance from the crater center to each face (m).
     pub face_distance: ArrayView1<'a, f64>,
-    /// Bearing from the crater center (degrees)
+    /// Initial bearing from the crater center to each face (degrees clockwise from north).
     pub face_bearing: ArrayView1<'a, f64>,
+    /// Local tangent-plane eastward coordinates of each face (m).
     pub face_proj_x: ArrayView1<'a, f64>,
+    /// Local tangent-plane northward coordinates of each face (m).
     pub face_proj_y: ArrayView1<'a, f64>,
+    /// Great-circle distance from the crater center to each node (m).
     pub node_distance: ArrayView1<'a, f64>,
+    /// Initial bearing from the crater center to each node (degrees clockwise from north).
     pub node_bearing: ArrayView1<'a, f64>,
+    /// Local tangent-plane eastward coordinates of each node (m).
     pub node_proj_x: ArrayView1<'a, f64>,
+    /// Local tangent-plane northward coordinates of each node (m).
     pub node_proj_y: ArrayView1<'a, f64>,
+    /// Per-edge lengths (m).
     pub edge_length: ArrayView1<'a, f64>,
+    /// Great-circle distance between face centers across each edge (m).
     pub edge_face_distance: ArrayView1<'a, f64>,
+    /// Local `(n_face, max_edges)` face-to-edge connectivity (`-1` padded).
     pub face_edge_connectivity: ArrayView2<'a, i64>,
+    /// Local `(n_face, max_nodes)` face-to-node connectivity (`-1` padded).
     pub face_node_connectivity: ArrayView2<'a, i64>,
+    /// Local `(n_face, max_neighbors)` face-to-face connectivity (`-1` padded).
     pub face_face_connectivity: ArrayView2<'a, i64>,
+    /// Local `(n_node, max_faces)` node-to-face connectivity (`-1` padded).
     pub node_face_connectivity: ArrayView2<'a, i64>,
+    /// Local `(n_edge, 2)` edge-to-face connectivity (`-1` for region boundary edges).
     pub edge_face_connectivity: ArrayView2<'a, i64>,
 }
 
 impl CraterRegionView<'_> {
+    /// Number of faces in this local region.
     pub fn n_face(&self) -> usize {
         self.face_area.len()
     }
 
+    /// Number of nodes in this local region.
     pub fn n_node(&self) -> usize {
         self.node_distance.len()
     }
@@ -499,18 +519,26 @@ impl CraterRegionView<'_> {
 
 /// The surface values of a region that crater formation changes, in local indices.
 pub struct CraterSurfaceState {
+    /// Per-face elevations (m).
     pub face_elevation: Array1<f64>,
+    /// Per-node elevations (m).
     pub node_elevation: Array1<f64>,
+    /// Per-face surficial regolith thicknesses (m).
     pub regolith_thickness: Array1<f64>,
+    /// Optional per-face subsurface compositional columns.
     pub composition: Option<Vec<FaceColumn>>,
 }
 
 /// Which processes contribute to the surface's `regolith_thickness` layer during crater formation.
 #[derive(Clone, Copy, Debug)]
 pub struct RegolithSources {
+    /// Accumulate emplaced ejecta blanket thickness into `regolith_thickness`.
     pub ejecta: bool,
+    /// Include crater-interior breccia lens thickness in `regolith_thickness`.
     pub breccia_lens: bool,
+    /// Track net diffusive deposition in `regolith_thickness`.
     pub diffusion: bool,
+    /// Track net mass-wasting / slope-collapse deposition in `regolith_thickness`.
     pub slope_collapse: bool,
 }
 
@@ -675,12 +703,11 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
             (true, Some((_, _, c))) => c + gx * x[i] + gy * y[i],
             _ => reference_elevation[i],
         };
-        let t = if radius > blend_start {
-            ((distance[i] - blend_start) / (radius - blend_start)).clamp(0.0, 1.0)
+        let w = if radius > blend_start {
+            smoothstep((distance[i] - blend_start) / (radius - blend_start))
         } else {
             1.0
         };
-        let w = t * t * (3.0 - 2.0 * t);
         reference_elevation[i] = base + w * (original_elevation[i] - base);
     }
     let mut new_elevation = model.profile_on_region(
@@ -849,7 +876,8 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
                 .map(|ev| ev.effective_gravity())
                 .unwrap_or(crate::target::LUNAR_SURFACE_GRAVITY);
             // Default `secondary_mixing_factor = 0.1` corresponds to 1.0x nominal Minton-Costello secondary rate
-            let sec_scale = (cfg.secondary_mixing_factor / 0.1).max(0.0);
+            let sec_scale =
+                (cfg.secondary_mixing_factor / DEFAULT_SECONDARY_MIXING_FACTOR).max(0.0);
             let primary_diam = 2.0 * radius;
             let seed_base = options.ray_seed.unwrap_or(0) ^ radius.to_bits();
             for f in 0..nf {
@@ -929,7 +957,7 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
             options.crater_event,
         );
         for f in melt_faces {
-            state.regolith_thickness[f] = cols[f].regolith_thickness(0.5);
+            state.regolith_thickness[f] = cols[f].regolith_thickness(DEFAULT_REGOLITH_THRESHOLD);
         }
     }
 
@@ -954,8 +982,7 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
         }
     }
 
-    // 9. Sync local region regolith_thickness directly from the updated composition columns
-    //    (avoids a full-mesh global regolith_thickness scan in Python after every batch).
+    // 9. Sync local region regolith_thickness directly from the updated composition columns.
     if let Some(cols) = state.composition.as_deref() {
         for (reg_f, col) in state
             .regolith_thickness
@@ -963,7 +990,7 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
             .zip(cols.iter())
             .take(nf)
         {
-            *reg_f = col.regolith_thickness(0.5);
+            *reg_f = col.regolith_thickness(DEFAULT_REGOLITH_THRESHOLD);
         }
     }
 
@@ -973,7 +1000,7 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
     })
 }
 
-/// Applies one diffusion step to the region, as `LocalSurface.apply_diffusion` does.
+/// Applies one topographic diffusion step (and optional lateral composition transport) to the region.
 fn diffuse(
     region: &CraterRegionView<'_>,
     state: &mut CraterSurfaceState,
@@ -1020,9 +1047,8 @@ fn diffuse(
     Ok(())
 }
 
-/// Adds a face elevation change, re-interpolates the node elevations, and optionally adds the change to the regolith thickness
-/// (which is kept non-negative), as `LocalSurface.update_elevation` followed by `add_data(..., positive_only=True)` does after a
-/// diffusion or slope collapse step.
+/// Adds a face elevation change, re-interpolates the node elevations, and optionally adds net positive
+/// elevation changes to `regolith_thickness` after a diffusion or slope-collapse step.
 fn apply_face_change(
     region: &CraterRegionView<'_>,
     state: &mut CraterSurfaceState,
@@ -1188,27 +1214,7 @@ pub fn form_craters_batch<P: CraterProfile>(
                 face_global.len()
             )));
         }
-        Some(CraterTransportConfig {
-            n_materials: comp.n_materials(),
-            merge_tolerance: comp.merge_tolerance,
-            min_layer_thickness: comp.min_layer_thickness,
-            max_layers_per_face: comp.max_layers_per_face,
-            transport_mode: comp.transport_mode,
-            secondary_mixing_factor: comp.secondary_mixing_factor,
-            secondary_mixing_params: comp.secondary_mixing_params,
-            age_bin_config: comp.age_bin_config,
-            glass_productions: comp.glass_productions.clone(),
-            ejecta_material_id: comp.ejecta_material_id,
-            breccia_material_id: comp.breccia_material_id,
-            ejecta_track_age: comp
-                .ejecta_material_id
-                .and_then(|id| comp.materials.get(id))
-                .is_some_and(|m| m.track_age),
-            breccia_track_age: comp
-                .breccia_material_id
-                .and_then(|id| comp.materials.get(id))
-                .is_some_and(|m| m.track_age),
-        })
+        Some(comp.transport_config())
     } else {
         None
     };

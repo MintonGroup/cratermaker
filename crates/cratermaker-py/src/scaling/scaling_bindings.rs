@@ -1,3 +1,5 @@
+//! PyO3 bindings for Holsapple transient-crater scaling, final-crater enlargement, and impact sampling.
+
 use crate::convert::to_py_err;
 use cratermaker_core::scaling::{MATERIAL_CATALOGUE, TransientScaling};
 use pyo3::prelude::*;
@@ -103,7 +105,9 @@ pub fn material_catalogue<'py>(py: Python<'py>) -> PyResult<Bound<'py, pyo3::typ
 }
 
 use crate::rng::PyRng;
-use cratermaker_core::impact::{Given, Impact, ImpactModel, SizeKind};
+use cratermaker_core::impact::{
+    DEFAULT_NOMINAL_ANGLE, DEFAULT_NOMINAL_DIRECTION, Given, Impact, ImpactModel, SizeKind,
+};
 use cratermaker_core::scaling::{FinalScaling, MorphologyType, ScalingFactors};
 use numpy::{IntoPyArray, PyReadonlyArray1};
 use pyo3::types::PyDict;
@@ -340,10 +344,11 @@ pub fn impact_columns<'py>(py: Python<'py>, impacts: &[Impact]) -> PyResult<Boun
 
 #[pymethods]
 impl PyImpactModel {
+    /// Construct an [`ImpactModel`] coupling projectile properties, target strength/gravity, and final scaling.
     #[new]
     #[pyo3(signature = (
         final_scaling, k1, mu, ybar, target_density, gravity, escape_velocity, projectile_density, mean_velocity, monte_carlo,
-        nominal_angle=45.0, nominal_direction=0.0
+        nominal_angle=DEFAULT_NOMINAL_ANGLE, nominal_direction=DEFAULT_NOMINAL_DIRECTION
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -67,6 +70,39 @@ def _cmd_plot(args: argparse.Namespace) -> int:
 
     sim.plot(**plot_kwargs)
     return 0
+
+
+def _find_gui_binary(repo_root: Path | None = None) -> Path | None:
+    """Locate ``cratermaker-gui`` on ``PATH`` or under ``<repo_root>/target/{release,debug}/``."""
+    on_path = shutil.which("cratermaker-gui")
+    if on_path is not None:
+        return Path(on_path)
+
+    root = Path(__file__).resolve().parents[1] if repo_root is None else Path(repo_root)
+    exe_name = "cratermaker-gui.exe" if sys.platform == "win32" else "cratermaker-gui"
+    for profile in ("release", "debug"):
+        candidate = root / "target" / profile / exe_name
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def _cmd_gui(args: argparse.Namespace) -> int:
+    gui_bin = _find_gui_binary()
+    if gui_bin is None:
+        print(
+            "[ERROR] 'cratermaker-gui' executable was not found on PATH or in target/{release,debug}/.\n"
+            "Build and launch it from a Cratermaker source checkout with:\n"
+            "  cargo run --release -p cratermaker-gui",
+            file=sys.stderr,
+        )
+        return 1
+
+    forwarded = list(getattr(args, "gui_args", None) or [])
+    if forwarded[:1] == ["--"]:
+        forwarded = forwarded[1:]
+    proc = subprocess.run([str(gui_bin), *forwarded], check=False)  # noqa: S603
+    return int(proc.returncode)
 
 
 def _cmd_migrate(args: argparse.Namespace) -> int:
@@ -204,6 +240,18 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p_mig.add_argument("--quiet", action="store_true", help="Disable progress bars.")
     p_mig.set_defaults(func=_cmd_migrate)
 
+    # gui
+    p_gui = subparsers.add_parser(
+        "gui",
+        help="Launch the native Rust 3D desktop workbench (cratermaker-gui).",
+    )
+    p_gui.add_argument(
+        "gui_args",
+        nargs=argparse.REMAINDER,
+        help="Optional arguments forwarded directly to cratermaker-gui.",
+    )
+    p_gui.set_defaults(func=_cmd_gui)
+
     # info
     p_info = subparsers.add_parser(
         "info",
@@ -216,8 +264,29 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """
+    Execute the ``cratermaker`` command-line interface.
+
+    Parameters
+    ----------
+    argv : list[str] or None, optional
+        Command-line arguments excluding the program name. When ``None``, ``sys.argv[1:]`` is used.
+
+    Returns
+    -------
+    int
+        Process exit status code (``0`` on success, non-zero on error).
+    """
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
     parser = _build_arg_parser()
-    args = parser.parse_args(argv)
+    if raw_argv[:1] == ["gui"] and raw_argv[1:] not in (["-h"], ["--help"]):
+        args = parser.parse_args(["gui"])
+        extra = raw_argv[1:]
+        if extra[:1] == ["--"]:
+            extra = extra[1:]
+        args.gui_args = extra
+    else:
+        args = parser.parse_args(raw_argv)
     return int(args.func(args))
 
 

@@ -22,8 +22,8 @@
 use crate::fft::{irfft_unnormalized, lowpass_periodic, plan};
 use crate::morphology::basicmoon::{BasicMoonCrater, basicmoon_profile};
 use crate::morphology::realmoon::{
-    DrawnWallLevels, FLOOR_FIELD_FADE, WALL_FIELD_KMIN, WALL_TURBULENCE_OCTAVES, draw_wall_levels,
-    raw_turbulence, turbulence_moments,
+    DrawnWallLevels, FLOOR_FIELD_FADE, KMAX_RIM, WALL_FIELD_KMIN, WALL_TURBULENCE_OCTAVES,
+    draw_wall_levels, raw_turbulence, turbulence_moments,
 };
 use crate::morphology::{cosine_step, standard_normal};
 use crate::rng::{SimRng, integer as rng_integer, new_rng, standard_normal as rng_standard_normal};
@@ -45,13 +45,10 @@ pub const HFIELD_DRHO: f64 = 0.005;
 /// Maximum azimuthal wavenumber drawn from the H-field EOF model.
 pub const HFIELD_KMAX: usize = HFIELD_N_THETA / 2 - 1;
 /// Maximum azimuthal wavenumber retained in the smooth crater rim outline.
-pub const HFIELD_KMAX_RIM: usize = 8;
+pub const HFIELD_KMAX_RIM: usize = KMAX_RIM;
 /// Number of azimuthal bearings used for multiring basin ring-scarp outlines.
 pub const HFIELD_N_SCARP: usize = 72;
-/// Lunar-equivalent diameter (m) above which physical texture and lobe scales are capped.
-pub const BASIN_SCALE_MAX_DIAMETER: f64 = 500e3;
-/// Log-normal scatter of per-crater rim lobe amplitude.
-pub const RIM_LOBE_SIGMA_LN: f64 = 0.32;
+pub use crate::morphology::realmoon::{BASIN_SCALE_MAX_DIAMETER, RIM_LOBE_SIGMA_LN};
 /// 1-D spectral slope of isotropic floor texture on complex/basin floors.
 pub const FLOOR_SPECTRAL_SLOPE: f64 = 2.0;
 /// Reference diameter (m) for complex-crater floor roughness scaling.
@@ -250,6 +247,29 @@ fn freq(i: usize, n: usize) -> f64 {
     }
 }
 
+/// Cache-blocked out-of-place 2-D row-major transpose of an `nrows x ncols` slice into a `ncols x nrows` slice.
+fn transpose_2d<T: Copy>(src: &[T], dst: &mut [T], nrows: usize, ncols: usize) {
+    assert_eq!(src.len(), nrows * ncols);
+    assert_eq!(dst.len(), nrows * ncols);
+    const BLOCK: usize = 32;
+    let mut r0 = 0;
+    while r0 < nrows {
+        let r_end = (r0 + BLOCK).min(nrows);
+        let mut c0 = 0;
+        while c0 < ncols {
+            let c_end = (c0 + BLOCK).min(ncols);
+            for r in r0..r_end {
+                let src_row = &src[r * ncols..r * ncols + c_end];
+                for (c, &val) in src_row.iter().enumerate().skip(c0) {
+                    dst[c * nrows + r] = val;
+                }
+            }
+            c0 += BLOCK;
+        }
+        r0 += BLOCK;
+    }
+}
+
 /// A square grid of values in the plane of the crater: n x n points with spacing h (rim radii), centered on the crater, the
 /// value at the point (ix, iy) (x east, y north) at `values[iy * n + ix]`.
 struct PlaneGrid {
@@ -319,7 +339,7 @@ impl PlaneGrid {
 
         // 2. Cache-blocked transpose `(n_half, n)` -> `(n, n_half)` (`by_iy[iy * n_half + kx]`)
         let mut by_iy = vec![Complex::new(0.0_f64, 0.0_f64); n * n_half];
-        transpose::transpose(&spec, &mut by_iy, n, n_half);
+        transpose_2d(&spec, &mut by_iy, n_half, n);
 
         // 3. Real inverse FFT (`c2r`) along `kx -> ix` on each of the `n` rows into `values[iy * n + ix]`
         let mut values = vec![0.0_f64; n * n];
@@ -623,38 +643,63 @@ pub struct HfieldModel {
     pub nearest: Vec<usize>,
     /// Per morphology type: sorted `(node_indices, log_diameters)`.
     pub nodes_by_type: HashMap<String, (Vec<usize>, Vec<f64>)>,
+    /// Maximum azimuthal wavenumber retained in the smooth crater rim outline.
     pub kmax_rim: usize,
+    /// Lunar-equivalent diameter (m) above which basin physical texture scales are capped.
     pub basin_scale_max_diameter: f64,
+    /// Log-normal scatter of per-crater rim lobe amplitude.
     pub rim_lobe_sigma_ln: f64,
 }
 
 /// Owned job specification for finishing a single RealMoon texture field in a parallel batch.
 pub struct TextureFinishJob {
+    /// Raw polar H-field `(n_theta, n_rho)` in dimensionless relief units.
     pub x: Array2<f64>,
+    /// Warped radial coordinates `rho = r / R_rim`.
     pub rho: Array1<f64>,
+    /// Deterministic PRNG seed for isotropic texture synthesis.
     pub seed: u64,
+    /// Scalar spectral, envelope, and floor-island parameters.
     pub params: TextureParams,
+    /// Optional radial floor-texture blend weights `(n_rho,)`.
     pub floor_blend: Option<Array1<f64>>,
+    /// Radial blend weights into proximal ejecta texture `(n_rho,)`.
     pub ejecta_blend: Array1<f64>,
+    /// Radial RMS amplitude of proximal ejecta texture `(n_rho,)`.
     pub ejecta_rms: Array1<f64>,
+    /// Radial log-standard-deviation of the turbulence envelope `(n_rho,)`.
     pub envelope_sigma: Array1<f64>,
+    /// Rim-to-floor topographic relief (m) used to scale the finished field.
     pub relief: f64,
 }
 
 /// Owned job specification for drawing and finishing a single RealMoon H-field in a parallel batch.
 pub struct HfieldDrawJob {
+    /// Morphological regime identifier (`"simple"`, `"transitional"`, etc.).
     pub morphology_type: String,
+    /// Lunar-equivalent crater diameter (m).
     pub diameter: f64,
+    /// Maximum azimuthal wavenumber drawn from the EOF model.
     pub kmax: usize,
+    /// Number of azimuthal grid bearings.
     pub n_theta: usize,
+    /// Selected model radial element indices (`elements[0] == 0` for the rim outline).
     pub elements: Vec<usize>,
+    /// Deterministic PRNG seed for the EOF draw.
     pub draw_seed: u64,
+    /// Warped radial grid `(n_rho,)`.
     pub rho: Array1<f64>,
+    /// Deterministic PRNG seed for isotropic texture finishing.
     pub tex_seed: u64,
+    /// Scalar texture synthesis parameters.
     pub params: TextureParams,
+    /// Radial blend weights into proximal ejecta texture `(n_rho,)`.
     pub ejecta_blend: Array1<f64>,
+    /// Radial RMS amplitude of proximal ejecta texture `(n_rho,)`.
     pub ejecta_rms: Array1<f64>,
+    /// Radial log-standard-deviation of the turbulence envelope `(n_rho,)`.
     pub envelope_sigma: Array1<f64>,
+    /// Rim-to-floor topographic relief (m).
     pub relief: f64,
 }
 
@@ -824,15 +869,21 @@ pub fn ejecta_texture_extent(crater: &BasicMoonCrater, morphology_type: &str) ->
 pub enum PreparedHfieldJob {
     /// Non-wall crater: defer both H-field EOF draw and texture finishing to Rayon.
     Draw {
+        /// Outer warped radius `rho_max` of the polar field.
         rho_max: f64,
+        /// Deferred H-field EOF draw + texture finishing specification.
         job: Box<HfieldDrawJob>,
     },
     /// Complex/basin crater: wall levels and base H-field already drawn sequentially on the RNG stream;
     /// texture finishing deferred to Rayon.
     Finish {
+        /// Smooth rim-crest outline `R_rim(theta) / R`.
         rim: Array1<f64>,
+        /// Outer warped radius `rho_max` of the polar field.
         rho_max: f64,
+        /// Optional synthesized stacked wall levels.
         wall: Option<Box<DrawnWallLevels>>,
+        /// Deferred texture finishing specification.
         job: Box<TextureFinishJob>,
     },
 }
@@ -1534,35 +1585,70 @@ impl HfieldModel {
     }
 
     #[cfg(feature = "gdal")]
-    /// Locate the packaged `hfield_model.nc` file relative to the current directory, executable,
-    /// or compile-time workspace root.
+    /// Locate `hfield_model.nc` via `CRATERMAKER_DATA_DIR`, executable-relative data directories
+    /// (`share/cratermaker/hfield_model.nc` or `hfield_model.nc`), or workspace paths.
     pub fn default_model_path() -> Option<std::path::PathBuf> {
-        let rel = std::path::Path::new("cratermaker")
+        if let Some(env_val) = std::env::var_os("CRATERMAKER_DATA_DIR") {
+            let env_path = std::path::PathBuf::from(env_val);
+            if env_path.is_file() {
+                return Some(env_path);
+            }
+            for sub in [
+                env_path.join("hfield_model.nc"),
+                env_path.join("morphology").join("hfield_model.nc"),
+                env_path
+                    .join("share")
+                    .join("cratermaker")
+                    .join("hfield_model.nc"),
+            ] {
+                if sub.is_file() {
+                    return Some(sub);
+                }
+            }
+        }
+
+        let share_rel = std::path::Path::new("share")
+            .join("cratermaker")
+            .join("hfield_model.nc");
+        let data_rel = std::path::Path::new("data").join("hfield_model.nc");
+        let pkg_rel = std::path::Path::new("cratermaker")
             .join("components")
             .join("morphology")
             .join("hfield_model.nc");
 
         let mut roots = Vec::new();
-        if let Ok(cwd) = std::env::current_dir() {
-            roots.push(cwd);
-        }
         if let Ok(exe) = std::env::current_exe()
             && let Some(dir) = exe.parent()
         {
+            for cand in [
+                dir.join(&share_rel),
+                dir.join("hfield_model.nc"),
+                dir.parent().map(|p| p.join(&share_rel)).unwrap_or_default(),
+            ] {
+                if !cand.as_os_str().is_empty() && cand.is_file() {
+                    return Some(cand);
+                }
+            }
             roots.push(dir.to_path_buf());
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            roots.push(cwd);
         }
         roots.push(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
 
         for start in roots {
             let mut cur: Option<&std::path::Path> = Some(start.as_path());
             while let Some(dir) = cur {
-                let cand = dir.join(&rel);
-                if cand.is_file() {
-                    return Some(cand);
-                }
-                let direct = dir.join("hfield_model.nc");
-                if direct.is_file() {
-                    return Some(direct);
+                for rel in [
+                    share_rel.as_path(),
+                    data_rel.as_path(),
+                    std::path::Path::new("hfield_model.nc"),
+                    pkg_rel.as_path(),
+                ] {
+                    let cand = dir.join(rel);
+                    if cand.is_file() {
+                        return Some(cand);
+                    }
                 }
                 cur = dir.parent();
             }
@@ -1571,11 +1657,11 @@ impl HfieldModel {
     }
 
     #[cfg(feature = "gdal")]
-    /// Load the packaged default `hfield_model.nc` directly in pure Rust via GDAL's NetCDF multidimensional driver.
+    /// Load the default `hfield_model.nc` directly in Rust via GDAL's NetCDF multidimensional driver.
     pub fn load_default() -> Result<Self> {
         let path = Self::default_model_path().ok_or_else(|| {
             CratermakerError::NotFound(
-                "Could not locate packaged cratermaker/components/morphology/hfield_model.nc"
+                "Could not locate hfield_model.nc (checked CRATERMAKER_DATA_DIR, share/cratermaker/hfield_model.nc, and workspace paths)"
                     .to_string(),
             )
         })?;
@@ -1844,6 +1930,19 @@ mod tests {
             finish_texture(x.view(), rho.view(), &s, 5),
             finish_texture(x.view(), rho.view(), &s, 5)
         );
+    }
+
+    #[test]
+    fn transpose_2d_handles_non_square_blocked_shapes() {
+        let (nrows, ncols) = (37, 70);
+        let src: Vec<usize> = (0..nrows * ncols).collect();
+        let mut dst = vec![0usize; nrows * ncols];
+        transpose_2d(&src, &mut dst, nrows, ncols);
+        for r in 0..nrows {
+            for c in 0..ncols {
+                assert_eq!(dst[c * nrows + r], src[r * ncols + c]);
+            }
+        }
     }
 
     #[cfg(feature = "gdal")]

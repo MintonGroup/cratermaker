@@ -225,15 +225,20 @@ pub fn json_to_py<'py>(py: Python<'py>, val: &serde_json::Value) -> PyResult<Bou
     }
 }
 
-/// Validate and convert a 1D `i64` NumPy array into non-negative `usize` indices.
-pub fn extract_usize_indices(arr: &PyReadonlyArray1<'_, i64>) -> PyResult<Vec<usize>> {
-    arr.as_slice()?
+/// Validate and convert a slice of `i64` values into non-negative `usize` indices.
+pub fn extract_usize_slice(slice: &[i64]) -> PyResult<Vec<usize>> {
+    slice
         .iter()
         .map(|&i| {
             usize::try_from(i)
                 .map_err(|_| PyValueError::new_err(format!("negative index {i} is not allowed")))
         })
         .collect()
+}
+
+/// Validate and convert a 1D `i64` NumPy array into non-negative `usize` indices.
+pub fn extract_usize_indices(arr: &PyReadonlyArray1<'_, i64>) -> PyResult<Vec<usize>> {
+    extract_usize_slice(arr.as_slice()?)
 }
 
 /// Validate and convert an optional 1D `i64` NumPy array into non-negative `usize` indices.

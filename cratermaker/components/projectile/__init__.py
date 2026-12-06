@@ -6,6 +6,7 @@ from warnings import warn
 
 import numpy as np
 
+from cratermaker.bindings import projectile_bindings
 from cratermaker.constants import FloatLike
 from cratermaker.core.base import ComponentBase, import_components
 from cratermaker.core.rng import Rng
@@ -321,7 +322,7 @@ class Projectile(ComponentBase):
             elif self.projectile_angle is not None:
                 projectile_angle = self.projectile_angle
             else:
-                projectile_angle = 45.0
+                projectile_angle = float(projectile_bindings.DEFAULT_NOMINAL_ANGLE)
 
         if projectile_direction is None:
             if self.monte_carlo:
@@ -329,7 +330,7 @@ class Projectile(ComponentBase):
             elif self.projectile_direction is not None:
                 projectile_direction = self.projectile_direction
             else:
-                projectile_direction = 0.0
+                projectile_direction = float(projectile_bindings.DEFAULT_NOMINAL_DIRECTION)
 
         if projectile_location is None:
             if self.monte_carlo:
@@ -573,7 +574,7 @@ class Projectile(ComponentBase):
 class CataloguedProjectile(Projectile):
     """Shared base class for target-catalogued projectile populations (e.g. asteroids and comets)."""
 
-    _default_density: float = 1000.0
+    _default_density: float = float(projectile_bindings.DEFAULT_GENERIC_DENSITY)
     _fallback_target_key: str = "Moon"
 
     def __init__(
@@ -600,8 +601,12 @@ class CataloguedProjectile(Projectile):
             projectile_mean_velocity = self._lookup_mean_velocity()
         if not monte_carlo:
             projectile_velocity = projectile_mean_velocity if projectile_velocity is None else projectile_velocity
-            projectile_angle = 45.0 if projectile_angle is None else projectile_angle
-            projectile_direction = 0.0 if projectile_direction is None else projectile_direction
+            projectile_angle = (
+                float(projectile_bindings.DEFAULT_NOMINAL_ANGLE) if projectile_angle is None else projectile_angle
+            )
+            projectile_direction = (
+                float(projectile_bindings.DEFAULT_NOMINAL_DIRECTION) if projectile_direction is None else projectile_direction
+            )
             projectile_location = (0.0, 0.0) if projectile_location is None else projectile_location
         super().__init__(
             monte_carlo=monte_carlo,

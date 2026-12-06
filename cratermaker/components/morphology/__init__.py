@@ -288,7 +288,7 @@ class MorphologyCrater(Crater):
         if isinstance(crater, cls) and isinstance(crater._var, MorphologyCraterVariable):
             object.__setattr__(crater._var, "_morphology", morphology)
             return crater
-        return cls(crater=crater, morphology=morphology)
+        return cls(_raw_init=True, crater=crater, morphology=morphology)
 
     def as_dict(self, ignore_keys: list[str] | tuple[str] = (), skip_complex_data: bool = False, **kwargs) -> dict:
         """
@@ -1128,6 +1128,9 @@ class Morphology(ComponentBase):
 
                 @classmethod
                 def maker(cls: type[_WrappedMorphologyCrater], *args, **kwargs):
+                    from cratermaker.utils.general_utils import _warn_deprecated_maker
+
+                    _warn_deprecated_maker(Crater)
                     kwargs["morphology"] = self
                     if "conserve_volume" not in kwargs:
                         kwargs["conserve_volume"] = self.conserve_volume

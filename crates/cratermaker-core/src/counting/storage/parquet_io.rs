@@ -25,14 +25,20 @@ pub(super) type ObservedEvolvingRows = (Vec<String>, FxHashMap<u64, Vec<CellValu
 /// A typed nullable column value for crater tables.
 #[derive(Clone, Debug)]
 pub enum CellValue {
+    /// Nullable 64-bit floating-point cell.
     F64(Option<f64>),
+    /// Nullable 64-bit signed integer cell.
     I64(Option<i64>),
+    /// Nullable 64-bit unsigned integer cell.
     U64(Option<u64>),
+    /// Nullable boolean cell.
     Bool(Option<bool>),
+    /// Nullable UTF-8 string cell.
     Str(Option<String>),
 }
 
 impl CellValue {
+    /// Bitwise equality comparison (`NaN` bit patterns compare equal when identical).
     pub fn bit_eq(&self, other: &Self) -> bool {
         match (self, other) {
             (CellValue::F64(a), CellValue::F64(b)) => match (a, b) {
@@ -48,6 +54,7 @@ impl CellValue {
         }
     }
 
+    /// Return `true` when this cell contains a null (`None`) value.
     pub fn is_none(&self) -> bool {
         matches!(
             self,
@@ -59,6 +66,7 @@ impl CellValue {
         )
     }
 
+    /// Return the scalar [`ColKind`] tag of this cell.
     pub fn col_kind(&self) -> ColKind {
         match self {
             CellValue::F64(_) => ColKind::F64,
@@ -70,13 +78,19 @@ impl CellValue {
     }
 }
 
+/// Scalar data type tag for a [`CraterTable`] column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ColKind {
+    /// 64-bit floating-point column.
     F64,
+    /// 64-bit signed integer column.
     I64,
+    /// 64-bit unsigned integer column.
     U64,
+    /// Boolean column.
     Bool,
+    /// UTF-8 string column.
     Str,
 }
 
@@ -92,17 +106,23 @@ impl ColKind {
     }
 }
 
-/// Typed nullable column vector for a `CraterTable`.
+/// Typed nullable column vector for a [`CraterTable`].
 #[derive(Clone, Debug)]
 pub enum ColData {
+    /// Nullable `f64` values.
     F64(Vec<Option<f64>>),
+    /// Nullable `i64` values.
     I64(Vec<Option<i64>>),
+    /// Nullable `u64` values.
     U64(Vec<Option<u64>>),
+    /// Nullable `bool` values.
     Bool(Vec<Option<bool>>),
+    /// Nullable `String` values.
     Str(Vec<Option<String>>),
 }
 
 impl ColData {
+    /// Return the [`ColKind`] of this column.
     pub fn kind(&self) -> ColKind {
         match self {
             ColData::F64(_) => ColKind::F64,
@@ -113,6 +133,7 @@ impl ColData {
         }
     }
 
+    /// Number of rows in this column.
     pub fn len(&self) -> usize {
         match self {
             ColData::F64(v) => v.len(),
@@ -123,10 +144,12 @@ impl ColData {
         }
     }
 
+    /// Return `true` if this column has zero rows.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
+    /// Fetch the [`CellValue`] at row `idx`.
     pub fn get(&self, idx: usize) -> CellValue {
         match self {
             ColData::F64(v) => CellValue::F64(v[idx]),
@@ -335,10 +358,12 @@ impl ColData {
     }
 }
 
-/// Columnar crater table (equivalent to `Counting.to_xarray` for one interval).
+/// Columnar crater table for a single simulation interval, indexed by crater `id`.
 #[derive(Clone, Debug, Default)]
 pub struct CraterTable {
+    /// Deterministic 64-bit crater identifiers for each row.
     pub ids: Vec<u64>,
+    /// Named nullable data columns aligned with `ids`.
     pub columns: BTreeMap<String, ColData>,
 }
 

@@ -1,51 +1,96 @@
 //! Orbit / trackball camera for Global View, turntable terrain camera for Local ENU View,
 //! and ray-sphere / ray-plane picking for interactive region selection.
 
+use cratermaker_core::surface::{
+    LocalTangentFrame, lonlat_deg_to_unit_xyz, unit_xyz_to_lonlat_deg,
+};
 use std::f32::consts::PI;
+
+const DEFAULT_GLOBAL_LON_DEG: f32 = 20.0;
+const DEFAULT_GLOBAL_LAT_DEG: f32 = 18.0;
+const DEFAULT_GLOBAL_DISTANCE: f32 = 3.15;
+const DEFAULT_LOCAL_YAW_DEG: f32 = -35.0;
+const DEFAULT_LOCAL_PITCH_DEG: f32 = 48.0;
+const DEFAULT_LOCAL_DISTANCE: f32 = 2.35;
+const DEFAULT_FOV_Y_DEG: f32 = 38.0;
+
+const GLOBAL_FOCUS_LAT_LIMIT_DEG: f32 = 89.0;
+const GLOBAL_ORBIT_LAT_LIMIT_DEG: f32 = 89.2;
+const LOCAL_PITCH_MIN_DEG: f32 = 6.0;
+const LOCAL_PITCH_MAX_DEG: f32 = 89.5;
+const ORBIT_DEGREES_PER_VIEWPORT: f32 = 180.0;
+const MIN_ORBIT_VIEWPORT_HEIGHT_PX: f32 = 200.0;
+const MIN_PAN_VIEWPORT_HEIGHT_PX: f32 = 100.0;
+const MIN_PICK_VIEWPORT_PX: f32 = 1.0;
+
+const GLOBAL_ZOOM_REF_ALTITUDE: f32 = 1.85;
+const GLOBAL_ORBIT_ZOOM_MIN: f32 = 0.08;
+const GLOBAL_ORBIT_ZOOM_MAX: f32 = 1.5;
+const LOCAL_PAN_XY_LIMIT: f32 = 1.5;
+const LOCAL_PAN_Z_LIMIT: f32 = 0.8;
+
+const ZOOM_SCROLL_EXPONENT: f32 = 0.10;
+const GLOBAL_DISTANCE_MIN: f32 = 1.04;
+const GLOBAL_DISTANCE_MAX: f32 = 12.0;
+const GLOBAL_MIN_ALTITUDE: f32 = 0.03;
+const LOCAL_DISTANCE_MIN: f32 = 0.18;
+const LOCAL_DISTANCE_MAX: f32 = 10.0;
+
+const GLOBAL_NEAR_OFFSET: f32 = 1.15;
+const GLOBAL_NEAR_MIN: f32 = 0.005;
+const GLOBAL_NEAR_MAX: f32 = 0.2;
+const GLOBAL_FAR_PADDING: f32 = 6.0;
+const LOCAL_NEAR_FRAC: f32 = 0.01;
+const LOCAL_NEAR_MIN: f32 = 0.002;
+const LOCAL_NEAR_MAX: f32 = 0.1;
+const LOCAL_FAR_PADDING: f32 = 12.0;
+const MIN_ASPECT_RATIO: f32 = 0.05;
+
+const GLOBAL_HORIZON_DOT_MIN: f32 = 0.985;
+const MIN_GLOBAL_RADIAL_SCALE: f64 = 0.05;
+const MIN_CLIP_W: f32 = 1.0e-4;
+const CLIP_NDC_Z_MIN: f32 = -0.15;
+const CLIP_NDC_Z_MAX: f32 = 1.05;
+const RAY_PLANE_DZ_EPS: f32 = 1.0e-5;
+const SUN_ELEVATION_MIN_DEG: f32 = 1.0;
+const SUN_ELEVATION_MAX_DEG: f32 = 90.0;
+const FOV_CLAMP_MARGIN_RAD: f32 = 0.05;
 
 /// Viewing projection mode of the 3D viewport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {
+    /// Whole-body unit-sphere projection (`superdomain` / planetary globe).
     Global,
+    /// Horizon-flattened East-North-Up (`ENU`) tangent-plane patch projection.
     Local,
 }
 
-/// Spherical cap specification on the target body.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RegionCap {
-    pub lon_deg: f64,
-    pub lat_deg: f64,
-    pub radius_m: f64,
-}
-
-impl RegionCap {
-    pub fn unit_dir(&self) -> [f32; 3] {
-        let lon = self.lon_deg.to_radians();
-        let lat = self.lat_deg.to_radians();
-        let clat = lat.cos();
-        [
-            (clat * lon.cos()) as f32,
-            (clat * lon.sin()) as f32,
-            lat.sin() as f32,
-        ]
-    }
-}
+/// Spherical cap specification (`lon_deg`, `lat_deg`, `radius_m`) on the target body.
+pub type RegionCap = cratermaker_core::surface::vtksz::BoundingCap;
 
 /// Dual-mode camera state preserving independent Global and Local camera poses so toggling
-/// between Global (`superdomain`) and Local View feels instantaneous and remembers your angle.
+/// between Global (`superdomain`) and Local View feels instantaneous and remembers the user's angle.
 #[derive(Debug, Clone, Copy)]
 pub struct ViewportCamera {
+    /// Active viewport projection mode.
     pub mode: ViewMode,
-    // Global sphere orbit state
+    /// Sub-camera longitude (degrees) in `ViewMode::Global`.
     pub global_lon_deg: f32,
+    /// Sub-camera latitude (degrees) in `ViewMode::Global`.
     pub global_lat_deg: f32,
+    /// Camera distance from sphere center in unit-radius coordinates in `ViewMode::Global`.
     pub global_distance: f32,
+    /// Screen-plane pan offset `[right, up]` in `ViewMode::Global`.
     pub global_pan: [f32; 2],
-    // Local ENU turntable state
+    /// Turntable azimuth yaw angle (degrees) in `ViewMode::Local`.
     pub local_yaw_deg: f32,
+    /// Turntable pitch angle above horizontal (degrees) in `ViewMode::Local`.
     pub local_pitch_deg: f32,
+    /// Camera distance from `local_target` in normalized patch units in `ViewMode::Local`.
     pub local_distance: f32,
+    /// Look-at target `[east, north, up]` in normalized patch units in `ViewMode::Local`.
     pub local_target: [f32; 3],
+    /// Vertical field-of-view angle in radians.
     pub fov_y_rad: f32,
 }
 
@@ -53,63 +98,71 @@ impl Default for ViewportCamera {
     fn default() -> Self {
         Self {
             mode: ViewMode::Global,
-            global_lon_deg: 20.0,
-            global_lat_deg: 18.0,
-            global_distance: 3.15,
+            global_lon_deg: DEFAULT_GLOBAL_LON_DEG,
+            global_lat_deg: DEFAULT_GLOBAL_LAT_DEG,
+            global_distance: DEFAULT_GLOBAL_DISTANCE,
             global_pan: [0.0, 0.0],
-            local_yaw_deg: -35.0,
-            local_pitch_deg: 48.0,
-            local_distance: 2.35,
+            local_yaw_deg: DEFAULT_LOCAL_YAW_DEG,
+            local_pitch_deg: DEFAULT_LOCAL_PITCH_DEG,
+            local_distance: DEFAULT_LOCAL_DISTANCE,
             local_target: [0.0, 0.0, 0.0],
-            fov_y_rad: 38.0_f32.to_radians(),
+            fov_y_rad: DEFAULT_FOV_Y_DEG.to_radians(),
         }
     }
 }
 
 impl ViewportCamera {
+    /// Reset distance, pan, and turntable angles for the currently active [`ViewMode`].
     pub fn reset_active(&mut self) {
         match self.mode {
             ViewMode::Global => {
-                self.global_distance = 3.15;
+                self.global_distance = DEFAULT_GLOBAL_DISTANCE;
                 self.global_pan = [0.0, 0.0];
             }
             ViewMode::Local => {
-                self.local_yaw_deg = -35.0;
-                self.local_pitch_deg = 48.0;
-                self.local_distance = 2.35;
+                self.local_yaw_deg = DEFAULT_LOCAL_YAW_DEG;
+                self.local_pitch_deg = DEFAULT_LOCAL_PITCH_DEG;
+                self.local_distance = DEFAULT_LOCAL_DISTANCE;
                 self.local_target = [0.0, 0.0, 0.0];
             }
         }
     }
 
+    /// Center the Global orbit camera over `(lon_deg, lat_deg)` and clear any lateral pan.
     pub fn focus_global_on(&mut self, lon_deg: f64, lat_deg: f64) {
         self.global_lon_deg = lon_deg as f32;
-        self.global_lat_deg = (lat_deg as f32).clamp(-89.0, 89.0);
+        self.global_lat_deg =
+            (lat_deg as f32).clamp(-GLOBAL_FOCUS_LAT_LIMIT_DEG, GLOBAL_FOCUS_LAT_LIMIT_DEG);
         self.global_pan = [0.0, 0.0];
     }
 
+    /// Apply cursor orbit drag `(dx_px, dy_px)` normalized by `viewport_height`.
     pub fn orbit_drag(&mut self, dx_px: f32, dy_px: f32, viewport_height: f32) {
-        let scale = 180.0 / viewport_height.max(200.0);
+        let scale = ORBIT_DEGREES_PER_VIEWPORT / viewport_height.max(MIN_ORBIT_VIEWPORT_HEIGHT_PX);
         match self.mode {
             ViewMode::Global => {
-                let zoom_scale = ((self.global_distance - 1.0).max(0.05) / 1.85).clamp(0.08, 1.5);
+                let zoom_scale = ((self.global_distance - 1.0).max(0.05)
+                    / GLOBAL_ZOOM_REF_ALTITUDE)
+                    .clamp(GLOBAL_ORBIT_ZOOM_MIN, GLOBAL_ORBIT_ZOOM_MAX);
                 self.global_lon_deg =
                     (self.global_lon_deg - dx_px * scale * zoom_scale).rem_euclid(360.0);
                 if self.global_lon_deg >= 180.0 {
                     self.global_lon_deg -= 360.0;
                 }
-                self.global_lat_deg =
-                    (self.global_lat_deg + dy_px * scale * zoom_scale).clamp(-89.2, 89.2);
+                self.global_lat_deg = (self.global_lat_deg + dy_px * scale * zoom_scale)
+                    .clamp(-GLOBAL_ORBIT_LAT_LIMIT_DEG, GLOBAL_ORBIT_LAT_LIMIT_DEG);
             }
             ViewMode::Local => {
                 self.local_yaw_deg = (self.local_yaw_deg - dx_px * scale).rem_euclid(360.0);
-                self.local_pitch_deg = (self.local_pitch_deg + dy_px * scale).clamp(6.0, 89.5);
+                self.local_pitch_deg = (self.local_pitch_deg + dy_px * scale)
+                    .clamp(LOCAL_PITCH_MIN_DEG, LOCAL_PITCH_MAX_DEG);
             }
         }
     }
 
+    /// Apply screen-plane pan drag `(dx_px, dy_px)` normalized by `viewport_height`.
     pub fn pan_drag(&mut self, dx_px: f32, dy_px: f32, viewport_height: f32) {
-        let h = viewport_height.max(100.0);
+        let h = viewport_height.max(MIN_PAN_VIEWPORT_HEIGHT_PX);
         match self.mode {
             ViewMode::Global => {
                 let world_per_px = 2.0 * self.global_distance * (0.5 * self.fov_y_rad).tan() / h;
@@ -120,7 +173,6 @@ impl ViewportCamera {
                 let world_per_px = 2.0 * self.local_distance * (0.5 * self.fov_y_rad).tan() / h;
                 let yaw = self.local_yaw_deg.to_radians();
                 let pitch = self.local_pitch_deg.to_radians();
-                // Camera looks from (cos_p*sin_yaw, -cos_p*cos_yaw, sin_p) toward target
                 let right = [yaw.cos(), yaw.sin(), 0.0];
                 let up_plane = [
                     -pitch.sin() * yaw.sin(),
@@ -131,34 +183,39 @@ impl ViewportCamera {
                     self.local_target[i] +=
                         (-dx_px * right[i] + dy_px * up_plane[i]) * world_per_px;
                 }
-                self.local_target[0] = self.local_target[0].clamp(-1.5, 1.5);
-                self.local_target[1] = self.local_target[1].clamp(-1.5, 1.5);
-                self.local_target[2] = self.local_target[2].clamp(-0.8, 0.8);
+                self.local_target[0] =
+                    self.local_target[0].clamp(-LOCAL_PAN_XY_LIMIT, LOCAL_PAN_XY_LIMIT);
+                self.local_target[1] =
+                    self.local_target[1].clamp(-LOCAL_PAN_XY_LIMIT, LOCAL_PAN_XY_LIMIT);
+                self.local_target[2] =
+                    self.local_target[2].clamp(-LOCAL_PAN_Z_LIMIT, LOCAL_PAN_Z_LIMIT);
             }
         }
     }
 
+    /// Zoom camera distance smoothly in response to `scroll_lines` wheel input.
     pub fn zoom(&mut self, scroll_lines: f32) {
-        let factor = (-scroll_lines * 0.10).exp();
+        let factor = (-scroll_lines * ZOOM_SCROLL_EXPONENT).exp();
         match self.mode {
             ViewMode::Global => {
-                // Allow zooming smoothly down toward the unit sphere surface (radius = 1.0)
-                let altitude = (self.global_distance - 1.0).max(0.03) * factor;
-                self.global_distance = (1.0 + altitude).clamp(1.04, 12.0);
+                let altitude = (self.global_distance - 1.0).max(GLOBAL_MIN_ALTITUDE) * factor;
+                self.global_distance =
+                    (1.0 + altitude).clamp(GLOBAL_DISTANCE_MIN, GLOBAL_DISTANCE_MAX);
             }
             ViewMode::Local => {
-                self.local_distance = (self.local_distance * factor).clamp(0.18, 10.0);
+                self.local_distance =
+                    (self.local_distance * factor).clamp(LOCAL_DISTANCE_MIN, LOCAL_DISTANCE_MAX);
             }
         }
     }
 
-    /// Compute camera eye, target, and up vectors in normalized world space.
+    /// Compute camera `(eye, target, up)` vectors in normalized world space.
     pub fn eye_target_up(&self) -> ([f32; 3], [f32; 3], [f32; 3]) {
         match self.mode {
             ViewMode::Global => {
-                let lon = self.global_lon_deg.to_radians();
-                let lat = self.global_lat_deg.to_radians();
-                let dir = [lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()];
+                let dir64 =
+                    lonlat_deg_to_unit_xyz(self.global_lon_deg as f64, self.global_lat_deg as f64);
+                let dir = [dir64[0] as f32, dir64[1] as f32, dir64[2] as f32];
                 let world_up = [0.0, 0.0, 1.0];
                 let right = normalize3(cross3(world_up, dir));
                 let cam_up = normalize3(cross3(dir, right));
@@ -175,7 +232,6 @@ impl ViewportCamera {
                 (eye, pan_offset, cam_up)
             }
             ViewMode::Local => {
-                // ENU coordinates: +X = East, +Y = North, +Z = Up
                 let yaw = self.local_yaw_deg.to_radians();
                 let pitch = self.local_pitch_deg.to_radians();
                 let offset = [
@@ -196,34 +252,15 @@ impl ViewportCamera {
         }
     }
 
-    /// Column-major 4x4 `Proj * View` matrix (`wgpu` `[0, 1]` Z convention) and camera eye position.
-    pub fn view_proj_and_eye(&self, aspect: f32) -> ([[f32; 4]; 4], [f32; 3]) {
-        let (eye, target, up) = self.eye_target_up();
-        let view = look_at_rh(eye, target, up);
-        let (z_near, z_far) = match self.mode {
-            ViewMode::Global => {
-                let near = (self.global_distance - 1.15).clamp(0.005, 0.2);
-                (near, self.global_distance + 6.0)
-            }
-            ViewMode::Local => {
-                let near = (self.local_distance * 0.01).clamp(0.002, 0.1);
-                (near, self.local_distance + 12.0)
-            }
-        };
-        let proj = perspective_rh_zo(self.fov_y_rad, aspect.max(0.05), z_near, z_far);
-        (mul_mat4(proj, view), eye)
-    }
-
-    /// Intersect a cursor pixel `(px_x, px_y)` inside a viewport `(width, height)` with the unit
-    /// target sphere in Global mode, returning `(lon_deg, lat_deg)`.
-    pub fn pick_sphere_lonlat(
+    /// Construct a world-space ray `(eye, ray_dir)` through cursor pixel `(px_x, px_y)` inside `(width, height)`.
+    fn camera_ray(
         &self,
         px_x: f32,
         px_y: f32,
         width: f32,
         height: f32,
-    ) -> Option<(f64, f64)> {
-        if self.mode != ViewMode::Global || width <= 1.0 || height <= 1.0 {
+    ) -> Option<([f32; 3], [f32; 3])> {
+        if width <= MIN_PICK_VIEWPORT_PX || height <= MIN_PICK_VIEWPORT_PX {
             return None;
         }
         let ndc_x = 2.0 * (px_x / width) - 1.0;
@@ -235,14 +272,48 @@ impl ViewportCamera {
         let forward = normalize3([target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]]);
         let right = normalize3(cross3(forward, up));
         let cam_up = normalize3(cross3(right, forward));
-
         let ray_dir = normalize3([
             forward[0] + ndc_x * aspect * tan_half * right[0] + ndc_y * tan_half * cam_up[0],
             forward[1] + ndc_x * aspect * tan_half * right[1] + ndc_y * tan_half * cam_up[1],
             forward[2] + ndc_x * aspect * tan_half * right[2] + ndc_y * tan_half * cam_up[2],
         ]);
+        Some((eye, ray_dir))
+    }
 
-        // Ray: P(t) = eye + t * ray_dir, |P(t)|^2 = 1.0
+    /// Column-major 4x4 `Proj * View` matrix (`wgpu` `[0, 1]` Z convention) and camera eye position.
+    pub fn view_proj_and_eye(&self, aspect: f32) -> ([[f32; 4]; 4], [f32; 3]) {
+        let (eye, target, up) = self.eye_target_up();
+        let view = look_at_rh(eye, target, up);
+        let (z_near, z_far) = match self.mode {
+            ViewMode::Global => {
+                let near = (self.global_distance - GLOBAL_NEAR_OFFSET)
+                    .clamp(GLOBAL_NEAR_MIN, GLOBAL_NEAR_MAX);
+                (near, self.global_distance + GLOBAL_FAR_PADDING)
+            }
+            ViewMode::Local => {
+                let near =
+                    (self.local_distance * LOCAL_NEAR_FRAC).clamp(LOCAL_NEAR_MIN, LOCAL_NEAR_MAX);
+                (near, self.local_distance + LOCAL_FAR_PADDING)
+            }
+        };
+        let proj = perspective_rh_zo(self.fov_y_rad, aspect.max(MIN_ASPECT_RATIO), z_near, z_far);
+        (mul_mat4(proj, view), eye)
+    }
+
+    /// Intersect a cursor pixel `(px_x, px_y)` inside viewport `(width, height)` with the unit
+    /// target sphere in `ViewMode::Global`, returning `(lon_deg, lat_deg)`.
+    pub fn pick_sphere_lonlat(
+        &self,
+        px_x: f32,
+        px_y: f32,
+        width: f32,
+        height: f32,
+    ) -> Option<(f64, f64)> {
+        if self.mode != ViewMode::Global {
+            return None;
+        }
+        let (eye, ray_dir) = self.camera_ray(px_x, px_y, width, height)?;
+
         let b = dot3(eye, ray_dir);
         let c = dot3(eye, eye) - 1.0;
         let disc = b * b - c;
@@ -258,9 +329,11 @@ impl ViewportCamera {
             eye[1] + t * ray_dir[1],
             eye[2] + t * ray_dir[2],
         ]);
-        let lat_deg = (hit[2].clamp(-1.0, 1.0) as f64).asin().to_degrees();
-        let lon_deg = (hit[1] as f64).atan2(hit[0] as f64).to_degrees();
-        Some((lon_deg, lat_deg))
+        Some(unit_xyz_to_lonlat_deg([
+            hit[0] as f64,
+            hit[1] as f64,
+            hit[2] as f64,
+        ]))
     }
 
     /// Intersect a cursor pixel `(px_x, px_y)` with either the unit sphere (`ViewMode::Global`)
@@ -278,31 +351,8 @@ impl ViewportCamera {
             ViewMode::Global => self.pick_sphere_lonlat(px_x, px_y, width, height),
             ViewMode::Local => {
                 let cap = local_cap?;
-                if width <= 1.0 || height <= 1.0 {
-                    return None;
-                }
-                let ndc_x = 2.0 * (px_x / width) - 1.0;
-                let ndc_y = 1.0 - 2.0 * (px_y / height);
-                let aspect = width / height;
-                let tan_half = (0.5 * self.fov_y_rad).tan();
-
-                let (eye, target, up) = self.eye_target_up();
-                let forward =
-                    normalize3([target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]]);
-                let right = normalize3(cross3(forward, up));
-                let cam_up = normalize3(cross3(right, forward));
-                let ray_dir = normalize3([
-                    forward[0]
-                        + ndc_x * aspect * tan_half * right[0]
-                        + ndc_y * tan_half * cam_up[0],
-                    forward[1]
-                        + ndc_x * aspect * tan_half * right[1]
-                        + ndc_y * tan_half * cam_up[1],
-                    forward[2]
-                        + ndc_x * aspect * tan_half * right[2]
-                        + ndc_y * tan_half * cam_up[2],
-                ]);
-                if ray_dir[2].abs() < 1.0e-5 {
+                let (eye, ray_dir) = self.camera_ray(px_x, px_y, width, height)?;
+                if ray_dir[2].abs() < RAY_PLANE_DZ_EPS {
                     return None;
                 }
                 let t = -eye[2] / ray_dir[2];
@@ -311,50 +361,81 @@ impl ViewportCamera {
                 }
                 let x_norm = (eye[0] + t * ray_dir[0]) as f64;
                 let y_norm = (eye[1] + t * ray_dir[1]) as f64;
-                if x_norm.hypot(y_norm) > 2.2 {
-                    return None;
-                }
-
-                let r0 = body_radius_m.max(1.0);
-                let cap_scale_m = cap.radius_m.max(10.0);
-                let lon0 = cap.lon_deg.to_radians();
-                let lat0 = cap.lat_deg.to_radians();
-                let (sin_lon, cos_lon) = lon0.sin_cos();
-                let (sin_lat, cos_lat) = lat0.sin_cos();
-                let east = [-sin_lon, cos_lon, 0.0];
-                let north = [-sin_lat * cos_lon, -sin_lat * sin_lon, cos_lat];
-                let up_vec = [cos_lat * cos_lon, cos_lat * sin_lon, sin_lat];
-
-                let dx_m = x_norm * cap_scale_m;
-                let dy_m = y_norm * cap_scale_m;
-                let vx = up_vec[0] + (dx_m * east[0] + dy_m * north[0]) / r0;
-                let vy = up_vec[1] + (dx_m * east[1] + dy_m * north[1]) / r0;
-                let vz = up_vec[2] + (dx_m * east[2] + dy_m * north[2]) / r0;
-                let norm = (vx * vx + vy * vy + vz * vz).sqrt();
-                if norm <= 1e-12 {
-                    return None;
-                }
-                let lat_deg = (vz / norm).clamp(-1.0, 1.0).asin().to_degrees();
-                let lon_deg = (vy / norm).atan2(vx / norm).to_degrees();
-                Some((lon_deg, lat_deg))
+                let frame =
+                    LocalTangentFrame::new(cap.lon_deg, cap.lat_deg, cap.radius_m, body_radius_m);
+                frame.unproject_xy_norm(x_norm, y_norm)
             }
         }
+    }
+
+    /// Project a planetary `(lon_deg, lat_deg, elev_m)` point onto 2D viewport screen pixels
+    /// `(px_x, px_y)` if it lies on the visible front hemisphere or active local patch.
+    #[allow(clippy::too_many_arguments)]
+    pub fn project_lonlat_to_screen(
+        &self,
+        lon_deg: f64,
+        lat_deg: f64,
+        elev_m: f64,
+        mean_elev_m: f64,
+        vertical_exag: f32,
+        local_cap: Option<RegionCap>,
+        body_radius_m: f64,
+        width: f32,
+        height: f32,
+    ) -> Option<(f32, f32)> {
+        if width <= MIN_PICK_VIEWPORT_PX || height <= MIN_PICK_VIEWPORT_PX {
+            return None;
+        }
+        let r0 = body_radius_m.max(1.0);
+        let exag = vertical_exag.max(0.0) as f64;
+
+        let (vp, eye) = self.view_proj_and_eye(width / height);
+        let pos = match self.mode {
+            ViewMode::Global => {
+                let u = lonlat_deg_to_unit_xyz(lon_deg, lat_deg);
+                let u32f = [u[0] as f32, u[1] as f32, u[2] as f32];
+                if dot3(eye, u32f) < GLOBAL_HORIZON_DOT_MIN {
+                    return None;
+                }
+                let scale = ((r0 + exag * elev_m) / r0).max(MIN_GLOBAL_RADIAL_SCALE) as f32;
+                [u32f[0] * scale, u32f[1] * scale, u32f[2] * scale]
+            }
+            ViewMode::Local => {
+                let cap = local_cap?;
+                let frame = LocalTangentFrame::new(cap.lon_deg, cap.lat_deg, cap.radius_m, r0);
+                frame.project_lonlat_norm(lon_deg, lat_deg, elev_m, mean_elev_m, exag)?
+            }
+        };
+
+        let [px, py, pz] = pos;
+        let clip_x = vp[0][0] * px + vp[1][0] * py + vp[2][0] * pz + vp[3][0];
+        let clip_y = vp[0][1] * px + vp[1][1] * py + vp[2][1] * pz + vp[3][1];
+        let clip_z = vp[0][2] * px + vp[1][2] * py + vp[2][2] * pz + vp[3][2];
+        let clip_w = vp[0][3] * px + vp[1][3] * py + vp[2][3] * pz + vp[3][3];
+        if clip_w <= MIN_CLIP_W {
+            return None;
+        }
+        let ndc_x = clip_x / clip_w;
+        let ndc_y = clip_y / clip_w;
+        let ndc_z = clip_z / clip_w;
+        if !(CLIP_NDC_Z_MIN..=CLIP_NDC_Z_MAX).contains(&ndc_z) {
+            return None;
+        }
+        let sx = 0.5 * (ndc_x + 1.0) * width;
+        let sy = 0.5 * (1.0 - ndc_y) * height;
+        Some((sx, sy))
     }
 
     /// Directional sun vector in world space for the current mode given `sun_azimuth_deg`
     /// (`0°` = North, `90°` = East) and `sun_elevation_deg` (`0°..90°` above horizon).
     pub fn sun_direction(&self, sun_azimuth_deg: f32, sun_elevation_deg: f32) -> [f32; 3] {
         let az = sun_azimuth_deg.to_radians();
-        let el = sun_elevation_deg.clamp(1.0, 90.0).to_radians();
+        let el = sun_elevation_deg
+            .clamp(SUN_ELEVATION_MIN_DEG, SUN_ELEVATION_MAX_DEG)
+            .to_radians();
         match self.mode {
-            ViewMode::Local => {
-                // ENU: +X = East, +Y = North, +Z = Up
-                normalize3([el.cos() * az.sin(), el.cos() * az.cos(), el.sin()])
-            }
+            ViewMode::Local => normalize3([el.cos() * az.sin(), el.cos() * az.cos(), el.sin()]),
             ViewMode::Global => {
-                // Anchor directional light relative to the camera frame so rotating the globe
-                // keeps consistent relief illumination across both hemispheres while responding
-                // to the Sun Azimuth & Elevation sliders.
                 let (eye, target, up) = self.eye_target_up();
                 let to_cam =
                     normalize3([eye[0] - target[0], eye[1] - target[1], eye[2] - target[2]]);
@@ -371,16 +452,6 @@ impl ViewportCamera {
             }
         }
     }
-}
-
-/// Great-circle distance (meters) between two `(lon_deg, lat_deg)` points on a sphere of `radius_m`.
-pub fn spherical_distance_m(a: (f64, f64), b: (f64, f64), radius_m: f64) -> f64 {
-    let (lon1, lat1) = (a.0.to_radians(), a.1.to_radians());
-    let (lon2, lat2) = (b.0.to_radians(), b.1.to_radians());
-    let dlat = lat2 - lat1;
-    let dlon = lon2 - lon1;
-    let h = (0.5 * dlat).sin().powi(2) + lat1.cos() * lat2.cos() * (0.5 * dlon).sin().powi(2);
-    2.0 * radius_m * h.clamp(0.0, 1.0).sqrt().asin()
 }
 
 #[inline]
@@ -421,7 +492,9 @@ fn look_at_rh(eye: [f32; 3], center: [f32; 3], up: [f32; 3]) -> [[f32; 4]; 4] {
 }
 
 fn perspective_rh_zo(fov_y_rad: f32, aspect: f32, z_near: f32, z_far: f32) -> [[f32; 4]; 4] {
-    let f = (0.5 * fov_y_rad.clamp(0.05, PI - 0.05)).tan().recip();
+    let f = (0.5 * fov_y_rad.clamp(FOV_CLAMP_MARGIN_RAD, PI - FOV_CLAMP_MARGIN_RAD))
+        .tan()
+        .recip();
     let inv = 1.0 / (z_near - z_far);
     [
         [f / aspect, 0.0, 0.0, 0.0],

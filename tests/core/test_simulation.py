@@ -70,7 +70,7 @@ class TestSimulation(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             cdiam = 2 * self.pix
             sim = cratermaker.Simulation(sim_dir=simdir, grid_level=self.gridlevel, save_actions=None)
-            crater = cratermaker.Crater.maker(diameter=cdiam)
+            crater = cratermaker.Crater(diameter=cdiam)
             sim.emplace(crater)
             pdiam = crater.projectile_diameter
 
@@ -385,7 +385,7 @@ class TestSimulation(unittest.TestCase):
             self.assertEqual(sim.largest_crater, min_diameter)
 
             sim.quasimc_craters.append(
-                sim.Crater.maker(
+                sim.Crater(
                     name="Copernicus",
                     location=(339.9214, 9.6209),
                     diameter=96070,
@@ -460,8 +460,8 @@ class TestSimulation(unittest.TestCase):
                 )
 
                 for iteration in range(2):
-                    crater = sim.Crater.maker(diameter=5000.0, time=1000.0)
-                    new_crater = sim.Crater.maker(crater=crater, time=2000.0)
+                    crater = sim.Crater(diameter=5000.0, time=1000.0)
+                    new_crater = sim.Crater(crater=crater, time=2000.0)
                     crater_dict = crater.as_dict()
                     crater_vals.append(crater_dict)
                     new_crater_dict = new_crater.as_dict()
@@ -644,6 +644,8 @@ class TestPre10API(unittest.TestCase):
             warnings.simplefilter("always", DeprecationWarning)
             with cratermaker.Simulation(grid_level=3, morphology="basicmoon", do_rays=False, seed=5) as sim:
                 sim.run(age=100.0, n_intervals=1)
+                _ = sim.Crater(diameter=1000.0)
+            _ = cratermaker.Crater(diameter=1000.0)
             surf = cratermaker.Surface("icosphere", grid_level=3, sim_dir=sim.sim_dir)
             self.assertEqual(surf.grid_level, 3)
         cm_deprecations = [w for w in caught if issubclass(w.category, DeprecationWarning) and "is deprecated" in str(w.message)]
@@ -664,8 +666,19 @@ class TestPre10API(unittest.TestCase):
                 )
                 sim.run(age=100.0, ninterval=1)
                 _ = cratermaker.Surface.maker("icosphere", gridlevel=3, simdir=simdir)
+                _ = cratermaker.Crater.maker(diameter=1000.0)
         msgs = [str(w.message) for w in caught if issubclass(w.category, DeprecationWarning)]
-        for expected in ("simdir", "gridlevel", "dorays", "rng_seed", "reset", "ask_overwrite", "ninterval", "Surface.maker"):
+        for expected in (
+            "simdir",
+            "gridlevel",
+            "dorays",
+            "rng_seed",
+            "reset",
+            "ask_overwrite",
+            "ninterval",
+            "Surface.maker",
+            "Crater.maker",
+        ):
             self.assertTrue(any(expected in m for m in msgs), f"Expected DeprecationWarning for '{expected}', got: {msgs}")
 
     def test_unified_directory_layout_and_lazy_creation(self):

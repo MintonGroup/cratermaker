@@ -31,7 +31,7 @@ use crate::fft::{irfft_unnormalized, lowpass_periodic};
 use crate::morphology::basicmoon::{
     BasicMoonCrater, basicmoon_parts, basicmoon_profile, combine_profile, scarp_function,
 };
-use crate::morphology::{smootherstep, standard_normal};
+use crate::morphology::{smootherstep, smoothstep, standard_normal};
 use crate::rng::SimRng;
 use crate::{ArrayResult, CratermakerError, Result};
 use ndarray::prelude::*;
@@ -44,6 +44,7 @@ use std::sync::OnceLock;
 /// `TERRACE_SCARP_FRACTION` of the annulus, then a bench slopes gently to the next level, keeping `TERRACE_BENCH_SHARE` of the
 /// annulus's drop.
 pub const TERRACE_SCARP_FRACTION: f64 = 0.35;
+/// Fraction of each terrace annulus's elevation drop retained across the gently sloping bench.
 pub const TERRACE_BENCH_SHARE: f64 = 0.3;
 /// The elevation offset of the crest fades out over this distance (in rim radii) outside it.
 pub const WALL_FADE: f64 = 0.2;
@@ -54,27 +55,45 @@ pub const OUTLINE_FADE: f64 = 0.1;
 /// The wall turbulence is tapered over this distance (in rim radii) at the crest and at the lowest level.
 pub const WALL_TURBULENCE_TAPER: f64 = 0.05;
 /// Octaves of the wall turbulence (from its largest wavelength down to an eighth of it; more put too much texture on the wall
-/// at short wavelengths), and the amplitude ratio between successive octaves.
+/// at short wavelengths).
 pub const WALL_TURBULENCE_OCTAVES: u32 = 3;
+/// Amplitude ratio between successive octaves of the wall turbulence.
 pub const WALL_TURBULENCE_PERSISTENCE: f64 = 0.5;
-/// Wall-level synthesis parameters (calibrated on fresh lunar complex craters; see `RealMoonMorphology`).
+/// Nominal radial spacing between stacked complex-crater wall levels (in rim radii).
 pub const WALL_SPACING: f64 = 0.08;
+/// Log-normal scatter of radial spacing between adjacent wall levels.
 pub const WALL_SPACING_SIGMA: f64 = 0.3;
+/// Nominal fractional radial wobble RMS of complex-crater wall levels.
 pub const WALL_WOBBLE: f64 = 0.035;
+/// Azimuthal power-spectrum exponent of wall-level radial wobble.
 pub const WALL_WOBBLE_SLOPE: f64 = 1.2;
+/// Highest azimuthal wavenumber in wall-level radial wobble before low-passing.
 pub const WALL_WOBBLE_KMAX: usize = 30;
+/// Mean scarp strength `[0, 1]` along each terrace level.
 pub const WALL_STRENGTH_MEAN: f64 = 0.65;
+/// Azimuthal standard deviation of scarp strength along each terrace level.
 pub const WALL_STRENGTH_SD: f64 = 0.45;
+/// Highest azimuthal wavenumber of scarp-strength variation.
 pub const WALL_STRENGTH_KMAX: usize = 18;
+/// Standard deviation of terrace-level elevation offset as a fraction of mean level drop.
 pub const WALL_OFFSET_SD: f64 = 0.6;
+/// Base azimuthal wavenumber of periodic wall-offset turbulence.
 pub const WALL_OFFSET_K0: usize = 2;
+/// Number of octaves in periodic wall-offset turbulence.
 pub const WALL_OFFSET_OCTAVES: usize = 4;
+/// Wall simplex-turbulence RMS amplitude as a fraction of mean terrace drop.
 pub const WALL_TURBULENCE_AMP: f64 = 0.05;
+/// Largest octave wavelength (in rim radii) of planar wall turbulence.
 pub const WALL_TURBULENCE_WAVELENGTH: f64 = 0.25;
+/// Minimum azimuthal wavenumber retained in the polar H-field on terraced walls.
 pub const WALL_FIELD_KMIN: usize = 30;
+/// Radial fade width (in rim radii) inside the lowest wall level into full-spectrum floor H-field.
 pub const FLOOR_FIELD_FADE: f64 = 0.1;
+/// Highest azimuthal wavenumber retained in the smooth crater rim outline.
 pub const KMAX_RIM: usize = 8;
+/// Lunar-equivalent diameter (m) above which physical texture and lobe scales are capped.
 pub const BASIN_SCALE_MAX_DIAMETER: f64 = 500e3;
+/// Log-normal scatter of per-crater rim lobe amplitude.
 pub const RIM_LOBE_SIGMA_LN: f64 = 0.32;
 
 /// Owned stacked wall levels synthesized for a complex crater or multiring basin.
@@ -294,8 +313,8 @@ fn terrace(t: f64) -> f64 {
     if t < edge {
         TERRACE_BENCH_SHARE * t / edge
     } else {
-        let s = ((t - edge) / TERRACE_SCARP_FRACTION).clamp(0.0, 1.0);
-        TERRACE_BENCH_SHARE + (1.0 - TERRACE_BENCH_SHARE) * s * s * (3.0 - 2.0 * s)
+        TERRACE_BENCH_SHARE
+            + (1.0 - TERRACE_BENCH_SHARE) * smoothstep((t - edge) / TERRACE_SCARP_FRACTION)
     }
 }
 
@@ -311,6 +330,7 @@ pub struct RealMoonField<'a> {
     /// The radius and height of the ring scarp of a multiring basin around the basin, as factors of `scarp_radius` and
     /// `scarp_height`, at bearings (i + 1/2) 360 / n degrees; empty for a crater without a scarp (or a uniform scarp).
     pub scarp_radius: ArrayView1<'a, f64>,
+    /// Azimuthal height factors of the multiring basin scarp at bearings `(i + 1/2) 360 / n` degrees; empty if absent.
     pub scarp_height: ArrayView1<'a, f64>,
     /// The stacked levels of the wall of a complex crater (see `WallLevels`), or None.
     pub wall: Option<WallLevels<'a>>,
@@ -766,16 +786,29 @@ fn wall_delta(
                 x_raw
             };
             let stencil = bearing_stencil(n_theta, b);
-            let mut lv: Vec<(f64, f64, f64)> = (0..n_levels)
-                .map(|j| {
-                    (
+            let mut lv_stack = [(0.0_f64, 0.0_f64, 0.0_f64); 16];
+            let mut lv_heap: Vec<(f64, f64, f64)> = Vec::new();
+            let lv: &mut [(f64, f64, f64)] = if n_levels <= lv_stack.len() {
+                for (j, slot) in lv_stack.iter_mut().enumerate().take(n_levels) {
+                    *slot = (
                         apply_stencil(wall.levels.slice(s![0, j, ..]), &stencil),
                         apply_stencil(wall.levels.slice(s![1, j, ..]), &stencil).clamp(0.0, 1.0),
                         apply_stencil(wall.levels.slice(s![2, j, ..]), &stencil),
-                    )
-                })
-                .collect();
-            lv.sort_by(|a, c| c.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+                    );
+                }
+                &mut lv_stack[..n_levels]
+            } else {
+                lv_heap.reserve(n_levels);
+                for j in 0..n_levels {
+                    lv_heap.push((
+                        apply_stencil(wall.levels.slice(s![0, j, ..]), &stencil),
+                        apply_stencil(wall.levels.slice(s![1, j, ..]), &stencil).clamp(0.0, 1.0),
+                        apply_stencil(wall.levels.slice(s![2, j, ..]), &stencil),
+                    ));
+                }
+                &mut lv_heap[..]
+            };
+            lv.sort_unstable_by(|a, c| c.0.total_cmp(&a.0));
             let crest = lv[0].0;
             let lowest = lv[n_levels - 1].0;
             // The smooth rim outline (the basic profile `base` follows it)
@@ -800,8 +833,7 @@ fn wall_delta(
                     p.kind = 3;
                     p.query = x / outline * radius;
                     if x < crest + WALL_FADE {
-                        let u = 1.0 - (x - crest) / WALL_FADE;
-                        p.value = lv[0].2 * u * u * (3.0 - 2.0 * u);
+                        p.value = lv[0].2 * smoothstep(1.0 - (x - crest) / WALL_FADE);
                     }
                 }
                 return p;

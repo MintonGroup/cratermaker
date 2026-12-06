@@ -18,7 +18,7 @@
 Crater
 ======
 
-The |Crater| class is one of the core components of Cratermaker. It is a dataclass that represents the properties of a crater and the projectile that formed it. Like all other components, it is instantiated with its `maker` factory method. You can create a crater by specifying either its size or the size of a projectile. In either case, the crater and projectile properties will be computed using :ref:`Target <ug-target>`, :ref:`Scaling <ug-scaling>`, and :ref:`Projectile <ug-projectile>` objects. These can be provided to |Crater.maker|, but if not, then the :ref:`default <ug-defaults>` values will be used. 
+The |Crater| class is one of the core components of Cratermaker. It is a dataclass that represents the properties of a crater and the projectile that formed it. Like all other components, it can be instantiated directly via |Crater| or through a simulation's :py:meth:`sim.crater() <cratermaker.core.simulation.Simulation.crater>` helper method. You can create a crater by specifying either its size or the size of a projectile. In either case, the crater and projectile properties will be computed using :ref:`Target <ug-target>`, :ref:`Scaling <ug-scaling>`, and :ref:`Projectile <ug-projectile>` objects. These can be provided to |Crater|, or if omitted, the :ref:`default <ug-defaults>` values (or the active simulation's components) will be used.
 
 At a minimum, you need to specify exactly one size input, which can be one of the following:
 
@@ -60,7 +60,7 @@ Because we chose Europa as a target, the default projectile population is "comet
 Specifying Crater Properties 
 --------------------------------
 
-Besides a crater or projectile size value, one of which is required, there are a number of optional arguments you can pass to |Crater.maker|, including
+Besides a crater or projectile size value, one of which is required, there are a number of optional arguments you can pass to |Crater| (or :py:meth:`sim.crater() <cratermaker.core.simulation.Simulation.crater>`), including
 
 - `projectile_density`: The density of the projectile in kg/m\ :sup:`3`. If not provided, it will be defined through the Projectile component provided (e.g., "asteroids" or "comets").
 - `projectile_mean_velocity`: The mean velocity in m/s from which to sample a projectile velocity. This will override the value from the Projectile model.
@@ -121,7 +121,7 @@ The following example uses a custom-defined :ref:`Target <ug-target>` object. He
     )
     print(sim.target)
 
-Next we will use the |Crater.maker| method associated with the Simulation to create a crater on our custom target. We will use a rocky projectile with a diameter of 500 m and an impact velocity of 5 km/s. All other properties will be computed.
+Next we will use :py:meth:`sim.crater() <cratermaker.core.simulation.Simulation.crater>` on the Simulation to create a crater on our custom target. We will use a rocky projectile with a diameter of 500 m and an impact velocity of 5 km/s. All other properties will be computed.
 
 .. ipython:: python
     :okwarning:

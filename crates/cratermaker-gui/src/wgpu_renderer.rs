@@ -1,4 +1,4 @@
-//! `wgpu` 3D terrain & vector-overlay rendering pipeline, uniform packing, colormap LUT texture
+//! `wgpu` 3D terrain and vector-overlay rendering pipeline, uniform packing, colormap LUT texture
 //! management, depth-buffered viewport rendering, and headless offscreen PNG capture.
 
 use crate::ViewerState;
@@ -7,7 +7,23 @@ use crate::colormap::Colormap;
 use crate::overlays::LineVertex;
 use crate::scene::{RenderMesh, TerrainVertex};
 use iced::wgpu;
+use std::mem::{offset_of, size_of};
 use std::path::Path;
+
+const COLORMAP_LUT_WIDTH: u32 = 256;
+const COLORMAP_RGBA_BYTES: u32 = 4;
+const MIN_VERTEX_BUFFER_BYTES: u64 = 64;
+const MIN_INDEX_BUFFER_BYTES: u64 = 16;
+const MIN_LINE_BUFFER_CAPACITY_BYTES: u64 = 4096;
+const MIN_HEADLESS_RENDER_DIM_PX: u32 = 64;
+
+const MIN_CAP_RING_ANGLE_RAD: f64 = 0.002;
+const MAX_CAP_RING_ANGLE_RAD: f64 = 3.10;
+const GLOBAL_RING_REF_ALTITUDE: f32 = 1.85;
+const GLOBAL_RING_ZOOM_MIN: f32 = 0.15;
+const GLOBAL_RING_ZOOM_MAX: f32 = 2.0;
+const GLOBAL_RING_BASE_WIDTH: f32 = 0.0055;
+const INACTIVE_RING_WIDTH: f32 = 0.004;
 
 /// WGSL source code of the 3D terrain, hillshade, and vector line shader.
 pub const TERRAIN_SHADER_WGSL: &str = include_str!("shader.wgsl");
@@ -16,26 +32,39 @@ pub const TERRAIN_SHADER_WGSL: &str = include_str!("shader.wgsl");
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct SceneUniforms {
+    /// Column-major `Proj * View` matrix (`[0, 1]` clip-space depth).
     pub view_proj: [[f32; 4]; 4],
+    /// World-space sun direction (`xyz`) and ambient light strength (`w`).
     pub sun_dir_ambient: [f32; 4],
+    /// World-space camera eye position (`xyz`) and hillshade blend strength (`w`).
     pub eye_pos_hillshade: [f32; 4],
+    /// Scalar normalization `[vmin, inv_span, show_ring, ring_width_rad]`.
     pub scalar_range: [f32; 4],
+    /// Highlighted spherical cap unit center (`xyz`) and angular radius (`w`, radians).
     pub cap_center_angle: [f32; 4],
 }
 
 /// Camera, lighting, and scalar-range parameters required to build [`SceneUniforms`] for a frame.
 #[derive(Copy, Clone, Debug)]
 pub struct FrameLightingParams {
+    /// Directional sun azimuth in degrees (`0°` = North, `90°` = East).
     pub sun_azimuth_deg: f32,
+    /// Directional sun elevation above horizon in degrees.
     pub sun_elevation_deg: f32,
+    /// Ambient illumination floor (`0.0..=1.0`).
     pub ambient: f32,
+    /// Hillshade shading blend factor (`0.0..=1.0`).
     pub hillshade: f32,
+    /// Target planetary body radius in meters.
     pub body_radius_m: f64,
+    /// Optional spherical cap highlighted on the Global globe.
     pub highlight_cap: Option<RegionCap>,
+    /// Optional manual `(vmin, vmax)` override for scalar colormapping.
     pub scalar_range_override: Option<(f32, f32)>,
 }
 
 impl SceneUniforms {
+    /// Pack per-frame view-projection, sun lighting, scalar LUT range, and cap ring uniforms.
     pub fn build(
         camera: &ViewportCamera,
         aspect: f32,
@@ -51,13 +80,16 @@ impl SceneUniforms {
 
         let (show_ring, ring_w, cap_vec) = match (camera.mode, params.highlight_cap) {
             (ViewMode::Global, Some(cap)) => {
-                let ang = (cap.radius_m / params.body_radius_m.max(1.0)).clamp(0.002, 3.10) as f32;
-                let dir = cap.unit_dir();
-                let zoom_factor = ((camera.global_distance - 1.0) / 1.85).clamp(0.15, 2.0);
-                let rw = 0.0055 * zoom_factor;
+                let ang = (cap.radius_m / params.body_radius_m.max(1.0))
+                    .clamp(MIN_CAP_RING_ANGLE_RAD, MAX_CAP_RING_ANGLE_RAD)
+                    as f32;
+                let dir = cap.unit_dir_f32();
+                let zoom_factor = ((camera.global_distance - 1.0) / GLOBAL_RING_REF_ALTITUDE)
+                    .clamp(GLOBAL_RING_ZOOM_MIN, GLOBAL_RING_ZOOM_MAX);
+                let rw = GLOBAL_RING_BASE_WIDTH * zoom_factor;
                 (1.0_f32, rw, [dir[0], dir[1], dir[2], ang])
             }
-            _ => (0.0_f32, 0.004_f32, [1.0, 0.0, 0.0, 0.1]),
+            _ => (0.0_f32, INACTIVE_RING_WIDTH, [1.0, 0.0, 0.0, 0.1]),
         };
 
         Self {
@@ -91,6 +123,7 @@ pub struct TerrainGpuRenderer {
 }
 
 impl TerrainGpuRenderer {
+    /// Initialize `wgpu` shader modules, terrain & line render pipelines, uniform buffer, and LUT texture.
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -139,27 +172,27 @@ impl TerrainGpuRenderer {
         });
 
         let vertex_buffers = [wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<TerrainVertex>() as u64,
+            array_stride: size_of::<TerrainVertex>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &[
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32x3,
-                    offset: 0,
+                    offset: offset_of!(TerrainVertex, position) as wgpu::BufferAddress,
                     shader_location: 0,
                 },
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32x3,
-                    offset: 12,
+                    offset: offset_of!(TerrainVertex, normal) as wgpu::BufferAddress,
                     shader_location: 1,
                 },
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32x3,
-                    offset: 24,
+                    offset: offset_of!(TerrainVertex, unit_dir) as wgpu::BufferAddress,
                     shader_location: 2,
                 },
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32,
-                    offset: 36,
+                    offset: offset_of!(TerrainVertex, scalar) as wgpu::BufferAddress,
                     shader_location: 3,
                 },
             ],
@@ -203,17 +236,17 @@ impl TerrainGpuRenderer {
         });
 
         let line_buffers = [wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<LineVertex>() as u64,
+            array_stride: size_of::<LineVertex>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &[
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32x3,
-                    offset: 0,
+                    offset: offset_of!(LineVertex, position) as wgpu::BufferAddress,
                     shader_location: 0,
                 },
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32x4,
-                    offset: 12,
+                    offset: offset_of!(LineVertex, color) as wgpu::BufferAddress,
                     shader_location: 1,
                 },
             ],
@@ -256,7 +289,7 @@ impl TerrainGpuRenderer {
 
         let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("terrain_uniform_buffer"),
-            size: std::mem::size_of::<SceneUniforms>() as u64,
+            size: size_of::<SceneUniforms>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -269,7 +302,7 @@ impl TerrainGpuRenderer {
         let lut_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("terrain_colormap_lut"),
             size: wgpu::Extent3d {
-                width: 256,
+                width: COLORMAP_LUT_WIDTH,
                 height: 1,
                 depth_or_array_layers: 1,
             },
@@ -331,6 +364,7 @@ impl TerrainGpuRenderer {
         renderer
     }
 
+    /// Upload the 256-entry RGBA8 lookup table for `colormap` if it differs from the cached LUT.
     pub fn upload_lut(&mut self, queue: &wgpu::Queue, colormap: Colormap) {
         let idx = colormap.index();
         if self.uploaded_colormap_idx == idx {
@@ -347,11 +381,11 @@ impl TerrainGpuRenderer {
             bytemuck::cast_slice(&lut),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(256 * 4),
+                bytes_per_row: Some(COLORMAP_LUT_WIDTH * COLORMAP_RGBA_BYTES),
                 rows_per_image: Some(1),
             },
             wgpu::Extent3d {
-                width: 256,
+                width: COLORMAP_LUT_WIDTH,
                 height: 1,
                 depth_or_array_layers: 1,
             },
@@ -359,6 +393,7 @@ impl TerrainGpuRenderer {
         self.uploaded_colormap_idx = idx;
     }
 
+    /// Synchronize GPU uniform, mesh, overlay line, and depth-stencil buffers prior to encoding a render pass.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare_frame(
         &mut self,
@@ -381,7 +416,7 @@ impl TerrainGpuRenderer {
 
             let vbuf = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("terrain_vertex_buf"),
-                size: (vbytes.len() as u64).max(64),
+                size: (vbytes.len() as u64).max(MIN_VERTEX_BUFFER_BYTES),
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
@@ -391,7 +426,7 @@ impl TerrainGpuRenderer {
 
             let ibuf = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("terrain_index_buf"),
-                size: (ibytes.len() as u64).max(16),
+                size: (ibytes.len() as u64).max(MIN_INDEX_BUFFER_BYTES),
                 usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
@@ -409,9 +444,11 @@ impl TerrainGpuRenderer {
             || (self.line_buf.is_none() && !overlay_lines.is_empty())
         {
             let lbytes: &[u8] = bytemuck::cast_slice(overlay_lines);
-            let needed = (lbytes.len() as u64).max(64);
+            let needed = (lbytes.len() as u64).max(MIN_VERTEX_BUFFER_BYTES);
             if self.line_buf.is_none() || needed > self.line_buf_capacity {
-                let cap = needed.next_power_of_two().max(4096);
+                let cap = needed
+                    .next_power_of_two()
+                    .max(MIN_LINE_BUFFER_CAPACITY_BYTES);
                 let lbuf = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("overlay_line_vertex_buf"),
                     size: cap,
@@ -452,6 +489,7 @@ impl TerrainGpuRenderer {
         }
     }
 
+    /// Encode the depth-tested 3D terrain draw call and vector line overlay draw call into `encoder`.
     pub fn encode_render_pass(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -515,15 +553,15 @@ impl TerrainGpuRenderer {
         }
     }
 
-    /// Headless offscreen render (terrain + vector overlays) to an RGBA8 PNG file.
+    /// Render the active 3D terrain and vector overlays offscreen (`width x height`) to an RGBA8 PNG file.
     pub fn render_headless_png(
         state: &mut ViewerState,
         width: u32,
         height: u32,
         out_path: &Path,
     ) -> Result<(), String> {
-        let width = width.max(64);
-        let height = height.max(64);
+        let width = width.max(MIN_HEADLESS_RENDER_DIM_PX);
+        let height = height.max(MIN_HEADLESS_RENDER_DIM_PX);
 
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -570,7 +608,7 @@ impl TerrainGpuRenderer {
             (width, height),
         );
 
-        let bytes_per_row_unaligned = width * 4;
+        let bytes_per_row_unaligned = width * COLORMAP_RGBA_BYTES;
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let padded_bytes_per_row = bytes_per_row_unaligned.div_ceil(align) * align;
         let readback_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -623,10 +661,11 @@ impl TerrainGpuRenderer {
             .map_err(|e| format!("GPU buffer map error: {e}"))?;
 
         let mapped = slice.get_mapped_range();
-        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        let row_bytes = (width * COLORMAP_RGBA_BYTES) as usize;
+        let mut pixels = Vec::with_capacity(row_bytes * height as usize);
         for row in 0..height {
             let start = (row * padded_bytes_per_row) as usize;
-            let end = start + (width * 4) as usize;
+            let end = start + row_bytes;
             pixels.extend_from_slice(&mapped[start..end]);
         }
         drop(mapped);

@@ -5,23 +5,97 @@ use super::column::{FaceColumn, Layer};
 use super::physics::{PoissonMixingPlan, SecondaryMixingParams};
 use super::transport::{CraterTransportConfig, apply_lateral_transport};
 use super::types::{
-    AgeBinConfig, GlassProductionConfig, MaterialSpec, SampledCoreArrays, TransportMode,
-    default_albedo, non_positive_or_nan, splitmix64_unit_f64,
+    AgeBinConfig, DEFAULT_GLASS_FRACTION, DEFAULT_GLASS_ONSET_RADIUS_RATIO,
+    DEFAULT_MAX_LAYERS_PER_FACE, DEFAULT_MERGE_TOLERANCE_M, DEFAULT_MIN_LAYER_THICKNESS_M,
+    DEFAULT_SECONDARY_MIXING_FACTOR, GlassProductionConfig, MaterialSpec, SampledCoreArrays,
+    TransportMode, default_albedo, hash_unit_f64, non_positive_or_nan,
 };
 use crate::math::linspace;
 use crate::{CratermakerError, Result};
 use ndarray::{Array1, ArrayView1};
 use rayon::prelude::*;
 
+/// Summary of a single explicit stratigraphic layer in a 1D borehole column, ordered top-down.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoreholeLayerSummary {
+    /// Display label of the dominant material (with `(XX%)` suffix when mixed `< 92%`).
+    pub material_name: String,
+    /// Index of the dominant material in [`CompositionStack::materials`], if any.
+    pub dominant_material_index: Option<usize>,
+    /// Depth of the layer top below the local surface (m).
+    pub depth_top_m: f64,
+    /// Depth of the layer base below the local surface (m).
+    pub depth_bottom_m: f64,
+    /// Layer thickness (m).
+    pub thickness_m: f64,
+    /// Fragmented (regolith/breccia) fraction in `[0.0, 1.0]`.
+    pub fragmented: f64,
+    /// Normalized material volume fractions across all registered materials.
+    pub material_fractions: Vec<f64>,
+}
+
+/// Front-end-agnostic 1D stratigraphic borehole column summary for a single mesh face.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoreholeSummary {
+    /// Mesh face index.
+    pub face_idx: usize,
+    /// Explicit stratigraphic layers ordered from the surface (`depth_top_m = 0`) downward.
+    pub layers: Vec<BoreholeLayerSummary>,
+    /// Total thickness of explicit layers above the semi-infinite basement (m).
+    pub total_depth_m: f64,
+    /// Name of the underlying semi-infinite basement lithology.
+    pub basement_name: String,
+    /// Index of the basement material in [`CompositionStack::materials`], if valid.
+    pub basement_material_index: Option<usize>,
+}
+
+/// Construct a two-unit fallback [`BoreholeSummary`] from scalar `regolith_thickness_m` over `basement_name`
+/// when full compositional stratigraphy is unavailable.
+pub fn extract_regolith_fallback_borehole(
+    face_idx: usize,
+    regolith_thickness_m: f64,
+    basement_name: &str,
+) -> BoreholeSummary {
+    let mut layers = Vec::new();
+    let total_depth_m = if regolith_thickness_m.is_finite() && regolith_thickness_m > 1.0e-3 {
+        layers.push(BoreholeLayerSummary {
+            material_name: "regolith".to_string(),
+            dominant_material_index: None,
+            depth_top_m: 0.0,
+            depth_bottom_m: regolith_thickness_m,
+            thickness_m: regolith_thickness_m,
+            fragmented: 1.0,
+            material_fractions: vec![1.0],
+        });
+        regolith_thickness_m
+    } else {
+        0.0
+    };
+    BoreholeSummary {
+        face_idx,
+        layers,
+        total_depth_m,
+        basement_name: basement_name.to_string(),
+        basement_material_index: None,
+    }
+}
+
 /// Global per-face compositional stratigraphy container backed by Rust vectors.
 #[derive(Clone, Debug)]
 pub struct CompositionStack {
+    /// Number of mesh faces tracked by this stack.
     pub n_face: usize,
+    /// Registered materials indexed by `material_id`.
     pub materials: Vec<MaterialSpec>,
+    /// Per-face stratigraphic columns (`columns.len() == n_face`).
     pub columns: Vec<FaceColumn>,
+    /// Maximum L1 composition/fragmentation difference for merging adjacent layers.
     pub merge_tolerance: f64,
+    /// Minimum layer thickness (m) before automatic merging into the adjacent layer.
     pub min_layer_thickness: f64,
+    /// Maximum number of explicit layers retained per face before compression.
     pub max_layers_per_face: usize,
+    /// Cavity-to-ejecta stratigraphic mapping mode.
     pub transport_mode: TransportMode,
     /// Secondary-crater / ballistic-sedimentation mixing multiplier (`z_sec = factor * sqrt(2 * K_c)`).
     pub secondary_mixing_factor: f64,
@@ -38,22 +112,106 @@ pub struct CompositionStack {
 }
 
 impl CompositionStack {
+    /// Construct an empty [`CompositionStack`] with `n_face` columns initialized to default tolerances.
     pub fn new(n_face: usize) -> Self {
         Self {
             n_face,
             materials: Vec::new(),
             columns: (0..n_face).map(|_| FaceColumn::new(0)).collect(),
-            merge_tolerance: 1e-3,
-            min_layer_thickness: 1e-4,
-            max_layers_per_face: 64,
+            merge_tolerance: DEFAULT_MERGE_TOLERANCE_M,
+            min_layer_thickness: DEFAULT_MIN_LAYER_THICKNESS_M,
+            max_layers_per_face: DEFAULT_MAX_LAYERS_PER_FACE,
             transport_mode: TransportMode::InvertedStratigraphy,
-            secondary_mixing_factor: 0.1,
+            secondary_mixing_factor: DEFAULT_SECONDARY_MIXING_FACTOR,
             secondary_mixing_params: SecondaryMixingParams::default(),
             age_bin_config: None,
             glass_productions: Vec::new(),
             ejecta_material_id: None,
             breccia_material_id: None,
         }
+    }
+
+    /// Snapshot this stack's transport, merging, age-tracking, and glass-production settings into a [`CraterTransportConfig`].
+    pub fn transport_config(&self) -> CraterTransportConfig {
+        CraterTransportConfig {
+            n_materials: self.n_materials(),
+            transport_mode: self.transport_mode,
+            merge_tolerance: self.merge_tolerance,
+            min_layer_thickness: self.min_layer_thickness,
+            max_layers_per_face: self.max_layers_per_face,
+            secondary_mixing_factor: self.secondary_mixing_factor,
+            secondary_mixing_params: self.secondary_mixing_params,
+            age_bin_config: self.age_bin_config,
+            glass_productions: self.glass_productions.clone(),
+            ejecta_material_id: self.ejecta_material_id,
+            breccia_material_id: self.breccia_material_id,
+            ejecta_track_age: self
+                .ejecta_material_id
+                .and_then(|id| self.materials.get(id))
+                .is_some_and(|m| m.track_age),
+            breccia_track_age: self
+                .breccia_material_id
+                .and_then(|id| self.materials.get(id))
+                .is_some_and(|m| m.track_age),
+        }
+    }
+
+    /// Extract a top-down 1D [`BoreholeSummary`] for `face_idx`, returning `None` if `face_idx >= n_face`.
+    pub fn extract_borehole(&self, face_idx: usize) -> Option<BoreholeSummary> {
+        let col = self.columns.get(face_idx)?;
+        let mut layers = Vec::with_capacity(col.layers.len());
+        let mut cum_depth = 0.0_f64;
+
+        for layer in col.layers.iter().rev() {
+            if !layer.thickness.is_finite() || layer.thickness <= 1.0e-6 {
+                continue;
+            }
+            let mut dom_idx: Option<usize> = None;
+            let mut dom_frac = -1.0_f64;
+            for (idx, &frac) in layer.fractions.iter().enumerate() {
+                if frac > dom_frac {
+                    dom_frac = frac;
+                    dom_idx = Some(idx);
+                }
+            }
+            let base_name = dom_idx
+                .and_then(|i| self.materials.get(i))
+                .map(|m| m.name.as_str())
+                .unwrap_or("unknown");
+            let material_name = if dom_idx.is_some() && dom_frac < 0.92 {
+                format!("{base_name} ({:.0}%)", dom_frac * 100.0)
+            } else {
+                base_name.to_string()
+            };
+            let top = cum_depth;
+            cum_depth += layer.thickness;
+            layers.push(BoreholeLayerSummary {
+                material_name,
+                dominant_material_index: dom_idx,
+                depth_top_m: top,
+                depth_bottom_m: cum_depth,
+                thickness_m: layer.thickness,
+                fragmented: layer.fragmented_fraction,
+                material_fractions: layer.fractions.to_vec(),
+            });
+        }
+
+        let basement_material_index = if col.basement_id < self.materials.len() {
+            Some(col.basement_id)
+        } else {
+            None
+        };
+        let basement_name = basement_material_index
+            .map(|i| self.materials[i].name.clone())
+            .unwrap_or_else(|| "bedrock".to_string());
+
+        Some(BoreholeSummary {
+            face_idx,
+            layers,
+            total_depth_m: cum_depth,
+            basement_name,
+            basement_material_index,
+        })
     }
 
     fn check_face_indices(&self, face_indices: Option<&[usize]>) -> Result<()> {
@@ -208,8 +366,8 @@ impl CompositionStack {
             ),
             "huang2018_glass" | "cintala_grieve_glass" | "impact_glass" => (
                 false,
-                glass_fraction.unwrap_or(0.05),
-                onset_radius_ratio.unwrap_or(10.0),
+                glass_fraction.unwrap_or(DEFAULT_GLASS_FRACTION),
+                onset_radius_ratio.unwrap_or(DEFAULT_GLASS_ONSET_RADIUS_RATIO),
             ),
             _ => {
                 return Err(CratermakerError::InvalidInput(format!(
@@ -558,17 +716,16 @@ impl CompositionStack {
         let idx = self.material_index(material_name).ok_or_else(|| {
             CratermakerError::InvalidInput(format!("Unknown material {material_name:?}"))
         })?;
-        let nm = self.n_materials();
 
         let out: Vec<f64> = match face_indices {
             None => self
                 .columns
                 .par_iter()
-                .map(|col| col.surface_fractions(depth, nm)[idx])
+                .map(|col| col.material_surface_fraction(depth, idx))
                 .collect(),
             Some(indices) => indices
                 .par_iter()
-                .map(|&fi| self.columns[fi].surface_fractions(depth, nm)[idx])
+                .map(|&fi| self.columns[fi].material_surface_fraction(depth, idx))
                 .collect(),
         };
         Ok(Array1::from_vec(out))
@@ -588,20 +745,15 @@ impl CompositionStack {
             return Ok(Array1::from_elem(len, default_albedo()));
         }
         let albedos: Vec<f64> = self.materials.iter().map(|m| m.albedo).collect();
-        let eval_col = |col: &FaceColumn| -> f64 {
-            let fracs = col.surface_fractions(depth, nm);
-            fracs
-                .iter()
-                .zip(albedos.iter())
-                .map(|(&f, &a)| f * a)
-                .sum::<f64>()
-                .clamp(0.0, 1.0)
-        };
         let out: Vec<f64> = match face_indices {
-            None => self.columns.par_iter().map(eval_col).collect(),
+            None => self
+                .columns
+                .par_iter()
+                .map(|col| col.weighted_surface_albedo(depth, &albedos))
+                .collect(),
             Some(indices) => indices
                 .par_iter()
-                .map(|&fi| eval_col(&self.columns[fi]))
+                .map(|&fi| self.columns[fi].weighted_surface_albedo(depth, &albedos))
                 .collect(),
         };
         Ok(Array1::from_vec(out))
@@ -745,7 +897,7 @@ impl CompositionStack {
                 return None;
             }
             let face_seed = seed ^ (f as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-            let u: f64 = splitmix64_unit_f64(face_seed);
+            let u: f64 = hash_unit_f64(face_seed);
             if u >= p_max {
                 return None;
             }
@@ -865,7 +1017,7 @@ impl CompositionStack {
                     return None;
                 }
                 let face_seed = bin_seed ^ (f as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-                let u: f64 = splitmix64_unit_f64(face_seed);
+                let u: f64 = hash_unit_f64(face_seed);
                 if u >= p_max {
                     return None;
                 }
@@ -1066,27 +1218,7 @@ impl CompositionStack {
         if nm == 0 || transfers.is_empty() {
             return;
         }
-        let cfg = CraterTransportConfig {
-            n_materials: nm,
-            transport_mode: self.transport_mode,
-            merge_tolerance: self.merge_tolerance,
-            min_layer_thickness: self.min_layer_thickness,
-            max_layers_per_face: self.max_layers_per_face,
-            secondary_mixing_factor: self.secondary_mixing_factor,
-            secondary_mixing_params: self.secondary_mixing_params,
-            age_bin_config: self.age_bin_config,
-            glass_productions: self.glass_productions.clone(),
-            ejecta_material_id: self.ejecta_material_id,
-            breccia_material_id: self.breccia_material_id,
-            ejecta_track_age: self
-                .ejecta_material_id
-                .and_then(|id| self.materials.get(id))
-                .is_some_and(|m| m.track_age),
-            breccia_track_age: self
-                .breccia_material_id
-                .and_then(|id| self.materials.get(id))
-                .is_some_and(|m| m.track_age),
-        };
+        let cfg = self.transport_config();
         match face_indices {
             Some(indices) => {
                 struct SubsetGuard<'a> {

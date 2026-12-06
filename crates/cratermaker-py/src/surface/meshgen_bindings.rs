@@ -1,10 +1,12 @@
+//! PyO3 bindings for spherical Voronoi mesh generation, superdomain ring layouts, and 3-D unit-sphere KD-tree queries.
+
 use crate::convert::to_py_err;
 use crate::morphology::form_crater_bindings::parse_degradation_params;
 use crate::scaling::scaling_bindings::PyFinalScaling;
 use cratermaker_core::surface::hull::build_spherical_voronoi as build_voronoi_rs;
 use cratermaker_core::surface::kdtree::SphericalKDTree;
 use cratermaker_core::surface::meshgen::{
-    build_hireslocal_face_distribution as build_hireslocal_rs,
+    SphericalVoronoiMesh, build_hireslocal_face_distribution as build_hireslocal_rs,
     build_icosphere_voronoi as build_ico_rs,
     build_spherical_voronoi_from_hull as build_voronoi_hull_rs,
     build_superdomain_rings as build_rings_rs, distribute_points_deserno as distribute_rs,
@@ -22,6 +24,37 @@ type VoronoiMesh<'py> = (
     Bound<'py, PyArray1<f64>>,
     Bound<'py, PyArray2<i64>>,
 );
+
+fn voronoi_parts_to_py<'py>(
+    py: Python<'py>,
+    node_lon: Vec<f64>,
+    node_lat: Vec<f64>,
+    face_node_connectivity: Vec<i64>,
+    n_face: usize,
+    n_max_corners: usize,
+) -> PyResult<VoronoiMesh<'py>> {
+    let conn = Array2::from_shape_vec((n_face, n_max_corners), face_node_connectivity)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok((
+        PyArray1::from_vec(py, node_lon),
+        PyArray1::from_vec(py, node_lat),
+        PyArray2::from_owned_array(py, conn),
+    ))
+}
+
+fn voronoi_mesh_to_py<'py>(
+    py: Python<'py>,
+    mesh: SphericalVoronoiMesh,
+) -> PyResult<VoronoiMesh<'py>> {
+    voronoi_parts_to_py(
+        py,
+        mesh.node_lon,
+        mesh.node_lat,
+        mesh.face_node_connectivity,
+        mesh.n_face,
+        mesh.n_max_corners,
+    )
+}
 
 /// Build the spherical Voronoi dual mesh from unit-sphere points `(n_face, 3)` and
 /// `ConvexHull` simplices `(n_tri, 3)`, optionally merging coincident Voronoi vertices
@@ -62,22 +95,13 @@ pub fn build_spherical_voronoi_from_hull<'py>(
 
     let mesh =
         py.detach(|| build_voronoi_hull_rs(pts_slice, simp_slice, merge_tolerance, fill_value));
-    let conn = Array2::from_shape_vec(
-        (mesh.n_face, mesh.n_max_corners),
-        mesh.face_node_connectivity,
-    )
-    .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok((
-        PyArray1::from_vec(py, mesh.node_lon),
-        PyArray1::from_vec(py, mesh.node_lat),
-        PyArray2::from_owned_array(py, conn),
-    ))
+    voronoi_mesh_to_py(py, mesh)
 }
 
 /// Build an exact analytical spherical Voronoi dual mesh for an icosphere at `gridlevel`.
 ///
 /// Returns `(node_lon_deg, node_lat_deg, face_node_connectivity)` with shape
-/// `(n_node,)`, `(n_node,)`, and `(n_face, 6)` padded with `fill_value`.
+/// `(n_node,)`, `(n_node,)`, and `(n_face, n_max_corners)` padded with `fill_value`.
 #[pyfunction]
 pub fn build_icosphere_voronoi<'py>(
     py: Python<'py>,
@@ -85,13 +109,19 @@ pub fn build_icosphere_voronoi<'py>(
     fill_value: i64,
 ) -> PyResult<VoronoiMesh<'py>> {
     let mesh = py.detach(|| build_ico_rs(gridlevel, fill_value));
-    let conn = Array2::from_shape_vec((mesh.n_face, 6), mesh.face_node_connectivity)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok((
-        PyArray1::from_vec(py, mesh.node_lon),
-        PyArray1::from_vec(py, mesh.node_lat),
-        PyArray2::from_owned_array(py, conn),
-    ))
+    let n_max_corners = mesh
+        .face_node_connectivity
+        .len()
+        .checked_div(mesh.n_face)
+        .unwrap_or(0);
+    voronoi_parts_to_py(
+        py,
+        mesh.node_lon,
+        mesh.node_lat,
+        mesh.face_node_connectivity,
+        mesh.n_face,
+        n_max_corners,
+    )
 }
 
 /// Distribute equidistributed points on a sphere using Deserno (2004), returning a `(3, n)` array.
@@ -141,13 +171,7 @@ pub fn merge_coincident_nodes<'py>(
     match merged {
         None => Ok(None),
         Some((kept_lon, kept_lat, compact, max_corners)) => {
-            let arr = Array2::from_shape_vec((n_face, max_corners), compact)
-                .map_err(|e| PyValueError::new_err(e.to_string()))?;
-            Ok(Some((
-                PyArray1::from_vec(py, kept_lon),
-                PyArray1::from_vec(py, kept_lat),
-                PyArray2::from_owned_array(py, arr),
-            )))
+            voronoi_parts_to_py(py, kept_lon, kept_lat, compact, n_face, max_corners).map(Some)
         }
     }
 }
@@ -163,6 +187,7 @@ pub struct PySphericalKDTree {
 
 #[pymethods]
 impl PySphericalKDTree {
+    /// Construct a unit-sphere KD-tree from Cartesian coordinates `(x, y, z)` on a sphere of `radius`.
     #[new]
     #[pyo3(signature = (x, y, z, radius=1.0))]
     pub fn new(
@@ -182,10 +207,12 @@ impl PySphericalKDTree {
         Ok(Self { inner })
     }
 
+    /// Return the index of the nearest point to `(lon_deg, lat_deg)`.
     pub fn query_nearest(&self, lon_deg: f64, lat_deg: f64) -> i64 {
         self.inner.query_nearest(lon_deg, lat_deg)
     }
 
+    /// Return all point indices within angular distance `angle_rad` (radians) of `(lon_deg, lat_deg)`.
     pub fn query_radius<'py>(
         &self,
         py: Python<'py>,
@@ -197,6 +224,7 @@ impl PySphericalKDTree {
         PyArray1::from_vec(py, out)
     }
 
+    /// Return the nearest point index for each `(lon_deg, lat_deg)` pair in parallel.
     pub fn query_nearest_many<'py>(
         &self,
         py: Python<'py>,
@@ -237,16 +265,7 @@ pub fn build_spherical_voronoi<'py>(
     let mesh = py
         .detach(|| build_voronoi_rs(pts_slice, merge_tolerance, fill_value))
         .map_err(to_py_err)?;
-    let conn = Array2::from_shape_vec(
-        (mesh.n_face, mesh.n_max_corners),
-        mesh.face_node_connectivity,
-    )
-    .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok((
-        PyArray1::from_vec(py, mesh.node_lon),
-        PyArray1::from_vec(py, mesh.node_lat),
-        PyArray2::from_owned_array(py, conn),
-    ))
+    voronoi_mesh_to_py(py, mesh)
 }
 
 /// Evaluate the `HiResLocalSurface` superdomain effective cell size at distance `r` (m).

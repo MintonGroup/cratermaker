@@ -4,8 +4,11 @@ import tempfile
 import unittest
 
 import numpy as np
+import pytest
 
 import cratermaker as cm
+
+pytestmark = pytest.mark.smoke
 
 
 class TestSmoke(unittest.TestCase):
@@ -71,6 +74,65 @@ class TestSmoke(unittest.TestCase):
             ).set_basement("anorthosite").add_initial_layer("basalt", thickness=100.0).set_mixing("none")
             sim.emplace(diameter=300e3, location=(0.0, 0.0))
             self.assertEqual(sim.albedo.shape, (sim.surface.n_face,))
+
+
+    def test_bindings_stub_matches_compiled_extension(self):
+        """Every submodule and top-level public symbol in cratermaker/bindings.pyi matches cratermaker.bindings without drift."""
+        import ast
+        from pathlib import Path
+
+        import cratermaker.bindings as bindings
+
+        stub_path = Path(cm.__file__).resolve().parent / "bindings.pyi"
+        self.assertTrue(stub_path.is_file(), f"Missing type stub file: {stub_path}")
+        tree = ast.parse(stub_path.read_text(encoding="utf-8"))
+
+        stub_submodules: dict[str, dict[str, str]] = {}
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef) and not node.name.startswith("_"):
+                symbols: dict[str, str] = {}
+                for item in node.body:
+                    if isinstance(item, ast.ClassDef) and not item.name.startswith("_"):
+                        symbols[item.name] = "class"
+                    elif isinstance(item, ast.FunctionDef) and not item.name.startswith("_"):
+                        symbols[item.name] = "function"
+                    elif isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name) and not item.target.id.startswith("_"):
+                        symbols[item.target.id] = "constant"
+                stub_submodules[node.name] = symbols
+
+        live_submodules = {name for name in dir(bindings) if not name.startswith("_")}
+        # Every compiled submodule must be declared in bindings.pyi
+        self.assertEqual(
+            live_submodules - set(stub_submodules),
+            set(),
+            f"Compiled submodules missing from bindings.pyi: {sorted(live_submodules - set(stub_submodules))}",
+        )
+
+        for mod_name, stub_syms in sorted(stub_submodules.items()):
+            if not hasattr(bindings, mod_name):
+                continue
+            live_mod = getattr(bindings, mod_name)
+            live_syms = {name for name in dir(live_mod) if not name.startswith("_")}
+
+            # Every symbol exported on the compiled submodule must be declared in bindings.pyi
+            missing_in_stub = live_syms - set(stub_syms)
+            self.assertEqual(
+                missing_in_stub,
+                set(),
+                f"{mod_name} exports undocumented symbols missing from bindings.pyi: {sorted(missing_in_stub)}",
+            )
+
+            # Every symbol declared in bindings.pyi that exists on the compiled submodule must match its kind
+            for sym_name, expected_kind in stub_syms.items():
+                if not hasattr(live_mod, sym_name):
+                    continue
+                obj = getattr(live_mod, sym_name)
+                if expected_kind == "class":
+                    self.assertIsInstance(obj, type, f"{mod_name}.{sym_name} is declared as a class in bindings.pyi")
+                elif expected_kind == "function":
+                    self.assertTrue(callable(obj), f"{mod_name}.{sym_name} is declared as a function in bindings.pyi")
+                elif expected_kind == "constant":
+                    self.assertFalse(callable(obj), f"{mod_name}.{sym_name} is declared as a constant in bindings.pyi")
 
 
 if __name__ == "__main__":

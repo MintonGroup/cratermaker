@@ -67,7 +67,7 @@ Cratermaker is not only able to initialize topography data using real-world data
     Local region pixel size: 59.23 m
     Reading DEM files:
       https://pds-geosciences.wustl.edu/lro/lro-l-lola-3-rdr-v1/lrolol_1xxx/data/sldem2015/tiles/float_img/sldem2015_512_30s_00s_090_135_float.xml
-    /Users/daminton/git/cratermaker/cratermaker/components/surface/datasurface.py:263: RuntimeWarning: overflow encountered in multiply
+    /Users/daminton/git/cratermaker/cratermaker/components/surface/datasurface.py:266: RuntimeWarning: overflow encountered in multiply
       elevation = src.read(1, window=window) * scale_factor
     Generated 358736 points in the local region.
     Generated 57174 points in the superdomain region.
@@ -121,7 +121,7 @@ Cratermaker is not only able to initialize topography data using real-world data
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (2 minutes 53.358 seconds)
+   **Total running time of the script:** (2 minutes 59.949 seconds)
 
 
 .. _sphx_glr_download_auto_examples_01-simulation_and_visualization_1.9-Paint_with_PDS.py:

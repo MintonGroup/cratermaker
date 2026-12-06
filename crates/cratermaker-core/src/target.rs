@@ -10,9 +10,15 @@ use std::f64::consts::PI;
 /// CODATA 2022 Newtonian constant of gravitation (m³ kg⁻¹ s⁻²).
 pub const GRAVITATIONAL_CONSTANT: f64 = 6.67430e-11;
 
+/// Nominal lunar mean volumetric radius (m).
+pub const LUNAR_RADIUS_M: f64 = 1737.53e3;
+
+/// Nominal lunar bulk mass (kg).
+pub const LUNAR_MASS_KG: f64 = 7.345789e22;
+
 /// Nominal lunar surface gravity `G * M_Moon / R_Moon²` (m/s²) derived from [`TARGET_CATALOGUE`].
 pub const LUNAR_SURFACE_GRAVITY: f64 =
-    GRAVITATIONAL_CONSTANT * 7.345789e22 / (1737.53e3 * 1737.53e3);
+    GRAVITATIONAL_CONSTANT * LUNAR_MASS_KG / (LUNAR_RADIUS_M * LUNAR_RADIUS_M);
 
 /// Crustal regime governing the simple-to-complex transition diameter scaling law.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,8 +94,8 @@ pub const TARGET_CATALOGUE: [TargetCatalogueEntry; 59] = [
     },
     TargetCatalogueEntry {
         name: "Moon",
-        radius: 1737.53e3,
-        mass: 7.345789e22,
+        radius: LUNAR_RADIUS_M,
+        mass: LUNAR_MASS_KG,
         material: "Soft Rock",
         transition_scale_type: Silicate,
     },
@@ -488,6 +494,24 @@ pub fn lookup_target_entry(name: &str) -> Option<TargetCatalogueEntry> {
         .find(|entry| entry.name.eq_ignore_ascii_case(name))
 }
 
+/// Infer the closest matching solar system body name in [`TARGET_CATALOGUE`] from a mean
+/// volumetric radius `radius_m` (meters) within relative tolerance `rel_tol` (`|R - R_cat| / R_cat <= rel_tol`).
+pub fn infer_body_name_from_radius(radius_m: f64, rel_tol: f64) -> Option<&'static str> {
+    if !(radius_m > 0.0 && radius_m.is_finite() && rel_tol >= 0.0 && rel_tol.is_finite()) {
+        return None;
+    }
+    let mut best_name: Option<&'static str> = None;
+    let mut best_rel = f64::INFINITY;
+    for entry in TARGET_CATALOGUE {
+        let rel = (radius_m - entry.radius).abs() / entry.radius;
+        if rel <= rel_tol && rel < best_rel {
+            best_rel = rel;
+            best_name = Some(entry.name);
+        }
+    }
+    best_name
+}
+
 /// Infer the default simple-to-complex transition scaling regime from a material name.
 ///
 /// Returns `Some(Ice)` for `"Ice"`, `Some(Silicate)` for all other solid materials in
@@ -623,5 +647,15 @@ mod tests {
             Some(("kuiperbelt", "Pluto"))
         );
         assert_eq!(default_production_model("CustomBody", false, None), None);
+
+        assert_eq!(
+            infer_body_name_from_radius(LUNAR_RADIUS_M, 0.08),
+            Some("Moon")
+        );
+        assert_eq!(infer_body_name_from_radius(6371.0e3, 0.08), Some("Earth"));
+        assert_eq!(infer_body_name_from_radius(6052.0e3, 0.08), Some("Venus"));
+        assert_eq!(infer_body_name_from_radius(3396.0e3, 0.08), Some("Mars"));
+        assert_eq!(infer_body_name_from_radius(11.1e3, 0.08), Some("Phobos"));
+        assert_eq!(infer_body_name_from_radius(5.0e8, 0.08), None);
     }
 }

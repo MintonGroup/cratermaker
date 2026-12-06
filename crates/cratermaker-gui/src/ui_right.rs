@@ -3,7 +3,7 @@
 //! 2. **3D Vector Overlays**
 //! 3. **Click-to-Inspect Face / Crater / 1D Borehole Stratigraphy Canvas**
 //! 4. **Region Analysis & Quick-Look Log-Log CSFD / R-Plot Canvas**
-//! 5. **Phase 3 Scientific, GIS, VTK, and Matplotlib Script Exports**
+//! 5. **Scientific, GIS, VTK, and Matplotlib Script Exports**
 
 use crate::app::{CratermakerApp, Message, UiThemeChoice};
 use crate::canvases::{CsfdPlotMode, borehole_canvas_widget, csfd_canvas_widget};
@@ -16,45 +16,75 @@ use iced::widget::{
 };
 use iced::{Alignment, Element, Length};
 
+const RIGHT_SIDEBAR_WIDTH: f32 = 336.0;
+const RIGHT_LABEL_COL_WIDTH: f32 = 64.0;
+
 /// Messages emitted by the Right Visualization, Interrogation & Export Sidebar.
 #[derive(Debug, Clone)]
 pub enum RightMsg {
+    /// Select active scalar field name (or `"none"`).
     ScalarSelected(String),
+    /// Change subsurface compositional sensing depth (`m`).
     SensingDepthChanged(f32),
+    /// Select scalar colormap LUT.
     ColormapSelected(Colormap),
+    /// Toggle automatic `1%..99%` scalar range scaling.
     ToggleAutoRange(bool),
+    /// Manual minimum scalar range input.
     ManualVminInput(String),
+    /// Manual maximum scalar range input.
     ManualVmaxInput(String),
+    /// Adjust vertical terrain exaggeration factor.
     VerticalExagChanged(f32),
+    /// Adjust directional sun azimuth (`0°..=360°`).
     SunAzimuthChanged(f32),
+    /// Adjust directional sun elevation (`3°..=90°`).
     SunElevationChanged(f32),
+    /// Adjust hillshade intensity (`0.0..=1.0`).
     HillshadeChanged(f32),
 
+    /// Toggle observed crater rim overlays.
     ToggleObservedOverlay(bool),
+    /// Filter crater rim overlays by minimum diameter (`km`).
     MinObservedDiamChanged(f32),
+    /// Toggle newly emplaced crater rim overlays.
     ToggleEmplacedOverlay(bool),
+    /// Toggle protected exclusion zone overlays.
     ToggleProtectedOverlay(bool),
+    /// Toggle subsurface deposit region overlays.
     ToggleMaterialRegionsOverlay(bool),
+    /// Toggle active CSFD analysis region boundary overlay.
     ToggleAnalysisOverlay(bool),
+    /// Toggle `30°` latitude/longitude graticule overlay.
     ToggleGraticuleOverlay(bool),
 
+    /// Set CSFD counting region to the full target sphere.
     SelectAnalysisFullDomain,
+    /// Set CSFD counting region to the active local cap/region.
     SelectAnalysisLocalRegion,
+    /// Clear custom CSFD region selection back to `FullDomain`.
     ClearAnalysisRegion,
+    /// Switch between Cumulative CSFD and Relative R-plot.
     CsfdModeSelected(CsfdPlotMode),
 
+    /// Export region-filtered craters in `CraterExportFormat`.
     ExportCraters(CraterExportFormat),
+    /// Export surface DEM or 3D mesh in `SurfaceExportFormat`.
     ExportSurface(SurfaceExportFormat),
+    /// Export a high-resolution offscreen 3D viewport PNG.
     ExportScreenshotPng,
+    /// Export a standalone Python + Matplotlib CSFD script bundle.
     ExportCsfdScript,
+    /// Export a standalone Python + Matplotlib 1D borehole script bundle.
     ExportBoreholeScript,
+    /// Export reproducible `cratermaker.yaml` + `run_simulation.py` scripts.
     ExportReproScripts,
 }
 
+/// Build the collapsible Right Visualization, Inspector, CSFD, and Export Sidebar.
 pub fn build_right_sidebar(app: &CratermakerApp) -> Element<'_, Message> {
     let v = &app.viewer;
 
-    // ---- 1. THEME, SURFACE LAYER & LIGHTING ----
     let mut layer_options = Vec::with_capacity(v.scene.scalar_names.len() + 1);
     layer_options.push("none".to_string());
     layer_options.extend(v.scene.scalar_names.iter().cloned());
@@ -70,7 +100,7 @@ pub fn build_right_sidebar(app: &CratermakerApp) -> Element<'_, Message> {
         row![
             text("Theme")
                 .size(11)
-                .width(Length::Fixed(64.0))
+                .width(Length::Fixed(RIGHT_LABEL_COL_WIDTH))
                 .style(text::secondary),
             pick_list(
                 UiThemeChoice::all(),
@@ -85,11 +115,11 @@ pub fn build_right_sidebar(app: &CratermakerApp) -> Element<'_, Message> {
         row![
             text("Layer")
                 .size(11)
-                .width(Length::Fixed(64.0))
+                .width(Length::Fixed(RIGHT_LABEL_COL_WIDTH))
                 .style(text::secondary),
             pick_list(layer_options, Some(active_scalar.clone()), |s| {
                 Message::Right(RightMsg::ScalarSelected(s))
-            },)
+            })
             .width(Length::Fill)
             .text_size(11.5),
         ]
@@ -98,11 +128,11 @@ pub fn build_right_sidebar(app: &CratermakerApp) -> Element<'_, Message> {
         row![
             text("Colormap")
                 .size(11)
-                .width(Length::Fixed(64.0))
+                .width(Length::Fixed(RIGHT_LABEL_COL_WIDTH))
                 .style(text::secondary),
             pick_list(&Colormap::ALL[..], Some(v.effective_colormap()), |cm| {
                 Message::Right(RightMsg::ColormapSelected(cm))
-            },)
+            })
             .width(Length::Fill)
             .text_size(11.5),
         ]
@@ -197,7 +227,6 @@ pub fn build_right_sidebar(app: &CratermakerApp) -> Element<'_, Message> {
             |hs| Message::Right(RightMsg::HillshadeChanged(hs)),
         ));
 
-    // ---- 2. VECTOR OVERLAYS ----
     let ov = &v.overlay_settings;
     let mut overlay_sec = column![
         section_title("3D VECTOR OVERLAYS"),
@@ -260,8 +289,63 @@ pub fn build_right_sidebar(app: &CratermakerApp) -> Element<'_, Message> {
             .spacing(10),
         );
 
-    // ---- 3. POINT, CRATER & BOREHOLE INSPECTOR ----
-    let mut inspect_sec = column![section_title("INSPECTOR & 1D BOREHOLE")].spacing(5);
+    let mut inspect_sec = column![section_title("SELECTION, INSPECTOR & BOREHOLE")].spacing(5);
+
+    if let Some(sel_desc) = v.selection_summary() {
+        let mut act_row = row![].spacing(5).align_y(Alignment::Center);
+        if v.selected_cap().is_some() {
+            act_row = act_row.push(
+                button(text("Create Local View").size(11))
+                    .padding([3, 7])
+                    .style(button::primary)
+                    .on_press(Message::CreateLocalViewFromSelection),
+            );
+        }
+        if v.has_deletable_selection() {
+            act_row = act_row.push(
+                button(text("Delete (⌫)").size(11))
+                    .padding([3, 7])
+                    .style(button::danger)
+                    .on_press(Message::DeleteSelectedItems),
+            );
+        }
+        if !v.undo_stack.is_empty() {
+            act_row = act_row.push(
+                button(text("Undo").size(11))
+                    .padding([3, 7])
+                    .style(button::secondary)
+                    .on_press(Message::UndoAction),
+            );
+        }
+        act_row = act_row.push(
+            button(text("Clear").size(11))
+                .padding([3, 7])
+                .style(button::subtle)
+                .on_press(Message::ClearSelection),
+        );
+
+        inspect_sec = inspect_sec.push(
+            container(column![text(format!("Selected: {sel_desc}")).size(11), act_row,].spacing(4))
+                .padding([6, 8])
+                .width(Length::Fill)
+                .style(container::rounded_box),
+        );
+    } else if !v.undo_stack.is_empty() {
+        inspect_sec = inspect_sec.push(
+            row![
+                text("No item selected (click or drag a box in Select mode).")
+                    .size(10.5)
+                    .style(text::secondary),
+                Space::new().width(Length::Fill),
+                button(text("Undo").size(10.5))
+                    .padding([2, 6])
+                    .style(button::secondary)
+                    .on_press(Message::UndoAction),
+            ]
+            .align_y(Alignment::Center),
+        );
+    }
+
     if let Some(pt) = v.inspected_point {
         inspect_sec = inspect_sec.push(
             text(format!(
@@ -270,9 +354,9 @@ pub fn build_right_sidebar(app: &CratermakerApp) -> Element<'_, Message> {
             ))
             .size(11),
         );
-    } else {
+    } else if v.selected_items.is_empty() {
         inspect_sec = inspect_sec.push(
-            text("Use the Select tool and click on the 3D surface to inspect face, crater & borehole.")
+            text("Use Select mode to click or drag a box over caps, polygons, craters, boreholes, or faces.")
                 .size(11)
                 .style(text::secondary),
         );
@@ -333,7 +417,6 @@ pub fn build_right_sidebar(app: &CratermakerApp) -> Element<'_, Message> {
         inspect_sec = inspect_sec.push(borehole_canvas_widget(bh));
     }
 
-    // ---- 4. REGION ANALYSIS & QUICK-LOOK CSFD ----
     let csfd = &v.csfd_stats;
     let csfd_sec = column![
         section_title("REGION ANALYSIS & QUICK-LOOK CSFD"),
@@ -384,7 +467,6 @@ pub fn build_right_sidebar(app: &CratermakerApp) -> Element<'_, Message> {
     ]
     .spacing(5);
 
-    // ---- 5. SCIENTIFIC & GIS EXPORTS ----
     let export_sec = column![
         section_title("EXPORTS (ACTIVE REGION)"),
         text("Crater catalogs & GIS rim polygons:")
@@ -469,7 +551,7 @@ pub fn build_right_sidebar(app: &CratermakerApp) -> Element<'_, Message> {
         )
         .height(Length::Fill),
     )
-    .width(Length::Fixed(336.0))
+    .width(Length::Fixed(RIGHT_SIDEBAR_WIDTH))
     .height(Length::Fill)
     .into()
 }

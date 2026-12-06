@@ -1,13 +1,15 @@
-use crate::convert::{PyBasicMoonCrater, extract_usize_indices};
+//! PyO3 bindings for realistic spectral lunar crater profiles, EOF H-field synthesis, and 3-D central peaks.
+
+use crate::convert::{PyBasicMoonCrater, extract_usize_indices, extract_usize_slice};
 use crate::morphology::form_crater_bindings::{PyCraterRegion, run_form_craters};
 use crate::rng::PyRng;
 use crate::subsurface::PyCompositionStack;
 use cratermaker_core::morphology::basicmoon::{
-    BasicMoonCrater, RealMoonPeak, RealMoonPeakGiven, SampledBasicMoonMorphometry,
+    BasicMoonCrater, RealMoonPeak, RealMoonPeakGiven, sample_realmoon_peak_from_scalars,
 };
 use cratermaker_core::morphology::central_peak::{CentralPeak, PeakModel};
 use cratermaker_core::morphology::form_crater::{RealMoonModel, build_crater_event_infos};
-use cratermaker_core::morphology::realmoon::{RealMoonField, WallLevels};
+use cratermaker_core::morphology::realmoon::{DrawnWallLevels, RealMoonField, WallLevels};
 use cratermaker_core::morphology::realmoon_texture::{
     HfieldDrawJob, HfieldModel, PreparedHfieldJob, TextureFinishJob, TextureParams, TextureSpec,
     finish_texture as finish_texture_impl, finish_textures_batch as finish_textures_batch_impl,
@@ -549,6 +551,14 @@ type WallHfieldResult<'py> = (
 type ScarpOutlinePair<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
 type HfieldFinishedTuple<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray2<f64>>, f64);
 
+fn drawn_wall_to_py<'py>(py: Python<'py>, w: DrawnWallLevels) -> PyDrawnWall<'py> {
+    (
+        PyArray1::from_owned_array(py, w.nominal),
+        PyArray3::from_owned_array(py, w.levels),
+        PyArray1::from_vec(py, vec![w.turbulence, w.wavelength, w.seed as f64]),
+    )
+}
+
 /// Opaque prepared H-field + texture job held in Rust memory until Rayon batch execution.
 #[pyclass(
     name = "PreparedHfieldJob",
@@ -584,13 +594,7 @@ impl PyHfieldModel {
         let nearest_usize = extract_usize_indices(&nearest)?;
         let mut nbt = HashMap::with_capacity(nodes_by_type.len());
         for (k, (idxs, log_d)) in nodes_by_type {
-            let u_idxs: Vec<usize> = idxs
-                .into_iter()
-                .map(|v| {
-                    usize::try_from(v)
-                        .map_err(|_| PyValueError::new_err("node index must be non-negative"))
-                })
-                .collect::<PyResult<_>>()?;
+            let u_idxs = extract_usize_slice(&idxs)?;
             nbt.insert(k, (u_idxs, log_d));
         }
         let inner = HfieldModel {
@@ -659,13 +663,7 @@ impl PyHfieldModel {
             .map_err(crate::convert::to_py_err)?;
 
         let py_wall = match &mut prepared {
-            PreparedHfieldJob::Finish { wall, .. } => wall.take().map(|w| {
-                (
-                    PyArray1::from_owned_array(py, w.nominal),
-                    PyArray3::from_owned_array(py, w.levels),
-                    PyArray1::from_vec(py, vec![w.turbulence, w.wavelength, w.seed as f64]),
-                )
-            }),
+            PreparedHfieldJob::Finish { wall, .. } => wall.take().map(|w| drawn_wall_to_py(py, *w)),
             PreparedHfieldJob::Draw { .. } => None,
         };
         Ok((py_wall, PyPreparedHfieldJob { inner: prepared }))
@@ -782,13 +780,7 @@ impl PyHfieldModel {
                 )
             })
             .map_err(crate::convert::to_py_err)?;
-        let py_wall = wall.map(|w| {
-            (
-                PyArray1::from_owned_array(py, w.nominal),
-                PyArray3::from_owned_array(py, w.levels),
-                PyArray1::from_vec(py, vec![w.turbulence, w.wavelength, w.seed as f64]),
-            )
-        });
+        let py_wall = wall.map(|w| drawn_wall_to_py(py, w));
         let py_fb = floor_blend.map(|fb| PyArray1::from_owned_array(py, fb));
         Ok((
             PyArray1::from_owned_array(py, rim),
@@ -854,34 +846,8 @@ fn peak_dict<'py>(py: Python<'py>, p: &RealMoonPeak) -> PyResult<Bound<'py, pyo3
     Ok(d)
 }
 
-fn basic_morphometry(
-    rim_height: f64,
-    floor_elevation: f64,
-    peak_width: f64,
-    peak_ring_radius: f64,
-) -> SampledBasicMoonMorphometry {
-    SampledBasicMoonMorphometry {
-        rim_height,
-        rim_width: 0.0,
-        floor_elevation,
-        floor_radius: 0.0,
-        wall_curvature: 0.0,
-        floor_blend: 0.0,
-        frac_ejrim: 0.0,
-        ejprofile: 0.0,
-        peak_height: 0.0,
-        peak_width,
-        peak_ring_radius,
-        floor_tilt: 0.0,
-        floor_tilt_bearing: 0.0,
-        scarp_radius: 0.0,
-        scarp_height: 0.0,
-        scarp_width: 0.0,
-    }
-}
-
 /// The central peak or peak ring and the seeds of a new realmoon crater from its basic morphometry, with any of them given
-/// (see `cratermaker_core::morphology::morphometry::sample_realmoon_peak`). Returns a dict of the values.
+/// (see `cratermaker_core::morphology::morphometry::sample_realmoon_peak_from_scalars`). Returns a dict of the values.
 #[pyfunction]
 #[pyo3(signature = (
     rng, diameter, morphology_type, rim_height, floor_elevation, peak_width, peak_ring_radius, monte_carlo, *,
@@ -918,13 +884,15 @@ pub fn sample_realmoon_peak<'py>(
         peak_seed,
         hfield_seed,
     };
-    let m = basic_morphometry(rim_height, floor_elevation, peak_width, peak_ring_radius);
-    let p = cratermaker_core::morphology::morphometry::sample_realmoon_peak_scaled(
+    let p = sample_realmoon_peak_from_scalars(
         &mut rng.inner,
         diameter,
         transition_diameter,
         morphology_type,
-        &m,
+        rim_height,
+        floor_elevation,
+        peak_width,
+        peak_ring_radius,
         monte_carlo,
         &given,
     )

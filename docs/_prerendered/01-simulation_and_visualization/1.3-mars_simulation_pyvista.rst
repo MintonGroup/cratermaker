@@ -123,7 +123,7 @@ We also pass an option that will automatically generate hillshade plots each tim
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 58.606 seconds)
+   **Total running time of the script:** (0 minutes 58.818 seconds)
 
 
 .. _sphx_glr_download_auto_examples_01-simulation_and_visualization_1.3-mars_simulation_pyvista.py:

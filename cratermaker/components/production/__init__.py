@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import functools
+import inspect
 from abc import abstractmethod
 from collections.abc import Sequence
 from pathlib import Path
@@ -7,7 +9,6 @@ from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
-from scipy.optimize import root_scalar
 
 from cratermaker.bindings import montecarlo_bindings, production_bindings, target_bindings
 from cratermaker.components.crater import Crater
@@ -33,6 +34,40 @@ def _elementwise(func, *args: ArrayLike) -> FloatLike | NDArray[np.float64]:
     arrays = np.broadcast_arrays(*(np.asarray(a, dtype=np.float64) for a in args))
     out = np.asarray(func(*(np.ascontiguousarray(a.ravel()) for a in arrays))).reshape(arrays[0].shape)
     return float(out) if out.ndim == 0 else out
+
+
+@functools.cache
+def _brentq_accepts_xtol(fn: Any) -> bool:
+    try:
+        return "xtol" in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _solve_scalar_root(func, xlo: float, xhi: float, x0: float, xtol: float) -> float:
+    """Find a scalar root on ``[xlo, xhi]`` via ``production_bindings.brentq`` when available, else ``scipy.optimize.root_scalar``."""
+    rust_brentq = getattr(production_bindings, "brentq", None)
+    if rust_brentq is not None:
+        try:
+            if _brentq_accepts_xtol(rust_brentq):
+                res = rust_brentq(func, float(xlo), float(xhi), xtol=float(xtol))
+            else:
+                res = rust_brentq(func, float(xlo), float(xhi))
+        except RuntimeError as exc:
+            raise ValueError(f"The root finding algorithm did not converge: {exc}") from exc
+        if isinstance(res, tuple):
+            root_val, ok = res[0], res[1]
+            if not ok:
+                raise ValueError("The root finding algorithm did not converge.")
+            return float(root_val)
+        return float(res)
+
+    from scipy.optimize import root_scalar
+
+    sol = root_scalar(func, x0=x0, xtol=xtol, method="brentq", bracket=[xlo, xhi])
+    if not sol.converged:
+        raise ValueError(f"The root finding algorithm did not converge. Flag {sol.flag}")
+    return float(sol.root)
 
 
 
@@ -619,45 +654,26 @@ class Production(_ProductionQuasiMCMixin, ComponentBase):
         def _root_func(t, d, n):
             kwargs.pop("validate_inputs", None)
             retval = self.function(diameter=d, time_start=t, validate_inputs=False, **kwargs) - n
-            return retval
+            return float(np.asarray(retval).item())
 
         xtol = 1e-8
         x0 = 4000.0
-        if self.valid_time[0] is not None:
-            xlo = self.valid_time[0]
-        else:
-            xlo = 0.0
-        if self.valid_time[1] is not None:
-            xhi = self.valid_time[1]
-        else:
-            xhi = 1e6
-        retval = []
+        xlo = self.valid_time[0] if self.valid_time[0] is not None else 0.0
+        xhi = self.valid_time[1] if self.valid_time[1] is not None else 1e6
         darr = np.array(diameter)
         narr = np.array(cumulative_number_density)
-        converged = []
-        flag = []
+        retval = np.empty(darr.shape, dtype=np.float64)
         for i, d in np.ndenumerate(darr):
             dval = float(d.item())
             nval = float(narr[i].item())
-            sol = root_scalar(
+            retval[i] = _solve_scalar_root(
                 lambda t, d=dval, n_i=nval: _root_func(t, d, n_i),
+                xlo=xlo,
+                xhi=xhi,
                 x0=x0,
                 xtol=xtol,
-                method="brentq",
-                bracket=[xlo, xhi],
             )
-            retval.append(sol.root)
-            converged.append(sol.converged)
-            flag.append(sol.flag)
-        retval = np.array(retval)
-        converged = np.array(converged)
-        flag = np.array(flag)
-        if np.all(converged):
-            return retval.item() if np.isscalar(diameter) else retval
-        else:
-            raise ValueError(
-                f"The root finding algorithm did not converge for all values of diameter and cumulative_number. Flag {flag}"
-            )
+        return float(retval.item()) if np.isscalar(diameter) else retval
 
     def D_from_N_age(
         self,
@@ -713,37 +729,24 @@ class Production(_ProductionQuasiMCMixin, ComponentBase):
                 )
                 - n
             )
-            return retval
+            return float(np.asarray(retval).item())
 
         xtol = 1e-8
         x0 = 1.0  # Initial guess for the diameter
         xlo = 1e-6
         xhi = 1e6
-        retval = []
         narr = np.array(cumulative_number_density)
-        converged = []
-        flag = []
-        for _, n in np.ndenumerate(narr):
+        retval = np.empty(narr.shape, dtype=np.float64)
+        for idx, n in np.ndenumerate(narr):
             nval = float(n.item())
-            sol = root_scalar(
+            retval[idx] = _solve_scalar_root(
                 lambda d, n=nval, time_start=time_start, time_end=time_end: _root_func(d, n, time_start, time_end),
+                xlo=xlo,
+                xhi=xhi,
                 x0=x0,
                 xtol=xtol,
-                method="brentq",
-                bracket=[xlo, xhi],
             )
-            retval.append(sol.root)
-            converged.append(sol.converged)
-            flag.append(sol.flag)
-        retval = np.array(retval)
-        converged = np.array(converged)
-        flag = np.array(flag)
-        if np.all(converged):
-            return retval.item() if np.isscalar(cumulative_number_density) else retval
-        else:
-            raise ValueError(
-                f"The root finding algorithm did not converge for all values of cumulative_number and age. Flag {flag}"
-            )
+        return float(retval.item()) if np.isscalar(cumulative_number_density) else retval
 
     def _N1_from_ND(self, diameter: float, number: float, sigma: float = 0.0) -> tuple[float, float]:
         """

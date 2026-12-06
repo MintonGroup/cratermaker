@@ -96,6 +96,7 @@ class _LocalSurfaceExportMixin:
             |kwargs|
         """
         from cratermaker.constants import VECTOR_DRIVER_TO_EXTENSION_MAP
+        from cratermaker.utils.general_utils import shp_key_fix
 
         def _write_dataset(uxds, filename, layer_name, driver, **kwargs):
             if self.is_global:
@@ -144,7 +145,9 @@ class _LocalSurfaceExportMixin:
 
             # Rename columns if exporting to Shapefile to comply with field name length limits
             if driver == "ESRI Shapefile":
-                gdf = gdf.rename(columns={col: shp_key_fix(col) for col in gdf.columns})
+                geom_col = gdf.geometry.name
+                attr_cols = [col for col in gdf.columns if col != geom_col]
+                gdf = gdf.rename(columns=shp_key_fix(attr_cols))
 
             # OGR has no unsigned 64-bit field type, so uint64 values >= 2**63 (e.g. hashed crater ids) overflow on write.
             # Reinterpret the bits as int64, which is lossless: recover the original ids with `.to_numpy().view(np.uint64)`.
@@ -157,21 +160,6 @@ class _LocalSurfaceExportMixin:
                 return
             gdf.to_file(filename, layer=layer_name, driver=driver, **kwargs)
             return
-
-        def shp_key_fix(key: str) -> str:
-            """
-            ESRI Shapefile format limits field names to 10 characters, so this function substitues longer names with shorter alternatives, truncates the results, and sets them to upper case.
-            """
-            alt_names = {
-                "face_elevation": "faceelev",
-                "face_distance": "facedis",
-                "face_bearing": "facebearng",
-                "face_indices": "faceindx",
-            }
-            for long, short in alt_names.items():
-                if long in key:
-                    key = key.replace(long, short)
-            return key[:10].upper()
 
         # Common alias for Shapefile
         if driver.upper() == "SHP":

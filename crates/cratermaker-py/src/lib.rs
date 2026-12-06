@@ -36,6 +36,12 @@ mod cratermaker {
         #[pymodule_export]
         use crate::counting::storage_bindings::PyCountingStore;
         #[pymodule_export]
+        const COUNTED_SIMPLE: i8 = crate::counting::counting_bindings::COUNTED_SIMPLE;
+        #[pymodule_export]
+        const COUNTED_NON_SIMPLE: i8 = crate::counting::counting_bindings::COUNTED_NON_SIMPLE;
+        #[pymodule_export]
+        const COUNTED_UNKNOWN: i8 = crate::counting::counting_bindings::COUNTED_UNKNOWN;
+        #[pymodule_export]
         const D_OVER_D_CUTOFF: f64 = cratermaker_core::counting::depthcount::D_OVER_D_CUTOFF;
         #[pymodule_export]
         const TAG_EXTENT: f64 = cratermaker_core::counting::TAG_EXTENT;
@@ -43,6 +49,30 @@ mod cratermaker {
         const COUNTING_N_LAYER: usize = cratermaker_core::counting::sfd::COUNTING_N_LAYER;
         #[pymodule_export]
         const MIN_FACE_FOR_COUNTING: usize = cratermaker_core::counting::sfd::MIN_FACE_FOR_COUNTING;
+        #[pymodule_export]
+        const MELOSH_GEOM_SATURATION_COEF: f64 =
+            cratermaker_core::counting::sfd::MELOSH_GEOM_SATURATION_COEF;
+        #[pymodule_export]
+        const DEFAULT_SHARD_SIZE: usize = cratermaker_core::DEFAULT_SHARD_SIZE;
+        #[pymodule_export]
+        const DEFAULT_SASH_N_POINTS: usize = cratermaker_core::counting::sfd::DEFAULT_SASH_N_POINTS;
+        #[pymodule_export]
+        const DEFAULT_SASH_BINS_PER_DECADE: f64 =
+            cratermaker_core::counting::sfd::DEFAULT_SASH_BINS_PER_DECADE;
+        #[pymodule_export]
+        const DEFAULT_SASH_GROWTH_RATE: f64 =
+            cratermaker_core::counting::sfd::DEFAULT_SASH_GROWTH_RATE;
+        #[pymodule_export]
+        const DEFAULT_SASH_MIN_COUNT: usize =
+            cratermaker_core::counting::sfd::DEFAULT_SASH_MIN_COUNT;
+        #[pymodule_export]
+        const DEFAULT_SASH_N_SHIFTS: usize = cratermaker_core::counting::sfd::DEFAULT_SASH_N_SHIFTS;
+        #[pymodule_export]
+        const DEFAULT_SASH_N_ITERATIONS: usize =
+            cratermaker_core::counting::sfd::DEFAULT_SASH_N_ITERATIONS;
+        #[pymodule_export]
+        const DEFAULT_SASH_SMALLEST_BIN_MIN_FRACTION: f64 =
+            cratermaker_core::counting::sfd::DEFAULT_SASH_SMALLEST_BIN_MIN_FRACTION;
     }
 
     #[pymodule]
@@ -123,10 +153,18 @@ mod cratermaker {
     mod production_bindings {
         #[pymodule_export]
         use crate::production::{
-            PyProductionModel, kuiper_belt_elbow_fluxes, neukum_projectile_flux_ratios,
+            PyProductionModel, brentq, kuiper_belt_elbow_fluxes, neukum_projectile_flux_ratios,
             neukum_sfd_tables, protected_zone_mask, quasimc_merge_order, robbins_fits,
             solve_quasimc_times_custom, solve_quasimc_times_model, zahnle_pec,
         };
+        #[pymodule_export]
+        const QMC_ANCHOR_UNANCHORED: u8 = crate::production::QMC_ANCHOR_UNANCHORED;
+        #[pymodule_export]
+        const QMC_ANCHOR_ND: u8 = crate::production::QMC_ANCHOR_ND;
+        #[pymodule_export]
+        const QMC_ANCHOR_N1: u8 = crate::production::QMC_ANCHOR_N1;
+        #[pymodule_export]
+        const QMC_ANCHOR_TIME: u8 = crate::production::QMC_ANCHOR_TIME;
         #[pymodule_export]
         const DEFAULT_POWERLAW_CRATER_N1: f64 =
             cratermaker_core::production::DEFAULT_POWERLAW_CRATER_N1;
@@ -141,6 +179,26 @@ mod cratermaker {
             cratermaker_core::production::DEFAULT_POWERLAW_PROJ_SLOPE;
         #[pymodule_export]
         const ZAHNLE_DEFAULT_NJ15: f64 = cratermaker_core::production::ZAHNLE_DEFAULT_NJ15;
+        #[pymodule_export]
+        const DSTD_M: f64 = cratermaker_core::quasimc::DSTD_M;
+        #[pymodule_export]
+        const BRENTQ_XTOL: f64 = cratermaker_core::rootfind::BRENTQ_XTOL;
+        #[pymodule_export]
+        const BRENTQ_RTOL: f64 = cratermaker_core::rootfind::BRENTQ_RTOL;
+        #[pymodule_export]
+        const BRENTQ_MAXITER: usize = cratermaker_core::rootfind::BRENTQ_MAXITER;
+    }
+
+    #[pymodule]
+    mod rootfind_bindings {
+        #[pymodule_export]
+        use crate::production::brentq;
+        #[pymodule_export]
+        const BRENTQ_XTOL: f64 = cratermaker_core::rootfind::BRENTQ_XTOL;
+        #[pymodule_export]
+        const BRENTQ_RTOL: f64 = cratermaker_core::rootfind::BRENTQ_RTOL;
+        #[pymodule_export]
+        const BRENTQ_MAXITER: usize = cratermaker_core::rootfind::BRENTQ_MAXITER;
     }
 
     #[pymodule]
@@ -178,6 +236,50 @@ mod cratermaker {
         const SEC_H_RATIO: f64 = cratermaker_core::subsurface::SEC_H_RATIO;
         #[pymodule_export]
         const SEC_KP1: f64 = cratermaker_core::subsurface::SEC_KP1;
+        #[pymodule_export]
+        const DEFAULT_MATERIAL_DENSITY: f64 =
+            cratermaker_core::subsurface::DEFAULT_MATERIAL_DENSITY;
+        #[pymodule_export]
+        const DEFAULT_MATERIAL_CONDUCTIVITY: f64 =
+            cratermaker_core::subsurface::DEFAULT_MATERIAL_CONDUCTIVITY;
+        #[pymodule_export]
+        const DEFAULT_MATERIAL_ALBEDO: f64 = cratermaker_core::subsurface::DEFAULT_MATERIAL_ALBEDO;
+        #[pymodule_export]
+        const DEFAULT_REGOLITH_THRESHOLD: f64 =
+            cratermaker_core::subsurface::DEFAULT_REGOLITH_THRESHOLD;
+        #[pymodule_export]
+        const DEFAULT_GLASS_FRACTION: f64 = cratermaker_core::subsurface::DEFAULT_GLASS_FRACTION;
+        #[pymodule_export]
+        const DEFAULT_GLASS_ONSET_RADIUS_RATIO: f64 =
+            cratermaker_core::subsurface::DEFAULT_GLASS_ONSET_RADIUS_RATIO;
+        #[pymodule_export]
+        const DEFAULT_SHOCK_RADIUS_RATIO: f64 =
+            cratermaker_core::subsurface::DEFAULT_SHOCK_RADIUS_RATIO;
+        #[pymodule_export]
+        const DEFAULT_MELT_ENERGY_J_KG: f64 =
+            cratermaker_core::subsurface::DEFAULT_MELT_ENERGY_J_KG;
+        #[pymodule_export]
+        const DEFAULT_AGE_SAMPLE_DEPTH_M: f64 =
+            cratermaker_core::subsurface::DEFAULT_AGE_SAMPLE_DEPTH_M;
+        #[pymodule_export]
+        const DEFAULT_AGE_SIGMA_MA: f64 = cratermaker_core::subsurface::DEFAULT_AGE_SIGMA_MA;
+        #[pymodule_export]
+        const DEFAULT_AGE_PDF_POINTS: usize = cratermaker_core::subsurface::DEFAULT_AGE_PDF_POINTS;
+        #[pymodule_export]
+        const DEFAULT_EXCAVATION_RATIO: f64 =
+            cratermaker_core::subsurface::DEFAULT_EXCAVATION_RATIO;
+        #[pymodule_export]
+        const DEFAULT_SECONDARY_MIXING_FACTOR: f64 =
+            cratermaker_core::subsurface::DEFAULT_SECONDARY_MIXING_FACTOR;
+        #[pymodule_export]
+        const DEFAULT_MAX_LAYERS_PER_FACE: usize =
+            cratermaker_core::subsurface::DEFAULT_MAX_LAYERS_PER_FACE;
+        #[pymodule_export]
+        const DEFAULT_MIN_LAYER_THICKNESS_M: f64 =
+            cratermaker_core::subsurface::DEFAULT_MIN_LAYER_THICKNESS_M;
+        #[pymodule_export]
+        const DEFAULT_MERGE_TOLERANCE_M: f64 =
+            cratermaker_core::subsurface::DEFAULT_MERGE_TOLERANCE_M;
     }
 
     #[pymodule]
@@ -212,6 +314,8 @@ mod cratermaker {
         #[pymodule_export]
         const HIRESLOCAL_PIX_THRESHOLD_FACTOR: f64 =
             cratermaker_core::surface::meshgen::HIRESLOCAL_PIX_THRESHOLD_FACTOR;
+        #[pymodule_export]
+        const DEFAULT_SHARD_SIZE: usize = cratermaker_core::DEFAULT_SHARD_SIZE;
     }
 
     #[pymodule]
@@ -219,11 +323,17 @@ mod cratermaker {
         #[pymodule_export]
         use crate::target::{
             circumference, default_production_model, default_projectile_model, escape_velocity,
-            infer_transition_scale_type, sphere_volume, surface_area, surface_gravity,
-            target_catalogue,
+            infer_body_name_from_radius, infer_transition_scale_type, sphere_volume, surface_area,
+            surface_gravity, target_catalogue,
         };
         #[pymodule_export]
         const GRAVITATIONAL_CONSTANT: f64 = cratermaker_core::target::GRAVITATIONAL_CONSTANT;
+        #[pymodule_export]
+        const LUNAR_RADIUS_M: f64 = cratermaker_core::target::LUNAR_RADIUS_M;
+        #[pymodule_export]
+        const LUNAR_MASS_KG: f64 = cratermaker_core::target::LUNAR_MASS_KG;
+        #[pymodule_export]
+        const LUNAR_SURFACE_GRAVITY: f64 = cratermaker_core::target::LUNAR_SURFACE_GRAVITY;
     }
 
     #[pymodule]

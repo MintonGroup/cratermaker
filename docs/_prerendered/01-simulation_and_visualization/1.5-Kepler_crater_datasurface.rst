@@ -128,7 +128,7 @@ This example demonstrates how to use the DataSurface to fetch real DEM data for 
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (1 minutes 10.338 seconds)
+   **Total running time of the script:** (1 minutes 5.504 seconds)
 
 
 .. _sphx_glr_download_auto_examples_01-simulation_and_visualization_1.5-Kepler_crater_datasurface.py:

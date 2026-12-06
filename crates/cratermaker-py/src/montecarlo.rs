@@ -1,11 +1,10 @@
 //! Python bindings for the Monte Carlo sampling of crater populations (`cratermaker_core::montecarlo`).
 
-use crate::convert::to_py_err;
+use crate::convert::{extract_usize_indices, to_py_err};
 use crate::rng::PyRng;
 use cratermaker_core::impact;
 use cratermaker_core::montecarlo as mc;
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2};
-use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 /// Longitude and latitude arrays, in degrees.
@@ -115,14 +114,7 @@ pub fn random_locations_on_faces<'py>(
     node_z: PyReadonlyArray1<'py, f64>,
     faces: PyReadonlyArray1<'py, i64>,
 ) -> PyResult<LonLat<'py>> {
-    let faces: Vec<usize> = faces
-        .as_array()
-        .iter()
-        .map(|&f| {
-            usize::try_from(f)
-                .map_err(|_| PyValueError::new_err(format!("face index {f} is negative")))
-        })
-        .collect::<PyResult<_>>()?;
+    let faces = extract_usize_indices(&faces)?;
     let fnc = face_node_connectivity.as_array();
     let nx = node_x.as_slice()?;
     let ny = node_y.as_slice()?;
@@ -199,13 +191,7 @@ pub fn truncated_normal<'py>(
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
     let rng_inner = &mut rng.inner;
     let out = py
-        .detach(|| {
-            (0..n)
-                .map(|_| {
-                    cratermaker_core::rng::truncated_normal(rng_inner, loc, scale, lower, upper)
-                })
-                .collect::<cratermaker_core::Result<Vec<f64>>>()
-        })
+        .detach(|| cratermaker_core::rng::truncated_normals(rng_inner, loc, scale, lower, upper, n))
         .map_err(to_py_err)?;
     Ok(out.into_pyarray(py))
 }

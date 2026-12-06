@@ -126,7 +126,7 @@ As can be seen, the total numbers of craters is somewhat different in each sampl
 Emplace one or more specific craters
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The |sim.emplace| method is used to emplace one or more craters onto a surface. The arguments are either the parameters that you would pass to |Crater.maker| to generate a single crater, a single |Crater| object, or a list of |Crater| objects. So for instance, to emplace a single 300 km crater onto a random location on a surface, you would do:
+The |sim.emplace| method is used to emplace one or more craters onto a surface. The arguments are either the parameters that you would pass to |Crater| (or :py:meth:`Simulation.crater() <cratermaker.core.simulation.Simulation.crater>`) to generate a single crater, a single |Crater| object, or a list of |Crater| objects. So for instance, to emplace a single 300 km crater onto a random location on a surface, you would do:
 
 .. code-block:: python
 

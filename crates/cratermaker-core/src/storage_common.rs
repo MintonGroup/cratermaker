@@ -9,6 +9,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+/// Default number of intervals grouped into each keyframe shard in Zarr (`SurfaceStore`)
+/// and Parquet (`CountingStore`) persistence backends.
+pub const DEFAULT_SHARD_SIZE: usize = 50;
+
+/// Default Zstandard compression level used across Zarr and Parquet storage backends.
+pub const DEFAULT_ZSTD_LEVEL: i32 = 3;
+
 /// Atomically serialize `value` to `root_dir/filename` via a sibling `.tmp` file + rename.
 pub(crate) fn write_json_atomic<T: Serialize>(
     root_dir: &Path,

@@ -391,7 +391,7 @@ class TestSubsurfaceComposition(unittest.TestCase):
             comp.set_production("exotic glass", glass_fraction=0.05, onset_radius_ratio=5.0, min_crater_distance=300e3)
 
             # 1. Emplace Copernicus (~396 km away = 8.25 R) aimed directly at Apollo 12
-            cop = Crater.maker(
+            cop = Crater(
                 name="Copernicus",
                 diameter=96.07e3,
                 location=copernicus_loc,
@@ -415,7 +415,7 @@ class TestSubsurfaceComposition(unittest.TestCase):
             self.assertGreater(center_glass_col, float(g_cop_col.mean()))
 
             # 2. Emplace an unnamed exotic crater (>300 km away) aimed at Apollo 12 -> must go into exotic glass only
-            other = Crater.maker(
+            other = Crater(
                 name="Kepler_Analog",
                 diameter=60e3,
                 location=(-38.0, 8.1),

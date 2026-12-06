@@ -1,12 +1,12 @@
 import unittest
 
-from cratermaker.utils.general_utils import _create_catalogue, _set_properties, parameter
+from cratermaker import Target
+from cratermaker.utils.general_utils import _set_properties, parameter
 
-mock_properties = ["name", "prop", "param"]
-mock_values = [
-    ("foo", 1.00, 2.00),
-    ("bar", 3.00, 4.00),
-]
+mock_catalogue = {
+    "foo": {"prop": 1.00, "param": 2.00},
+    "bar": {"prop": 3.00, "param": 4.00},
+}
 
 
 class Dummy:
@@ -60,22 +60,26 @@ class TestGeneralUtils(unittest.TestCase):
         return
 
     def test_catalogue(self):
-        # Test a regular catalogue with multiple entries (must be selected by  name)
-        catalogue = _create_catalogue(mock_properties, mock_values)
+        # Test setting properties from a nested-dict catalogue as well as Target._catalogue
+        catalogue = {k: dict(v) for k, v in mock_catalogue.items()}
         for k, v in catalogue.items():
             _set_properties(self.dummy, catalogue=catalogue, name=k)
             self.assertEqual(self.dummy.name, k)
             self.assertEqual(self.dummy.prop, v["prop"])
             self.assertEqual(self.dummy.param, v["param"])
 
+        # Verify real built-in Target._catalogue matches nested-dict contract expected by _set_properties
+        self.assertIn("Moon", Target._catalogue)
+        self.assertIsInstance(Target._catalogue["Moon"], dict)
+
         # Test a single entry catalogue (name can be omitted)
         name = next(iter(catalogue))
-        _set_properties(self.dummy, catalogue={name: catalogue[name]})
+        _set_properties(self.dummy, catalogue={name: dict(catalogue[name])})
 
         # Create an invalid catalogue structure
         invalid_catalogue = {"invalid_key": "invalid_value"}
 
-        # Test if ValueError is raised for invalid catalogue structure or other problems
+        # Test if TypeError is raised for invalid catalogue structure or other problems
         with self.assertRaises(TypeError):
             _set_properties(self.dummy, catalogue="bad_value")  # Not even a dict
         with self.assertRaises(TypeError):
@@ -85,7 +89,7 @@ class TestGeneralUtils(unittest.TestCase):
 
     def test_kwarg_override(self):
         param_new = 42.0
-        catalogue = _create_catalogue(mock_properties, mock_values)
+        catalogue = {k: dict(v) for k, v in mock_catalogue.items()}
         name = next(iter(catalogue))
         _set_properties(self.dummy, catalogue=catalogue, key=name, param=param_new)
         self.assertEqual(self.dummy.name, name)

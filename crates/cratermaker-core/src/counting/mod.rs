@@ -1,3 +1,6 @@
+//! Crater rim-and-floor measurement, diffusive recognition state, size-frequency distributions,
+//! and sharded Apache Parquet counting persistence.
+
 pub mod depthcount;
 pub mod rim;
 pub mod sfd;
@@ -21,23 +24,34 @@ pub const TAG_EXTENT: f64 = 1.5;
 /// Minimal region view required for single-crater rim and floor measurements on an extracted `LocalSurface`,
 /// avoiding construction of local connectivity matrices or node/edge arrays.
 pub struct CountingRegionView<'a> {
+    /// Characteristic face linear spacing `sqrt(mean_face_area)` (m).
     pub pix: f64,
+    /// Per-face areas (`m^2`).
     pub face_area: ArrayView1<'a, f64>,
+    /// Per-face surface elevations (m).
     pub face_elevation: ArrayView1<'a, f64>,
+    /// Great-circle radial distances from the crater center to each face (m).
     pub face_distance: ArrayView1<'a, f64>,
+    /// Initial bearings from the crater center to each face (degrees clockwise from north).
     pub face_bearing: ArrayView1<'a, f64>,
+    /// Optional local tangent-plane eastward coordinates of each face (m).
     pub face_proj_x: Option<ArrayView1<'a, f64>>,
+    /// Optional local tangent-plane northward coordinates of each face (m).
     pub face_proj_y: Option<ArrayView1<'a, f64>>,
+    /// Optional `(n_face, n_layer)` crater ID tag array (`0` denotes empty slot).
     pub crater_id: Option<ArrayView2<'a, u64>>,
+    /// Optional pre-desloped per-face elevations relative to the crater's reference plane (m).
     pub desloped_face_elevation: Option<ArrayView1<'a, f64>>,
 }
 
 /// An observed crater to measure in `tally_craters`.
 #[derive(Clone, Copy, Debug)]
 pub struct TallyCraterInput {
+    /// Deterministic 64-bit crater identifier.
     pub id: u64,
-    /// The location of the center (degrees).
+    /// Center longitude (degrees).
     pub lon_deg: f64,
+    /// Center latitude (degrees).
     pub lat_deg: f64,
     /// The radius of the crater when it formed (m), which sets the region its rim is searched in (see `rim::measure_rim`).
     pub radius: f64,

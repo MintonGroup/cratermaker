@@ -605,7 +605,7 @@ class _CountingPlotMixin:
         return_plot : bool, default=False
             If True, return the :py:class:`~cratermaker.utils.plotting_utils.TimeSeriesPlot` object.
         """
-        from cratermaker.utils.sfd_utils import EQUILIBRIUM_MODELS
+        from cratermaker.utils.sfd_utils import equilibrium_sfd
 
         if close_when_done is None:
             close_when_done = save and not show and not return_plot and ax is None
@@ -657,14 +657,15 @@ class _CountingPlotMixin:
         p.add_series(x_vals, y_vals, label="Observed")
 
         if equilibrium is not False and equilibrium is not None and y_axis in ("neq1", "cumulative"):
-            if equilibrium is True:
-                f_geom, eq_lbl = EQUILIBRIUM_MODELS["minton2019"]
-            elif isinstance(equilibrium, str):
-                f_geom, eq_lbl = EQUILIBRIUM_MODELS[equilibrium.strip().lower()]
+            # Evaluate equilibrium cumulative density (Melosh 1989 geometric saturation scaled by
+            # Minton et al. 2019 / Trask 1966 / Hartmann 1984 f_geometric).
+            eq_model = "minton2019" if equilibrium is True else equilibrium
+            eq_cum_m2, eq_lbl = equilibrium_sfd(np.array([d_thresh], dtype=np.float64), presentation="cumulative", model=eq_model)
+            if y_axis == "neq1":
+                eq_val = float(eq_cum_m2[0]) * ((0.5 * d_thresh) ** 2)
             else:
-                f_geom = float(equilibrium)
-                eq_lbl = f"Equilibrium ({100.0 * f_geom:.2g}% geom. sat.)"
-            eq_val = (0.385 * f_geom) if y_axis == "neq1" else (1.54 * f_geom * ((d_thresh * (1e-3 if density_units == "km" else 1.0)) ** -2))
+                area_scale = 1e6 if density_units == "km" else 1.0
+                eq_val = float(eq_cum_m2[0]) * area_scale
             p.add_equilibrium(eq_val, label=eq_lbl)
 
         if current_interval is not None and current_interval in ivs:

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from cratermaker.bindings import rng_bindings
+from cratermaker.bindings import projectile_bindings, rng_bindings
 from cratermaker.components.crater._gis import _CraterGISMixin
 from cratermaker.components.crater._io import (
     _convert_tuple_vars as _convert_tuple_vars,
@@ -20,9 +20,13 @@ from cratermaker.components.crater._io import (
     _drop_legacy_rings as _drop_legacy_rings,
 )
 from cratermaker.constants import _VBIG, PairOfFloats
-from cratermaker.core.base import ComponentBase, CratermakerBase, import_components
+from cratermaker.core.base import ComponentBase, CratermakerBase, _ComponentMeta, import_components
 from cratermaker.core.rng import Rng
-from cratermaker.utils.general_utils import format_large_units, validate_and_normalize_location
+from cratermaker.utils.general_utils import (
+    _warn_deprecated_maker,
+    format_large_units,
+    validate_and_normalize_location,
+)
 
 if TYPE_CHECKING:
     from cratermaker.components.projectile import Projectile
@@ -432,9 +436,17 @@ def _dataclass_fields(cls: type) -> tuple[Field, ...]:
     return fields(cls)
 
 
-class Crater(_CraterGISMixin, _CraterIOMixin, ComponentBase):
+class _CraterMeta(_ComponentMeta):
+    """Metaclass that dispatches ``Crater(...)`` (and subclass calls) through ``cls.maker(...)``."""
+
+    def __call__(cls, *args: Any, **kwargs: Any):  # noqa: N805
+        if kwargs.pop("_raw_init", False):
+            return super(_ComponentMeta, cls).__call__(*args, **kwargs)
+        return cls.maker(*args, **kwargs)
+
+
+class Crater(_CraterGISMixin, _CraterIOMixin, ComponentBase, metaclass=_CraterMeta):
     _registry: dict[str, Crater] = {}
-    _dispatch_via_maker: bool = False
 
     def __init__(
         self,
@@ -767,6 +779,7 @@ class Crater(_CraterGISMixin, _CraterIOMixin, ComponentBase):
         from cratermaker.components.scaling import Scaling
         from cratermaker.components.target import Target
 
+        _warn_deprecated_maker(cls)
         make_copy = crater is not None
 
         def _set_id(**kwargs: Any) -> str:
@@ -1079,9 +1092,9 @@ class Crater(_CraterGISMixin, _CraterIOMixin, ComponentBase):
                     # an angle or direction was given. (The projectile model's own angle and direction were drawn for an
                     # earlier crater, so they are not nominal.)
                     if projectile_args["projectile_angle"] is None:
-                        projectile_args["projectile_angle"] = 45.0
+                        projectile_args["projectile_angle"] = float(projectile_bindings.DEFAULT_NOMINAL_ANGLE)
                     if projectile_args["projectile_direction"] is None:
-                        projectile_args["projectile_direction"] = 0.0
+                        projectile_args["projectile_direction"] = float(projectile_bindings.DEFAULT_NOMINAL_DIRECTION)
 
             try:
                 scaling.projectile = scaling.projectile.new_projectile(
@@ -1238,7 +1251,7 @@ class Crater(_CraterGISMixin, _CraterIOMixin, ComponentBase):
         args["id"] = _set_id(**args)
         args["name"] = str(name) if name is not None else None
         args = {**args, **kwargs}  # Add any remaining kwargs to the arguments passed to the constructor
-        return cls(**args)
+        return cls(_raw_init=True, **args)
 
     @property
     def final_diameter(self) -> float | None:

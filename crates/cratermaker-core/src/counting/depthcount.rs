@@ -3,11 +3,10 @@
 //! 2020).
 
 use crate::morphology::basicmoon::{nominal_nonsimple_relief, nominal_simple_relief};
+use crate::morphology::morphometry::SIMPLE_X_MIN;
 use crate::scaling::LUNAR_TRANSITION_DIAMETER;
 use rayon::prelude::*;
 
-/// Below this lunar-equivalent diameter (m), simple craters are extrapolated by geometric similarity (that of the morphometry fits).
-const D_SIMPLE_MIN: f64 = 114.29288745466218;
 /// Above this lunar-equivalent diameter (m), multiring basin scarps and post-relaxation ejecta reach geometric similarity.
 const D_BASIN_MAX: f64 = 650.0e3;
 
@@ -30,7 +29,9 @@ const SAFE_TINY: f64 = 10.0 * f64::MIN_POSITIVE;
 /// The morphology of a counted crater, as far as the model needs it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CountedType {
+    /// Simple bowl-shaped crater.
     Simple,
+    /// Transitional, complex, peak-ring, or multiring crater.
     NonSimple,
     /// Not known: craters smaller than the transition diameter are taken to be simple.
     Unknown,
@@ -49,6 +50,7 @@ pub struct CountedCrater {
     pub measured_d_over_d: Option<f64>,
     /// The initial rim-to-floor depth over the diameter, if known.
     pub initial_d_over_d: Option<f64>,
+    /// Morphological class used to select the simple or non-simple depth-decay curve.
     pub morphology: CountedType,
 }
 
@@ -71,7 +73,7 @@ impl CountedCrater {
         let scale = (transition_diameter / LUNAR_TRANSITION_DIAMETER).max(SAFE_TINY);
         let d_eq = (self.diameter / scale).max(SAFE_TINY);
         let a = if self.is_simple(transition_diameter) {
-            S0 + S1 * d_eq.clamp(D_SIMPLE_MIN, LUNAR_TRANSITION_DIAMETER).ln()
+            S0 + S1 * d_eq.clamp(SIMPLE_X_MIN, LUNAR_TRANSITION_DIAMETER).ln()
         } else {
             let lx = (d_eq.clamp(LUNAR_TRANSITION_DIAMETER, D_BASIN_MAX)
                 / LUNAR_TRANSITION_DIAMETER)

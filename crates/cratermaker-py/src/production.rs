@@ -9,6 +9,9 @@ use cratermaker_core::quasimc::{
     quasimc_merge_order as quasimc_merge_order_rs,
     solve_quasimc_times_model as solve_quasimc_times_model_rs, solve_quasimc_times_with,
 };
+use cratermaker_core::rootfind::{
+    BRENTQ_MAXITER, BRENTQ_RTOL, BRENTQ_XTOL, BrentqResult, brentq as brentq_rs,
+};
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -95,64 +98,56 @@ impl PyProductionModel {
         self.inner.valid_time()
     }
 
-    /// The model's parameters, as a dict.
+    /// The model's parameters in SI units, as a dict.
     #[getter]
     fn parameters<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let p = self.inner.parameters_si();
         let d = PyDict::new(py);
-        match &self.inner {
-            ProductionModel::Neukum {
-                coef,
-                d_range_km,
-                cexp,
-                clin,
-                tau,
-                flux_multiplier,
-                projectile,
-            } => {
-                d.set_item("model", "neukum")?;
-                d.set_item("sfd_coef", coef.clone())?;
-                d.set_item("sfd_range", (d_range_km.0 * 1e3, d_range_km.1 * 1e3))?;
-                d.set_item("Cexp", *cexp)?;
-                d.set_item("Clin", *clin)?;
-                d.set_item("tau", *tau)?;
-                d.set_item("flux_multiplier", *flux_multiplier)?;
-                d.set_item("projectile", *projectile)?;
-            }
-            ProductionModel::Robbins { coef } => {
-                d.set_item("model", "robbins")?;
-                d.set_item("Cexp", coef[0])?;
-                d.set_item("tau", 1.0 / coef[1])?;
-                d.set_item("Clin", coef[2])?;
-                d.set_item("Cquad", coef[3])?;
-            }
-            ProductionModel::PowerLaw {
-                n1_coef,
-                slope,
-                projectile,
-            } => {
-                d.set_item("model", "powerlaw")?;
-                d.set_item("N1_coef", *n1_coef)?;
-                d.set_item("slope", *slope)?;
-                d.set_item("projectile", *projectile)?;
-            }
-            ProductionModel::Zahnle {
-                decay,
-                nj_15,
-                p_ec,
-                target_radius,
-                ..
-            } => {
-                d.set_item("model", "zahnle")?;
-                d.set_item("decay", *decay)?;
-                d.set_item("nj_15", *nj_15)?;
-                d.set_item("p_ec", *p_ec)?;
-                d.set_item("target_radius", *target_radius)?;
-            }
-            ProductionModel::KuiperBelt { elbow_flux, decay } => {
-                d.set_item("model", "kuiperbelt")?;
-                d.set_item("elbow_flux", *elbow_flux)?;
-                d.set_item("decay", *decay)?;
-            }
+        d.set_item("model", p.model)?;
+        if let Some(v) = p.sfd_coef {
+            d.set_item("sfd_coef", v)?;
+        }
+        if let Some(v) = p.sfd_range_m {
+            d.set_item("sfd_range", v)?;
+        }
+        if let Some(v) = p.cexp {
+            d.set_item("Cexp", v)?;
+        }
+        if let Some(v) = p.clin {
+            d.set_item("Clin", v)?;
+        }
+        if let Some(v) = p.cquad {
+            d.set_item("Cquad", v)?;
+        }
+        if let Some(v) = p.tau {
+            d.set_item("tau", v)?;
+        }
+        if let Some(v) = p.flux_multiplier {
+            d.set_item("flux_multiplier", v)?;
+        }
+        if let Some(v) = p.projectile {
+            d.set_item("projectile", v)?;
+        }
+        if let Some(v) = p.n1_coef {
+            d.set_item("N1_coef", v)?;
+        }
+        if let Some(v) = p.slope {
+            d.set_item("slope", v)?;
+        }
+        if let Some(v) = p.decay {
+            d.set_item("decay", v)?;
+        }
+        if let Some(v) = p.nj_15 {
+            d.set_item("nj_15", v)?;
+        }
+        if let Some(v) = p.p_ec {
+            d.set_item("p_ec", v)?;
+        }
+        if let Some(v) = p.target_radius_m {
+            d.set_item("target_radius", v)?;
+        }
+        if let Some(v) = p.elbow_flux {
+            d.set_item("elbow_flux", v)?;
         }
         Ok(d)
     }
@@ -402,6 +397,15 @@ pub fn quasimc_merge_order<'py>(
         .map_err(to_py_err)
 }
 
+/// QuasiMC anchor discriminant for an unanchored crater.
+pub const QMC_ANCHOR_UNANCHORED: u8 = 0;
+/// QuasiMC anchor discriminant for an `N(D)` cumulative-density anchor.
+pub const QMC_ANCHOR_ND: u8 = 1;
+/// QuasiMC anchor discriminant for an `N(1)` cumulative-density anchor.
+pub const QMC_ANCHOR_N1: u8 = 2;
+/// QuasiMC anchor discriminant for a direct emplacement-age (My) anchor.
+pub const QMC_ANCHOR_TIME: u8 = 3;
+
 fn parse_qmc_records(
     sequences: &[Option<i64>],
     anchor_kinds: &[u8],
@@ -421,17 +425,17 @@ fn parse_qmc_records(
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
         let anchor = match anchor_kinds[i] {
-            0 => RawQuasiMcAnchor::Unanchored,
-            1 => RawQuasiMcAnchor::Nd {
+            QMC_ANCHOR_UNANCHORED => RawQuasiMcAnchor::Unanchored,
+            QMC_ANCHOR_ND => RawQuasiMcAnchor::Nd {
                 prod_diam_m: a0[i],
                 nmean_si: a1[i],
                 nsig_si: a2[i],
             },
-            2 => RawQuasiMcAnchor::N1 {
+            QMC_ANCHOR_N1 => RawQuasiMcAnchor::N1 {
                 n1_mean: a0[i],
                 n1_sig: a1[i],
             },
-            3 => RawQuasiMcAnchor::Time {
+            QMC_ANCHOR_TIME => RawQuasiMcAnchor::Time {
                 tmean: a0[i],
                 tsig: a1[i],
             },
@@ -543,4 +547,46 @@ pub fn solve_quasimc_times_custom<'py>(
     }
     let times = res.map_err(qmc_err_to_py)?;
     Ok(PyArray1::from_vec(py, times))
+}
+
+/// Find a scalar root of `f` on `[xa, xb]` using Brent's (1973) bracketed method in Rust.
+#[pyfunction]
+#[pyo3(signature = (f, xa, xb, xtol=BRENTQ_XTOL, rtol=BRENTQ_RTOL, maxiter=BRENTQ_MAXITER))]
+pub fn brentq(
+    f: &Bound<'_, PyAny>,
+    xa: f64,
+    xb: f64,
+    xtol: f64,
+    rtol: f64,
+    maxiter: usize,
+) -> PyResult<f64> {
+    let mut py_err: Option<PyErr> = None;
+    let res = brentq_rs(
+        |x| match f.call1((x,)).and_then(|v| v.extract::<f64>()) {
+            Ok(val) => Ok(val),
+            Err(e) => {
+                py_err = Some(e);
+                Err(CratermakerError::InvalidInput(
+                    "Python brentq callback failed".into(),
+                ))
+            }
+        },
+        xa,
+        xb,
+        xtol,
+        rtol,
+        maxiter,
+    );
+    if let Some(e) = py_err {
+        return Err(e);
+    }
+    match res.map_err(to_py_err)? {
+        BrentqResult::Converged(root) => Ok(root),
+        BrentqResult::SignError => Err(PyValueError::new_err(
+            "f(xa) and f(xb) must have different signs",
+        )),
+        BrentqResult::NotConverged(best) => Err(PyValueError::new_err(format!(
+            "brentq failed to converge within {maxiter} iterations (last iterate: {best})"
+        ))),
+    }
 }

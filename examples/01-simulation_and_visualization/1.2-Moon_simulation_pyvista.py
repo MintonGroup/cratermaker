@@ -6,7 +6,7 @@ Run a simulation of the Moon and visualize with PyVista
 
 This example demonstrates how to run a crater population simulation on the Moon and visualize the final surface using PyVista.
 
-We will use the ``run`` method in a Cratermaker Simulation object for an age of 4.31 billion years using the default Neukum production function [#]_. This will produce a cratering history that is similar to that seen on the most ancient terrains on the Moon. However, keep in mind that this is not necessarily the "true" age of the surface, as the Neukum production function is very poorly constrained prior to 3.9 billion years ago. Because we pass a fixed random seed (``rng_seed``), the same crater population is produced each time the example is run; omit it to get a different population on every run.
+We will use the ``run`` method in a Cratermaker Simulation object for an age of 4.31 billion years using the default Neukum production function [#]_. This will produce a cratering history that is similar to that seen on the most ancient terrains on the Moon. However, keep in mind that this is not necessarily the "true" age of the surface, as the Neukum production function is very poorly constrained prior to 3.9 billion years ago. Because we pass a fixed random seed (``seed``), the same crater population is produced each time the example is run; omit it to get a different population on every run.
 
 We will plot the final surface using a reversed grayscale colormap to somewhat mimic the appearance of the lunar surface, or at least what the Moon would look like if every deep crater was filled with mare basalt!
 

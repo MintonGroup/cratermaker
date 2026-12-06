@@ -1,7 +1,5 @@
-//! Pure-Rust configuration model and `cratermaker.yaml` reader/writer for all 8 Cratermaker components.
-//!
-//! Serializes and deserializes the exact YAML schema written by Python `Simulation.save_config()`
-//! (`cratermaker.yaml`) so Python scripts and `cratermaker-gui` share `sim_dir`s seamlessly.
+//! Front-end-agnostic configuration model and lossless `cratermaker.yaml` reader/writer
+//! for all 8 Cratermaker components.
 
 use crate::counting::depthcount::D_OVER_D_CUTOFF;
 use crate::impact::{
@@ -19,8 +17,9 @@ use crate::production::{
 };
 use crate::quasimc::{ProtectedZone, QuasiMcRecord, RawQuasiMcAnchor};
 use crate::rng::{GENERATOR_NAME, RngState};
-use crate::scaling::lookup_material_params;
+use crate::scaling::{FinalScaling, lookup_material_params};
 use crate::simulation::polygon::RegionShape;
+use crate::storage_common::DEFAULT_SHARD_SIZE;
 use crate::subsurface::composition::{
     AgeBinConfig, GlassProductionConfig, MaterialSpec, SecondaryMixingParams, TransportMode,
 };
@@ -29,11 +28,27 @@ use crate::target::{
     infer_transition_scale_type, lookup_target_entry, surface_gravity,
 };
 use crate::{CratermakerError, Result};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use yaml_rust2::yaml::Hash as YamlHash;
 use yaml_rust2::{Yaml, YamlEmitter, YamlLoader};
+
+/// Default zero-porosity bulk density (`kg/m^3`) for custom subsurface materials.
+pub const DEFAULT_MATERIAL_DENSITY: f64 = 2800.0;
+
+/// Default thermal conductivity (`W/(m·K)`) for custom subsurface materials.
+pub const DEFAULT_MATERIAL_CONDUCTIVITY: f64 = 2.5;
+
+/// Default surface reflectance (`[0, 1]`) for custom subsurface materials.
+pub const DEFAULT_MATERIAL_ALBEDO: f64 = 0.15;
+
+/// Default camera focus `(lon_deg, lat_deg)` for [`crate::simulation::Simulation::create_showcase_demo`].
+pub const SHOWCASE_DEMO_FOCUS_LONLAT: (f64, f64) = (18.0, 16.0);
+
+/// Default borehole inspection `(lon_deg, lat_deg)` for [`crate::simulation::Simulation::create_showcase_demo`].
+pub const SHOWCASE_DEMO_INSPECT_LONLAT: (f64, f64) = (22.0, 18.0);
 
 /// Target body configuration (`Target` section).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -170,7 +185,7 @@ impl Default for SurfaceConfig {
 }
 
 impl SurfaceConfig {
-    /// Estimated face count for UI preview before building the grid.
+    /// Estimated face count before building the grid.
     pub fn estimated_faces(&self, body_radius_m: f64) -> usize {
         match self.model {
             SurfaceModelKind::Icosphere => 10 * 4_usize.saturating_pow(self.grid_level as u32) + 2,
@@ -294,7 +309,7 @@ impl Default for CountingConfig {
             save_observed: true,
             save_emplaced: true,
             d_over_d_cutoff: D_OVER_D_CUTOFF,
-            shard_size: 50,
+            shard_size: DEFAULT_SHARD_SIZE,
         }
     }
 }
@@ -368,22 +383,23 @@ impl Default for ProjectileConfig {
 #[serde(rename_all = "lowercase")]
 pub enum ScalingModelKind {
     MonteCarlo,
-    Richardson,
+    #[serde(alias = "richardson")]
+    Ctem,
 }
 
 impl ScalingModelKind {
-    pub const ALL: [ScalingModelKind; 2] = [Self::MonteCarlo, Self::Richardson];
+    pub const ALL: [ScalingModelKind; 2] = [Self::MonteCarlo, Self::Ctem];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::MonteCarlo => "montecarlo",
-            Self::Richardson => "richardson",
+            Self::Ctem => "ctem",
         }
     }
 
     pub fn parse(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
-            "richardson" => Self::Richardson,
+            "ctem" | "richardson" => Self::Ctem,
             _ => Self::MonteCarlo,
         }
     }
@@ -474,7 +490,7 @@ impl std::fmt::Display for ProductionModelKind {
     }
 }
 
-/// Named Quasi-Monte Carlo crater entry loaded from CSV or configured in the GUI.
+/// Named Quasi-Monte Carlo crater entry loaded from CSV or configured programmatically.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct QuasiMcEntry {
     pub name: String,
@@ -512,7 +528,7 @@ impl QuasiMcEntry {
     }
 }
 
-/// Serializable ProtectedZone wrapper for config persistence.
+/// Serializable [`ProtectedZone`] specification for configuration persistence.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProtectedZoneSpec {
     pub lon_deg: f64,
@@ -579,7 +595,7 @@ impl Default for ProductionConfig {
 }
 
 impl ProductionConfig {
-    /// Instantiate the pure-Rust [`ProductionModel`] corresponding to this configuration.
+    /// Instantiate the [`ProductionModel`] corresponding to this configuration.
     pub fn build_model(&self, target_name: &str, target_radius_m: f64) -> Result<ProductionModel> {
         match self.model {
             ProductionModelKind::Neukum => {
@@ -753,7 +769,7 @@ impl MorphologyConfig {
     }
 }
 
-/// Phase 2 run schedule specification (Time mode vs `N(D)` density mode).
+/// Run schedule specification (`"time"` vs `"number_density"`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunScheduleMode {
@@ -761,39 +777,98 @@ pub enum RunScheduleMode {
     NumberDensity,
 }
 
-impl std::fmt::Display for RunScheduleMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl RunScheduleMode {
+    pub const ALL: [RunScheduleMode; 2] = [Self::Time, Self::NumberDensity];
+
+    pub fn as_str(self) -> &'static str {
         match self {
-            Self::Time => f.write_str("Time (Ma)"),
-            Self::NumberDensity => f.write_str("N(D) Density"),
+            Self::Time => "time",
+            Self::NumberDensity => "number_density",
         }
     }
+
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "number_density" | "n_d" | "n>d" => Self::NumberDensity,
+            _ => Self::Time,
+        }
+    }
+}
+
+impl std::fmt::Display for RunScheduleMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Subdivision mode for multi-interval simulation runs (`"count"` vs `"time_interval"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IntervalSubdivisionMode {
+    #[default]
+    Count,
+    TimeInterval,
+}
+
+impl IntervalSubdivisionMode {
+    pub const ALL: [IntervalSubdivisionMode; 2] = [Self::Count, Self::TimeInterval];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Count => "count",
+            Self::TimeInterval => "time_interval",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "time_interval" => Self::TimeInterval,
+            _ => Self::Count,
+        }
+    }
+}
+
+impl std::fmt::Display for IntervalSubdivisionMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+fn default_time_interval_ma() -> f64 {
+    250.0
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunScheduleSpec {
     pub mode: RunScheduleMode,
+    #[serde(default)]
+    pub subdivision: IntervalSubdivisionMode,
     pub time_start_ma: f64,
     pub time_end_ma: f64,
-    /// Reference diameter `D` (`m`) for `N(D)` mode (default `1000.0` m = `N(1)`).
+    /// Reference diameter `D` (`m`) for `N > D` mode (default `1000.0` m = `1 km`).
     pub d_ref_m: f64,
     /// Starting cumulative density `N(>D_ref)` per `10^6 km^2`.
     pub n_start_per_1e6km2: f64,
     /// Ending cumulative density `N(>D_ref)` per `10^6 km^2`.
     pub n_end_per_1e6km2: f64,
     pub ninterval: usize,
+    /// Equal step duration (`Ma`) when `subdivision == IntervalSubdivisionMode::TimeInterval`.
+    #[serde(default = "default_time_interval_ma")]
+    pub time_interval_ma: f64,
 }
 
 impl Default for RunScheduleSpec {
     fn default() -> Self {
         Self {
             mode: RunScheduleMode::Time,
+            subdivision: IntervalSubdivisionMode::Count,
             time_start_ma: 3800.0,
             time_end_ma: 0.0,
             d_ref_m: 1000.0,
             n_start_per_1e6km2: 10_000.0,
             n_end_per_1e6km2: 0.0,
             ninterval: 10,
+            time_interval_ma: 250.0,
         }
     }
 }
@@ -801,12 +876,69 @@ impl Default for RunScheduleSpec {
 impl RunScheduleSpec {
     /// Resolve monotonically decreasing `(time_start_ma, time_end_ma)` interval pairs using `model`.
     pub fn resolve_intervals(&self, model: &ProductionModel) -> Result<Vec<(f64, f64)>> {
+        if self.subdivision == IntervalSubdivisionMode::TimeInterval {
+            let (t_start, t_end) = match self.mode {
+                RunScheduleMode::Time => {
+                    if !(self.time_start_ma > self.time_end_ma && self.time_end_ma >= 0.0) {
+                        return Err(CratermakerError::InvalidInput(format!(
+                            "Start time ({}) must be > end time ({}) >= 0",
+                            self.time_start_ma, self.time_end_ma
+                        )));
+                    }
+                    (self.time_start_ma, self.time_end_ma)
+                }
+                RunScheduleMode::NumberDensity => {
+                    if !(self.n_start_per_1e6km2 > self.n_end_per_1e6km2
+                        && self.n_end_per_1e6km2 >= 0.0)
+                    {
+                        return Err(CratermakerError::InvalidInput(format!(
+                            "Start N ({}) must be > end N ({}) >= 0",
+                            self.n_start_per_1e6km2, self.n_end_per_1e6km2
+                        )));
+                    }
+                    let d_m = self.d_ref_m.max(1.0);
+                    let t0 = model.age_from_d_n(d_m, self.n_start_per_1e6km2 * 1.0e-12)?;
+                    let t1 = if self.n_end_per_1e6km2 <= 0.0 {
+                        0.0
+                    } else {
+                        model.age_from_d_n(d_m, self.n_end_per_1e6km2 * 1.0e-12)?
+                    };
+                    (t0, t1.max(0.0))
+                }
+            };
+
+            let dt = self.time_interval_ma;
+            if !(dt > 0.0 && dt.is_finite()) {
+                return Err(CratermakerError::InvalidInput(
+                    "Time interval (Ma) must be positive".into(),
+                ));
+            }
+            let span = t_start - t_end;
+            if span <= 0.0 {
+                return Err(CratermakerError::InvalidInput(
+                    "Resolved time span must be greater than zero".into(),
+                ));
+            }
+            let n = ((span / dt).ceil() as usize).max(1);
+            return Ok((0..n)
+                .filter_map(|k| {
+                    let t0 = (t_start - (k as f64) * dt).max(t_end);
+                    let t1 = if k + 1 == n {
+                        t_end
+                    } else {
+                        (t_start - ((k + 1) as f64) * dt).max(t_end)
+                    };
+                    (t0 > t1).then_some((t0, t1))
+                })
+                .collect());
+        }
+
         let n = self.ninterval.max(1);
         match self.mode {
             RunScheduleMode::Time => {
                 if !(self.time_start_ma > self.time_end_ma && self.time_end_ma >= 0.0) {
                     return Err(CratermakerError::InvalidInput(format!(
-                        "time_start ({}) must be > time_end ({}) >= 0",
+                        "Start time ({}) must be > end time ({}) >= 0",
                         self.time_start_ma, self.time_end_ma
                     )));
                 }
@@ -828,11 +960,10 @@ impl RunScheduleSpec {
                     && self.n_end_per_1e6km2 >= 0.0)
                 {
                     return Err(CratermakerError::InvalidInput(format!(
-                        "N_start ({}) must be > N_end ({}) >= 0",
+                        "Start N ({}) must be > end N ({}) >= 0",
                         self.n_start_per_1e6km2, self.n_end_per_1e6km2
                     )));
                 }
-                // 1 per 10^6 km^2 = 1e-12 per m^2
                 let dn = (self.n_start_per_1e6km2 - self.n_end_per_1e6km2) / (n as f64);
                 let mut edges_ma = Vec::with_capacity(n + 1);
                 for k in 0..=n {
@@ -854,7 +985,58 @@ impl RunScheduleSpec {
     }
 }
 
-/// Manual single-crater emplacement specification (`Morphology` / Viewport Emplace tool).
+/// Single-interval population draw specification (`populate` action).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PopulateSpec {
+    pub mode: RunScheduleMode,
+    pub time_start_ma: f64,
+    pub time_end_ma: f64,
+    /// Reference diameter `D` (`m`) for `N > D` mode (default `1000.0` m = `1 km`).
+    pub d_ref_m: f64,
+    /// Cumulative crater density `N(>D)` per `10^6 km^2` to sample and apply.
+    pub n_per_1e6km2: f64,
+}
+
+impl Default for PopulateSpec {
+    fn default() -> Self {
+        Self {
+            mode: RunScheduleMode::NumberDensity,
+            time_start_ma: 3500.0,
+            time_end_ma: 0.0,
+            d_ref_m: 1000.0,
+            n_per_1e6km2: 1_000.0,
+        }
+    }
+}
+
+impl PopulateSpec {
+    /// Convert this `Populate` draw specification into its equivalent production function
+    /// `(time_start_ma, time_end_ma)` sampling window.
+    pub fn resolve_time_span(&self, model: &ProductionModel) -> Result<(f64, f64)> {
+        match self.mode {
+            RunScheduleMode::Time => {
+                if !(self.time_start_ma > self.time_end_ma && self.time_end_ma >= 0.0) {
+                    return Err(CratermakerError::InvalidInput(format!(
+                        "Start time ({}) must be > end time ({}) >= 0",
+                        self.time_start_ma, self.time_end_ma
+                    )));
+                }
+                Ok((self.time_start_ma, self.time_end_ma))
+            }
+            RunScheduleMode::NumberDensity => {
+                if !(self.n_per_1e6km2 > 0.0 && self.n_per_1e6km2.is_finite()) {
+                    return Err(CratermakerError::InvalidInput(
+                        "Cumulative count N must be > 0".into(),
+                    ));
+                }
+                let age = model.age_from_d_n(self.d_ref_m.max(1.0), self.n_per_1e6km2 * 1.0e-12)?;
+                Ok((age, 0.0))
+            }
+        }
+    }
+}
+
+/// Manual single-crater emplacement specification (`emplace_crater`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ManualCraterSpec {
     pub lon_deg: f64,
@@ -938,8 +1120,82 @@ impl Default for SimulationConfig {
 }
 
 impl SimulationConfig {
-    /// Apply Cratermaker's *Principle of Reasonable Defaults* when the user selects a new target body
-    /// in the GUI (`Target` -> `Scaling`, `Projectile`, `Production`).
+    /// Construct the fast multi-interval lunar showcase preset configuration in `sim_dir`.
+    pub fn showcase_demo(sim_dir: PathBuf) -> Self {
+        const SHOWCASE_GRID_LEVEL: usize = 5;
+        const SHOWCASE_INITIAL_REGOLITH_M: f64 = 8.0;
+        const SHOWCASE_SMALLEST_CRATER_M: f64 = 130_000.0;
+        const SHOWCASE_PZ_LON_DEG: f64 = -14.0;
+        const SHOWCASE_PZ_LAT_DEG: f64 = -8.0;
+        const SHOWCASE_PZ_RADIUS_M: f64 = 180_000.0;
+        const SHOWCASE_PZ_MAX_DIAM_M: f64 = 250_000.0;
+        const SHOWCASE_PZ_STANDOFF_RADII: f64 = 2.0;
+
+        let mut cfg = Self {
+            sim_dir,
+            ..Self::default()
+        };
+        cfg.surface.grid_level = SHOWCASE_GRID_LEVEL;
+        cfg.subsurface.enabled = true;
+        cfg.subsurface.initial_regolith_m = SHOWCASE_INITIAL_REGOLITH_M;
+        cfg.smallest_crater = Some(SHOWCASE_SMALLEST_CRATER_M);
+        cfg.production.protected_zones.push(ProtectedZoneSpec {
+            lon_deg: SHOWCASE_PZ_LON_DEG,
+            lat_deg: SHOWCASE_PZ_LAT_DEG,
+            radius_m: SHOWCASE_PZ_RADIUS_M,
+            max_diameter_m: SHOWCASE_PZ_MAX_DIAM_M,
+            standoff_radii: SHOWCASE_PZ_STANDOFF_RADII,
+            time_start_ma: None,
+            time_end_ma: None,
+        });
+        cfg
+    }
+
+    /// Set the projectile population model and update default impactor density and velocity
+    /// for `self.target.name`.
+    pub fn set_projectile_population(&mut self, model: ProjectileModelKind) {
+        self.projectile.model = model;
+        match model {
+            ProjectileModelKind::Asteroids => {
+                self.projectile.density = DEFAULT_ASTEROID_DENSITY;
+                let v =
+                    lookup_asteroid_velocity(&self.target.name).unwrap_or(DEFAULT_GENERIC_VELOCITY);
+                self.projectile.mean_velocity = v;
+                self.projectile.velocity = v;
+            }
+            ProjectileModelKind::Comets => {
+                self.projectile.density = DEFAULT_COMET_DENSITY;
+                let v =
+                    lookup_comet_velocity(&self.target.name).unwrap_or(DEFAULT_GENERIC_VELOCITY);
+                self.projectile.mean_velocity = v;
+                self.projectile.velocity = v;
+            }
+            ProjectileModelKind::Generic => {
+                self.projectile.density = DEFAULT_GENERIC_DENSITY;
+                self.projectile.mean_velocity = DEFAULT_GENERIC_VELOCITY;
+                self.projectile.velocity = DEFAULT_GENERIC_VELOCITY;
+            }
+        }
+    }
+
+    /// Set the crater scaling model and update nominal enlargement/exponent defaults for the current target.
+    pub fn set_scaling_model(&mut self, model: ScalingModelKind) {
+        self.scaling.model = model;
+        let g = self.target.gravity();
+        let tst = self.target.parsed_transition_type();
+        let res = match model {
+            ScalingModelKind::MonteCarlo => FinalScaling::montecarlo(g, tst, None),
+            ScalingModelKind::Ctem => FinalScaling::ctem(g, tst, None),
+        };
+        if let Ok(fs) = res {
+            self.scaling.simple_enlargement = fs.simple_enlargement;
+            self.scaling.complex_enlargement = fs.complex_enlargement;
+            self.scaling.final_exp = fs.final_exp;
+        }
+    }
+
+    /// Apply Cratermaker's *Principle of Reasonable Defaults* when selecting a target body
+    /// (`Target` -> `Scaling`, `Projectile`, `Production`).
     pub fn apply_target_defaults(&mut self, target_name: &str) {
         if let Some(entry) = lookup_target_entry(target_name) {
             self.target.name = entry.name.to_string();
@@ -958,30 +1214,12 @@ impl SimulationConfig {
             self.target.name = target_name.to_string();
         }
 
-        match default_projectile_model(&self.target.name) {
-            Some("asteroids") => {
-                self.projectile.model = ProjectileModelKind::Asteroids;
-                self.projectile.density = DEFAULT_ASTEROID_DENSITY;
-                let v =
-                    lookup_asteroid_velocity(&self.target.name).unwrap_or(DEFAULT_GENERIC_VELOCITY);
-                self.projectile.mean_velocity = v;
-                self.projectile.velocity = v;
-            }
-            Some("comets") => {
-                self.projectile.model = ProjectileModelKind::Comets;
-                self.projectile.density = DEFAULT_COMET_DENSITY;
-                let v =
-                    lookup_comet_velocity(&self.target.name).unwrap_or(DEFAULT_GENERIC_VELOCITY);
-                self.projectile.mean_velocity = v;
-                self.projectile.velocity = v;
-            }
-            _ => {
-                self.projectile.model = ProjectileModelKind::Generic;
-                self.projectile.density = DEFAULT_GENERIC_DENSITY;
-                self.projectile.mean_velocity = DEFAULT_GENERIC_VELOCITY;
-                self.projectile.velocity = DEFAULT_GENERIC_VELOCITY;
-            }
-        }
+        let proj_kind = match default_projectile_model(&self.target.name) {
+            Some("asteroids") => ProjectileModelKind::Asteroids,
+            Some("comets") => ProjectileModelKind::Comets,
+            _ => ProjectileModelKind::Generic,
+        };
+        self.set_projectile_population(proj_kind);
 
         if let Some((prod_name, version)) = default_production_model(&self.target.name, false, None)
         {
@@ -1052,10 +1290,14 @@ impl SimulationConfig {
         if let Some(b) = yaml_bool(root, "ask_overwrite") {
             cfg.ask_overwrite = b;
         }
-        if let Some(seed) = yaml_i64(root, "seed")
-            && seed >= 0
-        {
-            cfg.seed = Some(seed as u64);
+        if let Some(seed_node) = yaml_map_get(root, "seed") {
+            if matches!(seed_node, Yaml::Null) {
+                cfg.seed = None;
+            } else if let Some(seed) = yaml_i64(root, "seed")
+                && seed >= 0
+            {
+                cfg.seed = Some(seed as u64);
+            }
         }
         if let Some(iv) = yaml_i64(root, "interval") {
             cfg.interval = iv;
@@ -1137,9 +1379,18 @@ impl SimulationConfig {
         }
 
         // Subsurface config
-        if let Some(sub_name) = yaml_str(root, "subsurface") {
-            cfg.subsurface.enabled =
-                !sub_name.eq_ignore_ascii_case("none") && !sub_name.trim().is_empty();
+        if let Some(sub_node) = yaml_map_get(root, "subsurface") {
+            match sub_node {
+                Yaml::Null => cfg.subsurface.enabled = false,
+                Yaml::String(sub_name) => {
+                    cfg.subsurface.enabled =
+                        !sub_name.eq_ignore_ascii_case("none") && !sub_name.trim().is_empty();
+                }
+                Yaml::Array(arr) => {
+                    cfg.subsurface.enabled = !arr.is_empty();
+                }
+                _ => {}
+            }
         }
         if let Some(subc) = yaml_map_get(root, "subsurface_config") {
             if let Some(en) = yaml_bool(subc, "enabled") {
@@ -1154,8 +1405,38 @@ impl SimulationConfig {
             if let Some(ir) = yaml_f64(subc, "initial_regolith_m") {
                 cfg.subsurface.initial_regolith_m = ir;
             }
+            if let Some(ej) = yaml_str(subc, "ejecta_material") {
+                cfg.subsurface.ejecta_material = Some(ej);
+            } else if matches!(yaml_map_get(subc, "ejecta_material"), Some(Yaml::Null)) {
+                cfg.subsurface.ejecta_material = None;
+            }
+            if let Some(br) = yaml_str(subc, "breccia_material") {
+                cfg.subsurface.breccia_material = Some(br);
+            } else if matches!(yaml_map_get(subc, "breccia_material"), Some(Yaml::Null)) {
+                cfg.subsurface.breccia_material = None;
+            }
+            if let Some(tm_s) = yaml_str(subc, "transport_mode")
+                && let Ok(tm) = TransportMode::parse(&tm_s)
+            {
+                cfg.subsurface.transport_mode = tm;
+            }
             if let Some(smf) = yaml_f64(subc, "secondary_mixing_factor") {
                 cfg.subsurface.secondary_mixing_factor = smf;
+            }
+            if let Some(smp) =
+                yaml_deserialize_field::<SecondaryMixingParams>(subc, "secondary_mixing_params")
+            {
+                cfg.subsurface.secondary_mixing_params = smp;
+            }
+            if let Some(abc) = yaml_deserialize_field::<AgeBinConfig>(subc, "age_bin_config") {
+                cfg.subsurface.age_bin_config = Some(abc);
+            } else if matches!(yaml_map_get(subc, "age_bin_config"), Some(Yaml::Null)) {
+                cfg.subsurface.age_bin_config = None;
+            }
+            if let Some(gps) =
+                yaml_deserialize_field::<Vec<GlassProductionConfig>>(subc, "glass_productions")
+            {
+                cfg.subsurface.glass_productions = gps;
             }
             if let Some(ml) = yaml_i64(subc, "max_layers_per_face") {
                 cfg.subsurface.max_layers_per_face = ml.max(4) as usize;
@@ -1166,17 +1447,18 @@ impl SimulationConfig {
             if let Some(tol) = yaml_f64(subc, "merge_tolerance") {
                 cfg.subsurface.merge_tolerance = tol;
             }
-            if let Some(tm_s) = yaml_str(subc, "transport_mode")
-                && tm_s.eq_ignore_ascii_case("well_mixed")
-            {
-                cfg.subsurface.transport_mode = TransportMode::WellMixed;
-            }
-            if let Some(json_str) = yaml_str(subc, "materials_json")
+            if let Some(mats) = yaml_deserialize_field::<Vec<MaterialSpec>>(subc, "materials") {
+                cfg.subsurface.materials = mats;
+            } else if let Some(json_str) = yaml_str(subc, "materials_json")
                 && let Ok(mats) = serde_json::from_str::<Vec<MaterialSpec>>(&json_str)
             {
                 cfg.subsurface.materials = mats;
             }
-            if let Some(json_str) = yaml_str(subc, "deposits_json")
+            if let Some(deps) =
+                yaml_deserialize_field::<Vec<SubsurfaceDepositSpec>>(subc, "deposits")
+            {
+                cfg.subsurface.deposits = deps;
+            } else if let Some(json_str) = yaml_str(subc, "deposits_json")
                 && let Ok(deps) = serde_json::from_str::<Vec<SubsurfaceDepositSpec>>(&json_str)
             {
                 cfg.subsurface.deposits = deps;
@@ -1191,6 +1473,12 @@ impl SimulationConfig {
             if let Some(cs) = yaml_bool(cc, "count_superdomain") {
                 cfg.counting.count_superdomain = cs;
             }
+            if let Some(so) = yaml_bool(cc, "save_observed") {
+                cfg.counting.save_observed = so;
+            }
+            if let Some(se) = yaml_bool(cc, "save_emplaced") {
+                cfg.counting.save_emplaced = se;
+            }
             if let Some(co) =
                 yaml_f64(cc, "d_over_D_cutoff").or_else(|| yaml_f64(cc, "d_over_d_cutoff"))
             {
@@ -1203,7 +1491,7 @@ impl SimulationConfig {
 
         // Projectile config
         if let Some(pm) = yaml_str(root, "projectile") {
-            cfg.projectile.model = ProjectileModelKind::parse(&pm);
+            cfg.set_projectile_population(ProjectileModelKind::parse(&pm));
         }
         if let Some(pc) = yaml_map_get(root, "projectile_config") {
             if let Some(mc) = yaml_bool(pc, "monte_carlo") {
@@ -1223,6 +1511,8 @@ impl SimulationConfig {
             }
             if let Some(loc) = yaml_pair_f64(pc, "projectile_location") {
                 cfg.projectile.location = Some(loc);
+            } else if matches!(yaml_map_get(pc, "projectile_location"), Some(Yaml::Null)) {
+                cfg.projectile.location = None;
             }
             if let Some(dens) = yaml_f64(pc, "projectile_density") {
                 cfg.projectile.density = dens;
@@ -1231,7 +1521,7 @@ impl SimulationConfig {
 
         // Scaling config
         if let Some(sm) = yaml_str(root, "scaling") {
-            cfg.scaling.model = ScalingModelKind::parse(&sm);
+            cfg.set_scaling_model(ScalingModelKind::parse(&sm));
         }
         if let Some(sc) = yaml_map_get(root, "scaling_config") {
             if let Some(mat) = yaml_str(sc, "material") {
@@ -1245,6 +1535,23 @@ impl SimulationConfig {
             }
             if let Some(yb) = yaml_f64(sc, "Ybar").or_else(|| yaml_f64(sc, "ybar")) {
                 cfg.scaling.ybar = yb;
+            }
+            if let Some(se) = yaml_f64(sc, "simple_enlargement") {
+                cfg.scaling.simple_enlargement = se;
+            }
+            if let Some(ce) = yaml_f64(sc, "complex_enlargement") {
+                cfg.scaling.complex_enlargement = ce;
+            }
+            if let Some(fe) = yaml_f64(sc, "final_exp") {
+                cfg.scaling.final_exp = fe;
+            }
+            if let Some(dtr) = yaml_f64(sc, "transition_diameter_override") {
+                cfg.scaling.transition_diameter_override = Some(dtr);
+            } else if matches!(
+                yaml_map_get(sc, "transition_diameter_override"),
+                Some(Yaml::Null)
+            ) {
+                cfg.scaling.transition_diameter_override = None;
             }
         }
 
@@ -1280,17 +1587,28 @@ impl SimulationConfig {
             if let Some(nc) = yaml_f64(prc, "N_conversion_factor") {
                 cfg.production.n_conversion_factor = nc;
             }
+            if let Some(qmc_inline) =
+                yaml_deserialize_field::<Vec<QuasiMcEntry>>(prc, "quasimc_craters")
+            {
+                cfg.production.quasimc_craters = qmc_inline;
+            }
             if let Some(qf) = yaml_str(prc, "quasimc_file") {
-                if let Ok(entries) = load_quasimc_csv(
-                    Path::new(&qf),
-                    cfg.production.d_conversion_factor,
-                    cfg.production.n_conversion_factor,
-                ) {
+                if cfg.production.quasimc_craters.is_empty()
+                    && let Ok(entries) = load_quasimc_csv(
+                        Path::new(&qf),
+                        cfg.production.d_conversion_factor,
+                        cfg.production.n_conversion_factor,
+                    )
+                {
                     cfg.production.quasimc_craters = entries;
                 }
                 cfg.production.quasimc_file = Some(qf);
             }
-            if let Some(pz_json) = yaml_str(prc, "protected_zones_json")
+            if let Some(zones) =
+                yaml_deserialize_field::<Vec<ProtectedZoneSpec>>(prc, "protected_zones")
+            {
+                cfg.production.protected_zones = zones;
+            } else if let Some(pz_json) = yaml_str(prc, "protected_zones_json")
                 && let Ok(zones) = serde_json::from_str::<Vec<ProtectedZoneSpec>>(&pz_json)
             {
                 cfg.production.protected_zones = zones;
@@ -1317,8 +1635,55 @@ impl SimulationConfig {
             if let Some(v) = yaml_f64(mc, "ejecta_soften_factor") {
                 cfg.morphology.ejecta_soften_factor = v;
             }
+            if let Some(v) = yaml_f64(mc, "critical_slope_angle")
+                .or_else(|| yaml_f64(mc, "critical_slope_angle_deg"))
+            {
+                cfg.morphology.critical_slope_angle_deg = v;
+            }
             if let Some(v) = yaml_f64(mc, "fe") {
                 cfg.morphology.fe = v;
+            }
+            if let Some(v) = yaml_f64(mc, "deg_rb") {
+                cfg.morphology.deg_rb = v;
+            }
+            if let Some(v) = yaml_f64(mc, "deg_psi_1") {
+                cfg.morphology.deg_psi_1 = v;
+            }
+            if let Some(v) = yaml_f64(mc, "deg_psi_2") {
+                cfg.morphology.deg_psi_2 = v;
+            }
+            if let Some(v) = yaml_f64(mc, "deg_delta") {
+                cfg.morphology.deg_delta = v;
+            }
+            if let Some(v) = yaml_f64(mc, "deg_kv1") {
+                cfg.morphology.deg_kv1 = v;
+            }
+            if let Some(v) = yaml_f64(mc, "deg_neq1") {
+                cfg.morphology.deg_neq1 = v;
+            }
+            if let Some(v) = yaml_f64(mc, "deg_eta") {
+                cfg.morphology.deg_eta = v;
+            }
+            if let Some(v) = yaml_f64(mc, "deg_gamma") {
+                cfg.morphology.deg_gamma = v;
+            }
+            if let Some(v) = yaml_f64(mc, "deg_beta") {
+                cfg.morphology.deg_beta = v;
+            }
+            if let Some(v) = yaml_i64(mc, "ray_nmax") {
+                cfg.morphology.ray_nmax = v.max(0) as usize;
+            }
+            if let Some(v) = yaml_i64(mc, "ray_npatt") {
+                cfg.morphology.ray_npatt = v.max(0) as usize;
+            }
+            if let Some(v) = yaml_f64(mc, "ray_reduction") {
+                cfg.morphology.ray_reduction = v;
+            }
+            if let Some(v) = yaml_f64(mc, "ray_p") {
+                cfg.morphology.ray_p = v;
+            }
+            if let Some(v) = yaml_i64(mc, "ray_q") {
+                cfg.morphology.ray_q = v as i32;
             }
             if let Some(v) = yaml_bool(mc, "save_observed") {
                 cfg.counting.save_observed = v;
@@ -1345,7 +1710,7 @@ impl SimulationConfig {
         Ok(cfg)
     }
 
-    /// Serialize this configuration to canonical `cratermaker.yaml` text.
+    /// Serialize this configuration to canonical, lossless `cratermaker.yaml` text.
     pub fn to_yaml_string(&self) -> Result<String> {
         let mut root = YamlHash::new();
 
@@ -1370,6 +1735,16 @@ impl SimulationConfig {
             "d_over_D_cutoff",
             self.counting.d_over_d_cutoff,
         );
+        yaml_put_bool(
+            &mut counting_cfg,
+            "save_emplaced",
+            self.counting.save_emplaced,
+        );
+        yaml_put_bool(
+            &mut counting_cfg,
+            "save_observed",
+            self.counting.save_observed,
+        );
         yaml_put_i64(
             &mut counting_cfg,
             "shard_size",
@@ -1387,6 +1762,7 @@ impl SimulationConfig {
             yaml_put_f64(&mut root, "largest_crater", lc);
         }
 
+        // Morphology
         yaml_put_str(&mut root, "morphology", self.morphology.model.as_str());
         let mut morph_cfg = YamlHash::new();
         yaml_put_bool(
@@ -1394,6 +1770,20 @@ impl SimulationConfig {
             "conserve_volume",
             self.morphology.conserve_volume,
         );
+        yaml_put_f64(
+            &mut morph_cfg,
+            "critical_slope_angle",
+            self.morphology.critical_slope_angle_deg,
+        );
+        yaml_put_f64(&mut morph_cfg, "deg_beta", self.morphology.deg_beta);
+        yaml_put_f64(&mut morph_cfg, "deg_delta", self.morphology.deg_delta);
+        yaml_put_f64(&mut morph_cfg, "deg_eta", self.morphology.deg_eta);
+        yaml_put_f64(&mut morph_cfg, "deg_gamma", self.morphology.deg_gamma);
+        yaml_put_f64(&mut morph_cfg, "deg_kv1", self.morphology.deg_kv1);
+        yaml_put_f64(&mut morph_cfg, "deg_neq1", self.morphology.deg_neq1);
+        yaml_put_f64(&mut morph_cfg, "deg_psi_1", self.morphology.deg_psi_1);
+        yaml_put_f64(&mut morph_cfg, "deg_psi_2", self.morphology.deg_psi_2);
+        yaml_put_f64(&mut morph_cfg, "deg_rb", self.morphology.deg_rb);
         yaml_put_bool(&mut morph_cfg, "do_rays", self.morphology.do_rays);
         yaml_put_bool(
             &mut morph_cfg,
@@ -1411,6 +1801,19 @@ impl SimulationConfig {
             self.morphology.ejecta_soften_factor,
         );
         yaml_put_f64(&mut morph_cfg, "fe", self.morphology.fe);
+        yaml_put_i64(&mut morph_cfg, "ray_nmax", self.morphology.ray_nmax as i64);
+        yaml_put_i64(
+            &mut morph_cfg,
+            "ray_npatt",
+            self.morphology.ray_npatt as i64,
+        );
+        yaml_put_f64(&mut morph_cfg, "ray_p", self.morphology.ray_p);
+        yaml_put_i64(&mut morph_cfg, "ray_q", self.morphology.ray_q as i64);
+        yaml_put_f64(
+            &mut morph_cfg,
+            "ray_reduction",
+            self.morphology.ray_reduction,
+        );
         let mut reg_src = YamlHash::new();
         yaml_put_bool(
             &mut reg_src,
@@ -1436,6 +1839,7 @@ impl SimulationConfig {
             Yaml::Hash(morph_cfg),
         );
 
+        // Production
         yaml_put_str(&mut root, "production", self.production.model.as_str());
         let mut prod_cfg = YamlHash::new();
         yaml_put_f64(
@@ -1443,68 +1847,74 @@ impl SimulationConfig {
             "D_conversion_factor",
             self.production.d_conversion_factor,
         );
+        yaml_put_f64(&mut prod_cfg, "N1_coef", self.production.powerlaw_n1);
         yaml_put_f64(
             &mut prod_cfg,
             "N_conversion_factor",
             self.production.n_conversion_factor,
         );
+        yaml_put_str(&mut prod_cfg, "case", &self.production.zahnle_case);
+        yaml_put_bool(&mut prod_cfg, "decay", self.production.decay);
+        yaml_put_str(
+            &mut prod_cfg,
+            "generator_type",
+            &self.production.generator_type,
+        );
+        yaml_put_f64(&mut prod_cfg, "nj_15", self.production.nj_15);
+        yaml_put_f64(&mut prod_cfg, "slope", self.production.powerlaw_slope);
         yaml_put_str(&mut prod_cfg, "version", &self.production.version);
-        if self.production.model == ProductionModelKind::Zahnle {
-            yaml_put_str(&mut prod_cfg, "case", &self.production.zahnle_case);
-            yaml_put_bool(&mut prod_cfg, "decay", self.production.decay);
-            yaml_put_f64(&mut prod_cfg, "nj_15", self.production.nj_15);
-        } else if self.production.model == ProductionModelKind::KuiperBelt {
-            yaml_put_bool(&mut prod_cfg, "decay", self.production.decay);
-        } else if self.production.model == ProductionModelKind::PowerLaw {
-            yaml_put_f64(&mut prod_cfg, "N1_coef", self.production.powerlaw_n1);
-            yaml_put_f64(&mut prod_cfg, "slope", self.production.powerlaw_slope);
-            yaml_put_str(
-                &mut prod_cfg,
-                "generator_type",
-                &self.production.generator_type,
-            );
-        }
         if let Some(qf) = &self.production.quasimc_file {
             yaml_put_str(&mut prod_cfg, "quasimc_file", qf);
         }
-        if !self.production.protected_zones.is_empty()
-            && let Ok(pz_json) = serde_json::to_string(&self.production.protected_zones)
-        {
-            yaml_put_str(&mut prod_cfg, "protected_zones_json", &pz_json);
+        if !self.production.quasimc_craters.is_empty() && self.production.quasimc_file.is_none() {
+            yaml_put_serialized(
+                &mut prod_cfg,
+                "quasimc_craters",
+                &self.production.quasimc_craters,
+            )?;
+        }
+        if !self.production.protected_zones.is_empty() {
+            yaml_put_serialized(
+                &mut prod_cfg,
+                "protected_zones",
+                &self.production.protected_zones,
+            )?;
         }
         root.insert(
             Yaml::String("production_config".into()),
             Yaml::Hash(prod_cfg),
         );
 
+        // Projectile
         yaml_put_str(&mut root, "projectile", self.projectile.model.as_str());
         let mut proj_cfg = YamlHash::new();
         yaml_put_bool(&mut proj_cfg, "monte_carlo", self.projectile.monte_carlo);
+        yaml_put_f64(&mut proj_cfg, "projectile_angle", self.projectile.angle_deg);
         yaml_put_f64(&mut proj_cfg, "projectile_density", self.projectile.density);
-        if self.projectile.monte_carlo {
-            yaml_put_f64(
-                &mut proj_cfg,
-                "projectile_mean_velocity",
-                self.projectile.mean_velocity,
-            );
-        } else {
-            yaml_put_f64(
-                &mut proj_cfg,
-                "projectile_velocity",
-                self.projectile.velocity,
-            );
-            yaml_put_f64(&mut proj_cfg, "projectile_angle", self.projectile.angle_deg);
-            yaml_put_f64(
-                &mut proj_cfg,
-                "projectile_direction",
-                self.projectile.direction_deg,
-            );
+        yaml_put_f64(
+            &mut proj_cfg,
+            "projectile_direction",
+            self.projectile.direction_deg,
+        );
+        if let Some((lon, lat)) = self.projectile.location {
+            yaml_put_pair_f64(&mut proj_cfg, "projectile_location", (lon, lat));
         }
+        yaml_put_f64(
+            &mut proj_cfg,
+            "projectile_mean_velocity",
+            self.projectile.mean_velocity,
+        );
+        yaml_put_f64(
+            &mut proj_cfg,
+            "projectile_velocity",
+            self.projectile.velocity,
+        );
         root.insert(
             Yaml::String("projectile_config".into()),
             Yaml::Hash(proj_cfg),
         );
 
+        // RNG state
         if let Some(rs) = &self.rng_state {
             let mut rng_map = YamlHash::new();
             yaml_put_str(&mut rng_map, "generator", GENERATOR_NAME);
@@ -1518,122 +1928,159 @@ impl SimulationConfig {
             root.insert(Yaml::String("rng_state".into()), Yaml::Hash(rng_map));
         }
 
+        // Scaling
         yaml_put_str(&mut root, "scaling", self.scaling.model.as_str());
         let mut scal_cfg = YamlHash::new();
         yaml_put_f64(&mut scal_cfg, "K1", self.scaling.k1);
         yaml_put_f64(&mut scal_cfg, "Ybar", self.scaling.ybar);
+        yaml_put_f64(
+            &mut scal_cfg,
+            "complex_enlargement",
+            self.scaling.complex_enlargement,
+        );
+        yaml_put_f64(&mut scal_cfg, "final_exp", self.scaling.final_exp);
         yaml_put_str(&mut scal_cfg, "material", &self.scaling.material);
         yaml_put_f64(&mut scal_cfg, "mu", self.scaling.mu);
+        yaml_put_f64(
+            &mut scal_cfg,
+            "simple_enlargement",
+            self.scaling.simple_enlargement,
+        );
+        if let Some(dtr) = self.scaling.transition_diameter_override {
+            yaml_put_f64(&mut scal_cfg, "transition_diameter_override", dtr);
+        }
         root.insert(Yaml::String("scaling_config".into()), Yaml::Hash(scal_cfg));
 
-        if let Some(seed) = self.seed {
-            yaml_put_i64(&mut root, "seed", seed as i64);
+        match self.seed {
+            Some(seed) => yaml_put_i64(&mut root, "seed", seed as i64),
+            None => {
+                root.insert(Yaml::String("seed".into()), Yaml::Null);
+            }
         }
         yaml_put_str(&mut root, "sim_dir", &self.sim_dir.display().to_string());
         if let Some(sc) = self.smallest_crater {
             yaml_put_f64(&mut root, "smallest_crater", sc);
         }
 
+        // Subsurface (native YAML sequences of maps for `materials` and `deposits`)
         if self.subsurface.enabled {
             yaml_put_str(&mut root, "subsurface", "composition");
-            let mut sub_cfg = YamlHash::new();
-            yaml_put_bool(&mut sub_cfg, "enabled", true);
-            yaml_put_str(
-                &mut sub_cfg,
-                "basement_material",
-                &self.subsurface.basement_material,
-            );
-            yaml_put_f64(
-                &mut sub_cfg,
-                "basement_fragmented",
-                self.subsurface.basement_fragmented,
-            );
-            yaml_put_f64(
-                &mut sub_cfg,
-                "initial_regolith_m",
-                self.subsurface.initial_regolith_m,
-            );
-            yaml_put_f64(
-                &mut sub_cfg,
-                "secondary_mixing_factor",
-                self.subsurface.secondary_mixing_factor,
-            );
-            yaml_put_i64(
-                &mut sub_cfg,
-                "max_layers_per_face",
-                self.subsurface.max_layers_per_face as i64,
-            );
-            yaml_put_f64(
-                &mut sub_cfg,
-                "min_layer_thickness",
-                self.subsurface.min_layer_thickness,
-            );
-            yaml_put_f64(
-                &mut sub_cfg,
-                "merge_tolerance",
-                self.subsurface.merge_tolerance,
-            );
-            if let Ok(mj) = serde_json::to_string(&self.subsurface.materials) {
-                yaml_put_str(&mut sub_cfg, "materials_json", &mj);
-            }
-            if !self.subsurface.deposits.is_empty()
-                && let Ok(dj) = serde_json::to_string(&self.subsurface.deposits)
-            {
-                yaml_put_str(&mut sub_cfg, "deposits_json", &dj);
-            }
-            root.insert(
-                Yaml::String("subsurface_config".into()),
-                Yaml::Hash(sub_cfg),
-            );
         }
+        let mut sub_cfg = YamlHash::new();
+        yaml_put_bool(&mut sub_cfg, "enabled", self.subsurface.enabled);
+        yaml_put_str(
+            &mut sub_cfg,
+            "basement_material",
+            &self.subsurface.basement_material,
+        );
+        yaml_put_f64(
+            &mut sub_cfg,
+            "basement_fragmented",
+            self.subsurface.basement_fragmented,
+        );
+        yaml_put_f64(
+            &mut sub_cfg,
+            "initial_regolith_m",
+            self.subsurface.initial_regolith_m,
+        );
+        if let Some(ref ej) = self.subsurface.ejecta_material {
+            yaml_put_str(&mut sub_cfg, "ejecta_material", ej);
+        }
+        if let Some(ref br) = self.subsurface.breccia_material {
+            yaml_put_str(&mut sub_cfg, "breccia_material", br);
+        }
+        let tm_str = match self.subsurface.transport_mode {
+            TransportMode::InvertedStratigraphy => "inverted_stratigraphy",
+            TransportMode::WellMixed => "well_mixed",
+        };
+        yaml_put_str(&mut sub_cfg, "transport_mode", tm_str);
+        yaml_put_f64(
+            &mut sub_cfg,
+            "secondary_mixing_factor",
+            self.subsurface.secondary_mixing_factor,
+        );
+        yaml_put_serialized(
+            &mut sub_cfg,
+            "secondary_mixing_params",
+            &self.subsurface.secondary_mixing_params,
+        )?;
+        if let Some(ref abc) = self.subsurface.age_bin_config {
+            yaml_put_serialized(&mut sub_cfg, "age_bin_config", abc)?;
+        }
+        if !self.subsurface.glass_productions.is_empty() {
+            yaml_put_serialized(
+                &mut sub_cfg,
+                "glass_productions",
+                &self.subsurface.glass_productions,
+            )?;
+        }
+        yaml_put_i64(
+            &mut sub_cfg,
+            "max_layers_per_face",
+            self.subsurface.max_layers_per_face as i64,
+        );
+        yaml_put_f64(
+            &mut sub_cfg,
+            "min_layer_thickness",
+            self.subsurface.min_layer_thickness,
+        );
+        yaml_put_f64(
+            &mut sub_cfg,
+            "merge_tolerance",
+            self.subsurface.merge_tolerance,
+        );
+        yaml_put_serialized(&mut sub_cfg, "materials", &self.subsurface.materials)?;
+        if !self.subsurface.deposits.is_empty() {
+            yaml_put_serialized(&mut sub_cfg, "deposits", &self.subsurface.deposits)?;
+        }
+        root.insert(
+            Yaml::String("subsurface_config".into()),
+            Yaml::Hash(sub_cfg),
+        );
 
+        // Surface
         yaml_put_str(&mut root, "surface", self.surface.model.as_str());
         let mut surf_cfg = YamlHash::new();
-        match self.surface.model {
-            SurfaceModelKind::Icosphere => {
-                yaml_put_i64(&mut surf_cfg, "grid_level", self.surface.grid_level as i64);
-            }
-            SurfaceModelKind::Arbitrary => {
-                yaml_put_i64(
-                    &mut surf_cfg,
-                    "n_face",
-                    self.surface.arbitrary_n_face as i64,
-                );
-            }
-            SurfaceModelKind::HiResLocal | SurfaceModelKind::DataSurface => {
-                yaml_put_f64(&mut surf_cfg, "pix", self.surface.pix);
-                yaml_put_f64(&mut surf_cfg, "local_radius", self.surface.local_radius);
-                surf_cfg.insert(
-                    Yaml::String("local_location".into()),
-                    Yaml::Array(vec![
-                        Yaml::Real(format!("{:?}", self.surface.local_location.0)),
-                        Yaml::Real(format!("{:?}", self.surface.local_location.1)),
-                    ]),
-                );
-                yaml_put_f64(
-                    &mut surf_cfg,
-                    "superdomain_scale_factor",
-                    self.surface.superdomain_scale_factor,
-                );
-                if self.surface.model == SurfaceModelKind::DataSurface {
-                    surf_cfg.insert(
-                        Yaml::String("dem_file_list".into()),
-                        Yaml::Array(
-                            self.surface
-                                .dem_files
-                                .iter()
-                                .map(|s| Yaml::String(s.clone()))
-                                .collect(),
-                        ),
-                    );
-                    if let Some(sd) = &self.surface.superdomain_dem_file {
-                        yaml_put_str(&mut surf_cfg, "superdomain_dem_file", sd);
-                    }
-                }
-            }
+        yaml_put_i64(&mut surf_cfg, "grid_level", self.surface.grid_level as i64);
+        yaml_put_i64(
+            &mut surf_cfg,
+            "n_face",
+            self.surface.arbitrary_n_face as i64,
+        );
+        yaml_put_f64(&mut surf_cfg, "pix", self.surface.pix);
+        yaml_put_f64(&mut surf_cfg, "local_radius", self.surface.local_radius);
+        yaml_put_pair_f64(&mut surf_cfg, "local_location", self.surface.local_location);
+        if (self.surface.superdomain_scale_factor - (-1.0)).abs() > f64::EPSILON {
+            yaml_put_f64(
+                &mut surf_cfg,
+                "superdomain_scale_factor",
+                self.surface.superdomain_scale_factor,
+            );
+        }
+        if let Some(slope) = self.surface.superdomain_function_slope {
+            yaml_put_f64(&mut surf_cfg, "superdomain_function_slope", slope);
+        }
+        if let Some(exp) = self.surface.superdomain_function_exponent {
+            yaml_put_f64(&mut surf_cfg, "superdomain_function_exponent", exp);
+        }
+        if !self.surface.dem_files.is_empty() {
+            surf_cfg.insert(
+                Yaml::String("dem_file_list".into()),
+                Yaml::Array(
+                    self.surface
+                        .dem_files
+                        .iter()
+                        .map(|s| Yaml::String(s.clone()))
+                        .collect(),
+                ),
+            );
+        }
+        if let Some(ref sd) = self.surface.superdomain_dem_file {
+            yaml_put_str(&mut surf_cfg, "superdomain_dem_file", sd);
         }
         root.insert(Yaml::String("surface_config".into()), Yaml::Hash(surf_cfg));
 
+        // Target
         yaml_put_str(&mut root, "target", &self.target.name);
         let mut targ_cfg = YamlHash::new();
         yaml_put_f64(&mut targ_cfg, "radius", self.target.radius_m);
@@ -1687,6 +2134,67 @@ impl SimulationConfig {
     }
 }
 
+/// Split a single RFC 4180 CSV line into trimmed fields, honoring `"..."` quoted fields
+/// (including commas inside quotes and escaped `""` double-quotes).
+fn parse_csv_fields(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut chars = line.chars().peekable();
+
+    loop {
+        while matches!(chars.peek(), Some(' ' | '\t')) {
+            chars.next();
+        }
+        if chars.peek() == Some(&'"') {
+            chars.next();
+            let mut val = String::new();
+            while let Some(ch) = chars.next() {
+                if ch == '"' {
+                    if chars.peek() == Some(&'"') {
+                        chars.next();
+                        val.push('"');
+                    } else {
+                        break;
+                    }
+                } else {
+                    val.push(ch);
+                }
+            }
+            fields.push(val.trim().to_string());
+            while let Some(ch) = chars.next() {
+                if ch == ',' {
+                    if chars.peek().is_none() {
+                        fields.push(String::new());
+                        return fields;
+                    }
+                    break;
+                }
+            }
+            if chars.peek().is_none() {
+                break;
+            }
+        } else {
+            let mut val = String::new();
+            let mut hit_comma = false;
+            for ch in chars.by_ref() {
+                if ch == ',' {
+                    hit_comma = true;
+                    break;
+                }
+                val.push(ch);
+            }
+            fields.push(val.trim().to_string());
+            if !hit_comma {
+                break;
+            }
+            if chars.peek().is_none() {
+                fields.push(String::new());
+                break;
+            }
+        }
+    }
+    fields
+}
+
 /// Parse a Cratermaker Quasi-Monte Carlo CSV file (`name,latitude,longitude,diameter,production_time,...`).
 pub fn load_quasimc_csv(
     path: &Path,
@@ -1699,6 +2207,15 @@ pub fn load_quasimc_csv(
             path.display()
         ))
     })?;
+    load_quasimc_csv_str(&text, path, d_conversion_factor, n_conversion_factor)
+}
+
+fn load_quasimc_csv_str(
+    text: &str,
+    source_path: &Path,
+    d_conversion_factor: f64,
+    n_conversion_factor: f64,
+) -> Result<Vec<QuasiMcEntry>> {
     let mut lines = text
         .lines()
         .map(str::trim)
@@ -1706,9 +2223,9 @@ pub fn load_quasimc_csv(
     let Some(header_line) = lines.next() else {
         return Ok(Vec::new());
     };
-    let headers: Vec<String> = header_line
-        .split(',')
-        .map(|h| h.trim().to_ascii_lowercase())
+    let headers: Vec<String> = parse_csv_fields(header_line)
+        .into_iter()
+        .map(|h| h.to_ascii_lowercase())
         .collect();
     let col = |name: &str| headers.iter().position(|h| h == name);
 
@@ -1726,13 +2243,13 @@ pub fn load_quasimc_csv(
     let (Some(i_lat), Some(i_lon), Some(i_diam)) = (i_lat, i_lon, i_diam) else {
         return Err(CratermakerError::InvalidInput(format!(
             "QuasiMC CSV {} must contain latitude, longitude, and diameter columns",
-            path.display()
+            source_path.display()
         )));
     };
 
     let mut entries = Vec::new();
     for line in lines {
-        let fields: Vec<&str> = line.split(',').map(str::trim).collect();
+        let fields = parse_csv_fields(line);
         let get_f64 = |idx: Option<usize>| -> Option<f64> {
             idx.and_then(|i| fields.get(i))
                 .filter(|s| !s.is_empty())
@@ -1753,7 +2270,7 @@ pub fn load_quasimc_csv(
         let lon = (raw_lon + 180.0).rem_euclid(360.0) - 180.0;
         let name = i_name
             .and_then(|i| fields.get(i))
-            .map(|s| (*s).to_string())
+            .cloned()
             .unwrap_or_default();
 
         entries.push(QuasiMcEntry {
@@ -1770,6 +2287,81 @@ pub fn load_quasimc_csv(
         });
     }
     Ok(entries)
+}
+
+fn serde_value_to_yaml(val: &serde_json::Value) -> Yaml {
+    match val {
+        serde_json::Value::Null => Yaml::Null,
+        serde_json::Value::Bool(b) => Yaml::Boolean(*b),
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Yaml::Integer(i)
+            } else if let Some(u) = n.as_u64() {
+                match i64::try_from(u) {
+                    Ok(i) => Yaml::Integer(i),
+                    Err(_) => Yaml::Real(u.to_string()),
+                }
+            } else if let Some(f) = n.as_f64() {
+                Yaml::Real(format_yaml_f64(f))
+            } else {
+                Yaml::Null
+            }
+        }
+        serde_json::Value::String(s) => Yaml::String(s.clone()),
+        serde_json::Value::Array(arr) => Yaml::Array(arr.iter().map(serde_value_to_yaml).collect()),
+        serde_json::Value::Object(map) => {
+            let mut hash = YamlHash::new();
+            for (k, v) in map {
+                hash.insert(Yaml::String(k.clone()), serde_value_to_yaml(v));
+            }
+            Yaml::Hash(hash)
+        }
+    }
+}
+
+fn yaml_to_serde_value(node: &Yaml) -> serde_json::Value {
+    match node {
+        Yaml::Null | Yaml::BadValue => serde_json::Value::Null,
+        Yaml::Boolean(b) => serde_json::Value::Bool(*b),
+        Yaml::Integer(i) => serde_json::Value::Number((*i).into()),
+        Yaml::Real(r) => r
+            .parse::<f64>()
+            .ok()
+            .and_then(serde_json::Number::from_f64)
+            .map(serde_json::Value::Number)
+            .unwrap_or_else(|| serde_json::Value::String(r.clone())),
+        Yaml::String(s) => serde_json::Value::String(s.clone()),
+        Yaml::Array(arr) => serde_json::Value::Array(arr.iter().map(yaml_to_serde_value).collect()),
+        Yaml::Hash(map) => {
+            let mut obj = serde_json::Map::new();
+            for (k, v) in map {
+                let key = match k {
+                    Yaml::String(s) => s.clone(),
+                    Yaml::Integer(i) => i.to_string(),
+                    Yaml::Real(r) => r.clone(),
+                    Yaml::Boolean(b) => b.to_string(),
+                    _ => continue,
+                };
+                obj.insert(key, yaml_to_serde_value(v));
+            }
+            serde_json::Value::Object(obj)
+        }
+        Yaml::Alias(_) => serde_json::Value::Null,
+    }
+}
+
+fn yaml_put_serialized<T: Serialize>(map: &mut YamlHash, key: &str, value: &T) -> Result<()> {
+    let v = serde_json::to_value(value)?;
+    map.insert(Yaml::String(key.to_string()), serde_value_to_yaml(&v));
+    Ok(())
+}
+
+fn yaml_deserialize_field<T: DeserializeOwned>(node: &Yaml, key: &str) -> Option<T> {
+    let field = yaml_map_get(node, key)?;
+    if matches!(field, Yaml::Null) {
+        return None;
+    }
+    serde_json::from_value(yaml_to_serde_value(field)).ok()
 }
 
 fn yaml_map_get<'a>(node: &'a Yaml, key: &str) -> Option<&'a Yaml> {
@@ -1865,13 +2457,29 @@ fn yaml_put_i64(map: &mut YamlHash, key: &str, val: i64) {
     map.insert(Yaml::String(key.to_string()), Yaml::Integer(val));
 }
 
-fn yaml_put_f64(map: &mut YamlHash, key: &str, val: f64) {
-    let formatted = if val.fract() == 0.0 && val.abs() < 1e15 {
+fn format_yaml_f64(val: f64) -> String {
+    if val.fract() == 0.0 && val.abs() < 1e15 {
         format!("{val:.1}")
     } else {
         format!("{val}")
-    };
-    map.insert(Yaml::String(key.to_string()), Yaml::Real(formatted));
+    }
+}
+
+fn yaml_put_f64(map: &mut YamlHash, key: &str, val: f64) {
+    map.insert(
+        Yaml::String(key.to_string()),
+        Yaml::Real(format_yaml_f64(val)),
+    );
+}
+
+fn yaml_put_pair_f64(map: &mut YamlHash, key: &str, pair: (f64, f64)) {
+    map.insert(
+        Yaml::String(key.to_string()),
+        Yaml::Array(vec![
+            Yaml::Real(format_yaml_f64(pair.0)),
+            Yaml::Real(format_yaml_f64(pair.1)),
+        ]),
+    );
 }
 
 #[cfg(test)]
@@ -1905,5 +2513,304 @@ mod tests {
             assert_eq!(entries[0].name, "South Pole-Aitken");
             assert!((entries[0].diameter_m - 2.4e6).abs() < 1.0);
         }
+    }
+
+    #[test]
+    fn lossless_yaml_roundtrip_all_components_ctem_and_quoted_qmc() {
+        // Verify ScalingModelKind::Ctem canonical string and "richardson" alias
+        assert_eq!(ScalingModelKind::Ctem.as_str(), "ctem");
+        assert_eq!(ScalingModelKind::parse("ctem"), ScalingModelKind::Ctem);
+        assert_eq!(
+            ScalingModelKind::parse("richardson"),
+            ScalingModelKind::Ctem
+        );
+        let deser_ctem: ScalingModelKind = serde_json::from_str("\"ctem\"").unwrap();
+        let deser_rich: ScalingModelKind = serde_json::from_str("\"richardson\"").unwrap();
+        assert_eq!(deser_ctem, ScalingModelKind::Ctem);
+        assert_eq!(deser_rich, ScalingModelKind::Ctem);
+
+        // Verify canonical Display identifiers on schedule enums
+        assert_eq!(RunScheduleMode::Time.to_string(), "time");
+        assert_eq!(RunScheduleMode::NumberDensity.to_string(), "number_density");
+        assert_eq!(IntervalSubdivisionMode::Count.to_string(), "count");
+        assert_eq!(
+            IntervalSubdivisionMode::TimeInterval.to_string(),
+            "time_interval"
+        );
+
+        let cfg = SimulationConfig {
+            sim_dir: PathBuf::from("/tmp/test_sim_roundtrip"),
+            ask_overwrite: true,
+            seed: None,
+            rng_state: Some(
+                RngState::from_parts(
+                    GENERATOR_NAME,
+                    "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+                    3,
+                    98765,
+                )
+                .unwrap(),
+            ),
+            interval: 7,
+            time_ma: 2450.5,
+            elapsed_time_ma: 1349.5,
+            elapsed_n1: 42.25,
+            smallest_crater: Some(850.0),
+            largest_crater: Some(950_000.0),
+            target: TargetConfig {
+                name: "Europa".to_string(),
+                radius_m: 1560.8e3,
+                mass_kg: 4.798574e22,
+                material: "Ice".to_string(),
+                transition_scale_type: "ice".to_string(),
+                target_density: 920.0,
+            },
+            surface: SurfaceConfig {
+                model: SurfaceModelKind::DataSurface,
+                grid_level: 6,
+                pix: 75.0,
+                local_location: (-42.5, 19.25),
+                local_radius: 35_000.0,
+                superdomain_scale_factor: 120.0,
+                superdomain_function_slope: Some(0.085),
+                superdomain_function_exponent: Some(1.12),
+                dem_files: vec!["tile_a.tif".to_string(), "tile_b.tif".to_string()],
+                superdomain_dem_file: Some("global_dem.tif".to_string()),
+                arbitrary_n_face: 55_000,
+            },
+            subsurface: SubsurfaceConfig {
+                enabled: true,
+                materials: vec![
+                    MaterialSpec {
+                        name: "ice_shell".to_string(),
+                        bulk_density: 920.0,
+                        conductivity: 2.2,
+                        albedo: 0.65,
+                        flow: false,
+                        track_age: false,
+                    },
+                    MaterialSpec {
+                        name: "ejecta_blanket".to_string(),
+                        bulk_density: 850.0,
+                        conductivity: 1.1,
+                        albedo: 0.72,
+                        flow: false,
+                        track_age: true,
+                    },
+                ],
+                basement_material: "ice_shell".to_string(),
+                basement_fragmented: 0.15,
+                initial_regolith_m: 3.5,
+                ejecta_material: Some("ejecta_blanket".to_string()),
+                breccia_material: Some("ice_shell".to_string()),
+                transport_mode: TransportMode::WellMixed,
+                secondary_mixing_factor: 0.25,
+                secondary_mixing_params: SecondaryMixingParams {
+                    max_frac: 0.06,
+                    d_min: 0.005,
+                    h_ratio: 0.09,
+                    kp1: 0.31,
+                },
+                age_bin_config: Some(AgeBinConfig::new(3000.0, 0.0, 100.0).unwrap()),
+                glass_productions: vec![GlassProductionConfig {
+                    material_id: 1,
+                    glass_fraction: 0.08,
+                    onset_radius_ratio: 5.0,
+                    shock_radius_ratio: 1.6,
+                    melt_energy: 3.1e6,
+                    source_material_id: Some(0),
+                    min_crater_distance: Some(1000.0),
+                    max_crater_distance: Some(500_000.0),
+                    crater_name: Some("Pwyll".to_string()),
+                    emplace_interior_melt: true,
+                    track_age: true,
+                }],
+                max_layers_per_face: 48,
+                min_layer_thickness: 2e-4,
+                merge_tolerance: 5e-3,
+                deposits: vec![SubsurfaceDepositSpec {
+                    label: "Cryovolcanic Unit".to_string(),
+                    material_name: "ejecta_blanket".to_string(),
+                    thickness_m: 45.0,
+                    fragmented: 0.2,
+                    age_ma: Some(1800.0),
+                    add_to_surface_elevation: true,
+                    shape: RegionShape::SphericalPolygon {
+                        vertices_lonlat: vec![(-10.0, -5.0), (10.0, -5.0), (0.0, 12.0)],
+                    },
+                }],
+            },
+            counting: CountingConfig {
+                enabled: true,
+                count_superdomain: true,
+                save_observed: false,
+                save_emplaced: true,
+                d_over_d_cutoff: 0.032,
+                shard_size: 25,
+            },
+            projectile: ProjectileConfig {
+                model: ProjectileModelKind::Comets,
+                monte_carlo: true,
+                mean_velocity: 26_500.0,
+                velocity: 21_200.0,
+                angle_deg: 37.5,
+                direction_deg: 128.0,
+                location: Some((14.2, -33.8)),
+                density: 950.0,
+            },
+            scaling: ScalingConfig {
+                model: ScalingModelKind::Ctem,
+                material: "Ice".to_string(),
+                k1: 0.18,
+                mu: 0.52,
+                ybar: 1.2e6,
+                simple_enlargement: 0.86,
+                complex_enlargement: 1.07,
+                final_exp: 0.165,
+                transition_diameter_override: Some(3_400.0),
+            },
+            production: ProductionConfig {
+                model: ProductionModelKind::Zahnle,
+                version: "Europa".to_string(),
+                zahnle_case: "B".to_string(),
+                decay: false,
+                nj_15: 2.4e-7,
+                powerlaw_n1: 1.2e-4,
+                powerlaw_slope: -2.8,
+                generator_type: "projectile".to_string(),
+                d_conversion_factor: 500.0,
+                n_conversion_factor: 1.0e10,
+                quasimc_file: None,
+                quasimc_craters: vec![QuasiMcEntry {
+                    name: "Pwyll".to_string(),
+                    lon_deg: -88.6,
+                    lat_deg: -25.2,
+                    diameter_m: 45_000.0,
+                    sequence: Some(1),
+                    time_ma: Some(50.0),
+                    time_stdev_ma: Some(10.0),
+                    prod_d_m: None,
+                    prod_n_si: None,
+                    prod_n_stdev_si: None,
+                }],
+                protected_zones: vec![ProtectedZoneSpec {
+                    lon_deg: -88.6,
+                    lat_deg: -25.2,
+                    radius_m: 60_000.0,
+                    max_diameter_m: 20_000.0,
+                    standoff_radii: 2.5,
+                    time_start_ma: Some(500.0),
+                    time_end_ma: Some(10.0),
+                }],
+            },
+            morphology: MorphologyConfig {
+                model: MorphologyModelKind::BasicMoon,
+                do_rays: false,
+                do_slope_collapse: false,
+                do_subpixel_degradation: false,
+                conserve_volume: false,
+                ejecta_soften_factor: 0.65,
+                critical_slope_angle_deg: 29.5,
+                fe: 75.0,
+                deg_rb: 1200.0,
+                deg_psi_1: 1.8,
+                deg_psi_2: 2.1,
+                deg_delta: 0.42,
+                deg_kv1: 0.33,
+                deg_neq1: 0.08,
+                deg_eta: 1.9,
+                deg_gamma: 2.35,
+                deg_beta: 1.75,
+                ray_nmax: 24,
+                ray_npatt: 12,
+                ray_reduction: 0.45,
+                ray_p: 3.5,
+                ray_q: 7,
+                regolith_ejecta: false,
+                regolith_breccia_lens: true,
+                regolith_diffusion: false,
+                regolith_slope_collapse: true,
+            },
+        };
+
+        let yaml = cfg.to_yaml_string().expect("emit lossless yaml");
+        // Verify native YAML sequences are emitted instead of legacy *_json strings
+        assert!(!yaml.contains("materials_json"));
+        assert!(!yaml.contains("deposits_json"));
+        assert!(!yaml.contains("protected_zones_json"));
+        assert!(yaml.contains("scaling: ctem"));
+
+        let rt = SimulationConfig::from_yaml_str(&yaml).expect("parse lossless yaml");
+        assert_eq!(rt.seed, None);
+        assert_eq!(rt.rng_state, cfg.rng_state);
+        assert_eq!(rt.target, cfg.target);
+        assert_eq!(rt.surface, cfg.surface);
+        assert_eq!(rt.counting, cfg.counting);
+        assert_eq!(rt.projectile, cfg.projectile);
+        assert_eq!(rt.scaling, cfg.scaling);
+        assert_eq!(rt.production, cfg.production);
+        assert_eq!(rt.morphology, cfg.morphology);
+        assert_eq!(rt.subsurface.enabled, cfg.subsurface.enabled);
+        assert_eq!(rt.subsurface.transport_mode, TransportMode::WellMixed);
+        assert_eq!(
+            rt.subsurface.ejecta_material,
+            cfg.subsurface.ejecta_material
+        );
+        assert_eq!(
+            rt.subsurface.breccia_material,
+            cfg.subsurface.breccia_material
+        );
+        assert_eq!(
+            rt.subsurface.secondary_mixing_params,
+            cfg.subsurface.secondary_mixing_params
+        );
+        assert_eq!(rt.subsurface.age_bin_config, cfg.subsurface.age_bin_config);
+        assert_eq!(
+            rt.subsurface.glass_productions,
+            cfg.subsurface.glass_productions
+        );
+        assert_eq!(rt.subsurface.deposits, cfg.subsurface.deposits);
+        assert_eq!(rt.subsurface.materials.len(), 2);
+
+        // Verify legacy *_json fallback + "richardson" alias still parse cleanly
+        let legacy_yaml = format!(
+            "scaling: richardson\n\
+             production_config:\n\
+             \x20 protected_zones_json: '{}'\n\
+             subsurface: composition\n\
+             subsurface_config:\n\
+             \x20 materials_json: '{}'\n\
+             \x20 deposits_json: '{}'\n",
+            serde_json::to_string(&cfg.production.protected_zones).unwrap(),
+            serde_json::to_string(&cfg.subsurface.materials).unwrap(),
+            serde_json::to_string(&cfg.subsurface.deposits).unwrap(),
+        );
+        let legacy = SimulationConfig::from_yaml_str(&legacy_yaml).expect("parse legacy yaml");
+        assert_eq!(legacy.scaling.model, ScalingModelKind::Ctem);
+        assert_eq!(
+            legacy.production.protected_zones,
+            cfg.production.protected_zones
+        );
+        assert_eq!(legacy.subsurface.deposits, cfg.subsurface.deposits);
+        assert_eq!(legacy.subsurface.materials.len(), 2);
+        assert_eq!(legacy.subsurface.materials[0].name, "ice_shell");
+
+        // Verify quoted CSV fields in load_quasimc_csv
+        let csv_sample = "name,latitude,longitude,diameter,production_time\n\
+                          \"Basin, North\",12.5,-45.0,120000.0,3850.0\n\
+                          \"\"\"Quoted\"\" Rim, East\",-8.25,210.0,64000.0,3200.0\n";
+        let qmc = load_quasimc_csv_str(csv_sample, Path::new("mem.csv"), 1000.0, 1e12).unwrap();
+        assert_eq!(qmc.len(), 2);
+        assert_eq!(qmc[0].name, "Basin, North");
+        assert!((qmc[0].diameter_m - 120_000.0).abs() < 1e-6);
+        assert_eq!(qmc[1].name, "\"Quoted\" Rim, East");
+        assert!((qmc[1].lon_deg - (-150.0)).abs() < 1e-6);
+
+        // Verify set_projectile_population updates velocity and density for target
+        let mut pcfg = SimulationConfig::default();
+        pcfg.apply_target_defaults("Moon");
+        pcfg.set_projectile_population(ProjectileModelKind::Comets);
+        assert_eq!(pcfg.projectile.model, ProjectileModelKind::Comets);
+        assert!((pcfg.projectile.density - DEFAULT_COMET_DENSITY).abs() < 1e-9);
     }
 }

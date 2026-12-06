@@ -365,7 +365,7 @@ class BasicMoonCrater(MorphologyCrater):
             hfield_seed=None if hfield_seed is None else int(hfield_seed),
             ray_seed=None if ray_seed is None else int(ray_seed),
         )
-        return cls(crater=crater, morphology=morphology, **kwargs)
+        return cls(_raw_init=True, crater=crater, morphology=morphology, **kwargs)
 
     @property
     def rim_height(self) -> float | None:

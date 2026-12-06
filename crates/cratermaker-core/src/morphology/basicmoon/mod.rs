@@ -22,7 +22,8 @@ pub use params::{
 pub use profile::{
     SCARP_BACK_SLOPE, basicmoon_parts, basicmoon_parts_one, basicmoon_profile,
     basicmoon_profile_one, combine_profile, crater_profile_function, ejecta_profile_function, rmax,
-    rmax_with_degradation, scarp_function, volume_integrand,
+    rmax_with_degradation, scarp_function, volume_integrand, volume_integrand_fracs,
+    volume_integrand_fracs_parts,
 };
 pub(crate) use profile::{ejecta_rim_function, interior_wall_elevation, upliftfunc};
 pub use rays::{
@@ -31,10 +32,12 @@ pub use rays::{
 };
 
 pub use crate::morphology::morphometry::{
-    MorphometryOverrides, MorphometrySettings, NewCrater, RealMoonPeak, RealMoonPeakGiven,
-    SampledBasicMoonMorphometry, estimate_volume, nominal_nonsimple_relief, nominal_simple_relief,
-    peak_ring_fraction, realmoon_peak_height, sample_basicmoon_morphometry, sample_new_craters,
-    sample_realmoon_peak, solve_ejecta_volume_balance,
+    COMPLEX_X_MAX, MorphometryOverrides, MorphometrySettings, NewCrater, RealMoonPeak,
+    RealMoonPeakGiven, SIMPLE_X_MIN, SampledBasicMoonMorphometry, estimate_volume,
+    nominal_nonsimple_relief, nominal_relief, nominal_simple_relief, peak_ring_fraction,
+    realmoon_peak_height, sample_basicmoon_morphometry, sample_new_craters, sample_realmoon_peak,
+    sample_realmoon_peak_from_scalars, solve_ejecta_volume_balance,
+    solve_ejecta_volume_balance_for_radius,
 };
 
 #[cfg(test)]

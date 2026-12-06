@@ -119,12 +119,13 @@ class TestSurface(unittest.TestCase):
     def test_update_elevation(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             surface = Surface(sim_dir=simdir, grid_level=gridlevel, target=target, reset=True)
+            rng = np.random.default_rng(42)
             # Test with valid elevation data
-            new_elev = np.random.rand(surface.uxds.uxgrid.n_node)  # Generate random elevation data
+            new_elev = rng.random(surface.uxds.uxgrid.n_node)  # Generate deterministic elevation data
             surface.update_elevation(new_elev)
 
             # Test with invalid elevation data (wrong size)
-            new_elev = np.random.rand(surface.uxds.uxgrid.n_node + 1)  # Incorrect size
+            new_elev = rng.random(surface.uxds.uxgrid.n_node + 1)  # Incorrect size
 
             # Expect ValueError for incorrect size
             with self.assertRaises(ValueError):
@@ -162,7 +163,7 @@ class TestSurface(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             surface = Surface(sim_dir=simdir, grid_level=gridlevel, target=target, reset=True)
 
-            location = get_random_location()[0]
+            location = get_random_location(rng=Rng(seed=42))[0]
             lon = location[0]
             lat = location[1]
 
@@ -209,7 +210,7 @@ class TestSurface(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             surface = Surface(sim_dir=simdir, grid_level=gridlevel, target=target, reset=True)
 
-            location = get_random_location()[0]
+            location = get_random_location(rng=Rng(seed=42))[0]
             lon = location[0]
             lat = location[1]
 
@@ -306,7 +307,7 @@ class TestSurface(unittest.TestCase):
     def test_get_random_on_face(self):
         # Tests that the random location is within the face we expect
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
-            surface = Surface(sim_dir=simdir, grid_level=gridlevel, target=target, reset=True)
+            surface = Surface(sim_dir=simdir, grid_level=gridlevel, target=target, seed=42, reset=True)
             n_per_face = 10
             for original_face_index in range(surface.n_face):
                 for _ in range(n_per_face):

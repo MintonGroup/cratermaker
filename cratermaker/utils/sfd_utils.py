@@ -62,6 +62,31 @@ EQUILIBRIUM_MODELS: dict[str, tuple[float, str]] = {
     name: (f_geom, label) for name, f_geom, label in counting_bindings.equilibrium_models()
 }
 
+# Melosh (1989) geometric crater saturation coefficient: N(>D) = 1.54 * D^-2.
+GEOMETRIC_SATURATION_FACTOR: float = float(
+    getattr(
+        counting_bindings,
+        "MELOSH_GEOM_SATURATION_COEF",
+        getattr(
+            counting_bindings,
+            "GEOMETRIC_SATURATION_FACTOR",
+            counting_bindings.geometric_saturation_sfd(np.array([1.0], dtype=np.float64), "cumulative")[0],
+        ),
+    )
+)
+
+# Radius-normalized geometric saturation coefficient N(>r) * r^2 = (1.54 / 4) = 0.385 (Melosh 1989; Minton et al. 2019).
+NEQ1_GEOMETRIC_SATURATION_FACTOR: float = 0.25 * GEOMETRIC_SATURATION_FACTOR
+
+# Hartmann (1984) empirical equilibrium fraction of geometric saturation (0.10; Minton et al. 2019).
+HARTMANN_EQUILIBRIUM_FACTOR: float = float(
+    getattr(
+        counting_bindings,
+        "HARTMANN_EQUILIBRIUM_FACTOR",
+        EQUILIBRIUM_MODELS["hartmann1984"][0],
+    )
+)
+
 
 @dataclass
 class SFDResult:

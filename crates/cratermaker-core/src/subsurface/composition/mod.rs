@@ -26,14 +26,21 @@ pub use physics::{
     minton_costello_secondary_lambda_with_params, oberbeck_mixing_ratio,
     sample_secondary_poisson_depth, sample_secondary_poisson_depth_with_params,
 };
-pub use stack::CompositionStack;
+pub use stack::{
+    BoreholeLayerSummary, BoreholeSummary, CompositionStack, extract_regolith_fallback_borehole,
+};
 pub use transport::{
     CraterTransportConfig, apply_crater_transport, apply_interior_melt_sheet,
     apply_lateral_transport, apply_structural_deformation,
 };
 pub use types::{
-    AgeBinConfig, CraterEventInfo, GlassProductionConfig, MaterialSpec, SampledCoreArrays,
-    TransportMode, hash_crater_name,
+    AgeBinConfig, CraterEventInfo, DEFAULT_AGE_PDF_POINTS, DEFAULT_AGE_SAMPLE_DEPTH_M,
+    DEFAULT_AGE_SIGMA_MA, DEFAULT_EXCAVATION_RATIO, DEFAULT_GLASS_FRACTION,
+    DEFAULT_GLASS_ONSET_RADIUS_RATIO, DEFAULT_MATERIAL_ALBEDO, DEFAULT_MATERIAL_CONDUCTIVITY,
+    DEFAULT_MATERIAL_DENSITY, DEFAULT_MAX_LAYERS_PER_FACE, DEFAULT_MELT_ENERGY_J_KG,
+    DEFAULT_MERGE_TOLERANCE_M, DEFAULT_MIN_LAYER_THICKNESS_M, DEFAULT_REGOLITH_THRESHOLD,
+    DEFAULT_SECONDARY_MIXING_FACTOR, DEFAULT_SHOCK_RADIUS_RATIO, GlassProductionConfig,
+    MaterialSpec, SampledCoreArrays, TransportMode, hash_crater_name,
 };
 
 #[cfg(test)]
@@ -867,5 +874,36 @@ mod tests {
             (total_melt_vol - expected_melt_vol).abs() / expected_melt_vol < 1e-12,
             "total ejected melt volume {total_melt_vol} != expected {expected_melt_vol}"
         );
+    }
+
+    #[test]
+    fn test_borehole_extraction_and_fallback() {
+        let mut stack = CompositionStack::new(2);
+        stack
+            .add_material(MaterialSpec::new("anorthosite"))
+            .unwrap();
+        stack.add_material(MaterialSpec::new("basalt")).unwrap();
+        stack.set_basement_uniform("anorthosite", 0.0).unwrap();
+        stack.columns[0].push(8.0, &[0.0, 1.0], 0.0, 1e-3, 1e-4, 64);
+        stack.columns[0].push(2.0, &[0.3, 0.7], 1.0, 1e-3, 1e-4, 64);
+
+        let bh = stack.extract_borehole(0).unwrap();
+        assert_eq!(bh.face_idx, 0);
+        assert_eq!(bh.layers.len(), 2);
+        assert_eq!(bh.layers[0].material_name, "basalt (70%)");
+        assert_eq!(bh.layers[0].dominant_material_index, Some(1));
+        assert!((bh.layers[0].depth_top_m - 0.0).abs() < 1e-12);
+        assert!((bh.layers[0].depth_bottom_m - 2.0).abs() < 1e-12);
+        assert_eq!(bh.layers[1].material_name, "basalt");
+        assert!((bh.total_depth_m - 10.0).abs() < 1e-12);
+        assert_eq!(bh.basement_name, "anorthosite");
+        assert_eq!(bh.basement_material_index, Some(0));
+        assert!(stack.extract_borehole(99).is_none());
+
+        let fb = extract_regolith_fallback_borehole(1, 3.5, "lunar crust");
+        assert_eq!(fb.layers.len(), 1);
+        assert_eq!(fb.layers[0].material_name, "regolith");
+        assert!((fb.total_depth_m - 3.5).abs() < 1e-12);
+        assert_eq!(fb.basement_name, "lunar crust");
     }
 }

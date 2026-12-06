@@ -13,7 +13,7 @@ Repository Layout
 
     cratermaker/
     ├── crates/
-    │   ├── cratermaker-core/        # Pure, Python-agnostic Rust core engine
+    │   ├── cratermaker-core/        # Front-end-agnostic Rust core engine (optional GDAL feature)
     │   ├── cratermaker-gui/         # Standalone 3D GUI workbench (Iced + wgpu)
     │   └── cratermaker-py/          # Thin PyO3 / NumPy FFI binding crate -> cratermaker.bindings
     ├── cratermaker/                 # Python package
@@ -28,22 +28,22 @@ Repository Layout
     ├── benchmarks/                  # Cross-release performance & memory benchmark suite
     └── buildscripts/                # Versioning and Git hook installation scripts
 
-Three-Layer Crate Separation
-============================
+Four-Layer Architecture
+=======================
 
 1. ``crates/cratermaker-core`` (Pure Rust Core)
 -----------------------------------------------
 
-All compute-intensive algorithms and storage codecs live in ``cratermaker-core``:
+All compute-intensive algorithms, scientific constants, and storage codecs live in ``cratermaker-core``:
 
-- **Zero Python coupling**: ``cratermaker-core`` must **never** depend on ``pyo3`` or ``numpy``. Array indices use native Rust ``usize`` slices (``&[usize]``), and fallible operations return ``Result<T, CratermakerError>`` (defined with ``thiserror`` in ``src/error.rs``).
-- **Submodule organization**: Large domains are split into focused submodules—for example, ``subsurface::composition`` (``types``, ``age``, ``column``, ``physics``, ``stack``, ``io``, ``transport``), ``morphology::basicmoon`` (``params``, ``crater``, ``profile``, ``rays``, ``degradation``), ``surface`` (``geodesy``, ``grid``, ``kdtree``, ``meshgen``, ``ragged``, ``reference``, ``region``, ``diffusion``, ``slope``, ``noise``, ``storage``), and ``counting`` (``rim``, ``depthcount``, ``storage``). Shared Zarr/Parquet persistence helpers reside in ``storage_common.rs``.
+- **Front-end-agnostic implementation**: Implements all physics, meshes, morphology, subsurface stratigraphy, counting, SFD statistics, Zarr/Parquet persistence, and an optional GDAL GIS/simulation engine (``features = ["gdal"]``, used by ``cratermaker-gui``). ``cratermaker-core`` must **never** depend on ``pyo3``, ``numpy``, or GUI crates. Array indices use native Rust ``usize`` slices (``&[usize]``), and fallible operations return ``Result<T, CratermakerError>`` (defined with ``thiserror`` in ``src/error.rs``).
+- **Submodule organization**: Large domains are split into focused submodules—for example, ``subsurface::composition`` (``types``, ``age``, ``column``, ``physics``, ``stack``, ``io``, ``transport``), ``morphology::basicmoon`` (``params``, ``crater``, ``profile``, ``rays``, ``degradation``), ``surface`` (``geodesy``, ``grid``, ``kdtree``, ``meshgen``, ``ragged``, ``reference``, ``region``, ``diffusion``, ``slope``, ``noise``, ``storage``), ``counting`` (``rim``, ``depthcount``, ``storage``), and ``simulation`` (when ``gdal`` is enabled). Shared Zarr/Parquet persistence helpers reside in ``storage_common.rs``.
 - **Deterministic RNG**: All stochastic sampling in Rust uses ``ChaCha8Rng`` (via ``crate::rng::Rng``) with explicit seeds or serializable stream states so simulations are bit-reproducible across platforms and resumption intervals.
 
 2. ``crates/cratermaker-py`` (PyO3 FFI Layer)
 ---------------------------------------------
 
-``cratermaker-py`` compiles to the ``cratermaker.bindings`` extension module and is strictly a translation boundary:
+``cratermaker-py`` compiles to the ``cratermaker.bindings`` extension module and is strictly a thin PyO3 + ``rust-numpy`` FFI translation boundary with zero computation or scientific constants:
 
 - **No physics or domain defaults**: Default physical constants, scaling relationships, and numerical loops belong in ``cratermaker-core``, not in ``cratermaker-py``.
 - **Release the GIL**: Any call into parallel Rayon loops, large array transformations, or Zarr/Parquet disk I/O must release Python's GIL via ``py.detach(|| ...)``.
@@ -51,10 +51,18 @@ All compute-intensive algorithms and storage codecs live in ``cratermaker-core``
 - **Error mapping**: Convert ``CratermakerError`` to idiomatic Python exceptions (``ValueError``, ``OSError``, ``RuntimeError``) via ``crate::convert::to_py_err``.
 - **Type stubs**: Every exported submodule, class, method, function, and constant must have a matching signature in ``cratermaker/bindings.pyi``.
 
-3. ``cratermaker/`` (Python Package)
-------------------------------------
+3. ``crates/cratermaker-gui`` (Native 3D Desktop Workbench)
+-----------------------------------------------------------
 
-The Python layer provides the user-facing object model, configuration persistence, scientific catalogues, 2D/3D plotting, GIS export, and CLI:
+``cratermaker-gui`` is a native cross-platform 3D desktop simulation and visualization workbench built on ``iced`` + ``wgpu`` (launched via ``cargo run --release -p cratermaker-gui`` or ``cratermaker gui``):
+
+- **Strict core boundary**: Interfaces strictly with ``cratermaker-core`` (with ``features = ["gdal"]``) and never depends on Python or ``cratermaker-py``.
+- **Shared simulation & storage format**: Reads and writes the exact same ``cratermaker.yaml``, ``data/grid.zarr``, ``data/surface.zarr``, and ``data/craters.parquet`` simulation directories as the Python front-end, and supports headless offscreen PNG rendering alongside interactive GPU exploration.
+
+4. ``cratermaker/`` (Python Front-End & CLI)
+--------------------------------------------
+
+The Python front-end provides the ergonomic API, UXarray/xarray/PyVista/Matplotlib visualization helpers, GIS export utilities, and the ``cratermaker`` CLI:
 
 - **Lazy top-level imports**: ``cratermaker/__init__.py`` uses PEP 562 ``__getattr__`` lazy loading so ``import cratermaker`` stays fast (~30 ms) without eagerly importing ``matplotlib``, ``pyvista``, ``geopandas``, or ``rasterio``. Defer heavy visualization and GIS imports to the methods that use them.
 - **Private mixin submodules**: Every ``cratermaker/components/<pkg>/__init__.py`` calls ``import_components(__name__, __path__)`` (``skip_private=True``) to auto-discover registered component implementations. Internal helper or mixin modules inside component packages **must** begin with an underscore (e.g., ``_storage.py``, ``_export.py``, ``_plotting.py``, ``_raster.py``, ``_quasimc.py``) so ``import_components`` skips scanning them as plug-in models.

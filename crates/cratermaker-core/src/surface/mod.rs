@@ -12,6 +12,7 @@ pub mod reference;
 pub mod region;
 pub mod slope;
 pub mod storage;
+pub mod vtksz;
 
 pub(crate) use diffusion::apply_diffusion_with_topology;
 pub use diffusion::{

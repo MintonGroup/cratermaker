@@ -1,6 +1,6 @@
 //! Explicit finite-volume topographic diffusion and active-edge solver.
 
-use super::geodesy::{compute_dt_max, extract_edge_faces};
+use super::geodesy::extract_edge_faces;
 use super::{EdgeTransfer, LocalSurfaceView, extract_usize_face_indices};
 use crate::{ArrayResult, Result};
 use ndarray::prelude::*;
@@ -138,8 +138,38 @@ impl DiffusionTopology {
     }
 }
 
+/// Compute the maximum stable explicit time step directly from a prebuilt [`DiffusionTopology`].
+fn compute_dt_max_from_topology(
+    face_kappa: ArrayView1<'_, f64>,
+    region: &LocalSurfaceView<'_>,
+    topology: &DiffusionTopology,
+) -> f64 {
+    let mut inverse_dt_sum = vec![0.0_f64; region.n_face];
+    for (e, &[f1, f2]) in topology.edge_faces.iter().enumerate() {
+        if f1 == usize::MAX {
+            continue;
+        }
+        let k_avg = 0.5 * (face_kappa[f1] + face_kappa[f2]);
+        if k_avg > 0.0 {
+            let distance = region.edge_face_distance[e];
+            let length = region.edge_length[e];
+            inverse_dt_sum[f1] += 2.0 * k_avg * length / (distance * region.face_area[f1]);
+            inverse_dt_sum[f2] += 2.0 * k_avg * length / (distance * region.face_area[f2]);
+        }
+    }
+    inverse_dt_sum
+        .into_iter()
+        .filter(|&x| x > 0.0)
+        .map(|x| 1.0 / x)
+        .fold(f64::INFINITY, f64::min)
+}
+
 /// Same as `apply_diffusion`, but reuses (or lazily builds) the region's `DiffusionTopology`, so that repeated calls on the same
-/// region (e.g. from `slope_collapse`) do not rebuild it.
+/// region (e.g. from `slope_collapse` or `form_crater`) do not rebuild it.
+///
+/// Automatically short-circuits in `O(n)` time when diffusivity is zero everywhere or `face_variable` has zero gradient across
+/// active edges, and dispatches to [`diffuse_active_edges`] when diffusivity is localized (`<= 50%` of faces active, such as
+/// proximal ejecta burial softening inside a wide distal ray region), preserving exact summation order and mass conservation.
 pub(crate) fn apply_diffusion_with_topology(
     face_kappa: ArrayView1<'_, f64>,
     face_variable: ArrayView1<'_, f64>,
@@ -147,11 +177,92 @@ pub(crate) fn apply_diffusion_with_topology(
     topology: &mut Option<DiffusionTopology>,
     record_transfers: bool,
 ) -> Result<(Array1<f64>, Vec<EdgeTransfer>)> {
-    // Compute initial dt von neumann stability condition
-    let dt_max = compute_dt_max(face_kappa, region);
+    let n_face = region.n_face;
+    let mut face_delta = Array1::<f64>::zeros(n_face);
+    if n_face <= 1 {
+        return Ok((face_delta, Vec::new()));
+    }
 
-    let mut face_delta = Array1::<f64>::zeros(region.n_face);
+    // Fast O(N) check: if `face_variable` is globally constant (e.g. an uncratered flat surface) or no face has positive
+    // diffusivity, every edge flux is identically zero for all substeps.
+    let first_val = face_variable[0];
+    let mut all_equal = first_val.is_finite();
+    let mut active_count = 0usize;
+    for f in 0..n_face {
+        if face_kappa[f] > 0.0 {
+            active_count += 1;
+        }
+        if all_equal && face_variable[f] != first_val {
+            all_equal = false;
+        }
+    }
+    if active_count == 0 || all_equal {
+        return Ok((face_delta, Vec::new()));
+    }
 
+    let topology = topology.get_or_insert_with(|| DiffusionTopology::new(region));
+    let edge_faces = &topology.edge_faces;
+
+    // Sparse fast path: when diffusivity is localized to at most half the region's faces, restrict all CFL substeps to the
+    // active edges and their incident faces (producing identical results in edge summation order).
+    if active_count * 2 <= n_face {
+        let active: Vec<usize> = (0..n_face).filter(|&f| face_kappa[f] > 0.0).collect();
+        let has_active_gradient = active.iter().any(|&f| {
+            topology.incidence_of(f).iter().any(|&(e, _)| {
+                let [f1, f2] = edge_faces[e];
+                f1 != usize::MAX && face_variable[f1] != face_variable[f2]
+            })
+        });
+        if !has_active_gradient {
+            return Ok((face_delta, Vec::new()));
+        }
+
+        let kappa_cow = face_kappa.as_standard_layout();
+        let kappa_slice = kappa_cow.as_slice().expect("standard layout slice");
+        let mut scratch = ActiveDiffusionScratch::new(n_face, edge_faces.len());
+        let mut net_edge_vol = if record_transfers {
+            vec![0.0f64; edge_faces.len()]
+        } else {
+            Vec::new()
+        };
+        let mut touched = Vec::new();
+        diffuse_active_edges(
+            &active,
+            kappa_slice,
+            face_variable,
+            region,
+            topology,
+            &mut scratch,
+            if record_transfers {
+                Some(&mut net_edge_vol)
+            } else {
+                None
+            },
+            &mut touched,
+        );
+        for (f, d) in touched {
+            face_delta[f] = d;
+        }
+        let transfers = if record_transfers {
+            edge_volumes_to_transfers(edge_faces, &net_edge_vol)
+        } else {
+            Vec::new()
+        };
+        return Ok((face_delta, transfers));
+    }
+
+    // Dense path: verify at least one active edge has a nonzero elevation difference before running substeps.
+    let has_gradient = edge_faces.iter().any(|&[f1, f2]| {
+        f1 != usize::MAX
+            && (face_kappa[f1] + face_kappa[f2]) > 0.0
+            && face_variable[f1] != face_variable[f2]
+    });
+    if !has_gradient {
+        return Ok((face_delta, Vec::new()));
+    }
+
+    // Compute initial dt von Neumann stability condition from the prebuilt topology.
+    let dt_max = compute_dt_max_from_topology(face_kappa, region, topology);
     if !dt_max.is_finite() || dt_max <= 0.0 {
         return Ok((face_delta, Vec::new()));
     }
@@ -160,8 +271,6 @@ pub(crate) fn apply_diffusion_with_topology(
     let dt = 1.0 / nloops as f64;
     let fac = dt / 2.0;
 
-    let topology = topology.get_or_insert_with(|| DiffusionTopology::new(region));
-    let edge_faces = &topology.edge_faces;
     let offsets = &topology.offsets;
     let incidence = &topology.incidence;
     let mut flux = vec![0.0f64; edge_faces.len()];
@@ -401,5 +510,96 @@ pub(super) fn diffuse_active_edges(
     }
     for &e in &scratch.edges {
         scratch.edge_position[e] = usize::MAX;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::surface::compute_edge_distances;
+    use crate::surface::grid::{INT_FILL_VALUE, SurfaceGrid};
+    use crate::surface::meshgen::build_icosphere_voronoi;
+
+    #[test]
+    fn sparse_and_flat_diffusion_match_dense_and_conserve_volume() {
+        let body_r = 10.0e3;
+        let ico = build_icosphere_voronoi(2, INT_FILL_VALUE);
+        let fnc =
+            ndarray::Array2::from_shape_vec((ico.n_face, 6), ico.face_node_connectivity).unwrap();
+        let grid = SurfaceGrid::from_topology(
+            Array1::from_vec(ico.node_lon),
+            Array1::from_vec(ico.node_lat),
+            fnc,
+        )
+        .unwrap();
+        let face_area = grid.face_area.mapv(|a| a * body_r * body_r);
+        let edge_length = compute_edge_distances(
+            grid.edge_node_connectivity.view(),
+            grid.node_lon.mapv(f64::to_radians).view(),
+            grid.node_lat.mapv(f64::to_radians).view(),
+            body_r,
+        )
+        .unwrap();
+        let edge_face_distance = compute_edge_distances(
+            grid.edge_face_connectivity.view(),
+            grid.face_lon.mapv(f64::to_radians).view(),
+            grid.face_lat.mapv(f64::to_radians).view(),
+            body_r,
+        )
+        .unwrap();
+
+        let flat = Array1::from_elem(grid.n_face, 25.0);
+        let hill = grid.face_lat.mapv(|lat| 1000.0 * lat.to_radians().sin())
+            + &grid.face_lon.mapv(|lon| 400.0 * lon.to_radians().cos());
+        let region = LocalSurfaceView {
+            n_face: grid.n_face,
+            face_area: face_area.view(),
+            face_elevation: hill.view(),
+            face_indices: None,
+            face_lon: grid.face_lon.view(),
+            face_lat: grid.face_lat.view(),
+            n_node: grid.n_node,
+            edge_length: edge_length.view(),
+            face_edge_connectivity: grid.face_edge_connectivity.view(),
+            node_face_connectivity: grid.node_face_connectivity.view(),
+            edge_face_connectivity: grid.edge_face_connectivity.view(),
+            edge_face_distance: edge_face_distance.view(),
+            face_bearing: None,
+            location: None,
+        };
+
+        // 1. Flat field returns exact zero delta and no transfers even under huge kappa.
+        let huge_kappa = Array1::from_elem(grid.n_face, 1.0e12);
+        let (flat_delta, flat_transfers) =
+            apply_diffusion_with_transfers(huge_kappa.view(), flat.view(), &region).unwrap();
+        assert!(flat_delta.iter().all(|&d| d == 0.0));
+        assert!(flat_transfers.is_empty());
+
+        // 2. Sparse kappa (active_count <= n_face / 2) matches dense path (subnormal pad on inactive faces)
+        //    to machine precision and conserves volume over multi-substep CFL integration.
+        let mut sparse_kappa = Array1::zeros(grid.n_face);
+        for f in 0..(grid.n_face / 5) {
+            sparse_kappa[f] = 5.0e6;
+        }
+        let mut dense_kappa = Array1::from_elem(grid.n_face, f64::MIN_POSITIVE);
+        for f in 0..(grid.n_face / 5) {
+            dense_kappa[f] = 5.0e6;
+        }
+        let (sparse_delta, sparse_tr) =
+            apply_diffusion_with_transfers(sparse_kappa.view(), hill.view(), &region).unwrap();
+        let (dense_delta, _) =
+            apply_diffusion_with_transfers(dense_kappa.view(), hill.view(), &region).unwrap();
+
+        assert!(!sparse_tr.is_empty());
+        let net_vol: f64 = (&sparse_delta * &face_area).sum();
+        assert!(net_vol.abs() < 1e-8 * face_area.sum());
+        for f in 0..grid.n_face {
+            assert!(
+                (sparse_delta[f] - dense_delta[f]).abs() < 1e-12,
+                "mismatch at face {f}: sparse={} vs dense={}",
+                sparse_delta[f],
+                dense_delta[f]
+            );
+        }
     }
 }

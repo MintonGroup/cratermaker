@@ -113,7 +113,7 @@ In this example, we will emplace a small simple crater on a HiResLocal surface, 
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (1 minutes 21.560 seconds)
+   **Total running time of the script:** (1 minutes 17.784 seconds)
 
 
 .. _sphx_glr_download_auto_examples_05-counting_5.1-degradation-state.py:

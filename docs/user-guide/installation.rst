@@ -131,7 +131,7 @@ Migrating Legacy Simulations
 
 Cratermaker stores surface time series in a Rust-backed **Zarr v3** keyframe-sharded store (``data/surface.zarr``), grid topology in ``data/grid.zarr``, and crater counting records in **Apache Parquet** (``data/craters.parquet``). Older Cratermaker runs saved per-interval NetCDF files (``surface/surface*.nc``, ``counting/observed_craters*.nc``, and ``counting/emplaced_craters*.nc``).
 
-Legacy NetCDF simulations remain readable automatically, so existing scripts will continue to work. However, migrating old runs to Zarr v3 and Parquet provides substantially smaller disk footprints, much faster interval stepping in :meth:`~Simulation.show3d`, and fast metadata inspection via ``cratermaker info``.
+Legacy NetCDF simulations created prior to 2026.12.0 remain readable automatically in Python (legacy ``grid.nc`` meshes are converted to ``grid.zarr`` on load and dense ``crater_id`` arrays are upgraded in memory), so existing read-only analysis scripts will continue to work. However, migrating legacy runs to the unified ``data/`` Zarr v3 and Parquet layout is required to resume runs, save new intervals or ragged per-face datasets, or open runs in ``cratermaker-gui``, and provides substantially smaller disk footprints, much faster interval stepping in :meth:`~Simulation.show3d`, and instant metadata inspection via ``cratermaker info``.
 
 You can migrate one or more simulation directories using the ``cratermaker migrate`` command (see :ref:`ug-cli-migrate` for all options):
 

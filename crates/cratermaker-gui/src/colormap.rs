@@ -1,17 +1,29 @@
 //! Built-in scientific colormaps sampled into 256-entry RGBA8 lookup tables.
 
+const LUT_ENTRIES: usize = 256;
+const MATTE_GREY_BYTE: u8 = 0xE0;
+
+/// Scientific colormap options for rendering surface scalar fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Colormap {
+    /// Uniform diffuse `#e0e0e0` matte grey (no scalar tinting).
     MatteGrey,
+    /// Perceptually uniform colorblind-safe Cividis palette.
     Cividis,
+    /// Neutral planetary grayscale ramp.
     LunarGreys,
+    /// Perceptually uniform Viridis palette.
     Viridis,
+    /// High-contrast thermal Inferno palette.
     Inferno,
+    /// Diverging blue-white-red Coolwarm palette.
     Coolwarm,
+    /// Subtle warm neutral clay palette.
     ShadedClay,
 }
 
 impl Colormap {
+    /// All selectable colormaps in UI display order.
     pub const ALL: [Colormap; 7] = [
         Colormap::MatteGrey,
         Colormap::Cividis,
@@ -22,6 +34,7 @@ impl Colormap {
         Colormap::ShadedClay,
     ];
 
+    /// Display name of this colormap.
     pub fn name(self) -> &'static str {
         match self {
             Colormap::MatteGrey => "Matte Grey",
@@ -34,13 +47,20 @@ impl Colormap {
         }
     }
 
+    /// Parse a colormap name (case-insensitive), falling back to [`Colormap::Cividis`].
     pub fn from_name(name: &str) -> Self {
         let trimmed = name.trim();
         if trimmed.eq_ignore_ascii_case("matte")
             || trimmed.eq_ignore_ascii_case("matte_grey")
             || trimmed.eq_ignore_ascii_case("matte gray")
+            || trimmed.eq_ignore_ascii_case("matte grey")
         {
             return Colormap::MatteGrey;
+        }
+        if trimmed.eq_ignore_ascii_case("shaded clay")
+            || trimmed.eq_ignore_ascii_case("shaded_clay")
+        {
+            return Colormap::ShadedClay;
         }
         Self::ALL
             .iter()
@@ -49,19 +69,20 @@ impl Colormap {
             .unwrap_or(Colormap::Cividis)
     }
 
+    /// Position of this colormap in [`Self::ALL`].
     pub fn index(self) -> usize {
         Self::ALL.iter().position(|&c| c == self).unwrap_or(0)
     }
 
+    /// Lookup a colormap by index in [`Self::ALL`].
     pub fn from_index(idx: usize) -> Self {
         Self::ALL.get(idx).copied().unwrap_or(Colormap::MatteGrey)
     }
 
-    /// Generate a 256 x 1 RGBA8 lookup table (`1024` bytes).
-    pub fn lut_rgba8(self) -> [[u8; 4]; 256] {
+    /// Generate a `256 x 1` RGBA8 lookup table (`1024` bytes).
+    pub fn lut_rgba8(self) -> [[u8; 4]; LUT_ENTRIES] {
         if self == Colormap::MatteGrey {
-            // Cratermaker default `#e0e0e0` uniform diffuse matte grey (`224 / 255`)
-            return [[0xE0, 0xE0, 0xE0, 0xFF]; 256];
+            return [[MATTE_GREY_BYTE, MATTE_GREY_BYTE, MATTE_GREY_BYTE, 0xFF]; LUT_ENTRIES];
         }
         let stops: &[[f32; 3]] = match self {
             Colormap::MatteGrey => unreachable!(),
@@ -109,10 +130,11 @@ impl Colormap {
             ],
         };
 
-        let mut out = [[0u8; 4]; 256];
+        let mut out = [[0u8; 4]; LUT_ENTRIES];
         let last = (stops.len() - 1) as f32;
+        let max_idx = (LUT_ENTRIES - 1) as f32;
         for (i, px) in out.iter_mut().enumerate() {
-            let t = (i as f32 / 255.0) * last;
+            let t = (i as f32 / max_idx) * last;
             let seg = (t.floor() as usize).min(stops.len() - 2);
             let frac = t - seg as f32;
             let a = stops[seg];

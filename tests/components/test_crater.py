@@ -6,7 +6,7 @@ from cratermaker import Crater, Rng, Target
 class TestCrater(unittest.TestCase):
     def test_crater_initialization_with_diameter(self):
         diameter = 1000
-        crater = Crater.maker(diameter=diameter)
+        crater = Crater(diameter=diameter)
         self.assertEqual(crater.diameter, diameter)
         self.assertEqual(crater.radius, diameter / 2)
         self.assertIsNotNone(crater.transient_diameter)
@@ -14,85 +14,85 @@ class TestCrater(unittest.TestCase):
 
     def test_crater_initialization_with_radius(self):
         radius = 500
-        crater = Crater.maker(radius=radius)
+        crater = Crater(radius=radius)
         self.assertEqual(crater.radius, radius)
         self.assertEqual(crater.diameter, radius * 2)
 
     def test_crater_initialization_with_transient_diameter(self):
         transient_diameter = 800
-        crater = Crater.maker(transient_diameter=transient_diameter)
+        crater = Crater(transient_diameter=transient_diameter)
         self.assertEqual(crater.transient_diameter, transient_diameter)
         self.assertGreater(crater.diameter, transient_diameter)
 
     def test_crater_initialization_with_transient_radius(self):
         transient_radius = 400
-        crater = Crater.maker(transient_radius=transient_radius)
+        crater = Crater(transient_radius=transient_radius)
         self.assertEqual(crater.transient_radius, transient_radius)
 
     def test_invalid_negative_crater_values(self):
         with self.assertRaises(ValueError):
-            Crater.maker(diameter=-1000)
+            Crater(diameter=-1000)
 
     def test_invalid_crater_combinations(self):
         with self.assertRaises(ValueError):
-            Crater.maker(diameter=1000, radius=500)
+            Crater(diameter=1000, radius=500)
 
     def test_non_default_target_and_rng(self):
         rng = Rng()
         target = Target("Mars")
-        crater = Crater.maker(diameter=1000, target=target, rng=rng)
+        crater = Crater(diameter=1000, target=target, rng=rng)
         self.assertEqual(crater.diameter, 1000)
 
     def test_invalid_target_or_rng_type(self):
         with self.assertRaises(ValueError):
-            Crater.maker(diameter=1000, target="invalid_target")
+            Crater(diameter=1000, target="invalid_target")
 
     def test_projectile_initialization_with_diameter(self):
         diameter = 1000
-        crater = Crater.maker(projectile_diameter=diameter, projectile_velocity=20e3)
+        crater = Crater(projectile_diameter=diameter, projectile_velocity=20e3)
         self.assertEqual(crater.projectile_diameter, diameter)
         self.assertEqual(crater.projectile_radius, diameter / 2)
 
     def test_projectile_initialization_with_radius(self):
         radius = 500
-        crater = Crater.maker(projectile_radius=radius, projectile_velocity=20e3)
+        crater = Crater(projectile_radius=radius, projectile_velocity=20e3)
         self.assertEqual(crater.projectile_radius, radius)
         self.assertEqual(crater.projectile_diameter, radius * 2)
 
     def test_invalid_negative_projectile_values(self):
         with self.assertRaises(ValueError):
-            Crater.maker(projectile_diameter=-1000, projectile_velocity=20e3)
+            Crater(projectile_diameter=-1000, projectile_velocity=20e3)
 
     def test_invalid_projectile_combinations(self):
         with self.assertRaises(ValueError):
-            Crater.maker(
+            Crater(
                 projectile_diameter=1000,
                 projectile_radius=500,
                 projectile_velocity=20e3,
             )
         with self.assertRaises(ValueError):
-            Crater.maker(projectile_diameter=1000, diameter=10000)
+            Crater(projectile_diameter=1000, diameter=10000)
 
     def test_non_default_target_and_rng_crater(self):
         rng = Rng()
-        crater = Crater.maker(projectile_diameter=1000, rng=rng, projectile_mean_velocity=10e3)
+        crater = Crater(projectile_diameter=1000, rng=rng, projectile_mean_velocity=10e3)
         self.assertEqual(crater.projectile_diameter, 1000)
 
     def test_invalid_target_or_rng_type_projectile(self):
         with self.assertRaises(ValueError):
-            Crater.maker(
+            Crater(
                 projectile_diameter=1000,
                 target="invalid_target",
                 projectile_mean_velocity=10e3,
             )
 
     def test_argument_override(self):
-        crater = Crater.maker(diameter=1000, location=(0.0, 0.0))
+        crater = Crater(diameter=1000, location=(0.0, 0.0))
         self.assertEqual(crater.location, (0.0, 0.0))
 
     def test_copy_retains_id(self):
-        crater1 = Crater.maker(diameter=1000.0)
-        crater2 = crater1.maker(crater1, measured_radius=1100.0)
+        crater1 = Crater(diameter=1000.0)
+        crater2 = Crater(crater1, measured_radius=1100.0)
         self.assertEqual(crater1.id, crater2.id)
 
     def test_projectile_override(self):
@@ -100,7 +100,7 @@ class TestCrater(unittest.TestCase):
         Test for issue #128.
         """
         projectile_density = 7000.0
-        meteor_crater = Crater.maker(target="Earth", diameter=1200.0, projectile_density=projectile_density)
+        meteor_crater = Crater(target="Earth", diameter=1200.0, projectile_density=projectile_density)
         self.assertAlmostEqual(meteor_crater.projectile_density, projectile_density)
 
     def test_monte_carlo_false_gives_nominal_impact(self):
@@ -109,16 +109,16 @@ class TestCrater(unittest.TestCase):
         from cratermaker.components.scaling import Scaling
 
         scaling = Scaling("montecarlo", target="Moon", seed=5)
-        Crater.maker(scaling=scaling, diameter=1000.0, location=(0.0, 0.0), projectile_angle=30.0, orientation=45.0)
-        Crater.maker(scaling=scaling, diameter=1000.0, location=(0.0, 0.0))
+        Crater(scaling=scaling, diameter=1000.0, location=(0.0, 0.0), projectile_angle=30.0, orientation=45.0)
+        Crater(scaling=scaling, diameter=1000.0, location=(0.0, 0.0))
 
-        nominal = Crater.maker(scaling=scaling, diameter=1000.0, location=(0.0, 0.0), monte_carlo=False)
+        nominal = Crater(scaling=scaling, diameter=1000.0, location=(0.0, 0.0), monte_carlo=False)
         self.assertEqual(nominal.projectile_angle, 45.0)
         self.assertEqual(nominal.orientation, 0.0)
         self.assertEqual(nominal.projectile_velocity, scaling.projectile.projectile_mean_velocity)
 
         # Explicit values are still used, and the scaling model goes back to Monte Carlo sampling afterwards
-        explicit = Crater.maker(scaling=scaling, diameter=1000.0, location=(0.0, 0.0), monte_carlo=False, projectile_angle=60.0)
+        explicit = Crater(scaling=scaling, diameter=1000.0, location=(0.0, 0.0), monte_carlo=False, projectile_angle=60.0)
         self.assertEqual(explicit.projectile_angle, 60.0)
         self.assertTrue(scaling.monte_carlo)
         self.assertTrue(scaling.projectile.monte_carlo)
@@ -167,11 +167,19 @@ class TestCrater(unittest.TestCase):
             self.assertEqual(len(loaded), 1)
             self.assertAlmostEqual(loaded[0].diameter, 1000.0, delta=20.0)
 
-    def test_crater_maker_seed_kwarg(self):
-        c1 = Crater.maker(radius=1.0e3, seed=42)
-        c2 = Crater.maker(radius=1.0e3, seed=42)
+    def test_crater_seed_kwarg_and_maker_deprecation(self):
+        import warnings
+
+        c1 = Crater(radius=1.0e3, seed=42)
+        c2 = Crater(radius=1.0e3, seed=42)
         self.assertEqual(c1.id, c2.id)
         self.assertAlmostEqual(c1.projectile_velocity, c2.projectile_velocity)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", DeprecationWarning)
+            c_leg = Crater.maker(radius=1.0e3, seed=42)
+        self.assertEqual(c_leg.id, c1.id)
+        self.assertTrue(any("Crater.maker" in str(w.message) for w in caught))
 
 
 if __name__ == "__main__":

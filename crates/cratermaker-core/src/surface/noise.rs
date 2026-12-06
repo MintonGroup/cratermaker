@@ -14,27 +14,36 @@ pub fn interpolate_node_elevation(
     face_area: ArrayView1<'_, f64>,
 ) -> ArrayResult {
     let n_face = face_elevation.len();
-    let mut result = Array1::<f64>::zeros(n_node);
+    let nrows = node_face_connectivity.nrows().min(n_node);
+    let mut vals: Vec<f64> = (0..nrows)
+        .into_par_iter()
+        .with_min_len(2048)
+        .map(|node_id| {
+            let row = node_face_connectivity.row(node_id);
+            let mut weighted_sum = 0.0;
+            let mut area_sum = 0.0;
 
-    for (node_id, row) in node_face_connectivity.outer_iter().enumerate() {
-        let mut weighted_sum = 0.0;
-        let mut area_sum = 0.0;
-
-        for &face_id in row.iter() {
-            if face_id < 0 || face_id as usize >= n_face {
-                continue;
+            for &face_id in row.iter() {
+                if face_id < 0 || face_id as usize >= n_face {
+                    continue;
+                }
+                let f = face_id as usize;
+                weighted_sum += face_elevation[f] * face_area[f];
+                area_sum += face_area[f];
             }
-            let f = face_id as usize;
-            weighted_sum += face_elevation[f] * face_area[f];
-            area_sum += face_area[f];
-        }
 
-        if area_sum > 0.0 {
-            result[node_id] = weighted_sum / area_sum;
-        }
+            if area_sum > 0.0 {
+                weighted_sum / area_sum
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    if vals.len() < n_node {
+        vals.resize(n_node, 0.0);
     }
 
-    Ok(result)
+    Ok(Array1::from_vec(vals))
 }
 
 /// Computes node elevations as area-weighted averages of adjacent face elevations.
@@ -160,14 +169,18 @@ pub fn turbulence_noise_conserved(
 
     let scale = noise_height / norm;
     let mut values = vec![0.0_f64; n_points];
-    values.par_iter_mut().enumerate().for_each(|(i, dst)| {
-        let pt = [x[i], y[i], z[i]];
-        let mut sum = 0.0_f64;
-        for (source, mag) in &octaves {
-            sum += source.get(pt) * *mag;
-        }
-        *dst = sum * scale;
-    });
+    values
+        .par_iter_mut()
+        .with_min_len(512)
+        .enumerate()
+        .for_each(|(i, dst)| {
+            let pt = [x[i], y[i], z[i]];
+            let mut sum = 0.0_f64;
+            for (source, mag) in &octaves {
+                sum += source.get(pt) * *mag;
+            }
+            *dst = sum * scale;
+        });
 
     if let Some(area) = face_area {
         let mut weighted_sum = 0.0_f64;

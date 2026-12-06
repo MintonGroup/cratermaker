@@ -62,6 +62,8 @@ clean:
 	rm -rf api/generated/
 	rm -rf auto_examples/*
 	rm -rf sg_execution_times.rst
+	rm -rf simdata savefig test
+	rm -f qmc_selected_basins.csv qmc_with_copernicus.csv basins_exact_time.csv
 
 
 .PHONY: html

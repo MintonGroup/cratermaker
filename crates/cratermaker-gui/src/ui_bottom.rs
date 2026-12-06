@@ -8,18 +8,26 @@ use crate::app::{CratermakerApp, Message};
 use iced::widget::{button, checkbox, column, container, pick_list, row, slider, text};
 use iced::{Alignment, Element, Length, Theme};
 
+const SPEED_PICKER_WIDTH: f32 = 72.0;
+
 /// Playback rate options for watching saved simulation intervals animate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlaybackSpeed {
+    /// 1 interval per second.
     Fps1,
+    /// 2 intervals per second.
     Fps2,
+    /// 4 intervals per second.
     Fps4,
+    /// 8 intervals per second.
     Fps8,
 }
 
 impl PlaybackSpeed {
+    /// All selectable playback rates.
     pub const ALL: [PlaybackSpeed; 4] = [Self::Fps1, Self::Fps2, Self::Fps4, Self::Fps8];
 
+    /// Frames (intervals) per second.
     pub fn fps(self) -> f32 {
         match self {
             Self::Fps1 => 1.0,
@@ -44,18 +52,29 @@ impl std::fmt::Display for PlaybackSpeed {
 /// Messages emitted by the Bottom Video Timeline Scrubber.
 #[derive(Debug, Clone)]
 pub enum BottomMsg {
+    /// Jump to the first saved interval (`Interval 0`).
     GoFirst,
+    /// Step backward by up to 10 intervals.
     StepBack10,
+    /// Step backward by 1 interval.
     StepBack1,
+    /// Toggle timeline playback / pause.
     TogglePlay,
+    /// Step forward by 1 interval.
     StepForward1,
+    /// Step forward by up to 10 intervals.
     StepForward10,
+    /// Jump to the last saved interval.
     GoLast,
+    /// Scrub directly to slider position.
     TimelineScrub(f32),
+    /// Change animation playback rate.
     SpeedSelected(PlaybackSpeed),
+    /// Toggle loop-to-start at the final interval.
     ToggleLoop(bool),
 }
 
+/// Build the bottom timeline scrubber and status dock element.
 pub fn build_bottom_dock(app: &CratermakerApp) -> Element<'_, Message> {
     let v = &app.viewer;
     let worker_busy = app.worker.is_some();
@@ -118,7 +137,7 @@ pub fn build_bottom_dock(app: &CratermakerApp) -> Element<'_, Message> {
     let speed_picker = pick_list(&PlaybackSpeed::ALL[..], Some(app.playback_speed), |sp| {
         Message::Bottom(BottomMsg::SpeedSelected(sp))
     })
-    .width(Length::Fixed(72.0))
+    .width(Length::Fixed(SPEED_PICKER_WIDTH))
     .text_size(11.5);
 
     let loop_chk = checkbox(app.playback_loop)

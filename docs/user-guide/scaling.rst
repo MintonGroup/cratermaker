@@ -30,7 +30,7 @@ Cratermaker's :py:class:`~cratermaker.components.scaling.Scaling` component prov
 Setting up a Scaling object
 ---------------------------
 
-As discussed in the :ref:`defaults <ug-defaults>` section, all Cratermaker components have a default configuration that is set when no arguments are passed to the :py:meth:`Scaling.maker() <cratermaker.components.scaling.Scaling.maker>` method.  We can inspect the defaults for Scaling:
+As discussed in the :ref:`defaults <ug-defaults>` section, all Cratermaker components have a default configuration that is set when no arguments are passed to :py:class:`Scaling <cratermaker.components.scaling.Scaling>`. We can inspect the defaults for Scaling:
 
 .. ipython:: python
    :okwarning:
@@ -49,7 +49,7 @@ We can see that default scaling model is "montecarlo" and that the Scaling objec
    print(scaling)
 
 
-Typically a scaling object would not be used on its own, but instead as an object that gets passed to |Crater.maker|. However, we can still use it on its own and see how it is constructed and used.
+Typically a scaling object would not be used on its own, but instead as an object that gets passed to |Crater| or managed automatically by |Simulation|. However, we can still use it on its own and see how it is constructed and used.
 
 You can also override the default materials that are associated with target bodies. For instance the default material for Mars is "Soft Rock", but we could override this with something else, like "sand" or "ice":
 

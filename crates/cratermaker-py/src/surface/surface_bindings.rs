@@ -1,3 +1,5 @@
+//! PyO3 bindings for surface diffusion, slope collapse, spherical geodesy, noise, and local region extraction.
+
 use crate::convert::{getattr_optional, to_py_err};
 use numpy::ndarray::Array1;
 use numpy::{PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
@@ -15,6 +17,39 @@ type IndexTriple<'py> = (
     Bound<'py, PyArray1<i64>>,
     Bound<'py, PyArray1<i64>>,
 );
+type PyLocalConnectivity<'py> = (
+    Bound<'py, PyArray2<i64>>,
+    Bound<'py, PyArray2<i64>>,
+    Bound<'py, PyArray2<i64>>,
+    Bound<'py, PyArray2<i64>>,
+    Bound<'py, PyArray2<i64>>,
+    Bound<'py, PyArray2<i64>>,
+);
+type ProjectedCoords<'py> = (
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+);
+type PreparedRegion<'py> = (
+    PyLocalConnectivity<'py>,
+    ProjectedCoords<'py>,
+    ProjectedCoords<'py>,
+);
+
+fn local_connectivity_to_py<'py>(
+    py: Python<'py>,
+    local: cratermaker_core::surface::LocalConnectivity,
+) -> PyLocalConnectivity<'py> {
+    (
+        PyArray2::from_owned_array(py, local.face_edge),
+        PyArray2::from_owned_array(py, local.face_node),
+        PyArray2::from_owned_array(py, local.face_face),
+        PyArray2::from_owned_array(py, local.node_face),
+        PyArray2::from_owned_array(py, local.edge_face),
+        PyArray2::from_owned_array(py, local.edge_node),
+    )
+}
 
 /// Lightweight zero-copy read-only extractor for Python `LocalSurface` objects, fetching only
 /// the arrays required by surface diffusion, gradient, and slope-collapse kernels.
@@ -137,11 +172,14 @@ impl<'py> PyReadonlyLocalSurface<'py> {
 /// # Arguments
 ///
 /// * `py` - Python interpreter token.
-/// * `region` - A PyReadonlyLocalSurface object representing the local mesh region.
+/// * `face_kappa` - 1D array of per-face diffusivity values (`m^2`).
+/// * `face_variable` - 1D array of per-face field values (e.g. elevation in meters) to diffuse.
+/// * `region` - A Python `LocalSurface` object representing the local mesh region.
+/// * `composition` - Optional [`crate::subsurface::PyCompositionStack`] for coupled lateral material transport.
 ///
 /// # Returns
 ///
-/// A NumPy array of shape (n_face,) giving the elevation change per face of the local mesh for this update step.
+/// A NumPy array of shape `(n_face,)` giving the change in `face_variable` per face of the local mesh for this update step.
 #[pyfunction]
 #[pyo3(signature = (face_kappa, face_variable, region, composition=None))]
 pub fn apply_diffusion<'py>(
@@ -547,7 +585,7 @@ pub fn build_region_indices<'py>(
     face_indices, node_indices, edge_indices, face_edge_connectivity, face_node_connectivity, face_face_connectivity,
     node_face_connectivity, edge_face_connectivity, edge_node_connectivity, n_face, n_node, n_edge, fill_value
 ))]
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 pub fn build_local_connectivity<'py>(
     py: Python<'py>,
     face_indices: PyReadonlyArray1<'py, i64>,
@@ -563,14 +601,7 @@ pub fn build_local_connectivity<'py>(
     n_node: usize,
     n_edge: usize,
     fill_value: i64,
-) -> PyResult<(
-    Bound<'py, PyArray2<i64>>,
-    Bound<'py, PyArray2<i64>>,
-    Bound<'py, PyArray2<i64>>,
-    Bound<'py, PyArray2<i64>>,
-    Bound<'py, PyArray2<i64>>,
-    Bound<'py, PyArray2<i64>>,
-)> {
+) -> PyResult<PyLocalConnectivity<'py>> {
     let global = global_connectivity(
         &face_edge_connectivity,
         &face_node_connectivity,
@@ -589,14 +620,7 @@ pub fn build_local_connectivity<'py>(
     let local = py
         .detach(|| cratermaker_core::surface::build_local_connectivity(fi_v, ni_v, ei_v, &global))
         .map_err(to_py_err)?;
-    Ok((
-        PyArray2::from_owned_array(py, local.face_edge),
-        PyArray2::from_owned_array(py, local.face_node),
-        PyArray2::from_owned_array(py, local.face_face),
-        PyArray2::from_owned_array(py, local.node_face),
-        PyArray2::from_owned_array(py, local.edge_face),
-        PyArray2::from_owned_array(py, local.edge_node),
-    ))
+    Ok(local_connectivity_to_py(py, local))
 }
 
 /// Computes great-circle distances and/or initial bearings from origin points to a subset of points given in degrees.
@@ -755,7 +779,7 @@ pub fn build_region_indices_batch<'py>(
     face_edge_connectivity, face_node_connectivity, face_face_connectivity, node_face_connectivity,
     edge_face_connectivity, edge_node_connectivity, n_face, n_node, n_edge, fill_value
 ))]
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 pub fn prepare_regions_batch<'py>(
     py: Python<'py>,
     face_indices_list: Vec<PyReadonlyArray1<'py, i64>>,
@@ -777,30 +801,7 @@ pub fn prepare_regions_batch<'py>(
     n_node: usize,
     n_edge: usize,
     fill_value: i64,
-) -> PyResult<
-    Vec<(
-        (
-            Bound<'py, PyArray2<i64>>,
-            Bound<'py, PyArray2<i64>>,
-            Bound<'py, PyArray2<i64>>,
-            Bound<'py, PyArray2<i64>>,
-            Bound<'py, PyArray2<i64>>,
-            Bound<'py, PyArray2<i64>>,
-        ),
-        (
-            Bound<'py, PyArray1<f64>>,
-            Bound<'py, PyArray1<f64>>,
-            Bound<'py, PyArray1<f64>>,
-            Bound<'py, PyArray1<f64>>,
-        ),
-        (
-            Bound<'py, PyArray1<f64>>,
-            Bound<'py, PyArray1<f64>>,
-            Bound<'py, PyArray1<f64>>,
-            Bound<'py, PyArray1<f64>>,
-        ),
-    )>,
-> {
+) -> PyResult<Vec<PreparedRegion<'py>>> {
     let global = global_connectivity(
         &face_edge_connectivity,
         &face_node_connectivity,
@@ -832,16 +833,8 @@ pub fn prepare_regions_batch<'py>(
     Ok(results
         .into_iter()
         .map(|r| {
-            let local = r.connectivity;
             (
-                (
-                    PyArray2::from_owned_array(py, local.face_edge),
-                    PyArray2::from_owned_array(py, local.face_node),
-                    PyArray2::from_owned_array(py, local.face_face),
-                    PyArray2::from_owned_array(py, local.node_face),
-                    PyArray2::from_owned_array(py, local.edge_face),
-                    PyArray2::from_owned_array(py, local.edge_node),
-                ),
+                local_connectivity_to_py(py, r.connectivity),
                 (
                     PyArray1::from_owned_array(py, r.face_distance),
                     PyArray1::from_owned_array(py, r.face_bearing),

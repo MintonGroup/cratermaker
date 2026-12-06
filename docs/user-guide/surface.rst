@@ -112,7 +112,7 @@ In memory, fixed-shape dense arrays (one value per face or node, such as ``face_
 - :py:meth:`~cratermaker.components.surface.Surface.read_saved_ragged`: Reload saved ragged datasets for any interval from ``surface.zarr``.
 
 .. note::
-    Migrating legacy simulation outputs is **required for simulations created with versions prior to 2026.12.0**, which stored surface intervals as separate NetCDF files (``surface/surface*.nc``) rather than in ``data/surface.zarr``. Convert legacy runs to the Zarr v3 and ragged storage format using the CLI (``cratermaker migrate /path/to/simdir``) or Python (:py:func:`~cratermaker.migrate_surface_storage`). See :ref:`ug-migrating-legacy-runs` and :ref:`ug-cli-migrate` for full details and options.
+    Simulations created with versions prior to 2026.12.0 stored surface intervals as separate NetCDF files (``surface/surface*.nc``) rather than in ``data/surface.zarr``. Legacy NetCDF runs remain readable automatically when loaded in Python, but migrating them to the unified ``data/`` Zarr v3 and Parquet format is recommended—and required before resuming runs, saving ragged per-face datasets, or opening runs in ``cratermaker-gui``. Convert legacy runs using the CLI (``cratermaker migrate /path/to/simdir``) or Python (:py:func:`~cratermaker.migrate_surface_storage`). See :ref:`ug-migrating-legacy-runs` and :ref:`ug-cli-migrate` for full details and options.
 
 In the next section we will describe the different types of surfaces that can be created in Cratermaker, and how they are used.
 
@@ -121,7 +121,7 @@ In the next section we will describe the different types of surfaces that can be
 Surface Types
 -------------
 
-Like all Cratermaker components, a Surface object is instantiated with a special factory method called :py:meth:`Surface.maker() <cratermaker.components.surface.Surface.maker>`, along with arguments that control how the Surface is created. There are currently four different surface implementations that can be chosen by the user, which are selected by passing the `surface` argument to the :py:meth:`Surface.maker() <cratermaker.components.surface.Surface.maker>` method. The available surface types are:
+Like all Cratermaker components, a Surface object is instantiated directly via :py:class:`Surface <cratermaker.components.surface.Surface>`, along with arguments that control how the surface is created. There are currently four different surface implementations that can be chosen by the user, which are selected by passing the ``surface`` argument to :py:class:`Surface <cratermaker.components.surface.Surface>` (or to |Simulation|). The available surface types are:
 
 - :py:class:`"icosphere" <cratermaker.components.surface.icosphere.IcosphereSurface>`: This is the default surface type, which generates a uniform grid configuration with polygonal faces that will be subdivided by the input value for the ``grid_level`` argument. The icosphere surface will have the most uniform face sizes, but is limited to a few resolutions. It is best suited for general use and is the default surface type.
 - :py:class:`"arbitrary_resolution" <cratermaker.components.surface.arbitrary_resolution.ArbitraryResolutionSurface>`: This surface type allows the user to define the approximate size of the faces of the grid using the ``resolution`` argument. It creates a uniform grid configuration but allows for more control over the sizes of the faces. The faces on this surface will be more irregular in shape, making it less ideal for some applications, but it is useful when specific face sizes are needed.
@@ -281,15 +281,15 @@ Local-region DEM (``dem_file_list``)
 If ``dem_file_list`` is not provided, the class chooses DEM sources as follows:
 
 1. **Pick a target resolution**
-   If ``pix`` is not given, a default pixel size is computed to yield roughly :math:`10^6` faces in the local region.
-   If ``pix`` *is* given, it is treated as the desired meters-per-pixel for the local DEM.
+   If ``resolution`` is not given, a default pixel size is computed to yield roughly :math:`10^6` faces in the local region.
+   If ``resolution`` *is* given, it is treated as the desired meters-per-pixel for the local DEM.
 
 2. **Compute geographic coverage**
    The code computes a lon/lat bounding box for the local circular region (centered at ``local_location`` with radius ``local_radius``).
    If the region reaches a pole, longitudes are treated as global (``-180`` to ``180``).
 
 3. **Choose projection family (polar vs. cylindrical)**
-   A target angular resolution (pixels/degree) is estimated from ``pix`` and the lunar radius.
+   A target angular resolution (pixels/degree) is estimated from ``resolution`` and the lunar radius.
    If the implied resolution is *high* (greater than ~10 pix/deg) **and** the region extends beyond lat = 60° (North or South), the **polar** LOLA products are used.
    Otherwise, **cylindrical** products are used.
 

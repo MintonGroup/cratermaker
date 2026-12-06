@@ -75,7 +75,7 @@ This example shows how to emplace a single large crater on the Moon using Crater
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 7.625 seconds)
+   **Total running time of the script:** (0 minutes 7.441 seconds)
 
 
 .. _sphx_glr_download_auto_examples_01-simulation_and_visualization_1.1-visualize_one_crater.py:

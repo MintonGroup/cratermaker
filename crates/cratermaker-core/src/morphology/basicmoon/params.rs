@@ -10,40 +10,62 @@ pub const VALID_DIAMETER_MIN: f64 = 100.0;
 /// Upper bound (m) of the calibrated lunar morphometry diameter range.
 pub const VALID_DIAMETER_MAX: f64 = 3.0e6;
 
-/// Default CTEM / Blevins et al. (2025) ray pattern parameters.
+/// Base ray count offset in the CTEM / Blevins et al. (2025) layered ray pattern model.
 pub const DEFAULT_RAY_NMAX: usize = 5;
+/// Default number of overlaid ray pattern layers (`NPATT`).
 pub const DEFAULT_RAY_NPATT: usize = 8;
+/// Default geometric weight reduction factor between successive ray layers.
 pub const DEFAULT_RAY_REDUCTION: f64 = 0.5;
+/// Default power-law exponent governing ray length and active ray count decay.
 pub const DEFAULT_RAY_P: f64 = 2.0;
+/// Default radial shape exponent of distal secondary-crater degradation along rays.
 pub const DEFAULT_RAY_Q: i32 = 4;
 /// Default distal degradation & ray extent factor `fe` (in crater radii `R`, Minton et al. 2019).
 pub const DEFAULT_DEGRADATION_FE: f64 = 20.0;
 /// Default scaling factor of the ejecta burial degradation, `k = ejecta_soften_factor * thickness^2`.
 pub const DEFAULT_EJECTA_SOFTEN_FACTOR: f64 = 1.50;
 
-/// Default Minton et al. (2019) degradation function parameters.
+/// Default breakpoint crater radius `r_b` (m) in the Minton et al. (2019) / Riedel et al. (2020) degradation law.
 pub const DEFAULT_DEG_RB: f64 = 0.5e3;
+/// Default small-crater degradation exponent `psi_1` below `r_b`.
 pub const DEFAULT_DEG_PSI_1: f64 = 2.0;
+/// Default large-crater degradation exponent `psi_2` above `r_b`.
 pub const DEFAULT_DEG_PSI_2: f64 = 1.2;
+/// Default smoothness parameter `delta` of the broken power-law transition at `r_b`.
 pub const DEFAULT_DEG_DELTA: f64 = 0.5;
+/// Default unit-radius visibility degradation state `K_{v,1}` (Minton et al. 2019).
 pub const DEFAULT_DEG_KV1: f64 = 0.1560765654825957;
+/// Default unit-radius equilibrium cumulative coefficient `N_{eq,1}` (Minton et al. 2019).
 pub const DEFAULT_DEG_NEQ1: f64 = 0.0084;
+/// Default production SFD cumulative slope magnitude `eta` in Minton et al. (2019) Eq. 32.
 pub const DEFAULT_DEG_ETA: f64 = 3.2;
+/// Default degradation-function power-law index `gamma` in Minton et al. (2019) Eq. 32.
 pub const DEFAULT_DEG_GAMMA: f64 = 2.0;
+/// Default crater obliteration scaling index `beta` in Minton et al. (2019) Eq. 32.
 pub const DEFAULT_DEG_BETA: f64 = 2.0;
 
 /// Configurable parameters for the Minton et al. (2019) smoothly broken power-law degradation function.
 #[derive(Clone, Copy, Debug)]
 pub struct DegradationParams {
+    /// Distal degradation extent in units of crater radius `R`.
     pub fe: f64,
+    /// Breakpoint crater radius `r_b` (m) between mare and highland regimes.
     pub rb: f64,
+    /// Small-crater power-law slope below `rb`.
     pub psi_1: f64,
+    /// Large-crater power-law slope above `rb`.
     pub psi_2: f64,
+    /// Transition smoothness width across `rb`.
     pub delta: f64,
+    /// Unit-radius visibility degradation state `K_{v,1}`.
     pub kv1: f64,
+    /// Unit-radius equilibrium coefficient `N_{eq,1}`.
     pub neq1: f64,
+    /// Production SFD slope parameter `eta`.
     pub eta: f64,
+    /// Degradation scaling exponent `gamma`.
     pub gamma: f64,
+    /// Obliteration scaling exponent `beta`.
     pub beta: f64,
     /// Optional direct override for the small-crater degradation coefficient `K_{d,1}` (m^(2 - psi_1)).
     /// When `Some`, bypasses the Eq. 32 `(kv1, fe, neq1, eta, gamma, beta)` derivation so `k(r) -> kd1 * r^psi_1` as `r -> 0`.
@@ -69,6 +91,7 @@ impl Default for DegradationParams {
 }
 
 impl DegradationParams {
+    /// Construct [`DegradationParams`] with custom `fe` and default remaining parameters.
     pub fn with_fe(fe: f64) -> Self {
         Self {
             fe,
@@ -111,6 +134,7 @@ impl DegradationParams {
         Ok(out)
     }
 
+    /// Validate that all degradation parameters are finite and satisfy equilibrium consistency bounds.
     pub fn validate(&self) -> Result<()> {
         if !(self.fe.is_finite() && self.fe > 1.0) {
             return Err(CratermakerError::InvalidInput(
@@ -190,6 +214,7 @@ impl DegradationParams {
         }
     }
 
+    /// Normalization amplitude `a` at breakpoint radius `rb` for [`Self::smooth_broken`].
     #[inline]
     pub fn breakpoint_coefficient(&self) -> f64 {
         let kd1 = self.effective_kd1();
@@ -202,6 +227,7 @@ impl DegradationParams {
         kdmare_rb / 0.5_f64.powf((self.psi_2 - self.psi_1) * self.delta)
     }
 
+    /// Evaluate the smoothly broken power law at crater radius `r` (m) with breakpoint normalization `a`.
     #[inline]
     pub fn smooth_broken(&self, r: f64, a: f64) -> f64 {
         let xr = r / self.rb;
@@ -213,10 +239,15 @@ impl DegradationParams {
 /// Configurable parameters for the CTEM / Blevins et al. (2025) layered ray pattern model.
 #[derive(Clone, Copy, Debug)]
 pub struct RayParams {
+    /// Base ray count offset (`nraymax = nmax + p + 1` on layer `p`).
     pub nmax: usize,
+    /// Number of overlaid randomized ray pattern layers.
     pub npatt: usize,
+    /// Geometric weight reduction factor in `(0, 1]` between successive layers.
     pub reduction: f64,
+    /// Power-law exponent controlling ray length distribution and distal ray thinning.
     pub p: f64,
+    /// Radial shape exponent (`>= 1`) of distal secondary-crater degradation along rays.
     pub q: i32,
 }
 
@@ -277,6 +308,7 @@ impl RayParams {
         Ok(out)
     }
 
+    /// Validate that all ray pattern parameters lie within physically valid bounds.
     pub fn validate(&self) -> Result<()> {
         if self.nmax == 0 {
             return Err(CratermakerError::InvalidInput(

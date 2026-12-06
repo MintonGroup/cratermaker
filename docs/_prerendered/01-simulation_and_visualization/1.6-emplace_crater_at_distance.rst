@@ -111,7 +111,7 @@ This example shows how to emplace a crater at a specific distance and bearing fr
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 53.379 seconds)
+   **Total running time of the script:** (0 minutes 55.873 seconds)
 
 
 .. _sphx_glr_download_auto_examples_01-simulation_and_visualization_1.6-emplace_crater_at_distance.py:

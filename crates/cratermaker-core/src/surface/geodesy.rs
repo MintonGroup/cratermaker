@@ -40,6 +40,7 @@ pub fn compute_edge_distances(
     let n_edge = edge_connectivity.nrows();
     let edge_distances_vec: Vec<f64> = (0..n_edge)
         .into_par_iter()
+        .with_min_len(512)
         .map(|e| {
             let other = edge_connectivity.row(e);
             let o1 = other[0];
@@ -87,6 +88,7 @@ pub fn compute_distances(
 
     let result_vec: Vec<f64> = (0..n)
         .into_par_iter()
+        .with_min_len(512)
         .map(|i| {
             let lon2_i = lon2[i];
             let lat2_i = lat2[i];
@@ -100,7 +102,7 @@ pub fn compute_distances(
 /// Computes the (lon, lat) coordinates of a point on a sphere given a distance and bearing.
 ///
 /// # Arguments
-/// * `lon1`, `lat` - Coordinates of the origin point in radians
+/// * `lon1`, `lat1` - Coordinates of the origin point in radians
 /// * `distance` - Distance from origin in meters.
 /// * `bearing` - Initial bearing from the origin in radians.
 /// * `radius` - Radius of the sphere in meters
@@ -174,8 +176,8 @@ pub fn geodesic_ellipse_lonlat(
     if n == 0 {
         return (Vec::new(), Vec::new());
     }
-    let lon1 = deg_to_rad(lon_deg);
-    let lat1 = deg_to_rad(lat_deg);
+    let lon1 = lon_deg.to_radians();
+    let lat1 = lat_deg.to_radians();
     let phi_mod = orientation_deg.rem_euclid(360.0);
     let mut poly_lon = Vec::with_capacity(n);
     let mut poly_lat = Vec::with_capacity(n);
@@ -187,19 +189,19 @@ pub fn geodesic_ellipse_lonlat(
         } else {
             0.0
         };
-        let (st, ct) = deg_to_rad(theta_deg).sin_cos();
+        let (st, ct) = theta_deg.to_radians().sin_cos();
         let h = (semiminor_m * ct).hypot(semimajor_m * st);
         let r = if h > 0.0 {
             (semimajor_m * semiminor_m) / h
         } else {
             0.0
         };
-        let bearing_rad = deg_to_rad(theta_deg + phi_mod);
+        let bearing_rad = (theta_deg + phi_mod).to_radians();
         let (lon2, lat2) =
             compute_one_location_from_distance_bearing(lon1, lat1, r, bearing_rad, radius_m);
         let lon2_wrapped = positive_mod(lon2 + PI, TAU) - PI;
-        poly_lon.push(rad_to_deg(lon2_wrapped));
-        poly_lat.push(rad_to_deg(lat2));
+        poly_lon.push(lon2_wrapped.to_degrees());
+        poly_lat.push(lat2.to_degrees());
     }
     (poly_lon, poly_lat)
 }
@@ -237,8 +239,8 @@ pub fn point_distance_bearing_proj(
     lat2_deg: f64,
     surface_radius: f64,
 ) -> (f64, f64, f64, f64) {
-    let lon2 = deg_to_rad(lon2_deg);
-    let lat2 = deg_to_rad(lat2_deg);
+    let lon2 = lon2_deg.to_radians();
+    let lat2 = lat2_deg.to_radians();
     let (sin_lat2, cos_lat2) = lat2.sin_cos();
     let dlon = positive_mod(lon2 - lon1 + PI, TAU) - PI;
     let dlat = lat2 - lat1;
@@ -252,16 +254,212 @@ pub fn point_distance_bearing_proj(
     (dist, bearing_rad, dist * sin_b, dist * cos_b)
 }
 
-/// Degrees to radians (`x * (π / 180)`).
-#[inline(always)]
-fn deg_to_rad(x: f64) -> f64 {
-    x * (PI / 180.0)
+/// Convert geographic `(lon_deg, lat_deg)` coordinates in degrees into a 3D unit-sphere
+/// Cartesian vector `[x, y, z]`.
+#[inline]
+pub fn lonlat_deg_to_unit_xyz(lon_deg: f64, lat_deg: f64) -> [f64; 3] {
+    let lon = lon_deg.to_radians();
+    let lat = lat_deg.to_radians();
+    let (sin_lat, cos_lat) = lat.sin_cos();
+    let (sin_lon, cos_lon) = lon.sin_cos();
+    [cos_lat * cos_lon, cos_lat * sin_lon, sin_lat]
 }
 
-/// Radians to degrees (`x * (180 / π)`).
-#[inline(always)]
-fn rad_to_deg(x: f64) -> f64 {
-    x * (180.0 / PI)
+/// Convert a 3D Cartesian direction vector `[x, y, z]` into geographic `(lon_deg, lat_deg)` in degrees.
+#[inline]
+pub fn unit_xyz_to_lonlat_deg(v: [f64; 3]) -> (f64, f64) {
+    let norm2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    if norm2 <= 0.0 || !norm2.is_finite() {
+        return (0.0, 0.0);
+    }
+    let lon_deg = v[1].atan2(v[0]).to_degrees();
+    let lat_deg = (v[2] / norm2.sqrt()).clamp(-1.0, 1.0).asin().to_degrees();
+    (lon_deg, lat_deg)
+}
+
+/// Great-circle distance in meters between two `(lon_deg, lat_deg)` points on a sphere of `radius_m`.
+#[inline]
+pub fn spherical_distance_m(
+    a_lonlat_deg: (f64, f64),
+    b_lonlat_deg: (f64, f64),
+    radius_m: f64,
+) -> f64 {
+    compute_one_distance(
+        a_lonlat_deg.0.to_radians(),
+        a_lonlat_deg.1.to_radians(),
+        b_lonlat_deg.0.to_radians(),
+        b_lonlat_deg.1.to_radians(),
+        radius_m,
+    )
+}
+
+/// Local East-North-Up (`ENU`) tangent-plane coordinate frame centered at `(center_lon_deg, center_lat_deg)`
+/// on a spherical body of radius `body_radius_m`, normalized horizontally by `cap_radius_m`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LocalTangentFrame {
+    pub east: [f64; 3],
+    pub north: [f64; 3],
+    pub up: [f64; 3],
+    pub center_lon_deg: f64,
+    pub center_lat_deg: f64,
+    pub cap_radius_m: f64,
+    pub body_radius_m: f64,
+}
+
+impl LocalTangentFrame {
+    /// Construct an orthonormal East-North-Up tangent frame at `(center_lon_deg, center_lat_deg)`.
+    #[inline]
+    pub fn new(
+        center_lon_deg: f64,
+        center_lat_deg: f64,
+        cap_radius_m: f64,
+        body_radius_m: f64,
+    ) -> Self {
+        let lon = center_lon_deg.to_radians();
+        let lat = center_lat_deg.to_radians();
+        let (sin_lon, cos_lon) = lon.sin_cos();
+        let (sin_lat, cos_lat) = lat.sin_cos();
+        Self {
+            east: [-sin_lon, cos_lon, 0.0],
+            north: [-sin_lat * cos_lon, -sin_lat * sin_lon, cos_lat],
+            up: [cos_lat * cos_lon, cos_lat * sin_lon, sin_lat],
+            center_lon_deg,
+            center_lat_deg,
+            cap_radius_m: cap_radius_m.max(10.0),
+            body_radius_m: body_radius_m.max(1.0),
+        }
+    }
+
+    /// Cosine angular threshold `cos(min(cap_angle * margin_factor, π))` for horizon/cap culling.
+    #[inline]
+    pub fn cos_horizon_threshold(&self, margin_factor: f64) -> f64 {
+        let cap_rad = (self.cap_radius_m / self.body_radius_m).clamp(1.0e-5, PI);
+        (cap_rad * margin_factor.max(0.0)).min(PI).cos()
+    }
+
+    /// Project a precomputed unit-sphere vector `u` and radial elevation `elev_m` into normalized
+    /// local ENU coordinates `[x_east, y_north, z_up]` without horizon culling.
+    #[inline]
+    pub fn project_unit_xyz_norm(
+        &self,
+        u: [f64; 3],
+        elev_m: f64,
+        mean_elev_m: f64,
+        vertical_exag: f64,
+    ) -> [f32; 3] {
+        let r0 = self.body_radius_m.max(1.0);
+        let cap_scale_m = self.cap_radius_m.max(10.0);
+        let exag = vertical_exag.max(0.0);
+        let dx = (u[0] - self.up[0]) * r0;
+        let dy = (u[1] - self.up[1]) * r0;
+        let dz = (u[2] - self.up[2]) * r0;
+        let x = (dx * self.east[0] + dy * self.east[1] + dz * self.east[2]) / cap_scale_m;
+        let y = (dx * self.north[0] + dy * self.north[1] + dz * self.north[2]) / cap_scale_m;
+        let z = ((elev_m - mean_elev_m) * exag) / cap_scale_m;
+        [x as f32, y as f32, z as f32]
+    }
+
+    /// Project `(lon_deg, lat_deg, elev_m)` into normalized local ENU coordinates `[x_east, y_north, z_up]`,
+    /// returning `None` if the point lies outside the cap margin (`margin_factor = 1.15`).
+    #[inline]
+    pub fn project_lonlat_norm(
+        &self,
+        lon_deg: f64,
+        lat_deg: f64,
+        elev_m: f64,
+        mean_elev_m: f64,
+        vertical_exag: f64,
+    ) -> Option<[f32; 3]> {
+        let u = lonlat_deg_to_unit_xyz(lon_deg, lat_deg);
+        let dot = u[0] * self.up[0] + u[1] * self.up[1] + u[2] * self.up[2];
+        if dot < self.cos_horizon_threshold(1.15) {
+            return None;
+        }
+        Some(self.project_unit_xyz_norm(u, elev_m, mean_elev_m, vertical_exag))
+    }
+
+    /// Inverse-project normalized local horizontal coordinates `(x_norm, y_norm)` on the `z = 0`
+    /// tangent plane back onto `(lon_deg, lat_deg)` on the target sphere.
+    #[inline]
+    pub fn unproject_xy_norm(&self, x_norm: f64, y_norm: f64) -> Option<(f64, f64)> {
+        if !x_norm.is_finite() || !y_norm.is_finite() || x_norm.hypot(y_norm) > 2.2 {
+            return None;
+        }
+        let r0 = self.body_radius_m.max(1.0);
+        let cap_scale_m = self.cap_radius_m.max(10.0);
+        let ux = (x_norm * cap_scale_m) / r0;
+        let uy = (y_norm * cap_scale_m) / r0;
+        let horiz2 = ux * ux + uy * uy;
+        let v = if horiz2 <= 1.0 {
+            let uz = (1.0 - horiz2).max(0.0).sqrt();
+            [
+                uz * self.up[0] + ux * self.east[0] + uy * self.north[0],
+                uz * self.up[1] + ux * self.east[1] + uy * self.north[1],
+                uz * self.up[2] + ux * self.east[2] + uy * self.north[2],
+            ]
+        } else {
+            [
+                self.up[0] + ux * self.east[0] + uy * self.north[0],
+                self.up[1] + ux * self.east[1] + uy * self.north[1],
+                self.up[2] + ux * self.east[2] + uy * self.north[2],
+            ]
+        };
+        let norm2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+        if norm2 <= 1.0e-24 {
+            return None;
+        }
+        Some(unit_xyz_to_lonlat_deg(v))
+    }
+}
+
+/// Subdivide great-circle edges of a `(lon_deg, lat_deg)` polyline or closed polygon into `substeps`
+/// spherical-linearly interpolated segments per edge so arcs follow true geodesics on the sphere.
+pub fn subdivide_geodesic_polygon(
+    verts: &[(f64, f64)],
+    substeps: usize,
+    closed: bool,
+) -> Vec<(f64, f64)> {
+    if verts.len() < 2 {
+        return verts.to_vec();
+    }
+    let n_seg = if closed { verts.len() } else { verts.len() - 1 };
+    let steps = substeps.max(1);
+    let mut out = Vec::with_capacity(n_seg * steps + usize::from(!closed));
+
+    for i in 0..n_seg {
+        let a = lonlat_deg_to_unit_xyz(verts[i].0, verts[i].1);
+        let b = lonlat_deg_to_unit_xyz(
+            verts[(i + 1) % verts.len()].0,
+            verts[(i + 1) % verts.len()].1,
+        );
+        let dot = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).clamp(-1.0, 1.0);
+        let omega = dot.acos();
+        let sin_omega = omega.sin();
+
+        for s in 0..steps {
+            let t = (s as f64) / (steps as f64);
+            let p = if sin_omega > 1.0e-6 {
+                let wa = ((1.0 - t) * omega).sin() / sin_omega;
+                let wb = (t * omega).sin() / sin_omega;
+                [
+                    wa * a[0] + wb * b[0],
+                    wa * a[1] + wb * b[1],
+                    wa * a[2] + wb * b[2],
+                ]
+            } else {
+                [
+                    (1.0 - t) * a[0] + t * b[0],
+                    (1.0 - t) * a[1] + t * b[1],
+                    (1.0 - t) * a[2] + t * b[2],
+                ]
+            };
+            out.push(unit_xyz_to_lonlat_deg(p));
+        }
+    }
+    if !closed && let Some(&last) = verts.last() {
+        out.push(last);
+    }
+    out
 }
 
 /// Minimum number of points per rayon task for the distance/bearing calculations, so small regions are not dominated by
@@ -336,14 +534,14 @@ pub fn compute_distances_and_bearings(
     let n = idx.as_ref().map_or(n_total, |v| v.len());
     let point = |k: usize| -> (f64, f64) {
         let i = idx.as_ref().map_or(k, |v| v[k]);
-        (deg_to_rad(lon[i]), deg_to_rad(lat[i]))
+        (lon[i].to_radians(), lat[i].to_radians())
     };
     // Per-origin constants (cos and sin of the origin latitude) are computed once, and per-point terms (cos and sin of the
     // point latitude, and the longitude difference when both outputs share an origin longitude) are shared between the distance
     // and bearing calculations. The formulas are the same as compute_one_distance and compute_one_bearing, but the results can
     // differ from those functions in the last bits because the compiler is free to evaluate the shared sin/cos differently.
     let origin = |(lo, la): (f64, f64)| {
-        let (lon1, lat1) = (deg_to_rad(lo), deg_to_rad(la));
+        let (lon1, lat1) = (lo.to_radians(), la.to_radians());
         let (sin_lat1, cos_lat1) = lat1.sin_cos();
         (lon1, lat1, cos_lat1, sin_lat1)
     };
@@ -391,7 +589,7 @@ pub fn compute_distances_and_bearings(
             } else {
                 (f64::NAN, f64::NAN)
             };
-            let bearing_deg = rad_to_deg(bearing_rad);
+            let bearing_deg = bearing_rad.to_degrees();
             let bearing_deg = if bearing_deg >= 360.0 {
                 0.0
             } else {
@@ -441,6 +639,7 @@ pub fn compute_bearings(
     let n = lon2.len();
     let result_vec: Vec<f64> = (0..n)
         .into_par_iter()
+        .with_min_len(512)
         .map(|i| {
             let lon2_i = lon2[i];
             let lat2_i = lat2[i];
@@ -603,13 +802,13 @@ pub fn location_extents_deg(
     region_radius_m: f64,
     body_radius_m: f64,
 ) -> (f64, f64, f64, f64) {
-    let alpha_deg = rad_to_deg(region_radius_m / body_radius_m);
+    let alpha_deg = (region_radius_m / body_radius_m).to_degrees();
     let lat_min = (-90.0_f64).max(lat_deg - alpha_deg);
     let lat_max = 90.0_f64.min(lat_deg + alpha_deg);
     let (lon_min, lon_max) = if lat_deg.abs() + alpha_deg >= 90.0 {
         (-180.0, 180.0)
     } else {
-        let half_lon_span = (alpha_deg / deg_to_rad(lat_deg).cos()).min(180.0);
+        let half_lon_span = (alpha_deg / lat_deg.to_radians().cos()).min(180.0);
         (lon_deg - half_lon_span, lon_deg + half_lon_span)
     };
     (lon_min, lon_max, lat_min, lat_max)
@@ -809,5 +1008,52 @@ mod tests {
         let (elon, elat) = geodesic_ellipse_lonlat(10.0, -20.0, 50e3, 30e3, 45.0, 1737.4e3, 65);
         assert_eq!(elon.len(), 65);
         assert!((elon[0] - elon[64]).abs() < 1e-12 && (elat[0] - elat[64]).abs() < 1e-12);
+    }
+
+    #[test]
+    fn local_tangent_frame_and_geodesic_subdivision_roundtrip() {
+        let r_moon = 1737.53e3;
+        let frame = LocalTangentFrame::new(24.5, -17.25, 220.0e3, r_moon);
+        assert!(frame.cos_horizon_threshold(1.0) < 1.0);
+        assert!(frame.cos_horizon_threshold(1.15) < frame.cos_horizon_threshold(1.0));
+
+        // Origin projects to (0, 0, 0) when elev == mean_elev
+        let p0 = frame
+            .project_lonlat_norm(24.5, -17.25, 500.0, 500.0, 2.0)
+            .expect("origin inside cap");
+        assert!(p0[0].abs() < 1e-6 && p0[1].abs() < 1e-6 && p0[2].abs() < 1e-6);
+
+        // Interior point round-trips through project_lonlat_norm -> unproject_xy_norm
+        let test_lon = 27.2;
+        let test_lat = -15.4;
+        let p = frame
+            .project_lonlat_norm(test_lon, test_lat, 1200.0, 200.0, 3.0)
+            .expect("interior point inside cap");
+        let expected_z = ((1200.0 - 200.0) * 3.0 / 220.0e3) as f32;
+        assert!((p[2] - expected_z).abs() < 1e-6);
+
+        let (rec_lon, rec_lat) = frame
+            .unproject_xy_norm(p[0] as f64, p[1] as f64)
+            .expect("valid unproject");
+        assert!((rec_lon - test_lon).abs() < 1e-4, "rec_lon={rec_lon}");
+        assert!((rec_lat - test_lat).abs() < 1e-4, "rec_lat={rec_lat}");
+
+        // Antipodal point is culled by horizon threshold
+        assert!(
+            frame
+                .project_lonlat_norm(24.5 - 180.0, 17.25, 0.0, 0.0, 1.0)
+                .is_none()
+        );
+
+        // Geodesic polygon subdivision preserves unit-sphere great-circle arcs
+        let tri = [(0.0, 0.0), (60.0, 0.0), (0.0, 60.0)];
+        let sub_closed = subdivide_geodesic_polygon(&tri, 8, true);
+        assert_eq!(sub_closed.len(), 24);
+        let sub_open = subdivide_geodesic_polygon(&tri, 8, false);
+        assert_eq!(sub_open.len(), 17);
+        assert!((sub_open.last().unwrap().1 - 60.0).abs() < 1e-10);
+
+        let d = spherical_distance_m((0.0, 0.0), (0.0, 10.0), r_moon);
+        assert!((d - r_moon * 10.0_f64.to_radians()).abs() < 1e-6);
     }
 }

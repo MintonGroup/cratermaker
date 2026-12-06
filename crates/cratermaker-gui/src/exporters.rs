@@ -1,36 +1,48 @@
-//! Phase 3 scientific, GIS, VTK, and standalone Python+Matplotlib script exporters.
+//! Scientific, GIS, VTK, HPC SLURM, and standalone Python+Matplotlib script exporters.
 
 use crate::camera::RegionCap;
-use crate::canvases::{BoreholeViewData, CsfdPlotMode, CsfdStats};
+use crate::canvases::{
+    BoreholeViewData, CsfdPlotMode, CsfdStats, region_area_m2, resolve_effective_region,
+};
 use crate::scene::LoadedScene;
-use base64::Engine as _;
 use cratermaker_core::gis::{
     ExportCraterRecord, export_craters_csv, export_craters_ogr, export_craters_parquet,
     export_craters_scc, export_local_geotiff_dem, export_mesh_vtp, geodesic_ellipse_lonlat,
 };
 use cratermaker_core::simulation::{
-    RegionShape, RunScheduleSpec, SimCraterRecord, Simulation, SimulationConfig,
-    spherical_cap_area_m2, spherical_polygon_area_m2,
+    IntervalSubdivisionMode, RegionShape, RunScheduleMode, RunScheduleSpec, SimCraterRecord,
+    Simulation, SimulationConfig,
 };
-use serde_json::json;
-use std::f64::consts::PI;
+use cratermaker_core::subsurface::DEFAULT_REGOLITH_THRESHOLD;
+use cratermaker_core::surface::vtksz::write_vtksz_scene;
+use cratermaker_core::target::surface_area;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use zip::write::SimpleFileOptions;
 
-/// Crater catalog & GIS vector export formats (`Right Sidebar -> Exports`).
+const SCC_BOUNDARY_SEGMENTS: usize = 65;
+const OGR_POLYGON_SEGMENTS: usize = 48;
+const DEFAULT_DEM_GRID_PIXELS: f64 = 512.0;
+
+/// Crater catalog and GIS vector export formats (`Right Sidebar -> Exports`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CraterExportFormat {
+    /// Comma-separated crater catalog (`.csv`).
     Csv,
+    /// Apache Parquet crater catalog (`.parquet`).
     Parquet,
+    /// Craterstats spatial count format (`.scc`).
     Scc,
+    /// GeoJSON crater rim polygons (`.geojson`).
     GeoJson,
+    /// OGC GeoPackage crater rim polygons (`.gpkg`).
     Gpkg,
+    /// ESRI Shapefile crater rim polygons (`.shp`).
     Shapefile,
 }
 
 impl CraterExportFormat {
+    /// Default file extension without leading dot.
     pub fn extension(self) -> &'static str {
         match self {
             Self::Csv => "csv",
@@ -42,6 +54,7 @@ impl CraterExportFormat {
         }
     }
 
+    /// Human-readable file dialog filter label.
     pub fn label(self) -> &'static str {
         match self {
             Self::Csv => "CSV Catalog",
@@ -54,15 +67,19 @@ impl CraterExportFormat {
     }
 }
 
-/// Surface raster & 3D mesh export formats (`Right Sidebar -> Exports`).
+/// Surface raster and 3D mesh export formats (`Right Sidebar -> Exports`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SurfaceExportFormat {
+    /// Azimuthal equidistant GeoTIFF digital elevation model (`.tif`).
     GeoTiffDem,
+    /// VTK XML PolyData surface mesh (`.vtp`).
     Vtp,
+    /// Self-contained VTK.js scene archive (`.vtksz`).
     Vtksz,
 }
 
 impl SurfaceExportFormat {
+    /// Default file extension without leading dot.
     pub fn extension(self) -> &'static str {
         match self {
             Self::GeoTiffDem => "tif",
@@ -71,6 +88,7 @@ impl SurfaceExportFormat {
         }
     }
 
+    /// Human-readable file dialog filter label.
     pub fn label(self) -> &'static str {
         match self {
             Self::GeoTiffDem => "Projected GeoTIFF DEM (.tif)",
@@ -93,14 +111,7 @@ pub fn export_filtered_craters(
     body_radius_m: f64,
 ) -> Result<usize, String> {
     let r0 = body_radius_m.max(1.0);
-    let effective_shape = match (shape, local_cap) {
-        (RegionShape::LocalRegion, Some(cap)) => RegionShape::SphericalCap {
-            lon_deg: cap.lon_deg,
-            lat_deg: cap.lat_deg,
-            radius_m: cap.radius_m,
-        },
-        _ => shape.clone(),
-    };
+    let effective_shape = resolve_effective_region(shape, local_cap);
 
     let records: Vec<ExportCraterRecord> = craters
         .iter()
@@ -119,17 +130,23 @@ pub fn export_filtered_craters(
             export_craters_parquet(out_path, &records).map_err(|e| e.to_string())?;
         }
         CraterExportFormat::Scc => {
-            let (boundary_opt, area_m2) = match &effective_shape {
+            let area_m2 = region_area_m2(&effective_shape, r0);
+            let boundary_opt = match &effective_shape {
                 RegionShape::SphericalCap {
                     lon_deg,
                     lat_deg,
                     radius_m,
                 } => {
                     let (lons, lats) = geodesic_ellipse_lonlat(
-                        *lon_deg, *lat_deg, *radius_m, *radius_m, 0.0, r0, 65,
+                        *lon_deg,
+                        *lat_deg,
+                        *radius_m,
+                        *radius_m,
+                        0.0,
+                        r0,
+                        SCC_BOUNDARY_SEGMENTS,
                     );
-                    let ring: Vec<(f64, f64)> = lons.into_iter().zip(lats).collect();
-                    (Some(ring), spherical_cap_area_m2(*radius_m, r0))
+                    Some(lons.into_iter().zip(lats).collect::<Vec<(f64, f64)>>())
                 }
                 RegionShape::SphericalPolygon { vertices_lonlat } => {
                     let mut ring = vertices_lonlat.clone();
@@ -138,9 +155,12 @@ pub fn export_filtered_craters(
                     {
                         ring.push(first);
                     }
-                    (Some(ring), spherical_polygon_area_m2(vertices_lonlat, r0))
+                    Some(ring)
                 }
-                _ => (None, 4.0 * PI * r0 * r0),
+                RegionShape::FullDomain | RegionShape::LocalRegion => {
+                    let _ = surface_area(r0);
+                    None
+                }
             };
             export_craters_scc(
                 out_path,
@@ -153,12 +173,28 @@ pub fn export_filtered_craters(
             .map_err(|e| e.to_string())?;
         }
         CraterExportFormat::GeoJson => {
-            export_craters_ogr(out_path, "GeoJSON", "craters", body_name, r0, &records, 48)
-                .map_err(|e| e.to_string())?;
+            export_craters_ogr(
+                out_path,
+                "GeoJSON",
+                "craters",
+                body_name,
+                r0,
+                &records,
+                OGR_POLYGON_SEGMENTS,
+            )
+            .map_err(|e| e.to_string())?;
         }
         CraterExportFormat::Gpkg => {
-            export_craters_ogr(out_path, "GPKG", "craters", body_name, r0, &records, 48)
-                .map_err(|e| e.to_string())?;
+            export_craters_ogr(
+                out_path,
+                "GPKG",
+                "craters",
+                body_name,
+                r0,
+                &records,
+                OGR_POLYGON_SEGMENTS,
+            )
+            .map_err(|e| e.to_string())?;
         }
         CraterExportFormat::Shapefile => {
             export_craters_ogr(
@@ -168,7 +204,7 @@ pub fn export_filtered_craters(
                 body_name,
                 r0,
                 &records,
-                48,
+                OGR_POLYGON_SEGMENTS,
             )
             .map_err(|e| e.to_string())?;
         }
@@ -176,7 +212,7 @@ pub fn export_filtered_craters(
     Ok(records.len())
 }
 
-/// Export surface elevation / mesh data in `format` (`GeoTIFF DEM`, `.vtp`, or `.vtksz`).
+/// Export surface elevation or 3D mesh data in `format` (`GeoTIFF DEM`, `.vtp`, or `.vtksz`).
 pub fn export_surface_data(
     out_path: &Path,
     format: SurfaceExportFormat,
@@ -191,18 +227,13 @@ pub fn export_surface_data(
                     "GeoTIFF DEM export requires an active Simulation or opened sim_dir".into(),
                 );
             };
-            let min_pix = sim
-                .face_area_m2
-                .iter()
-                .copied()
-                .fold(f64::INFINITY, f64::min)
-                .sqrt()
-                .max(1.0);
-            let default_pix = ((2.0 * focus_cap.radius_m) / 512.0).max(0.5 * min_pix);
+            let min_pix = sim.min_face_area_m2.sqrt().max(1.0);
+            let default_pix =
+                ((2.0 * focus_cap.radius_m) / DEFAULT_DEM_GRID_PIXELS).max(0.5 * min_pix);
             export_local_geotiff_dem(
                 out_path,
                 &sim.grid,
-                sim.face_elevation.as_slice().unwrap_or(&[]),
+                sim.face_elevation_slice(),
                 &sim.config.target.name,
                 sim.config.target.radius_m,
                 focus_cap.lon_deg,
@@ -227,121 +258,22 @@ pub fn export_surface_data(
             ))
         }
         SurfaceExportFormat::Vtksz => {
-            export_scene_vtksz(out_path, scene)?;
+            let (positions, tris, scalars) = scene.export_geometry();
+            write_vtksz_scene(
+                out_path,
+                &scene.body_name,
+                scene.body_radius_m,
+                &positions,
+                tris,
+                &scalars,
+            )
+            .map_err(|e| e.to_string())?;
             Ok(format!("Exported VTK.js scene -> {}", out_path.display()))
         }
     }
 }
 
-/// Write a self-contained `.vtksz` ZIP archive readable by both `cratermaker-gui` and ParaView Glance.
-fn export_scene_vtksz(out_path: &Path, scene: &LoadedScene) -> Result<(), String> {
-    if let Some(parent) = out_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let (positions, tris, scalars) = scene.export_geometry();
-
-    let mut pts_bytes = Vec::with_capacity(positions.len() * 12);
-    for &[x, y, z] in &positions {
-        pts_bytes.extend_from_slice(&(x as f32).to_le_bytes());
-        pts_bytes.extend_from_slice(&(y as f32).to_le_bytes());
-        pts_bytes.extend_from_slice(&(z as f32).to_le_bytes());
-    }
-
-    let mut polys_bytes = Vec::with_capacity(tris.len() * 16);
-    for &[a, b, c] in tris {
-        polys_bytes.extend_from_slice(&3_i32.to_le_bytes());
-        polys_bytes.extend_from_slice(&(a as i32).to_le_bytes());
-        polys_bytes.extend_from_slice(&(b as i32).to_le_bytes());
-        polys_bytes.extend_from_slice(&(c as i32).to_le_bytes());
-    }
-
-    let b64 = base64::engine::general_purpose::STANDARD;
-    let mut hashes = serde_json::Map::new();
-    hashes.insert(
-        "pts_0".to_string(),
-        json!({
-            "type": "Float32Array",
-            "content": b64.encode(&pts_bytes),
-        }),
-    );
-    hashes.insert(
-        "polys_0".to_string(),
-        json!({
-            "type": "Int32Array",
-            "content": b64.encode(&polys_bytes),
-        }),
-    );
-
-    let mut point_arrays = Vec::new();
-    for (idx, &(name, vals)) in scalars.iter().enumerate() {
-        let hkey = format!("sc_{idx}");
-        let mut sbytes = Vec::with_capacity(vals.len() * 4);
-        for &v in vals {
-            sbytes.extend_from_slice(&v.to_le_bytes());
-        }
-        hashes.insert(
-            hkey.clone(),
-            json!({
-                "type": "Float32Array",
-                "content": b64.encode(&sbytes),
-            }),
-        );
-        point_arrays.push(json!({
-            "data": {
-                "vtkClass": "vtkDataArray",
-                "name": name,
-                "numberOfComponents": 1,
-                "size": vals.len(),
-                "dataType": "Float32Array",
-                "values": hkey,
-            }
-        }));
-    }
-
-    let root = json!({
-        "version": 1.0,
-        "cratermaker_body": scene.body_name,
-        "cratermaker_radius_m": scene.body_radius_m,
-        "hashes": hashes,
-        "scene": [{
-            "type": "vtkPolyData",
-            "properties": {
-                "points": {
-                    "vtkClass": "vtkPoints",
-                    "numberOfComponents": 3,
-                    "size": positions.len() * 3,
-                    "dataType": "Float32Array",
-                    "values": "pts_0",
-                },
-                "polys": {
-                    "vtkClass": "vtkCellArray",
-                    "size": tris.len() * 4,
-                    "dataType": "Int32Array",
-                    "values": "polys_0",
-                },
-                "pointData": {
-                    "vtkClass": "vtkDataSetAttributes",
-                    "activeScalars": 0,
-                    "arrays": point_arrays,
-                }
-            }
-        }]
-    });
-
-    let file = File::create(out_path).map_err(|e| e.to_string())?;
-    let mut zip = zip::ZipWriter::new(BufWriter::new(file));
-    let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    zip.start_file("index.json", opts)
-        .map_err(|e| e.to_string())?;
-    let json_bytes = serde_json::to_vec(&root).map_err(|e| e.to_string())?;
-    zip.write_all(&json_bytes).map_err(|e| e.to_string())?;
-    zip.finish().map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-/// Write a standalone Python + Matplotlib CSFD / R-plot script and companion CSV (`<stem>_csfd.csv`).
+/// Write a standalone Python + Matplotlib CSFD / R-plot script and companion CSV (`<stem>_data.csv`).
 pub fn export_csfd_matplotlib_bundle(
     out_py_path: &Path,
     stats: &CsfdStats,
@@ -471,7 +403,7 @@ pub fn export_borehole_matplotlib_bundle(
          \x20   top = float(row[\"depth_top_m\"])\n\
          \x20   th = float(row[\"thickness_m\"])\n\
          \x20   rgb = (float(row[\"r\"]), float(row[\"g\"]), float(row[\"b\"]))\n\
-         \x20   hatch = \"..\" if float(row[\"fragmented\"]) >= 0.5 else None\n\
+         \x20   hatch = \"..\" if float(row[\"fragmented\"]) >= {reg_thresh:.2} else None\n\
          \x20   ax.add_patch(Rectangle((0.0, top), 1.0, th, facecolor=rgb, edgecolor=\"#222\", hatch=hatch))\n\
          \x20   ax.text(1.06, top + 0.5 * th, f\"{{row['material']}} ({{th:.1f}} m)\", va=\"center\", fontsize=8)\n\
          \x20   max_d = max(max_d, top + th)\n\
@@ -489,6 +421,7 @@ pub fn export_borehole_matplotlib_bundle(
          out_pdf = here / \"{stem}.pdf\"\n\
          fig.savefig(out_pdf)\n\
          print(f\"Saved {{out_pdf}}\")\n",
+        reg_thresh = DEFAULT_REGOLITH_THRESHOLD,
         br = borehole.basement_color_rgb[0],
         bg = borehole.basement_color_rgb[1],
         bb = borehole.basement_color_rgb[2],
@@ -501,7 +434,7 @@ pub fn export_borehole_matplotlib_bundle(
     Ok((out_py_path.to_path_buf(), csv_path))
 }
 
-/// Export standalone `cratermaker.yaml` + `run_simulation.py` reproducibility files into `out_dir`.
+/// Export standalone `cratermaker.yaml` and `run_simulation.py` reproducibility files into `out_dir`.
 pub fn export_repro_scripts(
     out_dir: &Path,
     config: &SimulationConfig,
@@ -512,17 +445,25 @@ pub fn export_repro_scripts(
     cfg.sim_dir = PathBuf::from(".");
     let yaml_path = cfg.save_yaml_file(out_dir).map_err(|e| e.to_string())?;
     let py_path = out_dir.join("run_simulation.py");
+    let step_kwarg = match schedule.subdivision {
+        IntervalSubdivisionMode::Count => {
+            format!("n_intervals={}", schedule.ninterval)
+        }
+        IntervalSubdivisionMode::TimeInterval => {
+            format!("time_interval={}", schedule.time_interval_ma)
+        }
+    };
     let run_stmt = match schedule.mode {
-        cratermaker_core::simulation::RunScheduleMode::Time => format!(
-            "sim.run(time_start={}, time_end={}, ninterval={})",
-            schedule.time_start_ma, schedule.time_end_ma, schedule.ninterval
+        RunScheduleMode::Time => format!(
+            "sim.run(time_start={}, time_end={}, {step_kwarg})",
+            schedule.time_start_ma, schedule.time_end_ma
         ),
-        cratermaker_core::simulation::RunScheduleMode::NumberDensity => format!(
-            "sim.run(N_D=({}, {}, {}), ninterval={})",
-            schedule.d_ref_m,
+        RunScheduleMode::NumberDensity => format!(
+            "sim.run(N_D=({}, {}), N_D_end=({}, {}), {step_kwarg})",
+            schedule.d_ref_m * 1e-3,
             schedule.n_start_per_1e6km2,
+            schedule.d_ref_m * 1e-3,
             schedule.n_end_per_1e6km2,
-            schedule.ninterval
         ),
     };
     let py_code = format!(
@@ -535,4 +476,36 @@ pub fn export_repro_scripts(
     );
     fs::write(&py_path, py_code).map_err(|e| e.to_string())?;
     Ok((yaml_path, py_path))
+}
+
+/// Export a complete HPC SLURM job bundle (`cratermaker.yaml`, `run_simulation.py`, and `submit_rcac.slurm`)
+/// into `out_dir`.
+pub fn export_hpc_bundle(
+    out_dir: &Path,
+    config: &SimulationConfig,
+    schedule: &RunScheduleSpec,
+    account: &str,
+    partition: &str,
+    cpus: usize,
+    walltime: &str,
+) -> Result<(PathBuf, PathBuf, PathBuf), String> {
+    let (yaml_path, py_path) = export_repro_scripts(out_dir, config, schedule)?;
+    let n_cpus = cpus.max(1);
+    let slurm_path = out_dir.join("submit_rcac.slurm");
+    let slurm_script = format!(
+        "#!/bin/bash\n\
+         #SBATCH --job-name=cratermaker\n\
+         #SBATCH --account={account}\n\
+         #SBATCH --partition={partition}\n\
+         #SBATCH --nodes=1\n\
+         #SBATCH --ntasks=1\n\
+         #SBATCH --cpus-per-task={n_cpus}\n\
+         #SBATCH --time={walltime}\n\
+         #SBATCH --output=cratermaker_%j.out\n\n\
+         export RAYON_NUM_THREADS={n_cpus}\n\
+         export OMP_NUM_THREADS=1\n\
+         python3 run_simulation.py\n"
+    );
+    fs::write(&slurm_path, slurm_script).map_err(|e| e.to_string())?;
+    Ok((yaml_path, py_path, slurm_path))
 }

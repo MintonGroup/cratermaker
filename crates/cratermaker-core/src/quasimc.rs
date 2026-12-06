@@ -173,22 +173,37 @@ pub fn quasimc_merge_order(
 pub enum RawQuasiMcAnchor {
     /// No direct `production_ND` or `production_time` (must carry `production_sequence`).
     Unanchored,
-    /// `production_ND = (prod_diam_km, nmean_raw, nsig_raw)`.
+    /// Cumulative density anchor at an arbitrary reference diameter in SI units.
     Nd {
+        /// Reference crater diameter (m) at which cumulative density is measured.
         prod_diam_m: f64,
+        /// Mean cumulative crater density `N(>D)` (`m^-2`).
         nmean_si: f64,
+        /// 1-sigma uncertainty in cumulative crater density (`m^-2`).
         nsig_si: f64,
     },
-    /// Pre-converted `N(1)` density `(n1_mean, n1_sig)` (used for custom Python subclasses).
-    N1 { n1_mean: f64, n1_sig: f64 },
-    /// Direct age `(tmean_my, tsig_my)`.
-    Time { tmean: f64, tsig: f64 },
+    /// Pre-converted `N(1)` cumulative density `(n1_mean, n1_sig)` at `D = 1 km` (`m^-2`).
+    N1 {
+        /// Mean cumulative density `N(1)` (`m^-2`).
+        n1_mean: f64,
+        /// 1-sigma uncertainty in `N(1)` (`m^-2`).
+        n1_sig: f64,
+    },
+    /// Direct emplacement age `(tmean, tsig)` in My before present.
+    Time {
+        /// Mean emplacement age (My before present).
+        tmean: f64,
+        /// 1-sigma uncertainty in emplacement age (My).
+        tsig: f64,
+    },
 }
 
 /// Input record for solving Quasi-Monte Carlo crater emplacement ages.
 #[derive(Clone, Copy, Debug)]
 pub struct QuasiMcRecord {
+    /// Optional stratigraphic sequence index (smaller sequence numbers are older).
     pub sequence: Option<i64>,
+    /// Chronological anchor constraint for this crater.
     pub anchor: RawQuasiMcAnchor,
 }
 
@@ -595,7 +610,7 @@ where
         }
         if !ok {
             return Err(CratermakerError::ConvergenceFailure(
-                "Could not satisfy production_sequence ordering constraints ".into(),
+                "Could not satisfy production_sequence ordering constraints".into(),
             ));
         }
 
@@ -677,7 +692,7 @@ where
 
         if !sequence_is_consistent(&times, &sequence_groups) {
             return Err(CratermakerError::ConvergenceFailure(
-                "Could not satisfy production_sequence ordering constraints ".into(),
+                "Could not satisfy production_sequence ordering constraints".into(),
             ));
         }
     }

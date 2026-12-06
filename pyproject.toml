@@ -56,8 +56,6 @@ docs = [
     'sphinx-copybutton',
     'sphinx-design',
     'sphinx-inline-tabs',
-    'sphinxext-rediraffe',
-    'sphinxext-opengraph',
     'sphinx-gallery',
     'sphinxcontrib-video',
     'ipython',
@@ -171,6 +169,8 @@ convention = "numpy"
 "*.pyi" = ["N801", "D"]
 "cratermaker/_version_utils.py" = ["S603", "S607"]
 "cratermaker/core/_sim_plotting.py" = ["S603"]
+"docs/_exts/gallery_prerender.py" = ["S603", "S607"]
+"buildscripts/**/*.py" = ["S603", "S607"]
 "benchmarks/**/*.py" = ["S603", "S310"]
 "tests/**/*.py" = [
     "D100",
@@ -205,7 +205,31 @@ known-first-party = ["cratermaker"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-norecursedirs = ["notes", "docs", "examples", "benchmarks", "build", "target", ".venv"]
+addopts = ["--strict-markers"]
+norecursedirs = [
+    "notes",
+    "sandbox",
+    "docs",
+    "examples",
+    "benchmarks",
+    "target",
+    ".venv",
+    "build",
+    "dist",
+    ".*",
+    "_*",
+]
 markers = [
+    "smoke: fast (<2s) first-order smoke tests guarding imports, bindings, and core API",
+    "unit: fast isolated unit tests",
+    "integration: multi-component or physics-heavy simulation tests",
     "network: tests requiring external network access (e.g., NASA PDS DEM downloads)",
+]
+filterwarnings = [
+    "ignore::FutureWarning:xarray",
+    "ignore::FutureWarning:uxarray",
+    "ignore::DeprecationWarning:geopandas._compat",
+    "ignore:numpy.ndarray size changed:RuntimeWarning",
+    "ignore:This cannot be guaranteed.*concave polygons:UserWarning",
+    "ignore:.*utcfromtimestamp.*:DeprecationWarning",
 ]

@@ -7,12 +7,6 @@ publish = false
 [dependencies]
 cratermaker-core = { path = "../cratermaker-core", features = ["gdal"] }
 bytemuck.workspace = true
-ndarray.workspace = true
-rayon.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-base64 = "0.22"
-zip = { version = "2", default-features = false, features = ["deflate"] }
 png = "0.17"
 pollster = "0.4"
 rfd = "0.15"

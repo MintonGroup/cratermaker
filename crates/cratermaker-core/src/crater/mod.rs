@@ -3,25 +3,45 @@
 /// Core parameters and measured attributes of a single impact crater.
 #[derive(Clone, Debug)]
 pub struct Crater {
+    /// Deterministic 64-bit crater identifier ([`crater_id`]).
     pub id: u64,
+    /// Geometric-mean final rim-crest diameter at formation (m).
     pub diameter: f64,
+    /// Geometric-mean final rim-crest radius at formation (m).
     pub radius: f64,
+    /// Rim-crest semimajor axis at formation (m).
     pub semimajor_axis: f64,
+    /// Rim-crest semiminor axis at formation (m).
     pub semiminor_axis: f64,
+    /// Azimuthal orientation of the semimajor axis (degrees clockwise from north).
     pub orientation: f64,
+    /// Transient cavity diameter prior to gravitational collapse (m).
     pub transient_diameter: f64,
+    /// Impactor diameter (m).
     pub projectile_diameter: f64,
+    /// Impact velocity at the target surface (m/s).
     pub projectile_velocity: f64,
+    /// Impact angle measured from the local horizontal (degrees).
     pub projectile_angle: f64,
+    /// Impactor bulk density (`kg/m^3`).
     pub projectile_density: f64,
+    /// Center `(longitude_deg, latitude_deg)` at formation.
     pub location: (f64, f64),
+    /// Morphological regime label (e.g. `"simple"`, `"complex"`, `"peakring"`, `"multiring"`).
     pub morphology_type: String,
+    /// Measured rim-crest semimajor axis on the evolved surface (m).
     pub measured_semimajor_axis: f64,
+    /// Measured rim-crest semiminor axis on the evolved surface (m).
     pub measured_semiminor_axis: f64,
+    /// Measured orientation of the semimajor axis (degrees).
     pub measured_orientation: f64,
+    /// Measured geometric-mean rim-crest diameter on the evolved surface (m).
     pub measured_diameter: f64,
+    /// Measured geometric-mean rim-crest radius on the evolved surface (m).
     pub measured_radius: f64,
+    /// Measured center `(longitude_deg, latitude_deg)` on the evolved surface.
     pub measured_location: (f64, f64),
+    /// Emplacement age (My before present), if assigned.
     pub time: Option<f64>,
 }
 

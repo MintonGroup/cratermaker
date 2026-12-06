@@ -24,21 +24,23 @@ const SPLIT_CLAMP_SMOOTHING: f64 = 0.25;
 /// width.
 const SPLIT_RIM_BLEND: f64 = 0.05;
 
+/// Evaluate the 1-D axisymmetric lunar crater and/or ejecta profile relative to `reference_elevations`.
+///
 /// # Arguments
 ///
-/// * `radial_distances` - 1D array of radial distances from crater center (in meters).
-/// * `reference_elevation_array` - 1D array of reference elevations corresponding to each radius.
-/// * `crater` - BasicMoonCrater struct containing crater dimensions and morphology parameters.
-/// * `include_crater` - Whether to include the crater profile in the output (true/false).
-/// * `include_ejecta` - Whether to include the ejecta profile in the output (true/false).
+/// * `radial_distances` - 1-D array of radial distances from crater center (m).
+/// * `reference_elevations` - 1-D array of reference elevations corresponding to each radius (m).
+/// * `crater` - [`BasicMoonCrater`] containing crater dimensions and morphology parameters.
+/// * `include_crater` - Whether to include the crater cavity, uplift, and scarp part in the output.
+/// * `include_ejecta` - Whether to include the ejecta blanket part in the output.
 ///
 /// # Returns
 ///
-/// * A 1D array of modified elevations based on the crater model.
+/// * A 1-D array of modified elevations based on the crater model.
 ///
 /// # Errors
 ///
-/// Errors if the input arrays have mismatched lengths.
+/// Errors if `radial_distances` and `reference_elevations` have mismatched lengths.
 pub fn basicmoon_profile(
     radial_distances: ArrayView1<'_, f64>,
     reference_elevations: ArrayView1<'_, f64>,
@@ -120,16 +122,15 @@ pub fn combine_profile(
     })))
 }
 
-// Computes a either a crater and/or ejecta 1D profile at a single point using the model of  Minton et al. (2026)
-//
-//
+/// Evaluate the 1-D axisymmetric lunar crater and/or ejecta profile at a single radial distance `r`.
+///
 /// # Arguments
 ///
-/// * `r` - Radial distance from crater center (in meters).
-/// * `href` - the reference surface at the point r (in meters)
-/// * `crater` - BasicMoonCrater struct containing crater dimensions and morphology parameters.
-/// * `include_crater` - Whether to include the crater profile in the output (true/false).
-/// * `include_ejecta` - Whether to include the ejecta profile in the output (true/false).
+/// * `r` - Radial distance from crater center (m).
+/// * `href` - Reference surface elevation at `r` (m).
+/// * `crater` - [`BasicMoonCrater`] containing crater dimensions and morphology parameters.
+/// * `include_crater` - Whether to include the crater cavity, uplift, and scarp part in the output.
+/// * `include_ejecta` - Whether to include the ejecta blanket part in the output.
 ///
 /// # Returns
 ///
@@ -266,11 +267,10 @@ fn smooth_crater_ejecta_split(
     blend_step(r, inside, outside, radius, SPLIT_RIM_BLEND * rim_width)
 }
 
-/// Computes the integrand of the axisymmetric volume integral, r * h(r), at an array of radial distances.
+/// Computes the integrand of the axisymmetric volume integral, `r * h(r)`, at an array of radial distances.
 ///
-/// This is used to estimate crater and ejecta volumes by quadrature. The profile is evaluated with the crater's
-/// parameters passed through unmodified, exactly as the scalar `crater_profile_function` and `ejecta_profile_function`
-/// Python bindings do.
+/// Used to estimate crater and ejecta volumes by quadrature, evaluating [`crater_profile_function`] and
+/// [`ejecta_profile_function`] directly from `crater`'s fields.
 ///
 /// # Arguments
 ///
@@ -322,6 +322,37 @@ pub fn volume_integrand(
         (true, true) => r * (hcrater(r) + scarp_function(r, crater)),
         (false, false) => 0.0,
     })
+}
+
+/// Evaluate the cavity volume integrand (`include_crater = true`, `include_ejecta = false`) across a grid of
+/// trial `frac_ejrim` values `fracs`, returning a `(fracs.len(), r.len())` array.
+pub fn volume_integrand_fracs(
+    r: ArrayView1<'_, f64>,
+    crater: &BasicMoonCrater,
+    fracs: ArrayView1<'_, f64>,
+) -> Array2<f64> {
+    volume_integrand_fracs_parts(r, crater, fracs, true, false)
+}
+
+/// Evaluate [`volume_integrand`] across a grid of trial `frac_ejrim` values `fracs` for arbitrary
+/// `(include_crater, include_ejecta)` flags, returning a `(fracs.len(), r.len())` array.
+pub fn volume_integrand_fracs_parts(
+    r: ArrayView1<'_, f64>,
+    crater: &BasicMoonCrater,
+    fracs: ArrayView1<'_, f64>,
+    include_crater: bool,
+    include_ejecta: bool,
+) -> Array2<f64> {
+    let mut out = Array2::<f64>::zeros((fracs.len(), r.len()));
+    for (mut row, &frac) in out.rows_mut().into_iter().zip(fracs.iter()) {
+        let trial = BasicMoonCrater {
+            frac_ejrim: frac,
+            ..*crater
+        };
+        let values = volume_integrand(r, &trial, include_crater, include_ejecta);
+        row.assign(&values);
+    }
+    out
 }
 
 /// Evaluates the capped interior wall + floor + central-peak elevation `h_wall(r)` inside the rim blend zone.
@@ -536,21 +567,23 @@ fn rimfunc(r: f64, radius: f64, hr: f64, rw: f64) -> f64 {
     hr * (-(r - radius).powi(2) / (2.0 * rw.powi(2))).exp()
 }
 
-/// Computes the ejecta profile scaling at a given radial distance.
+/// Computes the exterior ejecta blanket thickness at radial distance `r`.
 ///
-/// This function returns a value based on a power-law decay that modifies the
-/// ejecta distribution intensity outside the crater rim. Values inside the crater return zero.
+/// Smoothly blends the rim-crest ejecta cap `fe * hr` into the power-law falloff outside `radius`,
+/// returning `0.0` inside `r <= radius`.
 ///
 /// # Arguments
 ///
-/// * `r` - Radial distance from the crater center (in meters).
-/// * `radius` - Radius of the crater (in meters).
-/// * `ejrim` - Rim elevation parameter used to scale the profile.
-/// *  `ejprofile` - Exponent for the power-law decay of the ejecta profile.
+/// * `r` - Radial distance from the crater center (m).
+/// * `radius` - Crater rim radius (m).
+/// * `fe` - Fraction of rim height composed of ejecta.
+/// * `hr` - Total rim-crest height above the reference plane (m).
+/// * `ejprofile` - Power-law decay exponent of the exterior ejecta blanket.
+/// * `rw` - Radial width of the rim blend zone (m).
 ///
 /// # Returns
 ///
-/// * Scaled profile value representing the ejecta contribution at distance `r_actual`.
+/// * Ejecta thickness (m) at radial distance `r`.
 #[inline]
 pub fn ejecta_profile_function(
     r: f64,
@@ -604,8 +637,8 @@ pub(crate) fn ejecta_rim_function(
 ///
 /// The radius is searched for in `[lower_limit, upper_limit]`. If the profile is already below the threshold at the lower limit,
 /// the lower limit is returned; if it is still above it at the upper limit, the upper limit is returned. Otherwise the crossing
-/// is found with [`brentq`], a port of `scipy.optimize.root_scalar(..., method="brentq")`. If the search does not converge, the
-/// crater radius is returned.
+/// is found with Brent's (1973) bracketed root-finding algorithm ([`crate::rootfind::brentq`]). If the search does not converge,
+/// the crater radius is returned.
 ///
 /// # Arguments
 ///
@@ -671,7 +704,8 @@ pub fn rmax(
         BrentqResult::Converged(r) => Ok(r),
         BrentqResult::NotConverged(_) => Ok(crater.radius),
         BrentqResult::SignError => Err(CratermakerError::InvalidInput(
-            "f(a) and f(b) must have different signs".into(),
+            "profile minus minimum_thickness does not bracket a root on [lower_limit, upper_limit] (Brent 1973)"
+                .into(),
         )),
     }
 }

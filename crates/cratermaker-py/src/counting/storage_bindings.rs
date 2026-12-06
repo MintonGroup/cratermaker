@@ -1,10 +1,16 @@
+//! PyO3 bindings for sharded Apache Parquet persistence of crater counting tables.
+
 use crate::convert::{extract_time_variables, time_variables_to_py, to_py_err};
+use cratermaker_core::DEFAULT_SHARD_SIZE;
 use cratermaker_core::counting::storage::{ColData, CountingStore, CraterTable};
 use numpy::{PyArray1, PyReadonlyArray1};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 use std::collections::BTreeMap;
+
+/// Largest integer magnitude (`2^53`) exactly representable in IEEE-754 `f64`.
+const F64_MAX_EXACT_INT: u64 = 1u64 << f64::MANTISSA_DIGITS;
 
 fn extract_col_data(obj: &Bound<'_, PyAny>, expected_len: usize) -> PyResult<ColData> {
     if let Ok(arr) = obj.extract::<PyReadonlyArray1<'_, f64>>() {
@@ -113,7 +119,7 @@ fn col_data_to_py<'py>(py: Python<'py>, col: ColData) -> PyResult<Bound<'py, PyA
             } else if v
                 .iter()
                 .flatten()
-                .all(|&n| n.unsigned_abs() <= (1u64 << 53))
+                .all(|&n| n.unsigned_abs() <= F64_MAX_EXACT_INT)
             {
                 let out: Vec<f64> = v
                     .into_iter()
@@ -183,8 +189,9 @@ pub struct PyCountingStore {
 
 #[pymethods]
 impl PyCountingStore {
+    /// Open or create a sharded Parquet counting store at `store_dir`.
     #[new]
-    #[pyo3(signature = (store_dir, shard_size=Some(50)))]
+    #[pyo3(signature = (store_dir, shard_size=Some(DEFAULT_SHARD_SIZE)))]
     pub fn new(py: Python<'_>, store_dir: String, shard_size: Option<usize>) -> PyResult<Self> {
         let inner = py
             .detach(|| CountingStore::open_or_create(&store_dir, shard_size))
@@ -192,6 +199,7 @@ impl PyCountingStore {
         Ok(Self { inner })
     }
 
+    /// Persist observed and/or emplaced crater tables for `interval`.
     #[pyo3(signature = (interval, observed=None, emplaced=None, time_variables=None, flush=true))]
     pub fn save_interval(
         &mut self,
@@ -218,11 +226,13 @@ impl PyCountingStore {
         .map_err(to_py_err)
     }
 
+    /// Flush any buffered shard data and manifest updates to disk.
     pub fn flush(&mut self, py: Python<'_>) -> PyResult<()> {
         let inner = &mut self.inner;
         py.detach(|| inner.flush()).map_err(to_py_err)
     }
 
+    /// Load the `(ids, columns)` observed crater table for `interval`.
     pub fn load_observed<'py>(
         &self,
         py: Python<'py>,
@@ -235,6 +245,7 @@ impl PyCountingStore {
         crater_table_to_py(py, tbl)
     }
 
+    /// Load the `(ids, columns)` emplaced crater table for `interval`.
     pub fn load_emplaced<'py>(
         &self,
         py: Python<'py>,
@@ -247,10 +258,12 @@ impl PyCountingStore {
         crater_table_to_py(py, tbl)
     }
 
+    /// Return `(observed_intervals, emplaced_intervals)` currently saved in the store.
     pub fn get_saved_interval_numbers(&self) -> (Vec<i64>, Vec<i64>) {
         self.inner.get_saved_interval_numbers()
     }
 
+    /// Return `interval -> {name -> value}` scalar time variables recorded in the store.
     #[pyo3(signature = (interval=None))]
     pub fn get_time_variables<'py>(
         &self,
@@ -260,6 +273,7 @@ impl PyCountingStore {
         time_variables_to_py(py, self.inner.get_time_variables(interval))
     }
 
+    /// Delete all saved counting records at or after `interval`.
     pub fn truncate_from(&mut self, py: Python<'_>, interval: i64) -> PyResult<()> {
         let inner = &mut self.inner;
         py.detach(|| inner.truncate_from(interval))

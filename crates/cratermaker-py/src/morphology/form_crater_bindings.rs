@@ -94,6 +94,7 @@ impl<'py> PyCraterRegion<'py> {
     }
 }
 
+/// Parse optional Python degradation parameter overrides into [`DegradationParams`].
 pub fn parse_degradation_params(
     fe: Option<f64>,
     params: Option<&HashMap<String, f64>>,
@@ -101,6 +102,7 @@ pub fn parse_degradation_params(
     DegradationParams::from_map(fe, params).map_err(to_py_err)
 }
 
+/// Parse optional Python ray-pattern parameter overrides into [`RayParams`].
 pub fn parse_ray_params(params: Option<&HashMap<String, f64>>) -> PyResult<RayParams> {
     RayParams::from_map(params).map_err(to_py_err)
 }
