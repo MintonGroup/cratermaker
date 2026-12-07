@@ -2,8 +2,8 @@
 //!
 //! Locates bundled data directories (`share/cratermaker`, `share/proj`, `share/gdal`, and
 //! `share/certs/cacert.pem`) relative to `std::env::current_exe()` across macOS `.app` bundles,
-//! Windows `.msi` directories, and Linux `.deb` / `.rpm` FHS installations, populating
-//! `CRATERMAKER_DATA_DIR`, `PROJ_DATA`, `GDAL_DATA`, and `SSL_CERT_FILE` (see [`init_bundle_environment`]).
+//! Windows `.msi` directories, and Linux `.deb` / `.rpm` FHS installations, and points the hfield
+//! model loader, GDAL and PROJ at them (see [`init_bundle_environment`]).
 //! The wheel layout (`cratermaker_gui/bin/cratermaker-gui` + `cratermaker_gui/share`) is the same
 //! shape as the Linux one: `<exe_dir>/../share`.
 
@@ -82,12 +82,17 @@ pub fn discover_bundle_paths(exe_path: &Path) -> BundlePaths {
 
 /// Point GDAL, PROJ and the hfield model loader at the bundled resource directories.
 ///
-/// `GDAL_DATA` and `PROJ_DATA` are always overridden when bundled copies exist: those files must
-/// match the GDAL and PROJ versions linked into this executable, and a value inherited from the
-/// user's environment usually belongs to another installation (conda, Homebrew, a system GDAL).
-/// `CRATERMAKER_DATA_DIR` and `SSL_CERT_FILE` are only filled in when unset, so a developer
-/// override or an organisation's own certificate bundle (e.g. behind a TLS-inspecting proxy) keeps
-/// working.
+/// GDAL and PROJ are configured through their own APIs, not environment variables: on Windows the C
+/// runtime's `getenv`, which they use, reads its own copy of the environment taken at startup and
+/// never sees variables set later with `std::env::set_var`.
+///
+/// The bundled GDAL data directory and PROJ search path always take precedence over `GDAL_DATA` and
+/// `PROJ_DATA`: those files must match the GDAL and PROJ versions linked into this executable, and
+/// a value inherited from the user's environment usually belongs to another installation (conda,
+/// Homebrew, a system GDAL). `CRATERMAKER_DATA_DIR` and `SSL_CERT_FILE` are only filled in when
+/// unset, so a developer override or an organisation's own certificate bundle (e.g. behind a
+/// TLS-inspecting proxy) keeps working. GDAL consults `GDAL_CURL_CA_BUNDLE` and `CURL_CA_BUNDLE`
+/// before `SSL_CERT_FILE`, so a user's own setting of either also wins.
 ///
 /// Must be called once at process startup in `main()` before spawning worker threads or opening
 /// GDAL datasets.
@@ -95,31 +100,49 @@ pub fn init_bundle_environment() {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    let resolved = exe.canonicalize().unwrap_or(exe);
+    // dunce gives a plain `C:\...` path on Windows instead of the verbatim `\\?\C:\...` form, to
+    // which GDAL cannot append file names (it joins them with `/`).
+    let resolved = dunce::canonicalize(&exe).unwrap_or(exe);
     let paths = discover_bundle_paths(&resolved);
 
-    set_env(
-        "CRATERMAKER_DATA_DIR",
-        paths.cratermaker_data_dir.as_deref(),
-        false,
-    );
-    set_env("PROJ_DATA", paths.proj_data_dir.as_deref(), true);
-    set_env("GDAL_DATA", paths.gdal_data_dir.as_deref(), true);
-    // GDAL consults GDAL_CURL_CA_BUNDLE and CURL_CA_BUNDLE before SSL_CERT_FILE, so a user's own
-    // setting of any of the three still wins.
-    set_env("SSL_CERT_FILE", paths.ssl_cert_file.as_deref(), false);
+    if let Some(dir) = &paths.cratermaker_data_dir
+        && std::env::var_os("CRATERMAKER_DATA_DIR").is_none()
+    {
+        // Read by cratermaker-core through `std::env`, so an environment variable works here.
+        // SAFETY: Called once on the main thread at startup before any background threads are
+        // started.
+        unsafe { std::env::set_var("CRATERMAKER_DATA_DIR", dir) };
+    }
+    if let Some(dir) = &paths.gdal_data_dir {
+        set_gdal_config("GDAL_DATA", dir);
+    }
+    if let Some(dir) = &paths.proj_data_dir {
+        set_proj_search_path(dir);
+    }
+    if let Some(file) = &paths.ssl_cert_file
+        && std::env::var_os("SSL_CERT_FILE").is_none()
+    {
+        set_gdal_config("SSL_CERT_FILE", file);
+    }
 }
 
-fn set_env(key: &str, value: Option<&Path>, overwrite: bool) {
-    if let Some(path) = value
-        && (overwrite || std::env::var_os(key).is_none())
-    {
-        // SAFETY: Called once on the main thread at startup before any background threads or C
-        // libraries (`libgdal`, `libproj`, `wgpu`, `rayon`) are initialized.
-        unsafe {
-            std::env::set_var(key, path);
-        }
+/// Set a GDAL configuration option, which takes precedence over the environment variable of the
+/// same name.
+fn set_gdal_config(key: &str, path: &Path) {
+    if let Err(e) = gdal::config::set_config_option(key, &path.to_string_lossy()) {
+        eprintln!("[WARN] Could not set GDAL option {key}: {e}");
     }
+}
+
+/// Make `dir` PROJ's only resource directory, in place of `PROJ_DATA`.
+fn set_proj_search_path(dir: &Path) {
+    let Ok(dir) = std::ffi::CString::new(dir.to_string_lossy().into_owned()) else {
+        return;
+    };
+    let paths = [dir.as_ptr(), std::ptr::null()];
+    // SAFETY: a NULL-terminated array of valid NUL-terminated strings, which PROJ copies before
+    // returning.
+    unsafe { gdal_sys::OSRSetPROJSearchPaths(paths.as_ptr()) };
 }
 
 #[cfg(test)]

@@ -44,7 +44,10 @@ executable:
   can never be picked up.
 - **Bundled GDAL data always wins over `GDAL_DATA`** in the environment (`crates/cratermaker-gui/src/bundle.rs`),
   for the same reason. A user's own `SSL_CERT_FILE` or `CURL_CA_BUNDLE` is still respected, because organizations
-  behind TLS-inspecting proxies depend on their own certificate bundle.
+  behind TLS-inspecting proxies depend on their own certificate bundle. These locations are passed to GDAL and
+  PROJ through their APIs (`CPLSetConfigOption`, `OSRSetPROJSearchPaths`), not by setting environment variables at
+  startup: on Windows, GDAL's `getenv` reads the C runtime's copy of the environment, taken when the process
+  started, and never sees variables set later.
 - **Only the GDAL features the GUI needs are built** (`vcpkg/vcpkg.json`): curl for remote reads (`/vsicurl/`, as
   rasterio does on the Python side), NetCDF-4/HDF5 for the hfield model, SQLite for GeoPackage, and the image codecs
   common in planetary data products (JPEG, JPEG 2000, PNG, WebP, LERC, ZSTD). PROJ's network grid downloads are off.

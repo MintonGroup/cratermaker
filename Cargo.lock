@@ -955,6 +955,7 @@ version = "0.0.0"
 dependencies = [
  "bytemuck",
  "cratermaker-core",
+ "dunce",
  "gdal",
  "gdal-sys",
  "iced",

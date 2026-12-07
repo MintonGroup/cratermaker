@@ -64,9 +64,12 @@ pub fn run(url: Option<&str>) -> Result<(), String> {
                     .map_err(|e| format!("{}: {e}", path.display()))
             }),
     );
-    for key in ["CURL_CA_BUNDLE", "SSL_CERT_FILE"] {
-        if let Some(value) = std::env::var_os(key) {
-            println!("info {key}={}", value.to_string_lossy());
+    // The CA bundle settings GDAL will use for HTTPS (configuration option or environment variable).
+    for key in ["GDAL_CURL_CA_BUNDLE", "CURL_CA_BUNDLE", "SSL_CERT_FILE"] {
+        if let Ok(value) = gdal::config::get_config_option(key, "")
+            && !value.is_empty()
+        {
+            println!("info {key}={value}");
         }
     }
     if let Some(url) = url {
