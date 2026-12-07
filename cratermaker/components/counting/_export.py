@@ -133,7 +133,14 @@ class _CountingExportMixin:
         -------
         craterstats.Cratercount
         """
-        import craterstats as cst
+        try:
+            import craterstats as cst
+        except ModuleNotFoundError as exc:
+            raise ImportError(
+                "craterstats is required for Counting.to_craterstats(). "
+                "On Linux ARM64 (aarch64), spherely does not currently publish PyPI wheels; "
+                "install craterstats via conda-forge (`conda install -c conda-forge craterstats`)."
+            ) from exc
 
         diam_km = (
             self.get_diameters(

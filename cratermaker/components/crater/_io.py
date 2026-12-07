@@ -83,6 +83,43 @@ def _convert_tuple_vars(input_dict: dict, inverse: bool = False) -> dict:
     return new_dict
 
 
+def _read_scc_columns_fallback(input_file: Path) -> tuple[list[float], list[float], list[float]]:
+    """Parse ``(diam_km, lon_deg, lat_deg)`` from an OpenCraterTools/Craterstats ``.scc`` file without ``craterstats``."""
+    diams: list[float] = []
+    lons: list[float] = []
+    lats: list[float] = []
+    in_crater_block = False
+    diam_idx, lon_idx, lat_idx = 0, 2, 3
+
+    for raw_line in input_file.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if not in_crater_block:
+            if line.lower().startswith("crater") and "{" in line:
+                in_crater_block = True
+                col_spec = line.split("{", 1)[1].rstrip("}").strip()
+                if col_spec:
+                    cols = [c.strip().lower() for c in col_spec.split(",")]
+                    if "diam" in cols:
+                        diam_idx = cols.index("diam")
+                    if "lon" in cols:
+                        lon_idx = cols.index("lon")
+                    if "lat" in cols:
+                        lat_idx = cols.index("lat")
+            continue
+        if line.startswith("}"):
+            break
+        parts = line.rstrip("}").split()
+        if len(parts) > max(diam_idx, lon_idx, lat_idx):
+            diams.append(float(parts[diam_idx]))
+            lons.append(float(parts[lon_idx]))
+            lats.append(float(parts[lat_idx]))
+        if "}" in line:
+            break
+    return diams, lons, lats
+
+
 class _CraterIOMixin:
     """File and Dataset import classmethods for :class:`Crater`."""
 
@@ -206,16 +243,22 @@ class _CraterIOMixin:
         list[Crater]
             A list of Crater objects imported from the SCC file.
         """
-        from craterstats import Spatialcount
-
-        craters = []
         input_file = Path(input_file)
         if not input_file.exists():
             raise FileNotFoundError(f"Input file '{input_file}' does not exist.")
         if input_file.suffix != ".scc":
             raise ValueError(f"Input file '{input_file}' is not a .scc file.")
-        scc = Spatialcount(filename=str(input_file))
-        for diam, lon, lat in zip(scc.diam, scc.lon, scc.lat, strict=True):
+
+        try:
+            from craterstats import Spatialcount
+        except ModuleNotFoundError:
+            diams, lons, lats = _read_scc_columns_fallback(input_file)
+        else:
+            scc = Spatialcount(filename=str(input_file))
+            diams, lons, lats = scc.diam, scc.lon, scc.lat
+
+        craters = []
+        for diam, lon, lat in zip(diams, lons, lats, strict=True):
             crater = cls.maker(
                 **{**kwargs, "diameter": diam * 1e3, "location": (lon, lat)},
                 conserve_volume=conserve_volume,

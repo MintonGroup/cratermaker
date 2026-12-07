@@ -1,0 +1,41 @@
+name: deploy_installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Existing GitHub Release tag to attach installers to (e.g. v2026.12.0)"
+        required: true
+  release:
+    types:
+      - published
+
+permissions:
+  contents: write
+
+jobs:
+  build_all:
+    uses: ./.github/workflows/build_installers.yml
+    with:
+      version_override: ${{ inputs.release_tag || github.event.release.tag_name || '' }}
+    secrets: inherit
+
+  upload_github_release:
+    name: Upload desktop installers & manifest to GitHub Release
+    needs: build_all
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: cratermaker-installers-bundle
+          path: dist
+
+      - name: Attach installers, release-manifest.json, and SHA256SUMS.txt to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+        run: |
+          ls -lh dist/
+          gh release upload "${TARGET_TAG}" dist/* --repo "${GITHUB_REPOSITORY}" --clobber

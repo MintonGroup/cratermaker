@@ -42,9 +42,12 @@ class TestCountingAndSimulationPlotting:
         assert obs_d.size > 0
         assert emp_d.size >= obs_d.size
 
-        cc = cnt.to_craterstats("observed")
-        assert cc.area == pytest.approx(cnt.counting_area * 1e-6)
-        assert len(cc.diam) == obs_d.size
+        import importlib.util
+
+        if importlib.util.find_spec("craterstats") is not None:
+            cc = cnt.to_craterstats("observed")
+            assert cc.area == pytest.approx(cnt.counting_area * 1e-6)
+            assert len(cc.diam) == obs_d.size
 
     def test_counting_sfd_plot_builder_and_one_liner(self, small_sim, tmp_path):
         cnt = small_sim.counting

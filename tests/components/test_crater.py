@@ -127,7 +127,7 @@ class TestCrater(unittest.TestCase):
         import tempfile
 
         from cratermaker import Simulation
-        from cratermaker.components.crater._io import _convert_tuple_vars
+        from cratermaker.components.crater._io import _convert_tuple_vars, _read_scc_columns_fallback
 
         # Verify _convert_tuple_vars never mutates the caller's input dictionary
         src = {"longitude": 12.5, "latitude": -34.0, "production_D": 1000.0, "production_N": 1e-4, "production_time": 3500.0}
@@ -166,6 +166,12 @@ class TestCrater(unittest.TestCase):
             loaded = Crater.from_file(scc_files[0])
             self.assertEqual(len(loaded), 1)
             self.assertAlmostEqual(loaded[0].diameter, 1000.0, delta=20.0)
+
+            fb_diams, fb_lons, fb_lats = _read_scc_columns_fallback(scc_files[0])
+            self.assertEqual(len(fb_diams), 1)
+            self.assertAlmostEqual(fb_diams[0] * 1e3, 1000.0, delta=20.0)
+            self.assertAlmostEqual(fb_lons[0], 25.0, delta=0.5)
+            self.assertAlmostEqual(fb_lats[0], -15.0, delta=0.5)
 
     def test_crater_seed_kwarg_and_maker_deprecation(self):
         import warnings

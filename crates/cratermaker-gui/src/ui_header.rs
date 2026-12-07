@@ -288,6 +288,15 @@ pub fn build_header(app: &CratermakerApp) -> Element<'_, Message> {
         );
     }
 
+    if let Some(ver) = app.updater.badge_version() {
+        bar = bar.push(
+            button(text(format!("Update v{ver}")).size(12))
+                .padding([4, 8])
+                .style(button::success)
+                .on_press(Message::OpenUpdateDialog),
+        );
+    }
+
     bar = bar
         .push(global_btn)
         .push(local_btn)

@@ -1,6 +1,7 @@
 //! Pure-Rust 3D planetary simulation workbench and GUI for Cratermaker (`iced 0.14` + `wgpu`).
 
 pub mod app;
+pub mod bundle;
 pub mod camera;
 pub mod canvases;
 pub mod colormap;
@@ -12,6 +13,7 @@ pub mod ui_bottom;
 pub mod ui_header;
 pub mod ui_left;
 pub mod ui_right;
+pub mod updater;
 pub mod viewport;
 pub mod wgpu_renderer;
 
@@ -79,6 +81,8 @@ const MAX_EMPLACE_VELOCITY_M_S: f64 = 100_000.0;
 pub struct CliOptions {
     /// Print CLI usage text and exit without launching a window.
     pub show_help: bool,
+    /// Print package version and exit without launching a window.
+    pub show_version: bool,
     /// Optional `.vtksz` or `sim_dir` path to open on launch.
     pub open_path: Option<PathBuf>,
     /// Substring query to match against discovered presets.
@@ -129,7 +133,8 @@ impl CliOptions {
          \x20 --theme <NAME>                 UI theme (System | Dark | Light | Nord | Solarized Dark | ...)\n\
          \x20 --screenshot <OUT.PNG>         Render 3D viewport headlessly to PNG and exit\n\
          \x20 --ui-screenshot <OUT.PNG>      Open full GUI window, snapshot UI + 3D view, and exit\n\
-         \x20 --size <WxH>                   Screenshot/window dimensions (default: 1440x900)"
+         \x20 --size <WxH>                   Screenshot/window dimensions (default: 1440x900)\n\
+         \x20 -V, --version                  Print version information and exit"
     }
 
     /// Parse command-line arguments from `std::env::args()`.
@@ -240,6 +245,12 @@ impl CliOptions {
                 }
                 "--help" | "-h" => {
                     opts.show_help = true;
+                }
+                "--version" | "-V" => {
+                    opts.show_version = true;
+                }
+                psn if psn.starts_with("-psn_") => {
+                    // Ignore macOS LaunchServices Finder process serial number argument.
                 }
                 positional if !positional.starts_with('-') && opts.open_path.is_none() => {
                     opts.open_path = Some(PathBuf::from(positional));

@@ -4,6 +4,7 @@
 !pyproject.toml
 !LICENSE
 !COPYING
+!THIRD_PARTY_NOTICES.md
 !.readthedocs.yaml
 !Cargo.toml
 !rust-toolchain.toml
@@ -19,6 +20,8 @@ cratermaker/_version.py
 !crates/
 !crates/**/
 !crates/**/*.rs
+!crates/**/*.wgsl
+!crates/**/*.png
 !crates/**/Cargo.toml
 !pytest.ini
 !tests/
@@ -57,6 +60,7 @@ cratermaker/_version.py
 !docs/contributing/
 !docs/**/*.rst
 !docs/**/*.css
+!docs/**/*.js
 !docs/**/*.png
 !docs/**/*.svg
 !docs/**/*.py
@@ -95,3 +99,17 @@ docs/_images/local_surface_hillshade_ejecta_thickness000000.png
 !.github/
 !.github/workflows/
 !.github/workflows/*.yml
+!packaging/
+!packaging/**/
+!packaging/**/*.py
+!packaging/**/*.sh
+!packaging/**/*.ps1
+!packaging/**/*.wxs
+!packaging/**/*.in
+!packaging/**/*.desktop
+!packaging/**/*.xml
+!packaging/**/*.icns
+!packaging/**/*.ico
+!packaging/**/*.png
+!packaging/**/*.svg
+**/__pycache__/

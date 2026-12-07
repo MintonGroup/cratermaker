@@ -14,6 +14,9 @@ use crate::ui_bottom::{BottomMsg, PlaybackSpeed, build_bottom_dock};
 use crate::ui_header::{HpcAction, ResetAction, build_header};
 use crate::ui_left::{LeftMsg, RefDiameterChoice, build_left_sidebar, build_target_surface_dialog};
 use crate::ui_right::{RightMsg, build_right_sidebar};
+use crate::updater::{
+    DEFAULT_DOWNLOADS_URL, DownloadState, UpdaterController, launch_installer, open_external_url,
+};
 use crate::viewport::{
     CapTarget, PolygonTarget, ViewportInteraction, ViewportTool, terrain_viewport,
 };
@@ -31,7 +34,8 @@ use cratermaker_core::subsurface::{
 
 use iced::keyboard;
 use iced::widget::{
-    Space, button, center, column, container, opaque, row, rule, stack, text, text_input,
+    Space, button, center, checkbox, column, container, opaque, progress_bar, row, rule, stack,
+    text, text_input,
 };
 use iced::{Border, Color, Element, Event, Length, Subscription, Task, Theme};
 use std::path::PathBuf;
@@ -108,6 +112,19 @@ impl std::fmt::Display for UiThemeChoice {
     }
 }
 
+fn load_window_icon() -> Option<iced::window::Icon> {
+    const ICON_PNG: &[u8] = include_bytes!("../assets/icon-64.png");
+    let decoder = png::Decoder::new(std::io::Cursor::new(ICON_PNG));
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).ok()?;
+    if info.color_type != png::ColorType::Rgba {
+        return None;
+    }
+    buf.truncate(info.buffer_size());
+    iced::window::icon::from_rgba(buf, info.width, info.height).ok()
+}
+
 /// Run the interactive Iced GUI window.
 pub fn run_gui(cli: CliOptions) -> Result<(), String> {
     let win_w = cli.width as f32;
@@ -120,7 +137,11 @@ pub fn run_gui(cli: CliOptions) -> Result<(), String> {
     .title(CratermakerApp::title)
     .subscription(CratermakerApp::subscription)
     .theme(CratermakerApp::theme)
-    .window_size((win_w, win_h))
+    .window(iced::window::Settings {
+        size: iced::Size::new(win_w, win_h),
+        icon: load_window_icon(),
+        ..Default::default()
+    })
     .centered()
     .run()
     .map_err(|e| e.to_string())
@@ -331,6 +352,7 @@ pub enum ModalState {
         local_dir: String,
         remote_rsync: String,
     },
+    UpdateDialog,
 }
 
 /// Top-level message enum routed through [`CratermakerApp::update`].
@@ -405,6 +427,15 @@ pub enum Message {
     WatchModalRemoteInput(String),
     WatchModalStart,
 
+    // Application updates (`Option 1`)
+    OpenUpdateDialog,
+    CheckForUpdatesNow,
+    ToggleAutoCheckUpdates(bool),
+    DismissAvailableUpdate,
+    StartUpdateDownload,
+    LaunchVerifiedInstallerAndQuit,
+    OpenExternalUrl(String),
+
     // Worker & directory watcher tick
     PollBackgroundTick,
 
@@ -459,6 +490,7 @@ pub struct CratermakerApp {
     pub worker_progress_frac: f32,
     pub watch_monitor: Option<WatchedDirMonitor>,
     last_watch_poll: Instant,
+    pub updater: UpdaterController,
     pub active_modal: Option<ModalState>,
     ui_screenshot_path: Option<PathBuf>,
 }
@@ -483,6 +515,7 @@ impl CratermakerApp {
         let run_d_choice = RefDiameterChoice::from_meters(viewer.schedule.d_ref_m);
         let mut inputs = FormTextBuffers::default();
         inputs.sync_from_viewer(&viewer);
+        let updater = UpdaterController::new(ui_screenshot_path.is_none());
         (
             Self {
                 viewer,
@@ -505,6 +538,7 @@ impl CratermakerApp {
                 worker_progress_frac: 0.0,
                 watch_monitor: None,
                 last_watch_poll: Instant::now(),
+                updater,
                 active_modal: None,
                 ui_screenshot_path,
             },
@@ -550,7 +584,11 @@ impl CratermakerApp {
             _ => None,
         }));
 
-        if self.worker.is_some() || self.watch_monitor.is_some() || self.playback_playing {
+        if self.worker.is_some()
+            || self.watch_monitor.is_some()
+            || self.playback_playing
+            || self.updater.is_busy()
+        {
             subs.push(iced::window::frames().map(|_| Message::PollBackgroundTick));
         }
 
@@ -991,6 +1029,43 @@ impl CratermakerApp {
                     self.watch_monitor = Some(mon);
                     self.viewer.status_text =
                         format!("Watching {} for new HPC intervals...", path.display());
+                }
+            }
+
+            Message::OpenUpdateDialog => {
+                self.active_modal = Some(ModalState::UpdateDialog);
+                if self.updater.available_update.is_none() && !self.updater.is_busy() {
+                    self.updater.start_check(true);
+                }
+            }
+            Message::CheckForUpdatesNow => {
+                self.updater.start_check(true);
+            }
+            Message::ToggleAutoCheckUpdates(enabled) => {
+                self.updater.set_auto_check(enabled);
+            }
+            Message::DismissAvailableUpdate => {
+                self.updater.dismiss_current_update();
+                self.active_modal = None;
+            }
+            Message::StartUpdateDownload => {
+                self.updater.start_download();
+            }
+            Message::LaunchVerifiedInstallerAndQuit => {
+                if let DownloadState::Verified(ref path) = self.updater.download {
+                    match launch_installer(path) {
+                        Ok(()) => {
+                            return iced::exit();
+                        }
+                        Err(err) => {
+                            self.updater.download = DownloadState::Failed(err);
+                        }
+                    }
+                }
+            }
+            Message::OpenExternalUrl(url) => {
+                if let Err(err) = open_external_url(&url) {
+                    self.viewer.status_text = format!("Browser launch error: {err}");
                 }
             }
 
@@ -2619,6 +2694,8 @@ impl CratermakerApp {
             }
         }
 
+        self.updater.poll();
+
         if self.worker.is_none()
             && self.last_watch_poll.elapsed() >= WATCH_DIR_POLL_INTERVAL
             && let Some(ref mut mon) = self.watch_monitor
@@ -2683,14 +2760,17 @@ impl CratermakerApp {
         .into();
 
         if let Some(ref modal) = self.active_modal {
-            stack![main_ui, build_modal_overlay(modal)].into()
+            stack![main_ui, build_modal_overlay(modal, &self.updater)].into()
         } else {
             main_ui
         }
     }
 }
 
-fn build_modal_overlay(modal: &ModalState) -> Element<'_, Message> {
+fn build_modal_overlay<'a>(
+    modal: &'a ModalState,
+    updater: &'a UpdaterController,
+) -> Element<'a, Message> {
     let dialog_body: Element<'_, Message> = match modal {
         ModalState::ConfirmResetKeepGrid => column![
             text("Reset Craters & Data (Keep Grid)?")
@@ -2824,6 +2904,8 @@ fn build_modal_overlay(modal: &ModalState) -> Element<'_, Message> {
         ]
         .spacing(9)
         .into(),
+
+        ModalState::UpdateDialog => build_update_dialog_body(updater),
     };
 
     opaque(
@@ -2875,4 +2957,177 @@ fn modal_field<'a>(
     ]
     .spacing(3)
     .into()
+}
+
+fn build_update_dialog_body<'a>(updater: &'a UpdaterController) -> Element<'a, Message> {
+    let mut body = column![
+        text("Software Updates").size(15).style(text::primary),
+        text(format!("Installed version: v{}", updater.current_version))
+            .size(11.5)
+            .style(text::secondary),
+    ]
+    .spacing(9);
+
+    if updater.checking {
+        body = body.push(
+            text("Checking GitHub Releases for updates...")
+                .size(12)
+                .style(text::secondary),
+        );
+    } else if let Some(ref manifest) = updater.available_update {
+        body = body.push(
+            row![
+                text(format!("Update available: v{}", manifest.version))
+                    .size(13)
+                    .style(text::success),
+                Space::new().width(Length::Fill),
+                button(text("Release Notes").size(11.5))
+                    .style(button::secondary)
+                    .padding([3, 9])
+                    .on_press(Message::OpenExternalUrl(manifest.notes_url().to_string())),
+            ]
+            .spacing(8),
+        );
+
+        let matched = updater.matched_asset();
+        if updater.channel.supports_direct_installer() && matched.is_some() {
+            let asset_name = matched.map(|a| a.filename.as_str()).unwrap_or("installer");
+            match updater.download {
+                DownloadState::Idle => {
+                    body = body.push(
+                        text(format!(
+                            "Ready to download {} and verify its SHA-256 checksum before launching the system installer.",
+                            asset_name
+                        ))
+                        .size(11.5)
+                        .style(text::secondary),
+                    );
+                    body = body.push(
+                        row![
+                            button(text("Download & Install Update").size(12))
+                                .style(button::primary)
+                                .on_press(Message::StartUpdateDownload),
+                            button(text("Skip This Version").size(12))
+                                .style(button::secondary)
+                                .on_press(Message::DismissAvailableUpdate),
+                        ]
+                        .spacing(8),
+                    );
+                }
+                DownloadState::Downloading(frac) => {
+                    body = body.push(progress_bar(0.0..=1.0, frac));
+                    body = body.push(
+                        text(format!(
+                            "Downloading & verifying SHA-256 ({asset_name})... {:.0}%",
+                            frac * 100.0
+                        ))
+                        .size(11.5)
+                        .style(text::secondary),
+                    );
+                }
+                DownloadState::Verified(_) => {
+                    body = body.push(
+                        text(format!(
+                            "SHA-256 checksum verified for {asset_name}. Launch the installer to complete the upgrade."
+                        ))
+                        .size(11.5)
+                        .style(text::success),
+                    );
+                    body = body.push(
+                        row![
+                            button(text("Launch Installer & Quit").size(12))
+                                .style(button::primary)
+                                .on_press(Message::LaunchVerifiedInstallerAndQuit),
+                        ]
+                        .spacing(8),
+                    );
+                }
+                DownloadState::Failed(ref err) => {
+                    body = body.push(text(err.clone()).size(11.5).style(text::danger));
+                    body = body.push(
+                        row![
+                            button(text("Retry Download").size(12))
+                                .style(button::primary)
+                                .on_press(Message::StartUpdateDownload),
+                            button(text("Open Downloads Page").size(12))
+                                .style(button::secondary)
+                                .on_press(Message::OpenExternalUrl(
+                                    manifest.downloads_url().to_string(),
+                                )),
+                        ]
+                        .spacing(8),
+                    );
+                }
+            }
+        } else {
+            let hint = updater.channel.upgrade_hint(matched);
+            if !hint.is_empty() {
+                body = body.push(
+                    column![
+                        text("Upgrade command:").size(11).style(text::secondary),
+                        text_input("", &hint)
+                            .size(11.5)
+                            .padding([4, 7])
+                            .width(Length::Fill),
+                    ]
+                    .spacing(3),
+                );
+            }
+            body = body.push(
+                row![
+                    button(text("Open Downloads Page").size(12))
+                        .style(button::primary)
+                        .on_press(Message::OpenExternalUrl(
+                            manifest.downloads_url().to_string(),
+                        )),
+                    button(text("Skip This Version").size(12))
+                        .style(button::secondary)
+                        .on_press(Message::DismissAvailableUpdate),
+                ]
+                .spacing(8),
+            );
+        }
+    } else {
+        if updater.confirmed_up_to_date {
+            body = body.push(
+                text("Cratermaker is up to date.")
+                    .size(12)
+                    .style(text::success),
+            );
+        }
+        if let DownloadState::Failed(ref err) = updater.download {
+            body = body.push(text(err.clone()).size(11.5).style(text::danger));
+        }
+        body = body.push(
+            row![
+                button(text("Check Now").size(12))
+                    .style(button::primary)
+                    .on_press_maybe((!updater.is_busy()).then_some(Message::CheckForUpdatesNow)),
+                button(text("Open Downloads Page").size(12))
+                    .style(button::secondary)
+                    .on_press(Message::OpenExternalUrl(DEFAULT_DOWNLOADS_URL.to_string())),
+            ]
+            .spacing(8),
+        );
+    }
+
+    body = body.push(rule::horizontal(1));
+    body = body.push(
+        checkbox(updater.prefs.check_updates_on_startup)
+            .label("Automatically check for updates on startup")
+            .on_toggle(Message::ToggleAutoCheckUpdates)
+            .text_size(11.5)
+            .size(14),
+    );
+    body = body.push(
+        row![
+            Space::new().width(Length::Fill),
+            button(text("Close").size(12))
+                .style(button::secondary)
+                .on_press(Message::CloseModal),
+        ]
+        .spacing(8),
+    );
+
+    body.into()
 }

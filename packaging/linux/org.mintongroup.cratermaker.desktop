@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Cratermaker
+GenericName=Planetary Cratering Workbench
+Comment=3D planetary impact cratering and regolith evolution simulation workbench
+Exec=cratermaker-gui %f
+TryExec=cratermaker-gui
+Icon=org.mintongroup.cratermaker
+Terminal=false
+Categories=Science;Astronomy;Geoscience;Graphics;
+MimeType=application/x-cratermaker-vtksz;
+Keywords=crater;planetary;moon;mars;geology;simulation;dem;
+StartupNotify=true
+StartupWMClass=cratermaker-gui

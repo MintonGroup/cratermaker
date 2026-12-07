@@ -2,65 +2,156 @@ name: build_cratermaker
 
 on:
   workflow_dispatch:
+    inputs:
+      version_override:
+        description: "Optional version override (defaults to git describe --tags)"
+        required: false
+        default: ""
+  workflow_call:
+    inputs:
+      version_override:
+        description: "Optional version override (defaults to git describe --tags)"
+        required: false
+        type: string
+        default: ""
   pull_request:
     branches:
       - main
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && github.event_name != 'release' }}
+
 jobs:
   build_wheels:
-    name: Build wheels on ${{ matrix.os }}
+    name: Build wheels (${{ matrix.artifact }})
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            target: x86_64
+            artifact: linux-x86_64
+          - os: ubuntu-24.04-arm
+            target: aarch64
+            artifact: linux-aarch64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            artifact: macos-arm64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: windows-x86_64
 
     steps:
       - uses: actions/checkout@v7
 
-      - name: Get history and tags for SCM versioning to work
+      - name: Fetch git history and tags for CalVer resolution
+        shell: bash
         run: |
           git fetch --prune --unshallow || true
           git fetch --depth=1 origin +refs/tags/*:refs/tags/*
 
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.13"
+          python-version: |
+            3.12
+            3.13
+            3.14
 
-      - name: Set version
+      - name: Stamp package and workspace version
         shell: bash
-        run: python buildscripts/set_version.py --cargo
+        env:
+          VERSION_OVERRIDE: ${{ inputs.version_override }}
+        run: |
+          if [[ -n "${VERSION_OVERRIDE}" ]]; then
+            python buildscripts/set_version.py --cargo --version "${VERSION_OVERRIDE}"
+          else
+            python buildscripts/set_version.py --cargo
+          fi
 
       - name: Build wheels
         uses: PyO3/maturin-action@v1
         with:
+          target: ${{ matrix.target }}
           args: --release --out dist --find-interpreter
-          sccache: ${{ !startsWith(github.ref, 'refs/tags/') }}
-          manylinux: auto
+          sccache: ${{ !startsWith(github.ref, 'refs/tags/') && github.event_name != 'release' }}
+          manylinux: "2_28"
 
       - uses: actions/upload-artifact@v7
         with:
-          name: cibw-wheels-${{ matrix.os }}
+          name: cibw-wheels-${{ matrix.artifact }}
           path: dist/*.whl
-          retention-days: 1
+          retention-days: 5
+
+  build_sdist:
+    name: Build source distribution
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Fetch git history and tags for CalVer resolution
+        run: |
+          git fetch --prune --unshallow || true
+          git fetch --depth=1 origin +refs/tags/*:refs/tags/*
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+
+      - name: Stamp package and workspace version
+        env:
+          VERSION_OVERRIDE: ${{ inputs.version_override }}
+        run: |
+          if [[ -n "${VERSION_OVERRIDE}" ]]; then
+            uv run python buildscripts/set_version.py --cargo --version "${VERSION_OVERRIDE}"
+          else
+            uv run python buildscripts/set_version.py --cargo
+          fi
+
+      - name: Build sdist
+        run: uv build --sdist --out-dir dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cibw-sdist
+          path: dist/*.tar.gz
+          retention-days: 5
 
   test_wheels:
-    name: Testing wheels on ${{ matrix.os }}
+    name: Test wheels (${{ matrix.artifact }})
     needs: build_wheels
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            artifact: linux-x86_64
+          - os: ubuntu-24.04-arm
+            artifact: linux-aarch64
+          - os: macos-latest
+            artifact: macos-arm64
+          - os: windows-latest
+            artifact: windows-x86_64
 
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v7
+      - name: Install Linux C compiler and headless OpenGL/X11 libraries for VTK
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential python3-dev libgl1 libegl1 libxrender1 libxcursor1 libxft2 libxinerama1
+
+      - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.13"
 
       - uses: actions/download-artifact@v8
         with:
-          name: cibw-wheels-${{ matrix.os }}
+          name: cibw-wheels-${{ matrix.artifact }}
           path: dist/
 
       - name: Run offline test suite against wheel
@@ -69,15 +160,13 @@ jobs:
           MPLBACKEND: Agg
           PYVISTA_OFF_SCREEN: "true"
         run: |
-          set -e
-          python -m venv .venv
+          set -euo pipefail
+          uv venv --clear --python 3.13 .venv
+          WHL=$(ls dist/*-cp313-cp313-*.whl | head -n 1)
+          echo "Installing wheel: ${WHL}"
+          uv pip install --python .venv "${WHL}[tests]"
           if [[ "$RUNNER_OS" == "Windows" ]]; then
-            source .venv/Scripts/activate
+            .venv/Scripts/pytest -m "not network" tests
           else
-            source .venv/bin/activate
+            .venv/bin/pytest -m "not network" tests
           fi
-
-          PYTAG=$(python -c "import sys; print(f'cp{sys.version_info.major}{sys.version_info.minor}')")
-          WHL=$(ls dist/*${PYTAG}*.whl | head -n 1)
-          pip install "${WHL}[tests]"
-          pytest -m "not network" tests

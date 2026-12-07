@@ -33,7 +33,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check Rust formatting with rustfmt
         run: cargo fmt --all --check
-      - name: Check workspace targets with Clippy
+      - name: Check non-GDAL Python bindings target with Clippy
+        env:
+          PYO3_PYTHON: python3
+        run: cargo clippy -p cratermaker-py --all-targets -- -D warnings
+      - name: Check full workspace targets (including GDAL & GUI) with Clippy
         env:
           PYO3_PYTHON: python3
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -43,31 +47,43 @@ jobs:
         run: cargo test --workspace
 
   python_tests:
-    name: Python tests (${{ matrix.dep-resolution }}, py${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    name: Python tests (${{ matrix.os }}, ${{ matrix.dep-resolution }}, py${{ matrix.python-version }})
+    if: matrix.dep-resolution == 'latest' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         python-version: ["3.12", "3.13", "3.14"]
         dep-resolution: ["latest"]
         include:
+          # Native ARM64 Linux verification
+          - os: ubuntu-24.04-arm
+            python-version: "3.13"
+            dep-resolution: "latest"
           # On weekly schedule or manual dispatch, also verify declared minimum dependency bounds
-          - python-version: "3.12"
+          - os: ubuntu-latest
+            python-version: "3.12"
             dep-resolution: "lowest-direct"
     steps:
       - uses: actions/checkout@v7
-        if: matrix.dep-resolution == 'latest' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+
+      - name: Install Linux C compiler and headless OpenGL/X11 libraries for VTK
+        if: matrix.os == 'ubuntu-24.04-arm'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential python3-dev libgl1 libegl1 libxrender1 libxcursor1 libxft2 libxinerama1
+
       - uses: dtolnay/rust-toolchain@stable
-        if: matrix.dep-resolution == 'latest' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+
       - uses: Swatinem/rust-cache@v2
-        if: matrix.dep-resolution == 'latest' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+
       - uses: astral-sh/setup-uv@v5
-        if: matrix.dep-resolution == 'latest' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         with:
           python-version: ${{ matrix.python-version }}
 
       - name: Create venv and install dependencies (${{ matrix.dep-resolution }})
-        if: matrix.dep-resolution == 'latest' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: |
           uv venv --clear --python ${{ matrix.python-version }}
           if [ "${{ matrix.dep-resolution }}" = "lowest-direct" ]; then
@@ -79,15 +95,13 @@ jobs:
           fi
 
       - name: Lint Python codebase with Ruff
-        if: matrix.dep-resolution == 'latest' && matrix.python-version == '3.13'
-        run: .venv/bin/ruff check cratermaker tests examples benchmarks
+        if: matrix.os == 'ubuntu-latest' && matrix.dep-resolution == 'latest' && matrix.python-version == '3.13'
+        run: .venv/bin/ruff check .
 
       - name: Print resolved dependency versions
-        if: matrix.dep-resolution == 'latest' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: uv pip list
 
       - name: Run offline test suite
-        if: matrix.dep-resolution == 'latest' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         env:
           MPLBACKEND: Agg
           PYVISTA_OFF_SCREEN: "true"

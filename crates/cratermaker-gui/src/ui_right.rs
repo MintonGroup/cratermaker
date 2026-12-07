@@ -109,6 +109,10 @@ pub fn build_right_sidebar(app: &CratermakerApp) -> Element<'_, Message> {
             )
             .width(Length::Fill)
             .text_size(11.5),
+            button(text("Updates...").size(11))
+                .padding([4, 7])
+                .style(button::secondary)
+                .on_press(Message::OpenUpdateDialog),
         ]
         .spacing(6)
         .align_y(Alignment::Center),

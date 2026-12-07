@@ -28,7 +28,7 @@ keywords = [
     'landscape evolution',
 ]
 dependencies = [
-    "craterstats>=3.6.3",
+    "craterstats>=3.6.3; sys_platform != 'linux' or platform_machine != 'aarch64'",
     "geopandas>=1.1.4",
     "h5netcdf>=1.4",
     "matplotlib>=3.9",
@@ -48,6 +48,7 @@ dependencies = [
 
 [project.optional-dependencies]
 awkward = ["awkward>=2.6"]
+craterstats = ["craterstats>=3.6.3"]
 units = ["astropy>=7.0"]
 tests = ["pytest>=8.0", "astropy>=7.0"]
 docs = [
@@ -171,6 +172,7 @@ convention = "numpy"
 "cratermaker/core/_sim_plotting.py" = ["S603"]
 "docs/_exts/gallery_prerender.py" = ["S603", "S607"]
 "buildscripts/**/*.py" = ["S603", "S607"]
+"packaging/**/*.py" = ["S603", "S607"]
 "benchmarks/**/*.py" = ["S603", "S310"]
 "tests/**/*.py" = [
     "D100",
