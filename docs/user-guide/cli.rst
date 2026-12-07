@@ -128,6 +128,14 @@ To check that an installed GUI is complete without opening a window, run its sel
     cratermaker gui --self-test
     cratermaker gui --self-test --url https://planetarymaps.usgs.gov/mosaic/Phobos_ME_HRSC_DEM_Global_2ppd.tif
 
+Real topography and other raster data
+-------------------------------------
+
+The GUI reads georeferenced rasters (GeoTIFF, PDS3, PDS4, ISIS3 and anything else GDAL opens) from files or from ``http(s)://`` URLs. A URL is read through GDAL's ``/vsicurl/`` network reader, which fetches only the parts of the file that are needed, so a small region of a large global map downloads quickly. Network problems (no connection, a missing file, a certificate error) are shown in the status bar.
+
+- **DataSurface DEMs.** In the *Target & Surface Setup* dialog, a ``DataSurface`` takes its local DEMs from files (*Add DEM Files...*) or URLs (*Add URL*), and its superdomain DEM from a file or URL. On the Moon both may be left empty: building the grid then fetches the LOLA/SLDEM2015 DEMs from the PDS that cover the local region at the resolution closest to the pixel size (which becomes the pixel size of the grid), and a global LOLA DEM for the superdomain, as the Python ``DataSurface`` does. This reproduces example :ref:`1.5 <sphx_glr_auto_examples_01-simulation_and_visualization_1.5-Kepler_crater_datasurface.py>`.
+- **Raster Data panel.** In the left sidebar, *Raster Data* samples a raster onto the surface of the current simulation: onto its elevation (as ``Surface.update_elevation`` does with a raster; example :ref:`1.7 <sphx_glr_auto_examples_01-simulation_and_visualization_1.7-load_phobos_dem.py>`) or into a named data layer with a long name and units (as ``Surface.add_data``; example :ref:`1.9 <sphx_glr_auto_examples_01-simulation_and_visualization_1.9-Paint_with_PDS.py>`). It applies to the whole surface, the local region, or a cap or polygon drawn on the globe; replaces or adds to the existing values; and resamples with a B-spline of order 0 (nearest) to 5, as ``resampling_order`` does in Python. Points the raster does not cover, or where it has no data, keep their values. Each application is saved as a new interval, and data layers are listed among the scalar layers of the viewport, where points without data are drawn grey.
+
 Building the GUI from source
 ----------------------------
 

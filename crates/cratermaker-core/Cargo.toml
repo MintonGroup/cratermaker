@@ -28,4 +28,9 @@ arrow-schema = "60"
 parquet = { version = "60", default-features = false, features = ["arrow", "zstd"] }
 # Optional system GDAL (>= 3.8) enabling raster/vector GIS I/O and full simulation driver
 gdal = { workspace = true, optional = true }
+gdal-sys = { workspace = true, optional = true }
 yaml-rust2 = "0.13"
+
+[features]
+# GIS raster/vector I/O and the simulation driver, through a system or bundled GDAL (>= 3.8)
+gdal = ["dep:gdal", "dep:gdal-sys"]

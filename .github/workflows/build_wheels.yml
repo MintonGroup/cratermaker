@@ -314,14 +314,25 @@ jobs:
           path: target/vcpkg-cache
           key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
 
+      # upload-artifact only accepts paths inside the workspace, and on Windows vcpkg lives outside it (D:\v), so
+      # the logs are copied in first.
+      - name: Collect vcpkg build logs
+        if: failure()
+        shell: bash
+        run: |
+          root="${CRATERMAKER_VCPKG_ROOT:-target/vcpkg}"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then root=$(cygpath -u "$root"); fi
+          if [[ -d "$root/buildtrees" ]]; then
+            mkdir -p target/vcpkg-logs
+            (cd "$root/buildtrees" && find . -name '*.log' -print0 | tar -cf - --null -T -) | tar -xf - -C target/vcpkg-logs
+          fi
+
       - name: Upload vcpkg build logs
         if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: vcpkg-logs-${{ matrix.artifact }}
-          path: |
-            target/vcpkg/buildtrees/**/*.log
-            D:/v/buildtrees/**/*.log
+          path: target/vcpkg-logs/
           if-no-files-found: ignore
           retention-days: 7
 

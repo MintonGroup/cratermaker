@@ -133,6 +133,10 @@ pub enum LeftMsg {
     SurfaceArbitraryFacesInput(String),
     AddDemDialog,
     ClearDemFiles,
+    RemoveDemFile(usize),
+    DemUrlInput(String),
+    AddDemUrl,
+    SuperdomainDemInput(String),
     BuildSurfaceGrid,
 
     // Subsurface (always editable)
@@ -152,6 +156,19 @@ pub enum LeftMsg {
     DepositAddElevToggled(bool),
     ApplyUniformDeposit,
     ApplyShapedDeposit,
+
+    // Raster data (files or URLs) sampled onto elevation or a data layer
+    RasterSourceInput(String),
+    BrowseRaster,
+    RasterToDataLayer(bool),
+    RasterNameInput(String),
+    RasterLongNameInput(String),
+    RasterUnitsInput(String),
+    RasterOrderSelected(u8),
+    RasterOverwriteToggled(bool),
+    RasterRegionLocal,
+    RasterRegionWhole,
+    ApplyRaster,
 
     // Counting (always editable)
     ToggleCounting(bool),
@@ -464,30 +481,7 @@ pub fn build_target_surface_dialog(app: &CratermakerApp) -> Element<'_, Message>
                         ))),
                 );
             if v.config.surface.model == SurfaceModelKind::DataSurface {
-                surf_col = surf_col
-                    .push(
-                        text(format!(
-                            "Elevation rasters: {} selected",
-                            v.config.surface.dem_files.len()
-                        ))
-                        .size(11)
-                        .style(text::secondary),
-                    )
-                    .push(
-                        row![
-                            button(text("Add DEM...").size(11))
-                                .padding([4, 8])
-                                .width(Length::FillPortion(1))
-                                .style(button::secondary)
-                                .on_press(Message::Left(LeftMsg::AddDemDialog)),
-                            button(text("Clear DEMs").size(11))
-                                .padding([4, 8])
-                                .width(Length::FillPortion(1))
-                                .style(button::secondary)
-                                .on_press(Message::Left(LeftMsg::ClearDemFiles)),
-                        ]
-                        .spacing(6),
-                    );
+                surf_col = surf_col.push(datasurface_dem_controls(app, busy));
             }
         }
         SurfaceModelKind::Arbitrary => {
@@ -670,9 +664,9 @@ fn build_subsurface_counting_card(app: &CratermakerApp) -> Element<'_, Message> 
     let header_btn = button(
         row![
             text(if app.left_top_expanded {
-                "▼ SUBSURFACE & COUNTING"
+                "▼ DATA, SUBSURFACE & COUNTING"
             } else {
-                "▶ SUBSURFACE & COUNTING"
+                "▶ DATA, SUBSURFACE & COUNTING"
             })
             .size(12),
             Space::new().width(Length::Fill),
@@ -869,6 +863,8 @@ fn build_subsurface_counting_card(app: &CratermakerApp) -> Element<'_, Message> 
     }
 
     // ---- COUNTING ----
+    let raster_sec = raster_data_section(app, busy);
+
     let count_sec = column![
         section_header("COUNTING"),
         toggler(v.config.counting.enabled)
@@ -909,7 +905,17 @@ fn build_subsurface_counting_card(app: &CratermakerApp) -> Element<'_, Message> 
     card_box(
         column![
             header_btn,
-            container(column![sub_sec, rule::horizontal(1), count_sec].spacing(9)).padding([8, 10]),
+            container(
+                column![
+                    raster_sec,
+                    rule::horizontal(1),
+                    sub_sec,
+                    rule::horizontal(1),
+                    count_sec
+                ]
+                .spacing(9)
+            )
+            .padding([8, 10]),
         ]
         .spacing(2),
     )
@@ -2006,6 +2012,221 @@ fn card_box<'a>(content: Column<'a, Message>) -> Element<'a, Message> {
         .width(Length::Fill)
         .style(container::bordered_box)
         .into()
+}
+
+/// DataSurface DEM sources in the setup dialog: local DEM files or URLs (or the LOLA/SLDEM2015
+/// defaults for the Moon) and the superdomain DEM.
+fn datasurface_dem_controls(app: &CratermakerApp, busy: bool) -> Element<'_, Message> {
+    let v = &app.viewer;
+    let files = &v.config.surface.dem_files;
+    let heading = if files.is_empty() {
+        "Local DEMs: none given — on the Moon, LOLA/SLDEM2015 DEMs near the pixel size are fetched when the grid is built".to_string()
+    } else if v.dem_files_auto {
+        format!("Local DEMs: {} chosen from LOLA/SLDEM2015", files.len())
+    } else {
+        format!("Local DEMs: {}", files.len())
+    };
+    let mut col = column![text(heading).size(11).style(text::secondary)].spacing(5);
+    for (i, src) in files.iter().enumerate() {
+        col = col.push(
+            row![
+                text(short_source_name(src)).size(10.5).width(Length::Fill),
+                button(text("✕").size(10))
+                    .padding([1, 6])
+                    .style(button::text)
+                    .on_press_maybe((!busy).then_some(Message::Left(LeftMsg::RemoveDemFile(i)))),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        );
+    }
+    col.push(
+        row![
+            text_input("https://… DEM URL", &app.inputs.dem_url)
+                .on_input_maybe((!busy).then_some(|s| Message::Left(LeftMsg::DemUrlInput(s))))
+                .on_submit(Message::Left(LeftMsg::AddDemUrl))
+                .size(11)
+                .padding([3, 6])
+                .width(Length::Fill),
+            button(text("Add URL").size(11))
+                .padding([4, 8])
+                .style(button::secondary)
+                .on_press_maybe((!busy).then_some(Message::Left(LeftMsg::AddDemUrl))),
+        ]
+        .spacing(6),
+    )
+    .push(
+        row![
+            button(text("Add DEM Files...").size(11))
+                .padding([4, 8])
+                .width(Length::FillPortion(1))
+                .style(button::secondary)
+                .on_press_maybe((!busy).then_some(Message::Left(LeftMsg::AddDemDialog))),
+            button(text("Clear DEMs").size(11))
+                .padding([4, 8])
+                .width(Length::FillPortion(1))
+                .style(button::secondary)
+                .on_press_maybe((!busy).then_some(Message::Left(LeftMsg::ClearDemFiles))),
+        ]
+        .spacing(6),
+    )
+    .push(
+        text("Superdomain DEM (file or URL)")
+            .size(10.5)
+            .style(text::secondary),
+    )
+    .push(
+        text_input(
+            "Default: global LOLA DEM (Moon); flat elsewhere",
+            &app.inputs.superdomain_dem,
+        )
+        .on_input_maybe((!busy).then_some(|s| Message::Left(LeftMsg::SuperdomainDemInput(s))))
+        .size(11)
+        .padding([3, 6])
+        .width(Length::Fill),
+    )
+    .into()
+}
+
+/// The last path or URL segment of a raster source, for lists.
+fn short_source_name(src: &str) -> &str {
+    src.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(src)
+}
+
+/// Resampling choices for rasters: B-spline orders 0 to 5.
+const RASTER_ORDERS: [&str; 6] = [
+    "0 (nearest)",
+    "1 (bilinear)",
+    "2 (quadratic)",
+    "3 (cubic)",
+    "4 (quartic)",
+    "5 (quintic)",
+];
+
+/// Sidebar section that samples a raster file or URL onto elevation or a named data layer.
+fn raster_data_section(app: &CratermakerApp, busy: bool) -> Column<'_, Message> {
+    let v = &app.viewer;
+    let pr = &v.pending_raster;
+    let targets = vec!["Elevation".to_string(), "Data layer".to_string()];
+    let target = targets[usize::from(pr.to_data_layer)].clone();
+    let orders: Vec<String> = RASTER_ORDERS.iter().map(|s| (*s).to_string()).collect();
+    let order = orders[usize::from(pr.resampling_order).min(orders.len() - 1)].clone();
+
+    let mut sec = column![
+        section_header("RASTER DATA"),
+        text("Sample a georeferenced raster (a file, or an http(s) URL read in ranges) onto the surface.")
+            .size(10.5)
+            .style(text::secondary),
+        row![
+            text_input("File path or URL", &app.inputs.raster_source)
+                .on_input(|s| Message::Left(LeftMsg::RasterSourceInput(s)))
+                .size(11)
+                .padding([3, 6])
+                .width(Length::Fill),
+            button(text("Browse...").size(11))
+                .padding([4, 8])
+                .style(button::secondary)
+                .on_press(Message::Left(LeftMsg::BrowseRaster)),
+        ]
+        .spacing(6),
+        labeled_control(
+            "Write to",
+            pick_list(targets, Some(target), |s| {
+                Message::Left(LeftMsg::RasterToDataLayer(s == "Data layer"))
+            })
+            .width(Length::Fill)
+            .text_size(11)
+            .into(),
+        ),
+    ]
+    .spacing(5);
+
+    if pr.to_data_layer {
+        sec = sec
+            .push(two_col_inputs(
+                "Layer name",
+                &app.inputs.raster_name,
+                true,
+                |s| Message::Left(LeftMsg::RasterNameInput(s)),
+                "Units",
+                &app.inputs.raster_units,
+                true,
+                |s| Message::Left(LeftMsg::RasterUnitsInput(s)),
+            ))
+            .push(single_col_input(
+                "Long name",
+                &app.inputs.raster_long_name,
+                true,
+                |s| Message::Left(LeftMsg::RasterLongNameInput(s)),
+            ));
+    }
+
+    sec.push(labeled_control(
+        "Resampling",
+        pick_list(orders, Some(order), |s| {
+            let o = s.chars().next().and_then(|c| c.to_digit(10)).unwrap_or(0);
+            Message::Left(LeftMsg::RasterOrderSelected(o as u8))
+        })
+        .width(Length::Fill)
+        .text_size(11)
+        .into(),
+    ))
+    .push(
+        checkbox(pr.overwrite)
+            .label("Replace existing values (off: add to them)")
+            .on_toggle(|b| Message::Left(LeftMsg::RasterOverwriteToggled(b)))
+            .text_size(11)
+            .size(14),
+    )
+    .push(
+        text(format!("Region: {}", pr.region.summary_label()))
+            .size(10.5)
+            .style(text::secondary),
+    )
+    .push(
+        row![
+            button(text("Local Region").size(11))
+                .padding([4, 6])
+                .width(Length::FillPortion(1))
+                .style(button::secondary)
+                .on_press(Message::Left(LeftMsg::RasterRegionLocal)),
+            button(text("Whole Surface").size(11))
+                .padding([4, 6])
+                .width(Length::FillPortion(1))
+                .style(button::secondary)
+                .on_press(Message::Left(LeftMsg::RasterRegionWhole)),
+        ]
+        .spacing(5),
+    )
+    .push(
+        row![
+            button(text("Draw Cap").size(11))
+                .padding([4, 6])
+                .width(Length::FillPortion(1))
+                .style(button::secondary)
+                .on_press(Message::SetViewportTool(ViewportTool::DrawCap(
+                    CapTarget::RasterRegion
+                ))),
+            button(text("Draw Polygon").size(11))
+                .padding([4, 6])
+                .width(Length::FillPortion(1))
+                .style(button::secondary)
+                .on_press(Message::SetViewportTool(ViewportTool::DrawPolygon(
+                    PolygonTarget::RasterRegion
+                ))),
+        ]
+        .spacing(5),
+    )
+    .push(
+        button(text("Apply Raster").size(11))
+            .padding([4, 6])
+            .width(Length::Fill)
+            .style(button::primary)
+            .on_press_maybe((!busy).then_some(Message::Left(LeftMsg::ApplyRaster))),
+    )
 }
 
 fn section_header(label: &str) -> Element<'_, Message> {

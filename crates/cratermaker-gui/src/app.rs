@@ -24,10 +24,11 @@ use crate::viewport::{
 };
 use crate::wgpu_renderer::TerrainGpuRenderer;
 use crate::{CliOptions, EmplaceSizeMode, ExecutionMode, ViewerState, save_rgba8_png};
+use cratermaker_core::spline::MAX_SPLINE_ORDER;
 
 use cratermaker_core::simulation::{
-    RegionShape, Simulation, SubsurfaceDepositSpec, estimate_crater_diameter_m,
-    estimate_projectile_diameter_m, load_quasimc_csv,
+    RasterApplySpec, RasterTarget, RegionShape, Simulation, SubsurfaceDepositSpec,
+    estimate_crater_diameter_m, estimate_projectile_diameter_m, load_quasimc_csv,
 };
 use cratermaker_core::subsurface::{
     DEFAULT_MATERIAL_ALBEDO, DEFAULT_MATERIAL_CONDUCTIVITY, DEFAULT_MATERIAL_DENSITY, MaterialSpec,
@@ -163,6 +164,13 @@ pub struct FormTextBuffers {
     pub surface_local_rad_km: String,
     pub surface_super_scale: String,
     pub surface_arb_faces: String,
+    pub dem_url: String,
+    pub superdomain_dem: String,
+
+    pub raster_source: String,
+    pub raster_name: String,
+    pub raster_long_name: String,
+    pub raster_units: String,
 
     pub sub_init_regolith: String,
     pub sub_sec_mixing: String,
@@ -242,6 +250,7 @@ impl FormTextBuffers {
         self.surface_local_rad_km = format!("{:.1}", c.surface.local_radius * 1e-3);
         self.surface_super_scale = format!("{:.1}", c.surface.superdomain_scale_factor);
         self.surface_arb_faces = format!("{}", c.surface.arbitrary_n_face);
+        self.superdomain_dem = c.surface.superdomain_dem_file.clone().unwrap_or_default();
 
         self.sub_init_regolith = format!("{:.2}", c.subsurface.initial_regolith_m);
         self.sub_sec_mixing = format!("{:.2}", c.subsurface.secondary_mixing_factor);
@@ -392,6 +401,7 @@ pub enum Message {
     Bottom(BottomMsg),
 
     DemFilesPicked(Vec<PathBuf>),
+    RasterFilePicked(Option<PathBuf>),
     QuasiMcFilePicked(Option<PathBuf>),
     ExportFilePicked {
         path: Option<PathBuf>,
@@ -755,7 +765,9 @@ impl CratermakerApp {
                 if self.viewer.close_polygon(target).is_some() {
                     self.active_tool = match target {
                         PolygonTarget::AnalysisRegion => ViewportTool::Select,
-                        PolygonTarget::SubsurfaceDeposit => ViewportTool::Navigate,
+                        PolygonTarget::SubsurfaceDeposit | PolygonTarget::RasterRegion => {
+                            ViewportTool::Navigate
+                        }
                     };
                     self.inputs.sync_from_viewer(&self.viewer);
                 }
@@ -818,18 +830,14 @@ impl CratermakerApp {
                 return self.handle_bottom_msg(bmsg);
             }
             Message::DemFilesPicked(paths) => {
-                for p in paths {
-                    self.viewer
-                        .config
-                        .surface
-                        .dem_files
-                        .push(p.display().to_string());
+                if !paths.is_empty() {
+                    self.add_dem_sources(paths.iter().map(|p| p.display().to_string()).collect());
                 }
-                self.viewer.status_text = format!(
-                    "Added DEM raster(s) ({} total)",
-                    self.viewer.config.surface.dem_files.len()
-                );
             }
+            Message::RasterFilePicked(Some(path)) => {
+                self.inputs.raster_source = path.display().to_string();
+            }
+            Message::RasterFilePicked(None) => {}
             Message::QuasiMcFilePicked(Some(path)) => {
                 match load_quasimc_csv(
                     &path,
@@ -1181,9 +1189,9 @@ impl CratermakerApp {
                 if let Some((target, _)) = self.viewer.finish_cap_drag() {
                     self.active_tool = match target {
                         CapTarget::AnalysisFocus | CapTarget::ProtectedZone => ViewportTool::Select,
-                        CapTarget::SurfaceLocal | CapTarget::SubsurfaceDeposit => {
-                            ViewportTool::Navigate
-                        }
+                        CapTarget::SurfaceLocal
+                        | CapTarget::SubsurfaceDeposit
+                        | CapTarget::RasterRegion => ViewportTool::Navigate,
                     };
                     self.viewer.show_emplace_cursor = false;
                     self.inputs.sync_from_viewer(&self.viewer);
@@ -1196,7 +1204,9 @@ impl CratermakerApp {
                 if self.viewer.close_polygon(target).is_some() {
                     self.active_tool = match target {
                         PolygonTarget::AnalysisRegion => ViewportTool::Select,
-                        PolygonTarget::SubsurfaceDeposit => ViewportTool::Navigate,
+                        PolygonTarget::SubsurfaceDeposit | PolygonTarget::RasterRegion => {
+                            ViewportTool::Navigate
+                        }
                     };
                     self.inputs.sync_from_viewer(&self.viewer);
                 }
@@ -1303,6 +1313,7 @@ impl CratermakerApp {
                     && v > 0.1
                 {
                     self.viewer.config.surface.pix = v;
+                    self.viewer.clear_auto_dem_sources();
                 }
             }
             LeftMsg::SurfaceLocalLonInput(s) => {
@@ -1332,6 +1343,7 @@ impl CratermakerApp {
                 self.inputs.surface_super_scale = s.clone();
                 if let Ok(v) = s.trim().parse::<f64>() {
                     self.viewer.config.surface.superdomain_scale_factor = v;
+                    self.viewer.clear_auto_dem_sources();
                 }
             }
             LeftMsg::SurfaceArbitraryFacesInput(s) => {
@@ -1359,10 +1371,85 @@ impl CratermakerApp {
             }
             LeftMsg::ClearDemFiles => {
                 self.viewer.config.surface.dem_files.clear();
+                self.viewer.dem_files_auto = false;
+            }
+            LeftMsg::RemoveDemFile(i) => {
+                let files = &mut self.viewer.config.surface.dem_files;
+                if i < files.len() {
+                    files.remove(i);
+                }
+                self.viewer.dem_files_auto = false;
+            }
+            LeftMsg::DemUrlInput(s) => {
+                self.inputs.dem_url = s;
+            }
+            LeftMsg::AddDemUrl => {
+                let url = self.inputs.dem_url.trim().to_string();
+                if !url.is_empty() {
+                    self.add_dem_sources(vec![url]);
+                    self.inputs.dem_url.clear();
+                }
+            }
+            LeftMsg::SuperdomainDemInput(s) => {
+                let t = s.trim();
+                self.viewer.config.surface.superdomain_dem_file =
+                    (!t.is_empty()).then(|| t.to_string());
+                self.viewer.superdomain_dem_auto = false;
+                self.inputs.superdomain_dem = s;
+            }
+            LeftMsg::RasterSourceInput(s) => {
+                self.inputs.raster_source = s;
+            }
+            LeftMsg::BrowseRaster => {
+                return Task::perform(
+                    async {
+                        rfd::FileDialog::new()
+                            .set_title("Select a Raster (GeoTIFF, PDS3, PDS4, ISIS3)")
+                            .add_filter(
+                                "Planetary Rasters",
+                                &["tif", "tiff", "img", "lbl", "xml", "cub", "vrt", "nc"],
+                            )
+                            .pick_file()
+                    },
+                    Message::RasterFilePicked,
+                );
+            }
+            LeftMsg::RasterToDataLayer(to_data) => {
+                let pr = &mut self.viewer.pending_raster;
+                if pr.to_data_layer != to_data {
+                    pr.to_data_layer = to_data;
+                    // The Python package's defaults: bilinear for elevation, nearest for data.
+                    pr.resampling_order = if to_data { 0 } else { 1 };
+                }
+            }
+            LeftMsg::RasterNameInput(s) => {
+                self.inputs.raster_name = s;
+            }
+            LeftMsg::RasterLongNameInput(s) => {
+                self.inputs.raster_long_name = s;
+            }
+            LeftMsg::RasterUnitsInput(s) => {
+                self.inputs.raster_units = s;
+            }
+            LeftMsg::RasterOrderSelected(order) => {
+                self.viewer.pending_raster.resampling_order = order.min(MAX_SPLINE_ORDER);
+            }
+            LeftMsg::RasterOverwriteToggled(b) => {
+                self.viewer.pending_raster.overwrite = b;
+            }
+            LeftMsg::RasterRegionLocal => {
+                self.viewer.pending_raster.region = RegionShape::LocalRegion;
+            }
+            LeftMsg::RasterRegionWhole => {
+                self.viewer.pending_raster.region = RegionShape::FullDomain;
+            }
+            LeftMsg::ApplyRaster => {
+                self.apply_pending_raster();
             }
             LeftMsg::BuildSurfaceGrid => {
                 if self.worker.is_none() {
                     self.watch_monitor = None;
+                    self.viewer.note_dem_sources_left_to_engine();
                     let cfg = self.viewer.config.clone();
                     self.worker_progress_frac = 0.02;
                     self.viewer.status_text = format!(
@@ -2397,7 +2484,7 @@ impl CratermakerApp {
         if self.worker.is_some() {
             return;
         }
-        let sim = self.viewer.sim.take();
+        let sim = self.viewer.take_sim_for_job();
         let config = Box::new(self.viewer.config.clone());
         self.worker_progress_frac = 0.02;
         self.viewer.status_text = if track_chronology {
@@ -2419,7 +2506,7 @@ impl CratermakerApp {
         if self.worker.is_some() {
             return;
         }
-        let sim = self.viewer.sim.take();
+        let sim = self.viewer.take_sim_for_job();
         let config = Box::new(self.viewer.config.clone());
         self.worker_progress_frac = 0.05;
         self.viewer.status_text = format!(
@@ -2433,6 +2520,63 @@ impl CratermakerApp {
         }));
     }
 
+    /// Add DEM files or URLs to a DataSurface, replacing DEMs the engine chose itself.
+    fn add_dem_sources(&mut self, sources: Vec<String>) {
+        if self.viewer.dem_files_auto {
+            self.viewer.config.surface.dem_files.clear();
+            self.viewer.dem_files_auto = false;
+        }
+        self.viewer.config.surface.dem_files.extend(sources);
+        self.viewer.status_text = format!(
+            "DEM rasters: {} selected",
+            self.viewer.config.surface.dem_files.len()
+        );
+    }
+
+    /// Sample the raster in the sidebar onto elevation or a data layer, as a new interval.
+    fn apply_pending_raster(&mut self) {
+        if self.worker.is_some() {
+            return;
+        }
+        let source = self.inputs.raster_source.trim().to_string();
+        if source.is_empty() {
+            self.viewer.status_text = "Enter a raster file path or URL first.".into();
+            return;
+        }
+        let pr = self.viewer.pending_raster.clone();
+        let text = |s: &str| (!s.trim().is_empty()).then(|| s.trim().to_string());
+        let target = if pr.to_data_layer {
+            let name = self.inputs.raster_name.trim().to_string();
+            if name.is_empty() {
+                self.viewer.status_text = "Enter a name for the data layer first.".into();
+                return;
+            }
+            RasterTarget::DataLayer {
+                name,
+                long_name: text(&self.inputs.raster_long_name),
+                units: text(&self.inputs.raster_units),
+            }
+        } else {
+            RasterTarget::Elevation
+        };
+        let spec = RasterApplySpec {
+            sources: vec![source],
+            target,
+            region: pr.region,
+            overwrite: pr.overwrite,
+            resampling_order: pr.resampling_order,
+        };
+        let sim = self.viewer.take_sim_for_job();
+        let config = Box::new(self.viewer.config.clone());
+        self.worker_progress_frac = 0.05;
+        self.viewer.status_text = "Reading raster data...".into();
+        self.worker = Some(ActiveWorkerHandle::spawn(WorkerJob::ApplyRaster {
+            sim,
+            config,
+            spec,
+        }));
+    }
+
     fn emplace_manual_crater_spec(
         &mut self,
         spec: &cratermaker_core::simulation::ManualCraterSpec,
@@ -2441,7 +2585,7 @@ impl CratermakerApp {
             return;
         }
         let est_km = estimate_crater_diameter_m(&self.viewer.config, spec) * 1e-3;
-        let sim = self.viewer.sim.take();
+        let sim = self.viewer.take_sim_for_job();
         let config = Box::new(self.viewer.config.clone());
         self.worker_progress_frac = 0.1;
         self.viewer.status_text = format!(

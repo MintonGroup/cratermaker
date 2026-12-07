@@ -86,6 +86,263 @@ pub fn spatial_ref_from_wkt(wkt: &str) -> Result<SpatialRef> {
     Ok(srs)
 }
 
+/// The name GDAL opens for a raster `source`: a local path, or a URL. `http(s)://` and `ftp://` URLs
+/// are read through GDAL's `/vsicurl/` network reader, which fetches only the byte ranges a read
+/// needs, as rasterio does for URLs. Other names (including ones that already name a GDAL virtual
+/// file system, such as `/vsicurl/...`) are passed through unchanged.
+pub fn gdal_dataset_name(source: &str) -> String {
+    let s = source.trim();
+    let lower = s.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("ftp://")
+    {
+        format!("/vsicurl/{s}")
+    } else {
+        s.to_string()
+    }
+}
+
+/// Whether `source` is read over the network.
+pub fn is_remote_source(source: &str) -> bool {
+    gdal_dataset_name(source).starts_with("/vsicurl")
+}
+
+/// Open the raster `source` (a path or URL, see [`gdal_dataset_name`]) read-only, with an error
+/// message that names the source.
+pub fn open_raster(source: &str) -> Result<Dataset> {
+    Dataset::open(gdal_dataset_name(source)).map_err(|e| {
+        let hint = if is_remote_source(source) {
+            " Check the URL and the network connection."
+        } else {
+            ""
+        };
+        CratermakerError::Storage(format!(
+            "Could not open raster '{}': {e}.{hint}",
+            source.trim()
+        ))
+    })
+}
+
+/// What the values of a raster band are, which decides how they are converted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RasterQuantity {
+    /// Elevations, returned in metres: kilometre bands (`KILOMETER` or `km` units) are converted, and
+    /// the band offset is not added (PDS DEMs store the reference radius there; elevations are
+    /// relative to it). The band scale is applied.
+    Elevation,
+    /// Any other quantity, returned in the band's own units with its scale and offset applied.
+    Data,
+}
+
+/// Most pixels [`sample_raster`] reads for a set of points: 16 per point, between 4 and 16 million.
+/// A raster window larger than this is read at a reduced resolution (GDAL averages pixels, or uses
+/// overviews when the file has them), which keeps memory bounded for very large rasters.
+fn max_read_pixels(n_points: usize) -> usize {
+    n_points.saturating_mul(16).clamp(1 << 22, 1 << 24)
+}
+
+/// Sample band 1 of the raster `source` (a path or URL) at the points `(lons_deg, lats_deg)` on a
+/// spherical body.
+///
+/// Equivalent to Cratermaker's Python `DataComposer`: the points are transformed into the raster's
+/// coordinate system, only the window of the raster covering them is read, and the values are
+/// interpolated with a B-spline of `order` (0 nearest neighbour, 1 bilinear, 3 cubic, up to 5;
+/// `scipy.ndimage.map_coordinates` with `mode="nearest"`). Nodata pixels are left out by
+/// interpolating a validity mask alongside the values; a point whose interpolated validity is below
+/// 0.5 is treated as nodata.
+///
+/// Returns one value per point, `NaN` for points outside the raster or on nodata.
+#[allow(clippy::too_many_arguments)]
+pub fn sample_raster(
+    source: &str,
+    lons_deg: &[f64],
+    lats_deg: &[f64],
+    body_name: &str,
+    body_radius_m: f64,
+    quantity: RasterQuantity,
+    order: u8,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Vec<f64>> {
+    use crate::check_cancelled;
+    use crate::spline::SplineGrid;
+
+    if lons_deg.len() != lats_deg.len() {
+        return Err(CratermakerError::DimensionMismatch(
+            "lons_deg and lats_deg must have equal length".into(),
+        ));
+    }
+    let n = lons_deg.len();
+    let mut out = vec![f64::NAN; n];
+    if n == 0 {
+        return Ok(out);
+    }
+    let ds = open_raster(source)?;
+    let (width, height) = ds.raster_size();
+    let gt = ds.geo_transform().map_err(|e| {
+        CratermakerError::InvalidInput(format!("Raster '{source}' is not georeferenced: {e}"))
+    })?;
+    let inv_gt = invert_geotransform(&gt).ok_or_else(|| {
+        CratermakerError::InvalidInput(format!(
+            "Raster '{source}' has a non-invertible geotransform"
+        ))
+    })?;
+    let mut ds_srs = ds.spatial_ref().map_err(|e| {
+        CratermakerError::InvalidInput(format!("Raster '{source}' has no coordinate system: {e}"))
+    })?;
+    ds_srs.set_axis_mapping_strategy(AxisMappingStrategy::TraditionalGisOrder);
+    check_cancelled(cancel)?;
+
+    // Points in the raster's coordinate system. Points the transformation cannot handle (such as
+    // the far pole of a polar stereographic map) are left out.
+    let mut xs = lons_deg.to_vec();
+    let mut ys = lats_deg.to_vec();
+    let mut ok = vec![1_i32; n];
+    let geog_srs = spatial_ref_from_wkt(&planetary_geographic_wkt(body_name, body_radius_m))?;
+    let ct = CoordTransform::new(&geog_srs, &ds_srs).map_err(|e| {
+        CratermakerError::InvalidInput(format!(
+            "Cannot transform {body_name} coordinates into the coordinate system of '{source}': {e}"
+        ))
+    })?;
+    // SAFETY: the handle is valid for the lifetime of `ct`; the arrays hold `n` elements each and
+    // `pabSuccess` receives one flag per point.
+    unsafe {
+        gdal_sys::OCTTransformEx(
+            ct.to_c_hct(),
+            n as std::ffi::c_int,
+            xs.as_mut_ptr(),
+            ys.as_mut_ptr(),
+            std::ptr::null_mut(),
+            ok.as_mut_ptr(),
+        );
+    }
+    if ds_srs.is_geographic() {
+        // Longitudes into the turn that starts at the raster's west edge, so that rasters running
+        // from 0 to 360 degrees, from -180 to 180, or across either seam all find their points.
+        let x_min = gt[0].min(gt[0] + width as f64 * gt[1]);
+        for x in &mut xs {
+            *x = x_min + (*x - x_min).rem_euclid(360.0);
+        }
+    }
+
+    // Fractional pixel coordinates (cell centres at integers) of the points inside the raster.
+    let mut idx = Vec::with_capacity(n);
+    let mut cols = Vec::with_capacity(n);
+    let mut rows = Vec::with_capacity(n);
+    for i in 0..n {
+        if ok[i] == 0 || !xs[i].is_finite() || !ys[i].is_finite() {
+            continue;
+        }
+        let u = inv_gt[0] + xs[i] * inv_gt[1] + ys[i] * inv_gt[2];
+        let v = inv_gt[3] + xs[i] * inv_gt[4] + ys[i] * inv_gt[5];
+        // Edges included, within rounding: the poles lie on the edges of global rasters.
+        const EDGE_TOL: f64 = 1e-6;
+        if (-EDGE_TOL..=width as f64 + EDGE_TOL).contains(&u)
+            && (-EDGE_TOL..=height as f64 + EDGE_TOL).contains(&v)
+        {
+            idx.push(i);
+            cols.push(u - 0.5);
+            rows.push(v - 0.5);
+        }
+    }
+    if idx.is_empty() {
+        return Ok(out);
+    }
+
+    // The window covering the points, with room for the spline's support and, for order 2 and up,
+    // for the prefilter's edge effects to die away (they fall off by at most 0.43 per pixel, so
+    // 16 pixels leave about 1e-6 of them): the result then matches interpolating the whole raster.
+    let margin = if order <= 1 { i64::from(order) + 1 } else { 16 };
+    let fold = |v: &[f64]| {
+        v.iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &x| {
+                (lo.min(x), hi.max(x))
+            })
+    };
+    let (cmin, cmax) = fold(&cols);
+    let (rmin, rmax) = fold(&rows);
+    let c0 = (cmin.floor() as i64 - margin).max(0) as usize;
+    let c1 = (cmax.ceil() as i64 + margin).min(width as i64 - 1) as usize;
+    let r0 = (rmin.floor() as i64 - margin).max(0) as usize;
+    let r1 = (rmax.ceil() as i64 + margin).min(height as i64 - 1) as usize;
+    let (win_w, win_h) = (c1 - c0 + 1, r1 - r0 + 1);
+
+    // Read size: the window itself, or a reduced resolution when it is very large.
+    let budget = max_read_pixels(idx.len()) as f64;
+    let shrink = ((win_w * win_h) as f64 / budget).sqrt().max(1.0);
+    let buf_w = ((win_w as f64 / shrink).ceil() as usize).max(1);
+    let buf_h = ((win_h as f64 / shrink).ceil() as usize).max(1);
+    let alg = (shrink > 1.0).then_some(gdal::raster::ResampleAlg::Average);
+
+    let band = ds.rasterband(1)?;
+    let raw = band
+        .read_as::<f32>(
+            (c0 as isize, r0 as isize),
+            (win_w, win_h),
+            (buf_w, buf_h),
+            alg,
+        )
+        .map_err(|e| CratermakerError::Storage(format!("Could not read raster '{source}': {e}")))?;
+    check_cancelled(cancel)?;
+
+    let nodata = band.no_data_value();
+    let is_nodata = |v: f32| -> bool {
+        !v.is_finite()
+            || nodata.is_some_and(|nd| {
+                nd.is_finite() && (f64::from(v) - nd).abs() <= 1.0e-6 * nd.abs().max(1.0)
+            })
+    };
+    let scale = band.scale().unwrap_or(1.0);
+    let (mult, offset) = match quantity {
+        RasterQuantity::Elevation => {
+            let unit = band.unit().to_ascii_uppercase();
+            let km = unit.contains("KILOMETER") || unit == "KM";
+            (scale * if km { 1000.0 } else { 1.0 }, 0.0)
+        }
+        RasterQuantity::Data => (scale, band.offset().unwrap_or(0.0)),
+    };
+    let mut values = Vec::with_capacity(buf_w * buf_h);
+    let mut weights = Vec::with_capacity(buf_w * buf_h);
+    for &v in raw.data() {
+        if is_nodata(v) {
+            values.push(0.0);
+            weights.push(0.0);
+        } else {
+            values.push(f64::from(v) * mult + offset);
+            weights.push(1.0);
+        }
+    }
+    let all_valid = weights.iter().all(|&w| w == 1.0);
+    let value_spline = SplineGrid::new(&values, buf_w, buf_h, order)?;
+    let weight_spline = if all_valid {
+        None
+    } else {
+        Some(SplineGrid::new(&weights, buf_w, buf_h, order)?)
+    };
+    check_cancelled(cancel)?;
+
+    // Window pixel coordinates -> read-buffer coordinates.
+    let sx = buf_w as f64 / win_w as f64;
+    let sy = buf_h as f64 / win_h as f64;
+    let sampled: Vec<f64> = (0..idx.len())
+        .into_par_iter()
+        .map(|k| {
+            let bc = (cols[k] + 0.5 - c0 as f64) * sx - 0.5;
+            let br = (rows[k] + 0.5 - r0 as f64) * sy - 0.5;
+            let value = value_spline.sample(br, bc);
+            match &weight_spline {
+                None => value,
+                Some(ws) => {
+                    let w = ws.sample(br, bc);
+                    if w >= 0.5 { value / w } else { f64::NAN }
+                }
+            }
+        })
+        .collect();
+    for (k, &i) in idx.iter().enumerate() {
+        out[i] = sampled[k];
+    }
+    Ok(out)
+}
+
 /// Warped local DEM patch in Azimuthal Equidistant coordinates with interior `(lon, lat)` samples
 /// for `DataSurface` mesh construction and fast O(1) bilinear elevation lookup.
 #[derive(Clone, Debug)]
@@ -140,10 +397,14 @@ impl LocalDemPatch {
     }
 }
 
-/// Warp and mosaic one or more DEM rasters (`GeoTIFF`, `PDS3`, `PDS4`, `ISIS3`, `/vsicurl/...`)
-/// into a local Azimuthal Equidistant patch centered at `(center_lon_deg, center_lat_deg)`.
+/// Warp and mosaic one or more DEM rasters (`GeoTIFF`, `PDS3`, `PDS4`, `ISIS3`; paths or URLs, see
+/// [`gdal_dataset_name`]) into a local Azimuthal Equidistant patch centered at
+/// `(center_lon_deg, center_lat_deg)`, resampled bilinearly.
+///
+/// Elevations are converted to metres as in [`RasterQuantity::Elevation`]. Without `target_pix_m`
+/// the patch has the pixel size of the finest DEM.
 pub fn extract_local_dem_patch(
-    raster_paths: &[&Path],
+    raster_sources: &[&str],
     center_lon_deg: f64,
     center_lat_deg: f64,
     local_radius_m: f64,
@@ -151,19 +412,16 @@ pub fn extract_local_dem_patch(
     body_name: &str,
     body_radius_m: f64,
 ) -> Result<LocalDemPatch> {
-    if raster_paths.is_empty() {
+    if raster_sources.is_empty() {
         return Err(CratermakerError::InvalidInput(
             "extract_local_dem_patch requires at least one DEM file".into(),
         ));
     }
 
-    let mut src_datasets = Vec::with_capacity(raster_paths.len());
-    for p in raster_paths {
-        let ds = Dataset::open(p).map_err(|e| {
-            CratermakerError::Storage(format!("Failed to open DEM '{}': {e}", p.display()))
-        })?;
-        src_datasets.push(ds);
-    }
+    let src_datasets = raster_sources
+        .iter()
+        .map(|src| open_raster(src))
+        .collect::<Result<Vec<_>>>()?;
 
     let dst_wkt =
         planetary_local_aeqd_wkt(body_name, body_radius_m, center_lon_deg, center_lat_deg);
@@ -196,7 +454,10 @@ pub fn extract_local_dem_patch(
         .max(0.05);
 
     let half_box_m = SQRT_2 * local_radius_m * 1.05;
-    let width = ((2.0 * half_box_m) / pix_m).ceil().clamp(4.0, 16_384.0) as usize;
+    // At most 16384 x 16384 pixels: coarser pixels beyond that, so the patch still covers the region.
+    const MAX_PATCH_WIDTH: f64 = 16_384.0;
+    let pix_m = pix_m.max(2.0 * half_box_m / MAX_PATCH_WIDTH);
+    let width = ((2.0 * half_box_m) / pix_m).ceil().max(4.0) as usize;
     let height = width;
 
     let mem_driver = DriverManager::get_driver_by_name("MEM")?;
@@ -213,24 +474,17 @@ pub fn extract_local_dem_patch(
         dst_band.write((0, 0), (width, height), &mut buf)?;
     }
 
+    // Elevation conversion of the first DEM (as RasterQuantity::Elevation: the band offset, the
+    // reference radius of PDS DEMs, is not added).
     let mut unit_scale = 1.0_f64;
-    let mut val_offset = 0.0_f64;
-    for (idx, src_ds) in src_datasets.iter().enumerate() {
-        if idx == 0
-            && let Ok(b1) = src_ds.rasterband(1)
-        {
-            let units = b1.unit();
-            let raw_scale = b1.scale().unwrap_or(1.0);
-            val_offset = b1.offset().unwrap_or(0.0);
-            unit_scale = if units.to_ascii_uppercase().contains("KILOMETER")
-                || units.eq_ignore_ascii_case("km")
-            {
-                1000.0 * raw_scale
-            } else {
-                raw_scale
-            };
-        }
-        gdal::raster::reproject(src_ds, &dst_ds)?;
+    if let Ok(b1) = src_datasets[0].rasterband(1) {
+        let unit = b1.unit().to_ascii_uppercase();
+        let km = unit.contains("KILOMETER") || unit == "KM";
+        unit_scale = b1.scale().unwrap_or(1.0) * if km { 1000.0 } else { 1.0 };
+    }
+    for (src_ds, name) in src_datasets.iter().zip(raster_sources) {
+        gdal::raster::reproject(src_ds, &dst_ds)
+            .map_err(|e| CratermakerError::Storage(format!("Could not read DEM '{name}': {e}")))?;
     }
 
     let dst_band = dst_ds.rasterband(1)?;
@@ -244,7 +498,7 @@ pub fn extract_local_dem_patch(
             {
                 f32::NAN
             } else {
-                ((vf * unit_scale) + val_offset) as f32
+                (vf * unit_scale) as f32
             }
         })
         .collect();
@@ -306,85 +560,6 @@ pub fn extract_local_dem_patch(
         interior_lat_deg,
         interior_elev_m,
     })
-}
-
-/// Sample any GDAL-readable planetary raster (`GeoTIFF`, `PDS3`, `PDS4`, `ISIS3`) at `(lons_deg, lats_deg)`.
-pub fn sample_raster_onto_lonlat(
-    raster_path: &Path,
-    lons_deg: &[f64],
-    lats_deg: &[f64],
-    body_name: &str,
-    body_radius_m: f64,
-) -> Result<Vec<f64>> {
-    if lons_deg.len() != lats_deg.len() {
-        return Err(CratermakerError::DimensionMismatch(
-            "lons_deg and lats_deg must have equal length".into(),
-        ));
-    }
-    let ds = Dataset::open(raster_path)?;
-    let (width, height) = ds.raster_size();
-    let gt = ds.geo_transform()?;
-    let inv_gt = invert_geotransform(&gt).ok_or_else(|| {
-        CratermakerError::InvalidInput("Non-invertible raster GeoTransform".into())
-    })?;
-
-    let band = ds.rasterband(1)?;
-    let nodata = band.no_data_value();
-    let scale = band.scale().unwrap_or(1.0);
-    let offset = band.offset().unwrap_or(0.0);
-    let unit_mult = if band.unit().to_ascii_uppercase().contains("KILOMETER") {
-        1000.0
-    } else {
-        1.0
-    };
-
-    let raw = band.read_as::<f32>((0, 0), (width, height), (width, height), None)?;
-    let mut data: Vec<f32> = raw
-        .data()
-        .iter()
-        .map(|&v| {
-            let vf = v as f64;
-            if !vf.is_finite()
-                || nodata.is_some_and(|nd| (vf - nd).abs() <= 1.0e-5 * nd.abs().max(1.0))
-            {
-                f32::NAN
-            } else {
-                (((vf * scale) + offset) * unit_mult) as f32
-            }
-        })
-        .collect();
-    fill_nan_nearest_or_mean(&mut data, width, height);
-
-    let mut xs = lons_deg.to_vec();
-    let mut ys = lats_deg.to_vec();
-
-    if let Ok(mut ds_srs) = ds.spatial_ref() {
-        ds_srs.set_axis_mapping_strategy(AxisMappingStrategy::TraditionalGisOrder);
-        if !ds_srs.is_geographic() {
-            let src_wkt = planetary_geographic_wkt(body_name, body_radius_m);
-            let src_srs = spatial_ref_from_wkt(&src_wkt)?;
-            if let Ok(ct) = CoordTransform::new(&src_srs, &ds_srs) {
-                let _ = ct.transform_coords(&mut xs, &mut ys, &mut []);
-            }
-        } else {
-            // Handle 0..360 planetary longitude rasters seamlessly
-            let x_min = gt[0].min(gt[0] + width as f64 * gt[1]);
-            let x_max = gt[0].max(gt[0] + width as f64 * gt[1]);
-            if x_max > 185.0 && x_min >= -5.0 {
-                for x in &mut xs {
-                    *x = x.rem_euclid(360.0);
-                }
-            }
-        }
-    }
-
-    let mut out = Vec::with_capacity(xs.len());
-    for i in 0..xs.len() {
-        let col_f = inv_gt[0] + xs[i] * inv_gt[1] + ys[i] * inv_gt[2] - 0.5;
-        let row_f = inv_gt[3] + xs[i] * inv_gt[4] + ys[i] * inv_gt[5] - 0.5;
-        out.push(bilinear_grid_f32(&data, width, height, col_f, row_f));
-    }
-    Ok(out)
 }
 
 /// Export a projected North-up Azimuthal Equidistant GeoTIFF DEM (`.tif`) for a local spherical cap
@@ -1067,21 +1242,23 @@ mod tests {
         .unwrap();
         assert!(tif_path.exists());
 
-        // Read back via `extract_local_dem_patch` and `sample_raster_onto_lonlat`
-        let patch = extract_local_dem_patch(
-            &[tif_path.as_path()],
-            15.0,
-            10.0,
-            180e3,
-            Some(12e3),
-            "Moon",
-            r_moon,
-        )
-        .unwrap();
+        // Read back via `extract_local_dem_patch` and `sample_raster`
+        let tif = tif_path.to_str().unwrap();
+        let patch =
+            extract_local_dem_patch(&[tif], 15.0, 10.0, 180e3, Some(12e3), "Moon", r_moon).unwrap();
         assert!(!patch.interior_elev_m.is_empty());
 
-        let sampled =
-            sample_raster_onto_lonlat(&tif_path, &[15.0], &[10.0], "Moon", r_moon).unwrap();
+        let sampled = sample_raster(
+            tif,
+            &[15.0],
+            &[10.0],
+            "Moon",
+            r_moon,
+            RasterQuantity::Elevation,
+            1,
+            None,
+        )
+        .unwrap();
         let expected = 1000.0 * 10.0_f64.to_radians().sin() + 500.0 * 15.0_f64.to_radians().cos();
         assert!(
             (sampled[0] - expected).abs() < 150.0,

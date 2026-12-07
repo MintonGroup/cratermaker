@@ -916,6 +916,7 @@ dependencies = [
  "base64 0.22.1",
  "bytemuck",
  "gdal",
+ "gdal-sys",
  "libm",
  "ndarray",
  "noise",

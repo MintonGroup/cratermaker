@@ -5,6 +5,7 @@ pub mod geodesy;
 pub mod grid;
 pub mod hull;
 pub mod kdtree;
+pub mod lola;
 pub mod meshgen;
 pub mod noise;
 pub mod ragged;

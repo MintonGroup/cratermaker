@@ -306,10 +306,11 @@ mod cratermaker {
             build_region_indices_batch, compute_azimuthal_gradient, compute_bearings,
             compute_distances, compute_distances_and_bearings, compute_edge_distances,
             compute_face_bins, compute_location_from_distance_bearing, compute_radial_gradient,
-            compute_slope, geodesic_ellipse_lonlat, interpolate_node_elevation_from_faces,
-            location_extents_deg, normalize_coords, prepare_regions_batch, reference_surface,
-            remap_connectivity_to_local, reset_radial_distances, slope_collapse,
-            slope_collapse_field, turbulence_noise,
+            compute_slope, default_superdomain_dem_url, geodesic_ellipse_lonlat,
+            interpolate_node_elevation_from_faces, location_extents_deg, lola_cylindrical_files,
+            lola_cylindrical_url, lola_dem_file_list, lola_polar_files, normalize_coords,
+            prepare_regions_batch, reference_surface, remap_connectivity_to_local,
+            reset_radial_distances, slope_collapse, slope_collapse_field, turbulence_noise,
         };
         #[pymodule_export]
         const HIRESLOCAL_PIX_THRESHOLD_FACTOR: f64 =

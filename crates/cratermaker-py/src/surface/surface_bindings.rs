@@ -901,6 +901,77 @@ pub fn location_extents_deg(
     )
 }
 
+/// URL of the cylindrical LOLA or SLDEM2015 file at `pds_file_resolution` pixels per degree containing `location` (`dem_src` is `"sldem"` or `"ldem"`).
+#[pyfunction]
+#[pyo3(signature = (pds_file_resolution, location, boundary_offset = (0, 0), dem_src = "sldem"))]
+pub fn lola_cylindrical_url(
+    pds_file_resolution: u32,
+    location: (f64, f64),
+    boundary_offset: (i32, i32),
+    dem_src: &str,
+) -> PyResult<String> {
+    use cratermaker_core::surface::lola::LolaDemSource;
+    let src = match dem_src {
+        "sldem" => LolaDemSource::Sldem,
+        "ldem" => LolaDemSource::Ldem,
+        _ => {
+            return Err(PyErr::new::<PyValueError, _>(
+                "invalid dem_src. Must be 'sldem' or 'ldem'",
+            ));
+        }
+    };
+    cratermaker_core::surface::lola::lola_cylindrical_url(
+        pds_file_resolution,
+        location,
+        boundary_offset,
+        src,
+    )
+    .map_err(to_py_err)
+}
+
+/// Cylindrical LOLA/SLDEM2015 files covering a region at the resolution closest to `resolution` pixels per degree: `(urls, pix_m)`.
+#[pyfunction]
+pub fn lola_cylindrical_files(
+    resolution: f64,
+    lat_range: (f64, f64),
+    lon_range: (f64, f64),
+) -> PyResult<(Vec<String>, f64)> {
+    cratermaker_core::surface::lola::lola_cylindrical_files(resolution, lat_range, lon_range)
+        .map_err(to_py_err)
+}
+
+/// The polar LOLA file covering `lat_range` at the resolution closest to `resolution` m per pixel: `(urls, pix_m)`.
+#[pyfunction]
+pub fn lola_polar_files(resolution: f64, lat_range: (f64, f64)) -> PyResult<(Vec<String>, f64)> {
+    cratermaker_core::surface::lola::lola_polar_files(resolution, lat_range).map_err(to_py_err)
+}
+
+/// LOLA/SLDEM2015 files covering a region at about `pix` m per pixel: `(urls, pix_m)`.
+#[pyfunction]
+pub fn lola_dem_file_list(
+    pix: f64,
+    lat_range: (f64, f64),
+    lon_range: (f64, f64),
+) -> PyResult<(Vec<String>, f64)> {
+    cratermaker_core::surface::lola::lola_dem_file_list(pix, lat_range, lon_range)
+        .map_err(to_py_err)
+}
+
+/// The global LOLA DEM used for the superdomain of a DataSurface when none is given.
+#[pyfunction]
+pub fn default_superdomain_dem_url(
+    superdomain_scale_factor: f64,
+    pix: f64,
+    target_radius: f64,
+) -> PyResult<String> {
+    cratermaker_core::surface::lola::default_superdomain_dem_url(
+        superdomain_scale_factor,
+        pix,
+        target_radius,
+    )
+    .map_err(to_py_err)
+}
+
 /// Partition mesh faces into dyadic area bins in a single O(N) pass, returning `(bin_indices, bin_area, bin_argmin, bin_argmax)`.
 #[pyfunction]
 #[allow(clippy::type_complexity)]

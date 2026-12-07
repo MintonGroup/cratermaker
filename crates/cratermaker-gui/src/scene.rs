@@ -26,7 +26,11 @@ use std::path::{Path, PathBuf};
 
 const DEFAULT_REF_GLOBE_LEVEL: u32 = 4;
 const REF_GLOBE_RADIUS_SCALE: f32 = 0.995;
-const REF_GLOBE_SENTINEL_SCALAR: f32 = -1.0e32;
+/// Scalar of the reference globe's vertices, drawn dark grey (`shader.wgsl`).
+const REF_GLOBE_SENTINEL_SCALAR: f32 = -1.0e36;
+/// Scalar of vertices without data (NaN), drawn neutral grey (`shader.wgsl`). Far below any real
+/// value, so a triangle between such a vertex and one with data is grey almost to the latter.
+const NO_DATA_SCALAR: f32 = -1.0e32;
 const DEFAULT_LOCAL_CAP_RADIUS_FRAC: f64 = 0.18;
 const MIN_LOCAL_CAP_RADIUS_M: f64 = 1_000.0;
 const MIN_PREVIEW_LOCAL_RADIUS_M: f64 = 100.0;
@@ -803,6 +807,18 @@ impl LoadedScene {
                 .collect(),
         ));
 
+        for (name, layer) in &sim.data_layers {
+            let vals = var_data_to_f64(&layer.data);
+            let face_vals = if vals.len() == sim.grid.n_face {
+                vals
+            } else if vals.len() == sim.grid.n_node {
+                average_nodes_to_faces(&sim.grid, &vals)
+            } else {
+                continue;
+            };
+            layers.push((name.clone(), face_vals.iter().map(|&v| v as f32).collect()));
+        }
+
         if let Some(ref stack) = sim.composition {
             let d = sensing_depth_m.max(MIN_SENSING_DEPTH_M);
             if let Ok(alb) = stack.surface_albedo(d, None) {
@@ -894,7 +910,11 @@ fn extracted_to_render_mesh(
             position: extracted.positions[i],
             normal: extracted.normals[i],
             unit_dir: extracted.unit_dirs[i],
-            scalar: extracted.scalars[i],
+            scalar: if extracted.scalars[i].is_finite() {
+                extracted.scalars[i]
+            } else {
+                NO_DATA_SCALAR
+            },
         });
     }
 
