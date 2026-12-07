@@ -198,38 +198,50 @@ impl VarData {
             match dtype {
                 "float64" => Ok(VarData::F64(
                     bytes
-                        .chunks_exact(8)
-                        .map(|c| f64::from_bits(u64::from_le_bytes(c.try_into().unwrap())))
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .map(|&c| f64::from_bits(u64::from_le_bytes(c)))
                         .collect(),
                 )),
                 "float32" => Ok(VarData::F32(
                     bytes
-                        .chunks_exact(4)
-                        .map(|c| f32::from_bits(u32::from_le_bytes(c.try_into().unwrap())))
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|&c| f32::from_bits(u32::from_le_bytes(c)))
                         .collect(),
                 )),
                 "uint64" => Ok(VarData::U64(
                     bytes
-                        .chunks_exact(8)
-                        .map(|c| u64::from_le_bytes(c.try_into().unwrap()))
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .map(|&c| u64::from_le_bytes(c))
                         .collect(),
                 )),
                 "int64" => Ok(VarData::I64(
                     bytes
-                        .chunks_exact(8)
-                        .map(|c| i64::from_le_bytes(c.try_into().unwrap()))
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .map(|&c| i64::from_le_bytes(c))
                         .collect(),
                 )),
                 "uint32" => Ok(VarData::U32(
                     bytes
-                        .chunks_exact(4)
-                        .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|&c| u32::from_le_bytes(c))
                         .collect(),
                 )),
                 "int32" => Ok(VarData::I32(
                     bytes
-                        .chunks_exact(4)
-                        .map(|c| i32::from_le_bytes(c.try_into().unwrap()))
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|&c| i32::from_le_bytes(c))
                         .collect(),
                 )),
                 "bool" => Ok(VarData::Bool(bytes.to_vec())),

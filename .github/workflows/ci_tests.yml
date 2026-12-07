@@ -108,8 +108,8 @@ jobs:
       - name: Create venv and install lowest-direct dependencies
         run: |
           uv venv --clear --python 3.12
-          uv pip install --resolution lowest-direct --no-build-isolation "maturin>=1.8,<2.0"
-          uv pip install --resolution lowest-direct -e ".[tests]"
+          uv pip install "maturin>=1.8,<2.0"
+          uv pip install --resolution lowest-direct --no-build-isolation -e ".[tests]"
       - name: Print resolved dependency versions
         run: uv pip list
       - name: Run offline test suite

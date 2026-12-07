@@ -660,8 +660,10 @@ pub fn spherical_convex_hull(points: &[[f64; 3]]) -> Result<Vec<[i32; 3]>> {
     }
 
     let out: Vec<[i32; 3]> = tris
-        .chunks_exact(3)
-        .map(|c| [c[0] as i32, c[1] as i32, c[2] as i32])
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|&[a, b, c]| [a as i32, b as i32, c as i32])
         .collect();
     Ok(out)
 }

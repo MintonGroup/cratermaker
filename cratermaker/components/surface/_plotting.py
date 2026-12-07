@@ -491,7 +491,12 @@ class _LocalSurfacePlotMixin:
         import pyvista as pv
 
         if theme is not None:
-            pv.set_plot_theme(theme)
+            if isinstance(theme, str) and theme.lower() == "cratermaker":
+                from cratermaker.utils.visualization_utils import CratermakerTheme
+
+                pv.set_plot_theme(CratermakerTheme())
+            else:
+                pv.set_plot_theme(theme)
         if transparent_background is not None:
             pv.global_theme.transparent_background = transparent_background
 

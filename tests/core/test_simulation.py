@@ -648,7 +648,14 @@ class TestPre10API(unittest.TestCase):
             _ = cratermaker.Crater(diameter=1000.0)
             surf = cratermaker.Surface("icosphere", grid_level=3, sim_dir=sim.sim_dir)
             self.assertEqual(surf.grid_level, 3)
-        cm_deprecations = [w for w in caught if issubclass(w.category, DeprecationWarning) and "is deprecated" in str(w.message)]
+        cm_pkg_dir = Path(cratermaker.__file__).resolve().parent
+        cm_deprecations = [
+            w
+            for w in caught
+            if issubclass(w.category, DeprecationWarning)
+            and "is deprecated" in str(w.message)
+            and Path(w.filename).resolve().is_relative_to(cm_pkg_dir)
+        ]
         self.assertEqual(cm_deprecations, [])
 
         # Legacy API calls should emit clear DeprecationWarnings

@@ -728,10 +728,10 @@ pub fn load_vtksz_scene(path: &Path) -> Result<VtkszPolyData> {
 
     let mut radii = Vec::with_capacity(n_verts);
     let mut unit_dirs = Vec::with_capacity(n_verts);
-    for c in pts_f64.chunks_exact(3) {
-        let r = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt().max(1.0e-9);
+    for &[x, y, z] in pts_f64.as_chunks::<3>().0 {
+        let r = (x * x + y * y + z * z).sqrt().max(1.0e-9);
         radii.push(r);
-        unit_dirs.push([c[0] / r, c[1] / r, c[2] / r]);
+        unit_dirs.push([x / r, y / r, z / r]);
     }
 
     let explicit_r = root
@@ -1153,16 +1153,22 @@ fn decode_hash_as_f64(hashes: &serde_json::Map<String, Value>, hash: &str) -> Re
     let (dtype, raw) = decode_hash_bytes(hashes, hash)?;
     match dtype.as_str() {
         "Float64Array" => Ok(raw
-            .chunks_exact(8)
-            .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|&b| f64::from_le_bytes(b))
             .collect()),
         "Float32Array" => Ok(raw
-            .chunks_exact(4)
-            .map(|b| f32::from_le_bytes(b.try_into().unwrap()) as f64)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&b| f32::from_le_bytes(b) as f64)
             .collect()),
         "Int32Array" => Ok(raw
-            .chunks_exact(4)
-            .map(|b| i32::from_le_bytes(b.try_into().unwrap()) as f64)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&b| i32::from_le_bytes(b) as f64)
             .collect()),
         "Uint8Array" => Ok(raw.into_iter().map(|b| b as f64).collect()),
         other => Err(CratermakerError::DataCorruption(format!(
@@ -1175,12 +1181,16 @@ fn decode_hash_as_i32(hashes: &serde_json::Map<String, Value>, hash: &str) -> Re
     let (dtype, raw) = decode_hash_bytes(hashes, hash)?;
     match dtype.as_str() {
         "Int32Array" | "Uint32Array" => Ok(raw
-            .chunks_exact(4)
-            .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&b| i32::from_le_bytes(b))
             .collect()),
         "Int64Array" => Ok(raw
-            .chunks_exact(8)
-            .map(|b| i64::from_le_bytes(b.try_into().unwrap()) as i32)
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|&b| i64::from_le_bytes(b) as i32)
             .collect()),
         other => Err(CratermakerError::DataCorruption(format!(
             "Unsupported index array type '{other}' in .vtksz"
