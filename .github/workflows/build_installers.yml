@@ -132,6 +132,19 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Configure Windows short Cargo home and Git longpaths
+        shell: pwsh
+        run: |
+          git config --system core.longpaths true
+          git config --global core.longpaths true
+          $ShortCargo = "D:\c"
+          New-Item -ItemType Directory -Path "$ShortCargo\bin" -Force | Out-Null
+          if (Test-Path "$env:USERPROFILE\.cargo\bin") {
+            Copy-Item "$env:USERPROFILE\.cargo\bin\*" "$ShortCargo\bin\" -Force
+          }
+          "CARGO_HOME=$ShortCargo" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$ShortCargo\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+
       - name: Fetch git history and tags for CalVer resolution
         shell: pwsh
         run: |
@@ -242,6 +255,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     container:
       image: ubuntu:22.04
+      env:
+        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     strategy:
       fail-fast: false
       matrix:
@@ -254,6 +269,7 @@ jobs:
             mamba_arch: "aarch64"
     steps:
       - name: Install container build tools
+        shell: bash
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -262,12 +278,14 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Fetch git history and tags for CalVer resolution
+        shell: bash
         run: |
           git config --global --add safe.directory "${GITHUB_WORKSPACE}"
           git fetch --prune --unshallow || true
           git fetch --force --tags origin
 
       - name: Provision Python 3.13 + GDAL prefix via micromamba
+        shell: bash
         run: |
           curl -Ls "https://micro.mamba.pm/api/micromamba/linux-${{ matrix.mamba_arch }}/latest" | tar -xvj -C /usr/local/bin --strip-components=1 bin/micromamba
           micromamba create -y -p /opt/gdal-env -c conda-forge \
@@ -278,11 +296,12 @@ jobs:
             ca-certificates
 
       - name: Install Rust stable toolchain
+        shell: bash
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-          echo "${HOME}/.cargo/bin" >> "${GITHUB_PATH}"
 
       - name: Stamp version and build .deb package
+        shell: bash
         env:
           VERSION_OVERRIDE: ${{ inputs.version_override }}
           CONDA_PREFIX: /opt/gdal-env
@@ -290,7 +309,7 @@ jobs:
           PKG_CONFIG_PATH: /opt/gdal-env/lib/pkgconfig
           PYTHON_BIN: /opt/gdal-env/bin/python3
         run: |
-          export PATH="/opt/gdal-env/bin:${HOME}/.cargo/bin:${PATH}"
+          export PATH="/opt/gdal-env/bin:${HOME}/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
           if [[ -n "${VERSION_OVERRIDE}" ]]; then
             /opt/gdal-env/bin/python3 buildscripts/set_version.py --cargo --version "${VERSION_OVERRIDE}"
             packaging/linux/build_linux_packages.sh --format deb --version "${VERSION_OVERRIDE}"
@@ -300,6 +319,7 @@ jobs:
           fi
 
       - name: Install .deb and smoke-test installed package
+        shell: bash
         run: |
           DEBIAN_FRONTEND=noninteractive apt-get install -y "./dist/cratermaker_${{ matrix.deb_arch }}.deb"
           env -i HOME=/root PATH=/usr/bin:/bin /usr/bin/cratermaker-gui --version
@@ -316,6 +336,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     container:
       image: rockylinux:9
+      env:
+        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     strategy:
       fail-fast: false
       matrix:
@@ -328,18 +350,21 @@ jobs:
             mamba_arch: "aarch64"
     steps:
       - name: Install container build tools
+        shell: bash
         run: |
           dnf install -y gcc gcc-c++ make cmake pkgconf-pkg-config bzip2 tar ca-certificates git rpm-build file findutils
 
       - uses: actions/checkout@v7
 
       - name: Fetch git history and tags for CalVer resolution
+        shell: bash
         run: |
           git config --global --add safe.directory "${GITHUB_WORKSPACE}"
           git fetch --prune --unshallow || true
           git fetch --force --tags origin
 
       - name: Provision Python 3.13 + GDAL prefix via micromamba
+        shell: bash
         run: |
           curl -Ls "https://micro.mamba.pm/api/micromamba/linux-${{ matrix.mamba_arch }}/latest" | tar -xvj -C /usr/local/bin --strip-components=1 bin/micromamba
           micromamba create -y -p /opt/gdal-env -c conda-forge \
@@ -350,11 +375,12 @@ jobs:
             ca-certificates
 
       - name: Install Rust stable toolchain
+        shell: bash
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-          echo "${HOME}/.cargo/bin" >> "${GITHUB_PATH}"
 
       - name: Stamp version and build .rpm package
+        shell: bash
         env:
           VERSION_OVERRIDE: ${{ inputs.version_override }}
           CONDA_PREFIX: /opt/gdal-env
@@ -362,7 +388,7 @@ jobs:
           PKG_CONFIG_PATH: /opt/gdal-env/lib/pkgconfig
           PYTHON_BIN: /opt/gdal-env/bin/python3
         run: |
-          export PATH="/opt/gdal-env/bin:${HOME}/.cargo/bin:${PATH}"
+          export PATH="/opt/gdal-env/bin:${HOME}/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
           if [[ -n "${VERSION_OVERRIDE}" ]]; then
             /opt/gdal-env/bin/python3 buildscripts/set_version.py --cargo --version "${VERSION_OVERRIDE}"
             packaging/linux/build_linux_packages.sh --format rpm --version "${VERSION_OVERRIDE}"
@@ -372,6 +398,7 @@ jobs:
           fi
 
       - name: Install .rpm and smoke-test installed package
+        shell: bash
         run: |
           dnf install -y "./dist/cratermaker.${{ matrix.rpm_arch }}.rpm"
           env -i HOME=/root PATH=/usr/bin:/bin /usr/bin/cratermaker-gui --version

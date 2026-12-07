@@ -46,6 +46,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Configure Windows short Cargo home and Git longpaths
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          git config --system core.longpaths true
+          git config --global core.longpaths true
+          $ShortCargo = "D:\c"
+          New-Item -ItemType Directory -Path "$ShortCargo\bin" -Force | Out-Null
+          if (Test-Path "$env:USERPROFILE\.cargo\bin") {
+            Copy-Item "$env:USERPROFILE\.cargo\bin\*" "$ShortCargo\bin\" -Force
+          }
+          "CARGO_HOME=$ShortCargo" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$ShortCargo\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+
       - name: Fetch git history and tags for CalVer resolution
         shell: bash
         run: |

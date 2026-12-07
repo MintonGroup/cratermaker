@@ -24,6 +24,7 @@ def _load_module(name: str, rel_path: str):
 normalize_mod = _load_module("normalize_version", "packaging/normalize_version.py")
 manifest_mod = _load_module("generate_manifest", "packaging/generate_manifest.py")
 icons_mod = _load_module("generate_icons", "packaging/icons/generate_icons.py")
+elf_mod = _load_module("bundle_elf_libs", "packaging/linux/bundle_elf_libs.py")
 
 
 class TestNormalizePackagingVersions:
@@ -108,3 +109,15 @@ class TestIconGenerator:
         img = icons_mod.render_master_badge(icons_mod.DEFAULT_SRC_PNG, size=128)
         assert img.size == (128, 128)
         assert img.mode == "RGBA"
+
+
+class TestLinuxElfBundling:
+    def test_should_exclude_bundles_libnsl_and_libcrypt_but_excludes_glibc_and_gpu(self) -> None:
+        assert elf_mod.should_exclude("libnsl.so.3") is False
+        assert elf_mod.should_exclude("libcrypt.so.2") is False
+        assert elf_mod.should_exclude("libgdal.so.36") is False
+        assert elf_mod.should_exclude("libc.so.6") is True
+        assert elf_mod.should_exclude("libm.so.6") is True
+        assert elf_mod.should_exclude("libvulkan.so.1") is True
+        assert elf_mod.should_exclude("libX11.so.6") is True
+        assert elf_mod.should_exclude("libwayland-client.so.0") is True

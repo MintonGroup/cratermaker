@@ -26,8 +26,6 @@ HOST_OS_LIB_PREFIXES = (
     "librt.so",
     "libresolv.so",
     "libutil.so",
-    "libnsl.so",
-    "libcrypt.so",
     "libanl.so",
     "libBrokenLocale.so",
     "libvulkan.so",
