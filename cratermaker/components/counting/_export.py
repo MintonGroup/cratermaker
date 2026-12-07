@@ -665,11 +665,11 @@ class _CountingExportMixin:
                     df = df.drop(columns=drop_cols)
                 df.to_csv(output_file, index=False)
             else:
-                output_file.write_text("")
+                output_file.write_text("", encoding="utf-8")
             return
 
         craters = self._validate_export_args(crater_type=crater_type, interval=interval, craters=craters)
-        with output_file.open(mode="w", newline="") as csvfile:
+        with output_file.open(mode="w", newline="", encoding="utf-8") as csvfile:
             writer = csv.writer(csvfile)
             header_written = False
             for crater in craters:
@@ -794,7 +794,7 @@ class _CountingExportMixin:
             return
         output_file.parent.mkdir(parents=True, exist_ok=True)
         print(f"Saving crater data to {output_file}")
-        with output_file.open(mode="w") as f:
+        with output_file.open(mode="w", encoding="utf-8") as f:
             f.write(f"# Spatial crater count Cratermaker version {cratermaker_version}\n")
             f.write("#\n")
             f.write(f"# Exported on {datetime.datetime.now().isoformat()}\n")

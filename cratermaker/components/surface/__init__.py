@@ -1632,7 +1632,7 @@ class Surface(ComponentBase):
             if self._has_zarr_store():
                 import json
 
-                with (self.zarr_store_path / "cratermaker_index.json").open() as mf:
+                with (self.zarr_store_path / "cratermaker_index.json").open(encoding="utf-8") as mf:
                     manifest = json.load(mf)
                 for var_map in (manifest.get("static_vars", {}), *(s.get("schema", {}) for s in manifest.get("shards", []))):
                     for meta in var_map.values():

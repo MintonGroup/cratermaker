@@ -1,15 +1,16 @@
 //! Directional face gradients and critical-slope mass-wasting collapse.
 
 use super::diffusion::{
-    ActiveDiffusionScratch, DIFFUSION_MIN_PAR_LEN, DiffusionTopology, diffuse_active_edges,
-    edge_volumes_to_transfers,
+    ActiveDiffusionScratch, DIFFUSION_MIN_PAR_LEN, DiffusionTopology,
+    diffuse_active_edges_cancellable, edge_volumes_to_transfers,
 };
 use super::geodesy::{compute_dt_max, compute_one_bearing, extract_edge_faces};
 use super::{EdgeTransfer, LocalSurfaceView, extract_usize_face_indices};
-use crate::{ArrayResult, CratermakerError, Result};
+use crate::{ArrayResult, CratermakerError, Result, check_cancelled};
 use ndarray::prelude::*;
 use rayon::prelude::*;
 use std::f64::consts::{PI, TAU};
+use std::sync::atomic::AtomicBool;
 
 /// Local outward radial azimuth (radians clockwise from north) at face `f` relative to the region center.
 #[inline]
@@ -277,14 +278,15 @@ pub fn slope_collapse_step(
     }
 }
 
-pub(crate) fn slope_collapse_with_topology(
+pub(crate) fn slope_collapse_with_topology_cancellable(
     critical_slope: f64,
     region: &LocalSurfaceView<'_>,
     topology: &mut Option<DiffusionTopology>,
     record_transfers: bool,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(Array1<f64>, Vec<EdgeTransfer>)> {
     let critical = Array1::<f64>::from_elem(region.n_face, critical_slope);
-    slope_collapse_field_inner(critical.view(), region, topology, record_transfers)
+    slope_collapse_field_inner(critical.view(), region, topology, record_transfers, cancel)
 }
 
 /// The upper envelope of cones dropping from each face at a slope that varies from face to face.
@@ -372,7 +374,7 @@ pub fn slope_collapse_field(
     critical_slope: ArrayView1<'_, f64>,
     region: &LocalSurfaceView<'_>,
 ) -> ArrayResult {
-    let (delta, _) = slope_collapse_field_inner(critical_slope, region, &mut None, false)?;
+    let (delta, _) = slope_collapse_field_inner(critical_slope, region, &mut None, false, None)?;
     Ok(delta)
 }
 
@@ -382,7 +384,7 @@ pub fn slope_collapse_field_with_transfers(
     critical_slope: ArrayView1<'_, f64>,
     region: &LocalSurfaceView<'_>,
 ) -> Result<(Array1<f64>, Vec<EdgeTransfer>)> {
-    slope_collapse_field_inner(critical_slope, region, &mut None, true)
+    slope_collapse_field_inner(critical_slope, region, &mut None, true, None)
 }
 
 fn slope_collapse_field_inner(
@@ -390,7 +392,9 @@ fn slope_collapse_field_inner(
     region: &LocalSurfaceView<'_>,
     topology: &mut Option<DiffusionTopology>,
     record_transfers: bool,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(Array1<f64>, Vec<EdgeTransfer>)> {
+    check_cancelled(cancel)?;
     const LOOP_LIMIT: usize = 1000;
     let n_face = region.n_face;
     if critical_slope.len() != n_face {
@@ -431,6 +435,7 @@ fn slope_collapse_field_inner(
     let mut new_slopes: Vec<f64> = Vec::new();
 
     for _ in 0..LOOP_LIMIT {
+        check_cancelled(cancel)?;
         if steep.is_empty() {
             break;
         }
@@ -438,7 +443,7 @@ fn slope_collapse_field_inner(
             let ratio = (slope_sq[f] / critical_slope_sq[f]).min(25.0);
             kappa[f] = diffmax * (1.0 + ratio) * 10.0;
         }
-        diffuse_active_edges(
+        diffuse_active_edges_cancellable(
             &steep,
             &kappa,
             elevation.view(),
@@ -451,7 +456,8 @@ fn slope_collapse_field_inner(
                 None
             },
             &mut touched_buf,
-        );
+            cancel,
+        )?;
         for &(f, step) in &touched_buf {
             total_delta[f] += step;
             elevation[f] = base[f] + total_delta[f];

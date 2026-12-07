@@ -318,7 +318,7 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
             config_file = self.config_file
             object.__setattr__(self, "_config_readonly", True)
             # The saved production size limits, unless new ones are given (applied with them below)
-            with Path.open(config_file) as f:
+            with Path.open(config_file, encoding="utf-8") as f:
                 saved = yaml.safe_load(f) or {}
             smallest_crater = saved.get("smallest_crater") if smallest_crater is None else smallest_crater
             largest_crater = saved.get("largest_crater") if largest_crater is None else largest_crater
@@ -1512,7 +1512,7 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
 
         # Write the combined configuration to a YAML file
         if save_to_file and not self._config_readonly:
-            with Path.open(self.config_file, "w") as f:
+            with Path.open(self.config_file, "w", encoding="utf-8") as f:
                 yaml.safe_dump(sim_config, f, indent=4)
 
         return sim_config

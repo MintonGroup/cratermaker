@@ -23,7 +23,7 @@ pub mod subsurface;
 pub mod surface;
 pub mod target;
 
-pub use error::{CratermakerError, Result};
+pub use error::{CratermakerError, Result, check_cancelled};
 pub use storage_common::{DEFAULT_SHARD_SIZE, DEFAULT_ZSTD_LEVEL};
 
 /// Result type for 1D float64 array computations.

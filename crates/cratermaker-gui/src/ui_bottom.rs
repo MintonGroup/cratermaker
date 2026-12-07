@@ -5,10 +5,15 @@
 //! FPS speed selector, Loop toggle, and live status readout.
 
 use crate::app::{CratermakerApp, Message};
-use iced::widget::{button, checkbox, column, container, pick_list, row, slider, text};
+use crate::ui_left::LeftMsg;
+use iced::widget::{
+    Space, button, checkbox, column, container, pick_list, progress_bar, row, slider, text,
+};
 use iced::{Alignment, Element, Length, Theme};
 
 const SPEED_PICKER_WIDTH: f32 = 72.0;
+const STATUS_PROGRESS_WIDTH: f32 = 120.0;
+const STATUS_PROGRESS_GIRTH: f32 = 5.0;
 
 /// Playback rate options for watching saved simulation intervals animate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,8 +167,40 @@ pub fn build_bottom_dock(app: &CratermakerApp) -> Element<'_, Message> {
     .spacing(6)
     .align_y(Alignment::Center);
 
-    let row2 =
-        row![text(&v.status_text).size(11).style(text::secondary)].align_y(Alignment::Center);
+    let mut row2 = row![text(&v.status_text).size(11).style(text::secondary)]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+    if let Some(ref worker) = app.worker {
+        let cancelling = worker.is_cancelling();
+        row2 = row2.push(Space::new().width(Length::Fill)).push(
+            container(
+                progress_bar(0.0..=1.0, app.worker_progress_frac).girth(STATUS_PROGRESS_GIRTH),
+            )
+            .width(Length::Fixed(STATUS_PROGRESS_WIDTH)),
+        );
+        if worker.supports_pause() && !cancelling {
+            row2 = row2.push(
+                button(text("|| Pause").size(10.5))
+                    .padding([2, 8])
+                    .style(button::warning)
+                    .on_press(Message::Left(LeftMsg::PauseSimulation)),
+            );
+        }
+        row2 = row2.push(
+            button(
+                text(if cancelling {
+                    "Cancelling..."
+                } else {
+                    "✕ Cancel"
+                })
+                .size(10.5),
+            )
+            .padding([2, 8])
+            .style(button::danger)
+            .on_press_maybe((!cancelling).then_some(Message::CancelActiveWorker)),
+        );
+    }
 
     container(column![row1, row2].spacing(4))
         .padding([6, 12])

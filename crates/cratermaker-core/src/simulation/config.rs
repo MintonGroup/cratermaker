@@ -23,6 +23,8 @@ use crate::storage_common::DEFAULT_SHARD_SIZE;
 use crate::subsurface::composition::{
     AgeBinConfig, GlassProductionConfig, MaterialSpec, SecondaryMixingParams, TransportMode,
 };
+pub use crate::surface::meshgen::MAX_SAFE_GRID_FACES;
+use crate::surface::meshgen::{HIRESLOCAL_PIX_THRESHOLD_FACTOR, superdomain_pix};
 use crate::target::{
     TransitionScaleType, default_production_model, default_projectile_model, escape_velocity,
     infer_transition_scale_type, lookup_target_entry, surface_gravity,
@@ -187,34 +189,265 @@ impl Default for SurfaceConfig {
 impl SurfaceConfig {
     /// Estimated face count before building the grid.
     pub fn estimated_faces(&self, body_radius_m: f64) -> usize {
+        let (total, _, _) = self.estimate_face_breakdown(body_radius_m);
+        total.min(usize::MAX as u64) as usize
+    }
+
+    /// Estimated `(total_faces, local_faces, superdomain_faces)` using `u64` saturating math so
+    /// accidental extreme parameters never overflow `usize`.
+    pub fn estimate_face_breakdown(&self, body_radius_m: f64) -> (u64, Option<u64>, Option<u64>) {
+        let r_body = body_radius_m.max(1.0);
         match self.model {
-            SurfaceModelKind::Icosphere => 10 * 4_usize.saturating_pow(self.grid_level as u32) + 2,
-            SurfaceModelKind::Arbitrary => self.arbitrary_n_face.max(12),
+            SurfaceModelKind::Icosphere => {
+                let gl = self.grid_level.min(24) as u32;
+                let pow4 = 4_u64.saturating_pow(gl);
+                let nf = 10_u64.saturating_mul(pow4).saturating_add(2);
+                (nf, None, None)
+            }
+            SurfaceModelKind::Arbitrary => ((self.arbitrary_n_face.max(12)) as u64, None, None),
             SurfaceModelKind::HiResLocal | SurfaceModelKind::DataSurface => {
-                let r_loc = self.local_radius.max(1.0);
-                let pix = self.pix.max(0.1);
-                let local_faces =
-                    ((std::f64::consts::PI * r_loc * r_loc) / (pix * pix)).round() as usize;
-                let super_est = ((body_radius_m / r_loc).ln().max(1.0) * 6000.0) as usize;
-                local_faces.saturating_add(super_est).max(100)
+                let pix = self.pix.max(0.01);
+                let loc_r = self
+                    .local_radius
+                    .max(2.0 * pix)
+                    .min(std::f64::consts::PI * r_body);
+                let n_grid = (loc_r / pix).floor();
+                let local_faces = if n_grid <= 512.0 {
+                    let ni = n_grid as i64;
+                    let n2 = ni * ni;
+                    let mut count = 0_u64;
+                    for i in -ni..=ni {
+                        let rem = (n2 - i * i).max(0) as f64;
+                        let j_max = rem.sqrt().floor() as u64;
+                        count = count.saturating_add(2 * j_max + 1);
+                    }
+                    count.max(1)
+                } else {
+                    let est = (std::f64::consts::PI * n_grid * n_grid).round();
+                    if est >= u64::MAX as f64 {
+                        u64::MAX
+                    } else {
+                        (est as u64).max(1)
+                    }
+                };
+
+                let super_faces = estimate_superdomain_exterior_faces(
+                    pix,
+                    loc_r,
+                    r_body,
+                    self.superdomain_scale_factor,
+                    self.superdomain_function_slope,
+                    self.superdomain_function_exponent,
+                );
+                let total = local_faces.saturating_add(super_faces).max(12);
+                (total, Some(local_faces), Some(super_faces))
             }
         }
     }
 
     /// Estimated effective pixel size (`m`) in the primary domain.
     pub fn estimated_pix_m(&self, body_radius_m: f64) -> f64 {
+        let r_body = body_radius_m.max(1.0);
         match self.model {
-            SurfaceModelKind::Icosphere => {
-                let nf = self.estimated_faces(body_radius_m) as f64;
-                (4.0 * std::f64::consts::PI * body_radius_m * body_radius_m / nf).sqrt()
+            SurfaceModelKind::Icosphere | SurfaceModelKind::Arbitrary => {
+                let (nf, _, _) = self.estimate_face_breakdown(r_body);
+                (4.0 * std::f64::consts::PI * r_body * r_body / (nf.max(1) as f64)).sqrt()
             }
-            SurfaceModelKind::Arbitrary => {
-                let nf = self.arbitrary_n_face.max(12) as f64;
-                (4.0 * std::f64::consts::PI * body_radius_m * body_radius_m / nf).sqrt()
-            }
-            SurfaceModelKind::HiResLocal | SurfaceModelKind::DataSurface => self.pix.max(0.1),
+            SurfaceModelKind::HiResLocal | SurfaceModelKind::DataSurface => self.pix.max(0.01),
         }
     }
+}
+
+fn estimate_superdomain_exterior_faces(
+    pix: f64,
+    loc_r: f64,
+    r_body: f64,
+    scale_factor: f64,
+    explicit_slope: Option<f64>,
+    explicit_exponent: Option<f64>,
+) -> u64 {
+    let pi = std::f64::consts::PI;
+    let tau = std::f64::consts::TAU;
+    let antipode = pi * r_body;
+    if loc_r >= antipode {
+        return 0;
+    }
+
+    let slope_exp: Option<(f64, f64)> =
+        if let (Some(s), Some(e)) = (explicit_slope, explicit_exponent) {
+            Some((s.max(0.0), e.max(0.1)))
+        } else if scale_factor > 0.0 {
+            let max_pix = (scale_factor * pix).max(pix);
+            let span = (antipode - loc_r).max(pix);
+            Some(((max_pix - pix) / span, 1.0))
+        } else {
+            None
+        };
+
+    let Some((slope, exponent)) = slope_exp else {
+        // Default auto-fitted superdomain transitions smoothly from `pix` at `loc_r` to coarse antipodal cells.
+        return (((r_body / loc_r.max(1.0)).ln().max(1.0)) * 6_500.0).round() as u64;
+    };
+
+    let theta_start = ((loc_r + 0.5 * pix) / r_body).clamp(0.0, pi);
+    if theta_start >= pi {
+        return 0;
+    }
+
+    // Attempt exact ring walk up to 2,048 rings; fall back to 256-bin spherical quadrature if rings are ultra-dense.
+    let mut theta = theta_start;
+    let mut rings = 0_usize;
+    let mut sum = 0_u64;
+    while theta < pi && rings < 2048 {
+        let arc_d = r_body * theta;
+        let pix_loc = superdomain_pix(arc_d, pix, loc_r, slope, exponent).max(0.01);
+        if (antipode - arc_d) < pix_loc {
+            break;
+        }
+        let n_phi =
+            ((tau * r_body * theta.sin() / pix_loc).round().max(1.0)).min(u64::MAX as f64) as u64;
+        sum = sum.saturating_add(n_phi);
+        theta += pix_loc / r_body;
+        rings += 1;
+    }
+    if theta >= pi
+        || (antipode - r_body * theta)
+            <= superdomain_pix(r_body * theta, pix, loc_r, slope, exponent)
+    {
+        return sum;
+    }
+
+    // Continuous midpoint quadrature over `[theta_start, pi]` for extreme uniform/near-uniform superdomains
+    let bins = 256_usize;
+    let dtheta = (pi - theta_start) / (bins as f64);
+    let mut quad = 0.0_f64;
+    for k in 0..bins {
+        let th = theta_start + (k as f64 + 0.5) * dtheta;
+        let arc_d = r_body * th;
+        let p_loc = superdomain_pix(arc_d, pix, loc_r, slope, exponent).max(0.01);
+        let ring_area = tau * r_body * r_body * th.sin() * dtheta;
+        quad += ring_area / (p_loc * p_loc);
+    }
+    if quad >= u64::MAX as f64 {
+        u64::MAX
+    } else {
+        quad.round().max(0.0) as u64
+    }
+}
+
+/// Resource severity classification for a proposed surface mesh configuration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum GridResourceSeverity {
+    /// Comfortable desktop mesh (`< 1.5 GiB` peak RAM and `< 1.2M` faces).
+    Nominal,
+    /// Medium-to-large desktop mesh (`1.5–6 GiB` peak RAM or `1.2M–5M` faces).
+    Moderate,
+    /// Heavy desktop mesh (`6–24 GiB` peak RAM or `5M–20M` faces); build may take ~30–120 s.
+    Heavy,
+    /// Extreme or invalid mesh (`>= 24 GiB` peak RAM, `> 20M` faces, or `pix` below precision limit).
+    Extreme,
+}
+
+/// Pre-build estimate of mesh topology counts, RAM footprint, and Zarr disk usage for a [`SimulationConfig`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct GridResourceEstimate {
+    /// Total spherical Voronoi faces across the mesh.
+    pub total_faces: u64,
+    /// Interior local-cap faces (`Some` for `hireslocal` / `datasurface`).
+    pub local_faces: Option<u64>,
+    /// Exterior variable-resolution superdomain faces (`Some` for `hireslocal` / `datasurface`).
+    pub superdomain_faces: Option<u64>,
+    /// Estimated Voronoi vertex (node) count (`~2 * total_faces - 4`).
+    pub total_nodes: u64,
+    /// Estimated Voronoi edge count (`~3 * total_faces - 6`).
+    pub total_edges: u64,
+    /// Effective primary-domain cell resolution (`m`).
+    pub effective_pix_m: f64,
+    /// Steady-state RAM (`bytes`) held by `Simulation` + 3D viewport buffers once built.
+    pub steady_ram_bytes: u64,
+    /// Peak RAM (`bytes`) required during convex-hull / Voronoi / half-edge topology construction.
+    pub peak_build_ram_bytes: u64,
+    /// Initial disk footprint (`bytes`) for `grid.zarr` + `Interval 0` in `surface.zarr` (zstd-compressed).
+    pub initial_disk_bytes: u64,
+    /// Incremental disk footprint (`bytes`) added per saved simulation interval in `surface.zarr`.
+    pub per_interval_disk_bytes: u64,
+    /// True if `pix / target_radius < HIRESLOCAL_PIX_THRESHOLD_FACTOR` on a local mesh.
+    pub pix_below_precision_limit: bool,
+    /// Minimum allowed `pix` (`m`) when `pix_below_precision_limit` is true.
+    pub min_allowed_pix_m: f64,
+    /// Overall resource warning tier.
+    pub severity: GridResourceSeverity,
+}
+
+impl GridResourceEstimate {
+    /// Human-readable guidance banner when `severity >= Heavy` or `pix_below_precision_limit`.
+    pub fn warning_message(&self) -> Option<String> {
+        if self.pix_below_precision_limit {
+            return Some(format!(
+                "Pixel size is below the f64 spherical precision limit (must be > {:.3} m for this body).",
+                self.min_allowed_pix_m
+            ));
+        }
+        if self.total_faces > MAX_SAFE_GRID_FACES {
+            return Some(format!(
+                "Mesh exceeds the {} face safety limit ({} faces, ~{} peak RAM). Increase pixel size or reduce cap radius.",
+                format_element_count(MAX_SAFE_GRID_FACES),
+                format_element_count(self.total_faces),
+                format_byte_size(self.peak_build_ram_bytes),
+            ));
+        }
+        match self.severity {
+            GridResourceSeverity::Nominal | GridResourceSeverity::Moderate => None,
+            GridResourceSeverity::Heavy => Some(format!(
+                "Large mesh ({} faces, ~{} peak RAM): generation may take a minute — you can cancel at any time.",
+                format_element_count(self.total_faces),
+                format_byte_size(self.peak_build_ram_bytes),
+            )),
+            GridResourceSeverity::Extreme => Some(format!(
+                "Very large mesh ({} faces, ~{} peak RAM): may exhaust system memory or swap heavily. Consider coarser resolution or HPC.",
+                format_element_count(self.total_faces),
+                format_byte_size(self.peak_build_ram_bytes),
+            )),
+        }
+    }
+}
+
+/// Format a byte count using binary (`KiB` / `MiB` / `GiB` / `TiB` -> `KB` / `MB` / `GB` / `TB`) units.
+pub fn format_byte_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    const TB: f64 = GB * 1024.0;
+    let b = bytes as f64;
+    if b >= TB {
+        format!("{:.2} TB", b / TB)
+    } else if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        if b >= 100.0 * MB {
+            format!("{:.0} MB", b / MB)
+        } else {
+            format!("{:.1} MB", b / MB)
+        }
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// Format a large mesh element count with thousands separators (e.g. `1_310_720` -> `"1,310,720"`).
+pub fn format_element_count(n: u64) -> String {
+    let s = n.to_string();
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (idx, &ch) in bytes.iter().enumerate() {
+        if idx > 0 && (bytes.len() - idx).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch as char);
+    }
+    out
 }
 
 /// Regional or uniform stratigraphic deposit specification (`Subsurface` section).
@@ -1120,6 +1353,128 @@ impl Default for SimulationConfig {
 }
 
 impl SimulationConfig {
+    /// Estimate mesh element counts, steady/peak RAM, and Zarr disk space for the current target
+    /// and surface parameters without allocating or building the mesh.
+    pub fn estimate_grid_resources(&self) -> GridResourceEstimate {
+        const MODERATE_RAM_BYTES: u64 = 3 * 512 * 1024 * 1024; // 1.5 GiB
+        const HEAVY_RAM_BYTES: u64 = 6 * 1024 * 1024 * 1024; // 6 GiB
+        const EXTREME_RAM_BYTES: u64 = 24 * 1024 * 1024 * 1024; // 24 GiB
+        const MODERATE_FACES: u64 = 1_200_000;
+        const HEAVY_FACES: u64 = 5_000_000;
+        const EXTREME_FACES: u64 = 20_000_000;
+        const ZARR_META_OVERHEAD_BYTES: u64 = 64 * 1024;
+
+        let r_body = self.target.radius_m.max(1.0);
+        let (total_faces, local_faces, superdomain_faces) =
+            self.surface.estimate_face_breakdown(r_body);
+        let effective_pix_m = self.surface.estimated_pix_m(r_body);
+
+        let is_icosphere = self.surface.model == SurfaceModelKind::Icosphere;
+        let is_local_model = matches!(
+            self.surface.model,
+            SurfaceModelKind::HiResLocal | SurfaceModelKind::DataSurface
+        );
+
+        let min_allowed_pix_m = HIRESLOCAL_PIX_THRESHOLD_FACTOR * r_body;
+        let pix_below_precision_limit = is_local_model && self.surface.pix < min_allowed_pix_m;
+
+        let total_nodes = if is_icosphere {
+            let gl = self.surface.grid_level.min(24) as u32;
+            20_u64.saturating_mul(4_u64.saturating_pow(gl))
+        } else {
+            total_faces.saturating_mul(2).saturating_sub(4)
+        };
+        let total_edges = if is_icosphere {
+            let gl = self.surface.grid_level.min(24) as u32;
+            30_u64.saturating_mul(4_u64.saturating_pow(gl))
+        } else {
+            total_faces.saturating_mul(3).saturating_sub(6)
+        };
+
+        let max_face_nodes: u64 = if is_icosphere { 6 } else { 8 };
+        let max_node_faces: u64 = if is_icosphere { 3 } else { 4 };
+
+        // 1. `SurfaceGrid` arrays (nodes, faces, and 6 UGRID connectivity arrays)
+        let grid_ram = total_nodes
+            .saturating_mul(40 + 8 * max_node_faces)
+            .saturating_add(total_faces.saturating_mul(56 + 24 * max_face_nodes))
+            .saturating_add(total_edges.saturating_mul(32));
+
+        // 2. `Simulation` state (`face_area_m2`, `WeightedIndex`, `edge_length_m`, `edge_face_distance_m`,
+        //    `SphericalKDTree`, `face_elevation`, `node_elevation`, `regolith_thickness`, `crater_tags`,
+        //    optional `local_region`, and optional `CompositionStack`)
+        let mut sim_ram = total_faces
+            .saturating_mul(88)
+            .saturating_add(total_nodes.saturating_mul(8))
+            .saturating_add(total_edges.saturating_mul(16));
+        if let Some(lf) = local_faces {
+            sim_ram = sim_ram.saturating_add(lf.saturating_mul(48));
+        }
+        if self.subsurface.enabled {
+            let n_mat = (self.subsurface.materials.len().max(1)) as u64;
+            sim_ram = sim_ram.saturating_add(total_faces.saturating_mul(72 + 8 * n_mat));
+        }
+
+        // 3. 3D viewport render mesh (`wgpu` vertex/index/scalar buffers)
+        let render_ram = total_nodes
+            .saturating_mul(28)
+            .saturating_add(total_faces.saturating_mul(36));
+
+        let steady_ram_bytes = grid_ram.saturating_add(sim_ram).saturating_add(render_ram);
+
+        // 4. Peak temporary memory during convex hull / Voronoi / half-edge bucket sort
+        let build_scratch = total_faces
+            .saturating_mul(16 * max_face_nodes)
+            .saturating_add(total_nodes.saturating_mul(if is_icosphere { 16 } else { 48 }));
+        let peak_build_ram_bytes = steady_ram_bytes.saturating_add(build_scratch);
+
+        // 5. Disk space (`grid.zarr` + `surface.zarr` zstd-compressed intervals)
+        let raw_grid_bytes = total_nodes
+            .saturating_mul(16)
+            .saturating_add(total_faces.saturating_mul(8 * max_face_nodes))
+            .saturating_add(local_faces.unwrap_or(0).saturating_mul(48));
+        let compressed_grid_bytes = ((raw_grid_bytes as f64) * 0.58) as u64;
+
+        let raw_interval_bytes = total_faces
+            .saturating_mul(if self.subsurface.enabled { 60 } else { 28 })
+            .saturating_add(total_nodes.saturating_mul(8));
+        let per_interval_disk_bytes = (((raw_interval_bytes as f64) * 0.55) as u64).max(4096);
+
+        let initial_disk_bytes = compressed_grid_bytes
+            .saturating_add(per_interval_disk_bytes)
+            .saturating_add(ZARR_META_OVERHEAD_BYTES);
+
+        let severity = if pix_below_precision_limit
+            || total_faces > MAX_SAFE_GRID_FACES
+            || total_faces >= EXTREME_FACES
+            || peak_build_ram_bytes >= EXTREME_RAM_BYTES
+        {
+            GridResourceSeverity::Extreme
+        } else if total_faces >= HEAVY_FACES || peak_build_ram_bytes >= HEAVY_RAM_BYTES {
+            GridResourceSeverity::Heavy
+        } else if total_faces >= MODERATE_FACES || peak_build_ram_bytes >= MODERATE_RAM_BYTES {
+            GridResourceSeverity::Moderate
+        } else {
+            GridResourceSeverity::Nominal
+        };
+
+        GridResourceEstimate {
+            total_faces,
+            local_faces,
+            superdomain_faces,
+            total_nodes,
+            total_edges,
+            effective_pix_m,
+            steady_ram_bytes,
+            peak_build_ram_bytes,
+            initial_disk_bytes,
+            per_interval_disk_bytes,
+            pix_below_precision_limit,
+            min_allowed_pix_m,
+            severity,
+        }
+    }
+
     /// Construct the fast multi-interval lunar showcase preset configuration in `sim_dir`.
     pub fn showcase_demo(sim_dir: PathBuf) -> Self {
         const SHOWCASE_GRID_LEVEL: usize = 5;
@@ -2812,5 +3167,57 @@ mod tests {
         pcfg.set_projectile_population(ProjectileModelKind::Comets);
         assert_eq!(pcfg.projectile.model, ProjectileModelKind::Comets);
         assert!((pcfg.projectile.density - DEFAULT_COMET_DENSITY).abs() < 1e-9);
+    }
+
+    #[test]
+    fn grid_resource_estimator_tracks_models_subsurface_and_extreme_inputs() {
+        let mut cfg = SimulationConfig::default();
+        cfg.surface.model = SurfaceModelKind::Icosphere;
+        cfg.surface.grid_level = 5;
+        cfg.subsurface.enabled = false;
+        let est_base = cfg.estimate_grid_resources();
+        assert_eq!(est_base.total_faces, 10_242);
+        assert_eq!(est_base.total_nodes, 20_480);
+        assert_eq!(est_base.total_edges, 30_720);
+        assert_eq!(est_base.severity, GridResourceSeverity::Nominal);
+        assert!(est_base.warning_message().is_none());
+
+        cfg.subsurface.enabled = true;
+        let est_sub = cfg.estimate_grid_resources();
+        assert!(est_sub.steady_ram_bytes > est_base.steady_ram_bytes);
+        assert!(est_sub.per_interval_disk_bytes > est_base.per_interval_disk_bytes);
+
+        // Icosphere level 12 exceeds MAX_SAFE_GRID_FACES
+        cfg.surface.grid_level = 12;
+        let est_l12 = cfg.estimate_grid_resources();
+        assert!(est_l12.total_faces > MAX_SAFE_GRID_FACES);
+        assert_eq!(est_l12.severity, GridResourceSeverity::Extreme);
+        assert!(est_l12.warning_message().is_some());
+
+        // HiResLocal normal vs accidental extreme typo (must never overflow or panic)
+        cfg.surface.model = SurfaceModelKind::HiResLocal;
+        cfg.surface.pix = 250.0;
+        cfg.surface.local_radius = 10_000.0;
+        let est_local = cfg.estimate_grid_resources();
+        let loc = est_local.local_faces.expect("local_faces populated");
+        let sup = est_local
+            .superdomain_faces
+            .expect("superdomain_faces populated");
+        assert_eq!(est_local.total_faces, loc + sup);
+        assert!(loc > 4_000 && sup > 100);
+
+        cfg.surface.pix = 1.0;
+        cfg.surface.local_radius = 500_000.0;
+        let est_typo = cfg.estimate_grid_resources();
+        assert!(est_typo.total_faces > MAX_SAFE_GRID_FACES);
+        assert_eq!(est_typo.severity, GridResourceSeverity::Extreme);
+        assert!(est_typo.warning_message().is_some());
+
+        cfg.surface.pix = 0.01;
+        let est_sub_prec = cfg.estimate_grid_resources();
+        assert!(est_sub_prec.pix_below_precision_limit);
+        assert_eq!(est_sub_prec.severity, GridResourceSeverity::Extreme);
+        assert!(!format_byte_size(est_typo.peak_build_ram_bytes).is_empty());
+        assert!(!format_element_count(est_typo.total_faces).is_empty());
     }
 }

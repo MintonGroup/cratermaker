@@ -193,7 +193,7 @@ class _CraterIOMixin:
         input_file = Path(input_file)
         if not input_file.exists():
             raise FileNotFoundError(f"Input file '{input_file}' does not exist.")
-        with input_file.open(mode="r", newline="") as csvfile:
+        with input_file.open(mode="r", newline="", encoding="utf-8") as csvfile:
             reader = csv.DictReader(csvfile)
             for row in reader:
                 crater_data = _convert_tuple_vars(input_dict=row, inverse=True)
@@ -256,8 +256,11 @@ class _CraterIOMixin:
         except ModuleNotFoundError:
             diams, lons, lats = _read_scc_columns_fallback(input_file)
         else:
-            scc = Spatialcount(filename=str(input_file))
-            diams, lons, lats = scc.diam, scc.lon, scc.lat
+            try:
+                scc = Spatialcount(filename=str(input_file))
+                diams, lons, lats = scc.diam, scc.lon, scc.lat
+            except UnicodeDecodeError:
+                diams, lons, lats = _read_scc_columns_fallback(input_file)
 
         craters = []
         for diam, lon, lat in zip(diams, lons, lats, strict=True):

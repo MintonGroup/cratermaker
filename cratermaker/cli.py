@@ -132,7 +132,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
     print(f"Simulation: {simdir}")
     cfg_file = simdir / "cratermaker.yaml"
     if cfg_file.exists():
-        with cfg_file.open() as f:
+        with cfg_file.open(encoding="utf-8") as f:
             cfg = yaml.safe_load(f) or {}
         print(f"  Target     : {cfg.get('target', 'unknown')}")
         print(f"  Surface    : {cfg.get('surface', 'unknown')} ({cfg.get('surface_config', {})})")
@@ -144,7 +144,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
     if sdir.is_dir():
         zarr_idx = sdir / "surface.zarr" / "cratermaker_index.json"
         if zarr_idx.exists():
-            m = json.loads(zarr_idx.read_text())
+            m = json.loads(zarr_idx.read_text(encoding="utf-8"))
             n_iv = sum(len(s["intervals"]) for s in m.get("shards", []))
             n_sh = len(m.get("shards", []))
             prec = m.get("storage_precision")
@@ -165,7 +165,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
     if cdir.is_dir():
         pq_idx = cdir / "craters.parquet" / "cratermaker_counting_index.json"
         if pq_idx.exists():
-            m = json.loads(pq_idx.read_text())
+            m = json.loads(pq_idx.read_text(encoding="utf-8"))
             print(
                 f"  Counting db: Parquet ({len(m.get('observed_intervals', []))} observed, "
                 f"{len(m.get('emplaced_intervals', []))} emplaced intervals, "

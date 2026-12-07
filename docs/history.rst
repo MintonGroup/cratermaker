@@ -8,14 +8,8 @@ Cratermaker is the newest in a line of cratering codes that goes back more than 
 
 The clearest way to follow the story is through how each code represented a planetary surface:
 
-- **2004–2010:** a flat map recording which crater covers each pixel;
-- **2008–2023:** a square elevation grid that wraps around at its edges;
-- **2020 onward:** craters with realistic, procedurally textured shapes;
-- **2023 onward:** a mesh covering a whole sphere.
-
-
-2004: A homework problem
-========================
+2000-2005: A homework problem
+=============================
 
 As a graduate student at the University of Arizona's Lunar and Planetary Laboratory (LPL), Jim Richardson wrote a cratering model in FORTRAN 77, with an IDL front end, as his solution to a homework assignment in Jay Melosh's Planetary Surface Processes class. Richardson developed it further for his dissertation on impact-induced seismic shaking of asteroids, and used it to model the surface of 433 Eros (`Richardson et al. 2004 <https://doi.org/10.1126/science.1104731>`__; `Richardson et al. 2005 <https://doi.org/10.1016/j.icarus.2005.07.005>`__).
 
@@ -25,7 +19,7 @@ The model had no topography. It placed craters at random on a square grid and re
 2007–2008: To the Moon
 ======================
 
-In 2007 David Minton, then a PhD student at LPL, adapted Richardson's code to the Moon to study the Late Heavy Bombardment. The movie below was shown on a 2008 poster by Minton, Strom and Malhotra. It is a good picture of what the original code looked like: each color is a crater, colored by size, and the plot on the right is the growing crater size distribution.
+In 2007 David Minton, then a PhD student at LPL, adapted Richardson's code to the Moon to study the Late Heavy Bombardment. The movie below was shown on a 2008 poster by Minton, Strom, and Malhotra. It is a good picture of what the original code looked like: each color is a crater, colored by size, and the plot on the right is the growing crater size distribution.
 
 .. video:: _images/history/2008-09_lpi-lhb-poster-craters.mp4
    :poster: _static/history/2008-09_lpi-lhb-poster-craters_poster.png
@@ -269,7 +263,7 @@ To make Cratermaker fast without Fortran, the core computation code was re-writt
 2026: Parity, and beyond
 ========================
 
-In December 2026 the last of CTEM's features were reimplemented in Cratermaker, including the tracking of impact glasses from Huang's work, and CTEM was retired. Cratermaker now also does things CTEM never could, including realistic crater morphology calibrated against real lunar craters, whole-Moon simulations, export to GIS tools, and a :ref:`standalone desktop app <download>`.
+In December 2026 the last of CTEM's features were reimplemented in Cratermaker, including the tracking of impact glasses from Huang's work, and CTEM was retired. Cratermaker now also does things CTEM never could, including realistic crater morphology calibrated against real lunar craters, whole-Moon simulations, export to GIS tools, and a standalone desktop app.
 
 .. video:: _images/quasimc-anim.mp4
    :poster: _static/history/quasimc-anim_poster.png

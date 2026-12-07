@@ -2,9 +2,10 @@
 
 use super::geodesy::extract_edge_faces;
 use super::{EdgeTransfer, LocalSurfaceView, extract_usize_face_indices};
-use crate::{ArrayResult, Result};
+use crate::{ArrayResult, Result, check_cancelled};
 use ndarray::prelude::*;
 use rayon::prelude::*;
+use std::sync::atomic::AtomicBool;
 
 pub(super) fn edge_volumes_to_transfers(
     edge_faces: &[[usize; 2]],
@@ -57,8 +58,26 @@ pub fn apply_diffusion_step(
     region: &LocalSurfaceView<'_>,
     composition: Option<&mut crate::subsurface::CompositionStack>,
 ) -> ArrayResult {
+    apply_diffusion_step_cancellable(face_kappa, face_variable, region, composition, None)
+}
+
+/// Cancellable variant of [`apply_diffusion_step`].
+pub fn apply_diffusion_step_cancellable(
+    face_kappa: ArrayView1<'_, f64>,
+    face_variable: ArrayView1<'_, f64>,
+    region: &LocalSurfaceView<'_>,
+    composition: Option<&mut crate::subsurface::CompositionStack>,
+    cancel: Option<&AtomicBool>,
+) -> ArrayResult {
     if let Some(comp) = composition {
-        let (delta, transfers) = apply_diffusion_with_transfers(face_kappa, face_variable, region)?;
+        let (delta, transfers) = apply_diffusion_with_topology_cancellable(
+            face_kappa,
+            face_variable,
+            region,
+            &mut None,
+            true,
+            cancel,
+        )?;
         if comp.n_materials() > 0 && !transfers.is_empty() {
             let indices = region
                 .face_indices
@@ -68,7 +87,15 @@ pub fn apply_diffusion_step(
         }
         Ok(delta)
     } else {
-        apply_diffusion(face_kappa, face_variable, region)
+        let (delta, _) = apply_diffusion_with_topology_cancellable(
+            face_kappa,
+            face_variable,
+            region,
+            &mut None,
+            false,
+            cancel,
+        )?;
+        Ok(delta)
     }
 }
 
@@ -177,6 +204,25 @@ pub(crate) fn apply_diffusion_with_topology(
     topology: &mut Option<DiffusionTopology>,
     record_transfers: bool,
 ) -> Result<(Array1<f64>, Vec<EdgeTransfer>)> {
+    apply_diffusion_with_topology_cancellable(
+        face_kappa,
+        face_variable,
+        region,
+        topology,
+        record_transfers,
+        None,
+    )
+}
+
+pub(crate) fn apply_diffusion_with_topology_cancellable(
+    face_kappa: ArrayView1<'_, f64>,
+    face_variable: ArrayView1<'_, f64>,
+    region: &LocalSurfaceView<'_>,
+    topology: &mut Option<DiffusionTopology>,
+    record_transfers: bool,
+    cancel: Option<&AtomicBool>,
+) -> Result<(Array1<f64>, Vec<EdgeTransfer>)> {
+    check_cancelled(cancel)?;
     let n_face = region.n_face;
     let mut face_delta = Array1::<f64>::zeros(n_face);
     if n_face <= 1 {
@@ -226,7 +272,7 @@ pub(crate) fn apply_diffusion_with_topology(
             Vec::new()
         };
         let mut touched = Vec::new();
-        diffuse_active_edges(
+        diffuse_active_edges_cancellable(
             &active,
             kappa_slice,
             face_variable,
@@ -239,7 +285,8 @@ pub(crate) fn apply_diffusion_with_topology(
                 None
             },
             &mut touched,
-        );
+            cancel,
+        )?;
         for (f, d) in touched {
             face_delta[f] = d;
         }
@@ -281,6 +328,7 @@ pub(crate) fn apply_diffusion_with_topology(
     };
 
     for _ in 0..nloops {
+        check_cancelled(cancel)?;
         // Flux across each edge, using the face_delta from the previous step
         flux.par_iter_mut()
             .with_min_len(DIFFUSION_MIN_PAR_LEN)
@@ -383,7 +431,7 @@ impl ActiveDiffusionScratch {
 /// Only the edges of active faces carry any flux, so the step is computed on those edges and the faces they touch, summing each
 /// face's fluxes in the same order as the full diffusion step.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn diffuse_active_edges(
+pub(super) fn diffuse_active_edges_cancellable(
     active: &[usize],
     kappa: &[f64],
     elevation: ArrayView1<'_, f64>,
@@ -392,7 +440,8 @@ pub(super) fn diffuse_active_edges(
     scratch: &mut ActiveDiffusionScratch,
     mut net_edge_vol: Option<&mut [f64]>,
     touched_out: &mut Vec<(usize, f64)>,
-) {
+    cancel: Option<&AtomicBool>,
+) -> Result<()> {
     // The edges of the active faces, in increasing order, and the faces on them
     scratch.edges.clear();
     for &f in active {
@@ -440,6 +489,7 @@ pub(super) fn diffuse_active_edges(
         scratch.inverse_dt_sum[f] = 0.0;
     }
 
+    let mut cancelled_err: Option<crate::CratermakerError> = None;
     if dt_max.is_finite() && dt_max > 0.0 {
         let nloops = (1.0 / dt_max).ceil() as usize;
         let fac = (1.0 / nloops as f64) / 2.0;
@@ -453,6 +503,10 @@ pub(super) fn diffuse_active_edges(
             ..
         } = scratch;
         for _ in 0..nloops {
+            if let Err(err) = check_cancelled(cancel) {
+                cancelled_err = Some(err);
+                break;
+            }
             {
                 let step_ref: &[f64] = step;
                 edges
@@ -503,7 +557,9 @@ pub(super) fn diffuse_active_edges(
     }
 
     touched_out.clear();
-    touched_out.extend(scratch.faces.iter().map(|&f| (f, scratch.step[f])));
+    if cancelled_err.is_none() {
+        touched_out.extend(scratch.faces.iter().map(|&f| (f, scratch.step[f])));
+    }
     for &f in &scratch.faces {
         scratch.step[f] = 0.0;
         scratch.touched[f] = false;
@@ -511,6 +567,10 @@ pub(super) fn diffuse_active_edges(
     for &e in &scratch.edges {
         scratch.edge_position[e] = usize::MAX;
     }
+    if let Some(err) = cancelled_err {
+        return Err(err);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

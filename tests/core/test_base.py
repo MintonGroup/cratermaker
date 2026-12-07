@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import numpy as np
@@ -96,7 +97,8 @@ class TestBase(unittest.TestCase):
             self.assertTrue(base.simdir.is_dir())
             self.assertEqual(base.simdir, target_path)
 
-            # Test with a relative path inside the temp directory (never polluting CWD)
+            # Test with a relative path inside the temp directory (never polluting CWD),
+            # including when Path.cwd() differs from Path.cwd().resolve() (e.g. Windows 8.3 short paths)
             orig_cwd = Path.cwd()
             try:
                 os.chdir(simdir)
@@ -105,6 +107,22 @@ class TestBase(unittest.TestCase):
                 self.assertTrue(base.simdir.is_dir())
                 self.assertEqual(str(base.simdir), relative_path)
                 base.simdir.rmdir()
+
+                # Simulate Windows 8.3 short-path CWD (e.g. C:\Users\RUNNER~1\... vs C:\Users\runneradmin\...)
+                # where Path.cwd() is an unresolved alias of Path.cwd().resolve()
+                real_sub = Path(simdir).resolve() / "real_cwd"
+                real_sub.mkdir()
+                alias_sub = Path(simdir).resolve() / "alias_cwd"
+                try:
+                    alias_sub.symlink_to(real_sub, target_is_directory=True)
+                except OSError:
+                    alias_sub = None
+                if alias_sub is not None:
+                    os.chdir(real_sub)
+                    with unittest.mock.patch.object(Path, "cwd", return_value=alias_sub):
+                        base.simdir = "nested_rel"
+                        self.assertEqual(str(base.simdir), "nested_rel")
+                        base.simdir.rmdir()
             finally:
                 os.chdir(orig_cwd)
 

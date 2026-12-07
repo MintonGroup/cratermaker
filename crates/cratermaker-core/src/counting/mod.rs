@@ -8,13 +8,14 @@ pub mod storage;
 
 use crate::crater::Crater;
 use crate::surface::{fit_reference_plane, point_distance_bearing_proj};
-use crate::{CratermakerError, Result};
+use crate::{CratermakerError, Result, check_cancelled};
 use ndarray::prelude::*;
 use rayon::prelude::*;
 use rim::{RimMeasurement, measure_rim};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::sync::atomic::AtomicBool;
 
 /// The reference plane of a crater is fitted to the faces within this many of its original radii.
 const REFERENCE_RADIUS_RATIO: f64 = 2.0;
@@ -330,6 +331,39 @@ pub fn tally_craters(
     active_faces: Option<ArrayView1<'_, i64>>,
     tags_complete_in_active: bool,
 ) -> Result<(Vec<TallyCraterMeasurement>, Vec<u64>)> {
+    tally_craters_cancellable(
+        craters,
+        face_elevation,
+        face_area,
+        face_lon,
+        face_lat,
+        face_face_connectivity,
+        crater_id_offsets,
+        crater_id_values,
+        surface_radius,
+        active_faces,
+        tags_complete_in_active,
+        None,
+    )
+}
+
+/// Cancellable variant of [`tally_craters`].
+#[allow(clippy::too_many_arguments)]
+pub fn tally_craters_cancellable(
+    craters: &[TallyCraterInput],
+    face_elevation: ArrayView1<'_, f64>,
+    face_area: ArrayView1<'_, f64>,
+    face_lon: ArrayView1<'_, f64>,
+    face_lat: ArrayView1<'_, f64>,
+    face_face_connectivity: ArrayView2<'_, i64>,
+    crater_id_offsets: &[u64],
+    crater_id_values: &[u64],
+    surface_radius: f64,
+    active_faces: Option<ArrayView1<'_, i64>>,
+    tags_complete_in_active: bool,
+    cancel: Option<&AtomicBool>,
+) -> Result<(Vec<TallyCraterMeasurement>, Vec<u64>)> {
+    check_cancelled(cancel)?;
     let n_face = face_elevation.len();
     if face_area.len() != n_face
         || face_lon.len() != n_face
@@ -449,14 +483,17 @@ pub fn tally_craters(
 
     let measurements: Vec<TallyCraterMeasurement> = (0..n_craters)
         .into_par_iter()
-        .map(|k| {
+        .map(|k| -> Result<TallyCraterMeasurement> {
+            if k & 0x3F == 0 {
+                check_cancelled(cancel)?;
+            }
             let has_tags = !tagged_faces[k].is_empty();
             if !evaluated[k] || !has_tags {
-                return TallyCraterMeasurement {
+                return Ok(TallyCraterMeasurement {
                     evaluated: evaluated[k],
                     has_tags,
                     rim: None,
-                };
+                });
             }
             let rim = measure_single_crater_global(
                 &craters[k],
@@ -470,13 +507,13 @@ pub fn tally_craters(
                 n_face,
                 surface_radius,
             );
-            TallyCraterMeasurement {
+            Ok(TallyCraterMeasurement {
                 evaluated: true,
                 has_tags: true,
                 rim: rim.ok(),
-            }
+            })
         })
-        .collect();
+        .collect::<Result<_>>()?;
 
     let mut orphans: Vec<u64> = orphan_set.into_iter().collect();
     orphans.sort_unstable();

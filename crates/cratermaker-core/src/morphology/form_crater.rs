@@ -16,7 +16,6 @@
 //! 7. Add the crater's central peak or peak ring, if its model has one (see [`crate::morphology::central_peak`]).
 //! 8. Optionally collapse slopes steeper than the critical slope.
 
-use crate::ArrayResult;
 use crate::math::smoothstep;
 use crate::morphology::basicmoon::{
     BasicMoonCrater, DEFAULT_EJECTA_SOFTEN_FACTOR, DegradationParams, RayParams, basicmoon_profile,
@@ -31,12 +30,15 @@ use crate::subsurface::composition::{
     sample_secondary_poisson_depth_with_params,
 };
 use crate::surface::{
-    DiffusionTopology, LocalSurfaceView, apply_diffusion_with_topology, fit_reference_plane,
-    interpolate_node_elevation_from_faces, slope_collapse_with_topology,
+    DiffusionTopology, LocalSurfaceView, apply_diffusion_with_topology_cancellable,
+    fit_reference_plane, interpolate_node_elevation_from_faces,
+    slope_collapse_with_topology_cancellable,
 };
+use crate::{ArrayResult, check_cancelled};
 use ndarray::Zip;
 use ndarray::concatenate;
 use ndarray::prelude::*;
+use std::sync::atomic::AtomicBool;
 
 /// The model-specific parts of crater formation.
 ///
@@ -604,6 +606,18 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
     state: &mut CraterSurfaceState,
     options: &FormCraterOptions,
 ) -> crate::Result<FormCraterOutcome> {
+    form_crater_cancellable(model, region, state, options, None)
+}
+
+/// Cancellable variant of [`form_crater`].
+pub fn form_crater_cancellable<P: CraterProfile + ?Sized>(
+    model: &P,
+    region: &CraterRegionView<'_>,
+    state: &mut CraterSurfaceState,
+    options: &FormCraterOptions,
+    cancel: Option<&AtomicBool>,
+) -> crate::Result<FormCraterOutcome> {
+    check_cancelled(cancel)?;
     region.validate()?;
     let nf = region.n_face();
     let nn = region.n_node();
@@ -710,6 +724,7 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
         };
         reference_elevation[i] = base + w * (original_elevation[i] - base);
     }
+    check_cancelled(cancel)?;
     let mut new_elevation = model.profile_on_region(
         region,
         distance.view(),
@@ -767,6 +782,7 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
     };
 
     // 4-5. Ejecta blanket and the degradation it causes
+    check_cancelled(cancel)?;
     let zeros = Array1::<f64>::zeros(distance.len());
     let mut thickness = model.profile_on_region(
         region,
@@ -776,6 +792,7 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
         false,
         true,
     )?;
+    check_cancelled(cancel)?;
     let degradation_intensity = match options.ray_seed {
         Some(seed) => {
             let ray_bearing = if options.ray_rotation != 0.0 {
@@ -824,6 +841,7 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
     }
 
     // 5a. Pre-crater burial and distal degradation diffusion on pre-impact topography & columns
+    check_cancelled(cancel)?;
     let mut topology: Option<DiffusionTopology> = None;
     let burial: Array1<f64> = thickness
         .slice(s![..nf])
@@ -835,6 +853,7 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
         reg.diffusion,
         options.composition_config.as_ref(),
         &mut topology,
+        cancel,
     )?;
 
     let k_degradation = model.degradation(&options.degradation);
@@ -848,9 +867,11 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
         reg.diffusion,
         options.composition_config.as_ref(),
         &mut topology,
+        cancel,
     )?;
 
     // 5b. Subsurface composition transport (excavate cavity, uplift structural rim, deposit breccia + ejecta)
+    check_cancelled(cancel)?;
     if let (Some(cols), Some(cfg)) = (
         state.composition.as_deref_mut(),
         options.composition_config.as_ref(),
@@ -962,6 +983,7 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
     }
 
     // 8. Slope collapse
+    check_cancelled(cancel)?;
     if let Some(critical_slope) = options.critical_slope {
         if let (Some(cols), Some(cfg)) = (
             state.composition.as_deref_mut(),
@@ -969,14 +991,26 @@ pub fn form_crater<P: CraterProfile + ?Sized>(
         ) {
             let (delta, transfers) = {
                 let view = region.kernel_view(state.face_elevation.view());
-                slope_collapse_with_topology(critical_slope, &view, &mut topology, true)?
+                slope_collapse_with_topology_cancellable(
+                    critical_slope,
+                    &view,
+                    &mut topology,
+                    true,
+                    cancel,
+                )?
             };
             apply_lateral_transport(cols, region.face_area, &transfers, cfg);
             apply_face_change(region, state, &delta, reg.slope_collapse);
         } else {
             let (delta, _) = {
                 let view = region.kernel_view(state.face_elevation.view());
-                slope_collapse_with_topology(critical_slope, &view, &mut topology, false)?
+                slope_collapse_with_topology_cancellable(
+                    critical_slope,
+                    &view,
+                    &mut topology,
+                    false,
+                    cancel,
+                )?
             };
             apply_face_change(region, state, &delta, reg.slope_collapse);
         }
@@ -1008,6 +1042,7 @@ fn diffuse(
     track_regolith: bool,
     composition_config: Option<&CraterTransportConfig>,
     topology: &mut Option<DiffusionTopology>,
+    cancel: Option<&AtomicBool>,
 ) -> crate::Result<()> {
     if kdiff.iter().any(|&k| k < 0.0) {
         return Err(crate::CratermakerError::InvalidInput(
@@ -1021,12 +1056,13 @@ fn diffuse(
     if let (Some(cols), Some(cfg)) = (state.composition.as_deref_mut(), composition_config) {
         let (delta, transfers) = {
             let view = region.kernel_view(state.face_elevation.view());
-            apply_diffusion_with_topology(
+            apply_diffusion_with_topology_cancellable(
                 kdiff.view(),
                 state.face_elevation.view(),
                 &view,
                 topology,
                 true,
+                cancel,
             )?
         };
         apply_lateral_transport(cols, region.face_area, &transfers, cfg);
@@ -1034,12 +1070,13 @@ fn diffuse(
     } else {
         let (delta, _) = {
             let view = region.kernel_view(state.face_elevation.view());
-            apply_diffusion_with_topology(
+            apply_diffusion_with_topology_cancellable(
                 kdiff.view(),
                 state.face_elevation.view(),
                 &view,
                 topology,
                 false,
+                cancel,
             )?
         };
         apply_face_change(region, state, &delta, track_regolith);

@@ -3,7 +3,9 @@
 //! async worker polling, and dual-sidebar workbench layout for `cratermaker-gui`.
 
 use crate::camera::{RegionCap, ViewMode};
-use crate::datasource::{ActiveWorkerHandle, WatchedDirMonitor, WorkerJob, WorkerUpdate};
+use crate::datasource::{
+    ActiveWorkerHandle, WatchedDirMonitor, WorkerJob, WorkerOutcome, WorkerUpdate,
+};
 use crate::exporters::{
     CraterExportFormat, SurfaceExportFormat, export_borehole_matplotlib_bundle,
     export_csfd_matplotlib_bundle, export_filtered_craters, export_hpc_bundle,
@@ -437,6 +439,7 @@ pub enum Message {
     OpenExternalUrl(String),
 
     // Worker & directory watcher tick
+    CancelActiveWorker,
     PollBackgroundTick,
 
     // Automated UI screenshot capture
@@ -649,11 +652,10 @@ impl CratermakerApp {
             Message::OpenDatasetPicked(Some(path)) => {
                 self.playback_playing = false;
                 self.watch_monitor = None;
-                if let Err(e) = self.viewer.open_external_path(&path) {
-                    self.viewer.status_text = format!("Open error: {e}");
-                } else {
-                    self.show_surface_setup = false;
-                    self.inputs.sync_from_viewer(&self.viewer);
+                if self.worker.is_none() {
+                    self.worker_progress_frac = 0.1;
+                    self.viewer.status_text = format!("Opening {}...", path.display());
+                    self.worker = Some(ActiveWorkerHandle::spawn(WorkerJob::OpenDataset(path)));
                 }
             }
             Message::OpenDatasetPicked(None) => {}
@@ -779,7 +781,10 @@ impl CratermakerApp {
                 self.inputs.sync_from_viewer(&self.viewer);
             }
             Message::EscapePressed => {
-                if !self.viewer.live_polygon_vertices.is_empty() {
+                if let Some(ref w) = self.worker {
+                    w.request_cancel();
+                    self.viewer.status_text = format!("Cancelling ({})...", w.label);
+                } else if !self.viewer.live_polygon_vertices.is_empty() {
                     self.viewer.live_polygon_vertices.clear();
                     self.viewer.rebuild_overlays();
                 } else if self.viewer.select_marquee_rect.is_some() {
@@ -1069,6 +1074,13 @@ impl CratermakerApp {
                 }
             }
 
+            Message::CancelActiveWorker => {
+                if let Some(ref w) = self.worker {
+                    w.request_cancel();
+                    self.viewer.status_text = format!("Cancelling ({})...", w.label);
+                }
+            }
+
             Message::PollBackgroundTick => {
                 self.poll_background_state();
             }
@@ -1352,7 +1364,7 @@ impl CratermakerApp {
                 if self.worker.is_none() {
                     self.watch_monitor = None;
                     let cfg = self.viewer.config.clone();
-                    self.worker_progress_frac = 0.25;
+                    self.worker_progress_frac = 0.02;
                     self.viewer.status_text = format!(
                         "Building {} {} mesh in {}...",
                         cfg.target.name,
@@ -1884,10 +1896,6 @@ impl CratermakerApp {
                 if self.worker.is_some() {
                     return Task::none();
                 }
-                if let Err(e) = self.ensure_active_simulation() {
-                    self.viewer.status_text = format!("Simulation setup error: {e}");
-                    return Task::none();
-                }
                 let model = match self.viewer.config.production.build_model(
                     &self.viewer.config.target.name,
                     self.viewer.config.target.radius_m,
@@ -1992,10 +2000,6 @@ impl CratermakerApp {
             LeftMsg::StartRunNow => {
                 self.playback_playing = false;
                 if self.worker.is_some() {
-                    return Task::none();
-                }
-                if let Err(e) = self.ensure_active_simulation() {
-                    self.viewer.status_text = format!("Simulation setup error: {e}");
                     return Task::none();
                 }
                 match self.resolve_requested_intervals() {
@@ -2317,16 +2321,6 @@ impl CratermakerApp {
         }
     }
 
-    fn ensure_active_simulation(&mut self) -> Result<(), String> {
-        if self.viewer.sim.is_none() {
-            let sim = Simulation::create(self.viewer.config.clone()).map_err(|e| e.to_string())?;
-            self.viewer.attach_simulation(Box::new(sim));
-            self.show_surface_setup = false;
-            self.inputs.sync_from_viewer(&self.viewer);
-        }
-        Ok(())
-    }
-
     fn resolve_requested_intervals(&self) -> Result<Vec<(f64, f64)>, String> {
         let model = self
             .viewer
@@ -2364,32 +2358,31 @@ impl CratermakerApp {
         intervals: Vec<(f64, f64)>,
         track_chronology: bool,
     ) -> Task<Message> {
-        let Some(ref sim) = self.viewer.sim else {
-            return Task::none();
-        };
-        let cur_iv = sim.config.interval;
-        let max_iv = sim.max_saved_interval();
-        if cur_iv < max_iv {
-            if self.viewer.branch_on_run {
-                return Task::perform(
-                    async {
-                        rfd::FileDialog::new()
-                            .set_title("Choose Folder for Branched Simulation Directory")
-                            .pick_folder()
-                    },
-                    move |dir| Message::BranchFolderPicked {
-                        dir,
+        if let Some(ref sim) = self.viewer.sim {
+            let cur_iv = sim.config.interval;
+            let max_iv = sim.max_saved_interval();
+            if cur_iv < max_iv {
+                if self.viewer.branch_on_run {
+                    return Task::perform(
+                        async {
+                            rfd::FileDialog::new()
+                                .set_title("Choose Folder for Branched Simulation Directory")
+                                .pick_folder()
+                        },
+                        move |dir| Message::BranchFolderPicked {
+                            dir,
+                            intervals,
+                            track_chronology,
+                        },
+                    );
+                } else {
+                    self.active_modal = Some(ModalState::ConfirmOverwriteFutureIntervals {
+                        from_interval: cur_iv,
                         intervals,
                         track_chronology,
-                    },
-                );
-            } else {
-                self.active_modal = Some(ModalState::ConfirmOverwriteFutureIntervals {
-                    from_interval: cur_iv,
-                    intervals,
-                    track_chronology,
-                });
-                return Task::none();
+                    });
+                    return Task::none();
+                }
             }
         }
         self.launch_intervals_on_current_sim(intervals, track_chronology);
@@ -2401,10 +2394,11 @@ impl CratermakerApp {
         intervals: Vec<(f64, f64)>,
         track_chronology: bool,
     ) {
-        let Some(mut sim) = self.viewer.sim.take() else {
+        if self.worker.is_some() {
             return;
-        };
-        sim.config = self.viewer.config.clone();
+        }
+        let sim = self.viewer.sim.take();
+        let config = Box::new(self.viewer.config.clone());
         self.worker_progress_frac = 0.02;
         self.viewer.status_text = if track_chronology {
             format!("Running {} interval(s)...", intervals.len())
@@ -2414,6 +2408,7 @@ impl CratermakerApp {
         let live_intra = self.viewer.live_intra_interval;
         self.worker = Some(ActiveWorkerHandle::spawn(WorkerJob::RunIntervals {
             sim,
+            config,
             intervals,
             track_chronology,
             live_intra,
@@ -2421,62 +2416,43 @@ impl CratermakerApp {
     }
 
     fn apply_deposit_spec(&mut self, dep: SubsurfaceDepositSpec) {
-        if let Err(e) = self.ensure_active_simulation() {
-            self.viewer.status_text = format!("Setup error: {e}");
+        if self.worker.is_some() {
             return;
         }
-        self.viewer.config.subsurface.deposits.push(dep.clone());
-        if let Some(ref mut sim) = self.viewer.sim {
-            sim.config.subsurface.deposits.push(dep.clone());
-            match sim.apply_subsurface_deposit(&dep, true) {
-                Ok(n_faces) => {
-                    self.viewer.sync_after_sim_mutation();
-                    self.viewer.status_text = format!(
-                        "Applied {:.1} m '{}' deposit onto {n_faces} mesh faces (saved Interval {})",
-                        dep.thickness_m, dep.material_name, self.viewer.config.interval
-                    );
-                }
-                Err(e) => {
-                    self.viewer.status_text = format!("Deposit error: {e}");
-                }
-            }
-        }
+        let sim = self.viewer.sim.take();
+        let config = Box::new(self.viewer.config.clone());
+        self.worker_progress_frac = 0.05;
+        self.viewer.status_text = format!(
+            "Applying {:.1} m '{}' deposit...",
+            dep.thickness_m, dep.material_name
+        );
+        self.worker = Some(ActiveWorkerHandle::spawn(WorkerJob::ApplyDeposit {
+            sim,
+            config,
+            deposit: dep,
+        }));
     }
 
     fn emplace_manual_crater_spec(
         &mut self,
         spec: &cratermaker_core::simulation::ManualCraterSpec,
     ) {
-        if let Err(e) = self.ensure_active_simulation() {
-            self.viewer.status_text = format!("Emplace setup error: {e}");
+        if self.worker.is_some() {
             return;
         }
-        if let Some(ref mut sim) = self.viewer.sim {
-            sim.config = self.viewer.config.clone();
-            match sim.emplace_crater(spec, true) {
-                Ok(Some(rec)) => {
-                    let iv = sim.config.interval;
-                    self.viewer.sync_after_sim_mutation();
-                    self.viewer.inspect_lonlat(rec.longitude, rec.latitude);
-                    self.viewer.status_text = format!(
-                        "Emplaced crater #{} (D = {:.2} km, {}) at ({:+.2}°, {:+.2}°) — advanced to Interval {iv}",
-                        rec.id,
-                        rec.diameter * 1e-3,
-                        rec.morphology_type,
-                        rec.longitude,
-                        rec.latitude
-                    );
-                }
-                Ok(None) => {
-                    self.viewer.status_text =
-                        "Crater diameter was below mesh cell resolution — increase diameter."
-                            .into();
-                }
-                Err(e) => {
-                    self.viewer.status_text = format!("Emplace crater error: {e}");
-                }
-            }
-        }
+        let est_km = estimate_crater_diameter_m(&self.viewer.config, spec) * 1e-3;
+        let sim = self.viewer.sim.take();
+        let config = Box::new(self.viewer.config.clone());
+        self.worker_progress_frac = 0.1;
+        self.viewer.status_text = format!(
+            "Emplacing crater (D ≈ {est_km:.2} km) at ({:+.2}°, {:+.2}°)...",
+            spec.lon_deg, spec.lat_deg
+        );
+        self.worker = Some(ActiveWorkerHandle::spawn(WorkerJob::EmplaceCrater {
+            sim,
+            config,
+            spec: spec.clone(),
+        }));
     }
 
     fn execute_file_export(&mut self, path: &std::path::Path, kind: ExportDialogKind) {
@@ -2606,10 +2582,16 @@ impl CratermakerApp {
     }
 
     fn poll_background_state(&mut self) {
-        let mut finished_payload: Option<(Result<Box<Simulation>, String>, String)> = None;
+        let mut finished_outcome: Option<WorkerOutcome> = None;
         if let Some(ref worker) = self.worker {
             for ev in worker.drain_updates() {
                 match ev {
+                    WorkerUpdate::StageProgress { message, fraction } => {
+                        self.worker_progress_frac = fraction;
+                        if !worker.is_cancelling() {
+                            self.viewer.status_text = message;
+                        }
+                    }
                     WorkerUpdate::IntraProgress {
                         progress,
                         interval_step,
@@ -2628,13 +2610,15 @@ impl CratermakerApp {
                             self.viewer.scene.update_live_elevations(&elev);
                             self.viewer.rebuild_mesh();
                         }
-                        self.viewer.status_text = format!(
-                            "Interval {} ({interval_step}/{interval_total}): crater {}/{} (last D = {:.1} km)",
-                            progress.interval,
-                            progress.crater_index,
-                            progress.total_craters,
-                            progress.last_diameter_m * 1e-3
-                        );
+                        if !worker.is_cancelling() {
+                            self.viewer.status_text = format!(
+                                "Interval {} ({interval_step}/{interval_total}): crater {}/{} (last D = {:.1} km)",
+                                progress.interval,
+                                progress.crater_index,
+                                progress.total_craters,
+                                progress.last_diameter_m * 1e-3
+                            );
+                        }
                     }
                     WorkerUpdate::IntervalCompleted {
                         summary,
@@ -2647,31 +2631,64 @@ impl CratermakerApp {
                             .clamp(0.05, 1.0);
                         self.viewer.scene.update_live_elevations(&live_elev);
                         self.viewer.rebuild_mesh();
-                        self.viewer.status_text = format!(
-                            "Saved Interval {} ({:.1} -> {:.1} Ma): {} emplaced, {} observed",
-                            summary.interval,
-                            summary.time_start_ma,
-                            summary.time_end_ma,
-                            summary.emplaced_count,
-                            summary.observed_count
-                        );
+                        if !worker.is_cancelling() {
+                            self.viewer.status_text = format!(
+                                "Saved Interval {} ({:.1} -> {:.1} Ma): {} emplaced, {} observed",
+                                summary.interval,
+                                summary.time_start_ma,
+                                summary.time_end_ma,
+                                summary.emplaced_count,
+                                summary.observed_count
+                            );
+                        }
                     }
-                    WorkerUpdate::Finished { sim, status } => {
-                        finished_payload = Some((sim, status));
+                    WorkerUpdate::Finished(outcome) => {
+                        finished_outcome = Some(outcome);
                     }
                 }
             }
         }
 
-        if let Some((sim_res, status)) = finished_payload {
+        if let Some(outcome) = finished_outcome {
             self.worker = None;
             self.worker_progress_frac = 0.0;
-            if let Ok(sim) = sim_res {
-                self.viewer.attach_simulation(sim);
-                self.show_surface_setup = false;
-                self.inputs.sync_from_viewer(&self.viewer);
+            match outcome {
+                WorkerOutcome::SimulationReady {
+                    sim,
+                    status,
+                    close_setup,
+                    inspect_lonlat,
+                } => {
+                    self.viewer.attach_simulation(sim);
+                    if close_setup {
+                        self.show_surface_setup = false;
+                    }
+                    if let Some((lon, lat)) = inspect_lonlat {
+                        self.viewer.inspect_lonlat(lon, lat);
+                    }
+                    self.inputs.sync_from_viewer(&self.viewer);
+                    self.viewer.status_text = status;
+                }
+                WorkerOutcome::DatasetSimOpened { path, sim, status } => {
+                    self.viewer.attach_opened_simulation(&path, sim);
+                    self.show_surface_setup = false;
+                    self.inputs.sync_from_viewer(&self.viewer);
+                    self.viewer.status_text = status;
+                }
+                WorkerOutcome::SceneOpened {
+                    path,
+                    scene,
+                    status,
+                } => {
+                    self.viewer.attach_opened_scene(&path, *scene);
+                    self.show_surface_setup = false;
+                    self.inputs.sync_from_viewer(&self.viewer);
+                    self.viewer.status_text = status;
+                }
+                WorkerOutcome::AbortedNoChange { status } => {
+                    self.viewer.status_text = status;
+                }
             }
-            self.viewer.status_text = status;
         }
 
         if self.worker.is_none() && self.playback_playing {

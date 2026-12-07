@@ -297,6 +297,23 @@ pub fn build_header(app: &CratermakerApp) -> Element<'_, Message> {
         );
     }
 
+    if let Some(ref worker) = app.worker {
+        let cancelling = worker.is_cancelling();
+        bar = bar.push(
+            button(
+                text(if cancelling {
+                    "Cancelling..."
+                } else {
+                    "✕ Cancel"
+                })
+                .size(11.5),
+            )
+            .padding([4, 8])
+            .style(button::danger)
+            .on_press_maybe((!cancelling).then_some(Message::CancelActiveWorker)),
+        );
+    }
+
     bar = bar
         .push(global_btn)
         .push(local_btn)

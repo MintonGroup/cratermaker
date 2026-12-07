@@ -14,9 +14,10 @@ on:
         required: false
         type: string
         default: ""
-  pull_request:
-    branches:
-      - main
+  # PR trigger disabled until installer code signing is set up.
+  # pull_request:
+  #   branches:
+  #     - main
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -124,7 +125,7 @@ jobs:
         with:
           name: installer-macos-arm64
           path: dist/Cratermaker-macos-arm64.pkg
-          retention-days: 14
+          retention-days: 7 
 
   windows_msi:
     name: Build Windows x64 (.msi)
@@ -248,7 +249,7 @@ jobs:
         with:
           name: installer-windows-x64
           path: dist/Cratermaker-windows-x64.msi
-          retention-days: 14
+          retention-days: 7
 
   linux_deb:
     name: Build Debian/Ubuntu .deb (${{ matrix.deb_arch }})
@@ -329,7 +330,7 @@ jobs:
         with:
           name: installer-linux-deb-${{ matrix.deb_arch }}
           path: dist/cratermaker_${{ matrix.deb_arch }}.deb
-          retention-days: 14
+          retention-days: 7
 
   linux_rpm:
     name: Build RHEL/Rocky/Fedora .rpm (${{ matrix.rpm_arch }})
@@ -408,7 +409,7 @@ jobs:
         with:
           name: installer-linux-rpm-${{ matrix.rpm_arch }}
           path: dist/cratermaker.${{ matrix.rpm_arch }}.rpm
-          retention-days: 14
+          retention-days: 7
 
   release_manifest:
     name: Assemble installers, release-manifest.json & SHA256SUMS.txt
@@ -477,4 +478,4 @@ jobs:
         with:
           name: cratermaker-installers-bundle
           path: dist/*
-          retention-days: 14
+          retention-days: 7

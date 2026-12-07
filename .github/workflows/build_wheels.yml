@@ -97,7 +97,7 @@ jobs:
         with:
           name: cibw-wheels-${{ matrix.artifact }}
           path: dist/*.whl
-          retention-days: 14
+          retention-days: 7
 
   build_sdist:
     name: Build source distribution
@@ -131,7 +131,7 @@ jobs:
         with:
           name: cibw-sdist
           path: dist/*.tar.gz
-          retention-days: 14
+          retention-days: 7
 
   test_wheels:
     name: Test wheels (${{ matrix.artifact }})

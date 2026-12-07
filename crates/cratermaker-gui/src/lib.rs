@@ -745,6 +745,28 @@ impl ViewerState {
         }
     }
 
+    /// Attach an opened `sim_dir` [`Simulation`] and record it in the preset list.
+    pub fn attach_opened_simulation(&mut self, path: &Path, sim: Box<Simulation>) {
+        self.select_or_insert_preset(path, "Simulation", "simulation");
+        self.grid_locked = false;
+        self.attach_simulation(sim);
+    }
+
+    /// Attach an opened static `.vtksz` [`LoadedScene`] and record it in the preset list.
+    pub fn attach_opened_scene(&mut self, path: &Path, scene: LoadedScene) {
+        self.select_or_insert_preset(path, "Opened", "dataset");
+        self.sim = None;
+        self.grid_locked = true;
+        self.cached_observed_craters.clear();
+        self.cached_emplaced_craters.clear();
+        self.inspected_point = None;
+        self.inspected_crater = None;
+        self.inspected_borehole = None;
+        self.scene = scene;
+        self.apply_scene_defaults();
+        self.rebuild_all();
+    }
+
     /// Open a `.vtksz` scene archive, `cratermaker.yaml`, or `sim_dir` directory from disk.
     pub fn open_external_path(&mut self, path: &Path) -> Result<(), String> {
         let target_dir = if path.is_file()
@@ -758,24 +780,12 @@ impl ViewerState {
         if target_dir.is_dir()
             && let Ok(sim) = Simulation::open(target_dir)
         {
-            self.select_or_insert_preset(target_dir, "Simulation", "simulation");
-            self.grid_locked = false;
-            self.attach_simulation(Box::new(sim));
+            self.attach_opened_simulation(target_dir, Box::new(sim));
             return Ok(());
         }
 
         let scene = LoadedScene::load_path(path)?;
-        self.select_or_insert_preset(path, "Opened", "dataset");
-        self.sim = None;
-        self.grid_locked = true;
-        self.cached_observed_craters.clear();
-        self.cached_emplaced_craters.clear();
-        self.inspected_point = None;
-        self.inspected_crater = None;
-        self.inspected_borehole = None;
-        self.scene = scene;
-        self.apply_scene_defaults();
-        self.rebuild_all();
+        self.attach_opened_scene(path, scene);
         Ok(())
     }
 
@@ -2517,6 +2527,85 @@ mod tests {
         assert!(state.user_caps.is_empty());
         assert!(state.undo_last_action());
         assert_eq!(state.user_caps.len(), 1);
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn worker_cancel_aborts_grid_build_and_restores_sim_on_cancelled_run() {
+        use crate::datasource::{ActiveWorkerHandle, WorkerJob, WorkerOutcome, WorkerUpdate};
+        use cratermaker_core::simulation::SurfaceModelKind;
+        use std::time::{Duration, Instant};
+
+        let tmp_dir =
+            std::env::temp_dir().join(format!("cm_gui_worker_cancel_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+
+        // 1. Cancel a large background BuildGrid job and verify prompt AbortedNoChange completion
+        let mut big_cfg = SimulationConfig {
+            sim_dir: tmp_dir.clone(),
+            ..SimulationConfig::default()
+        };
+        big_cfg.surface.model = SurfaceModelKind::HiResLocal;
+        big_cfg.surface.pix = 20.0;
+        big_cfg.surface.local_radius = 25_000.0; // ~4.9M faces -> takes several seconds if uncancelled
+
+        let handle = ActiveWorkerHandle::spawn(WorkerJob::BuildGrid(Box::new(big_cfg)));
+        assert!(!handle.supports_pause());
+        handle.request_cancel();
+        assert!(handle.is_cancelling());
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut aborted_ok = false;
+        while Instant::now() < deadline && !aborted_ok {
+            for ev in handle.drain_updates() {
+                if let WorkerUpdate::Finished(WorkerOutcome::AbortedNoChange { status }) = ev {
+                    assert!(status.to_ascii_lowercase().contains("cancel"));
+                    aborted_ok = true;
+                }
+            }
+            if !aborted_ok {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert!(aborted_ok, "BuildGrid worker must abort promptly on cancel");
+
+        // 2. Cancel a RunIntervals job and verify SimulationReady returns sim cleanly at Interval 0
+        let mut small_cfg = SimulationConfig {
+            sim_dir: tmp_dir.clone(),
+            seed: Some(42),
+            ..SimulationConfig::default()
+        };
+        small_cfg.surface.grid_level = 4;
+        small_cfg.smallest_crater = Some(80_000.0);
+        let sim = Simulation::create(small_cfg.clone()).expect("create small sim");
+
+        let run_handle = ActiveWorkerHandle::spawn(WorkerJob::RunIntervals {
+            sim: Some(Box::new(sim)),
+            config: Box::new(small_cfg),
+            intervals: vec![(3950.0, 3000.0)],
+            track_chronology: true,
+            live_intra: false,
+        });
+        assert!(run_handle.supports_pause());
+        run_handle.request_cancel();
+
+        let deadline2 = Instant::now() + Duration::from_secs(10);
+        let mut returned_sim = None;
+        while Instant::now() < deadline2 && returned_sim.is_none() {
+            for ev in run_handle.drain_updates() {
+                if let WorkerUpdate::Finished(WorkerOutcome::SimulationReady { sim, .. }) = ev {
+                    returned_sim = Some(sim);
+                }
+            }
+            if returned_sim.is_none() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let returned_sim =
+            returned_sim.expect("RunIntervals must return SimulationReady on cancel");
+        assert!(!returned_sim.has_paused_run());
+        assert_eq!(returned_sim.config.interval, 0);
+
         let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

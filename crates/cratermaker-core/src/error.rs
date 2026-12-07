@@ -32,6 +32,29 @@ pub enum CratermakerError {
     /// Internal invariant or corrupted data error.
     #[error("{0}")]
     DataCorruption(String),
+
+    /// Operation was cooperatively cancelled by the caller.
+    #[error("{0}")]
+    Cancelled(String),
+}
+
+impl CratermakerError {
+    /// Return `true` if this error represents cooperative cancellation.
+    #[inline]
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self, Self::Cancelled(_))
+    }
+}
+
+/// Check an optional cooperative cancellation flag, returning [`CratermakerError::Cancelled`] when set.
+#[inline]
+pub fn check_cancelled(cancel: Option<&std::sync::atomic::AtomicBool>) -> Result<()> {
+    if let Some(flag) = cancel
+        && flag.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return Err(CratermakerError::Cancelled("Operation cancelled".into()));
+    }
+    Ok(())
 }
 
 /// Convenience result alias using [`CratermakerError`].

@@ -17,13 +17,14 @@ use crate::surface::kdtree::lonlat_deg_to_unit_xyz;
 use crate::surface::storage::{
     VarData, VarPayload, ensure_group, read_typed_array, write_typed_array,
 };
-use crate::{CratermakerError, Result};
+use crate::{CratermakerError, Result, check_cancelled};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rayon::prelude::*;
 use std::f64::consts::PI;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
 use zarrs::group::Group;
@@ -142,6 +143,17 @@ impl SurfaceGrid {
         node_lat: Array1<f64>,
         face_node_connectivity: Array2<i64>,
     ) -> Result<Self> {
+        Self::from_topology_cancellable(node_lon, node_lat, face_node_connectivity, None)
+    }
+
+    /// Cancellable variant of [`Self::from_topology`].
+    pub fn from_topology_cancellable(
+        node_lon: Array1<f64>,
+        node_lat: Array1<f64>,
+        face_node_connectivity: Array2<i64>,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Self> {
+        check_cancelled(cancel)?;
         let n_node = node_lon.len();
         if node_lat.len() != n_node {
             return Err(CratermakerError::DimensionMismatch(format!(
@@ -161,6 +173,9 @@ impl SurfaceGrid {
             .par_chunks(n_max_face_nodes.max(1))
             .enumerate()
             .map(|(f, row)| {
+                if f & 0x3FFF == 0 {
+                    check_cancelled(cancel)?;
+                }
                 let n = row.iter().take_while(|&&v| v != INT_FILL_VALUE).count();
                 if let Some(&bad) = row[n..].iter().find(|&&v| v != INT_FILL_VALUE) {
                     return Err(CratermakerError::InvalidInput(format!(
@@ -180,20 +195,32 @@ impl SurfaceGrid {
                 Ok(n as i64)
             })
             .collect::<Result<_>>()?;
+        check_cancelled(cancel)?;
 
         // Node Cartesian coordinates
         let (lon_v, lat_v) = (node_lon.to_vec(), node_lat.to_vec());
         let node_xyz: Vec<[f64; 3]> = lon_v
             .par_iter()
             .zip(lat_v.par_iter())
-            .map(|(&lon, &lat)| lonlat_deg_to_unit_xyz(lon, lat))
-            .collect();
+            .enumerate()
+            .map(|(i, (&lon, &lat))| {
+                if i & 0x3FFF == 0 {
+                    check_cancelled(cancel)?;
+                }
+                Ok(lonlat_deg_to_unit_xyz(lon, lat))
+            })
+            .collect::<Result<_>>()?;
+        check_cancelled(cancel)?;
 
         // Face centroids (UXarray's normalised Cartesian average of the nodes) and exact spherical areas
         let face_geom: Vec<([f64; 3], f64, f64, f64)> = fnc
             .par_chunks(n_max_face_nodes)
             .zip(n_nodes_per_face.par_iter())
-            .map(|(row, &n)| {
+            .enumerate()
+            .map(|(f, (row, &n))| {
+                if f & 0x3FFF == 0 {
+                    check_cancelled(cancel)?;
+                }
                 let n = n as usize;
                 let (mut sx, mut sy, mut sz) = (0.0, 0.0, 0.0);
                 for &v in &row[..n] {
@@ -217,14 +244,22 @@ impl SurfaceGrid {
                         node_xyz[row[k + 1] as usize],
                     );
                 }
-                (c, lon, lat, area.abs())
+                Ok((c, lon, lat, area.abs()))
             })
-            .collect();
+            .collect::<Result<_>>()?;
+        check_cancelled(cancel)?;
 
         // Edges: bucket every half edge on its lower node, sort each bucket on the higher node, and number the
         // unique pairs in order. This reproduces UXarray's lexicographic edge numbering.
         let mut bucket_offset = vec![0usize; n_node + 1];
-        for (row, &n) in fnc.chunks(n_max_face_nodes).zip(&n_nodes_per_face) {
+        for (f, (row, &n)) in fnc
+            .chunks(n_max_face_nodes)
+            .zip(&n_nodes_per_face)
+            .enumerate()
+        {
+            if f & 0x3FFF == 0 {
+                check_cancelled(cancel)?;
+            }
             let n = n as usize;
             for j in 0..n {
                 let (a, b) = (row[j], row[(j + 1) % n]);
@@ -242,6 +277,9 @@ impl SurfaceGrid {
             .zip(&n_nodes_per_face)
             .enumerate()
         {
+            if f & 0x3FFF == 0 {
+                check_cancelled(cancel)?;
+            }
             let n = n as usize;
             for j in 0..n {
                 let (a, b) = (row[j], row[(j + 1) % n]);
@@ -254,6 +292,9 @@ impl SurfaceGrid {
         let mut face_edge = vec![INT_FILL_VALUE; n_face * n_max_face_nodes];
         let mut edge_nodes: Vec<[i64; 2]> = Vec::with_capacity(n_half_edge / 2 + 1);
         for lo in 0..n_node {
+            if lo & 0x1FFF == 0 {
+                check_cancelled(cancel)?;
+            }
             let bucket = &mut half_edges[bucket_offset[lo]..bucket_offset[lo + 1]];
             bucket.sort_unstable_by_key(|&(hi, _)| hi);
             let mut prev_hi = INT_FILL_VALUE;
@@ -266,6 +307,7 @@ impl SurfaceGrid {
             }
         }
         drop(half_edges);
+        check_cancelled(cancel)?;
         let n_edge = edge_nodes.len();
 
         // Edge-face connectivity: faces in order, each face's edges in slot order
@@ -275,6 +317,9 @@ impl SurfaceGrid {
             .zip(&n_nodes_per_face)
             .enumerate()
         {
+            if f & 0x3FFF == 0 {
+                check_cancelled(cancel)?;
+            }
             for &e in &row[..n as usize] {
                 let slot = &mut edge_face[e as usize];
                 if slot[0] == INT_FILL_VALUE {
@@ -288,7 +333,10 @@ impl SurfaceGrid {
         // Face-face connectivity: edges in order
         let mut face_face = vec![INT_FILL_VALUE; n_face * n_max_face_nodes];
         let mut face_pos = vec![0usize; n_face];
-        for &[fa, fb] in &edge_face {
+        for (e, &[fa, fb]) in edge_face.iter().enumerate() {
+            if e & 0x7FFF == 0 {
+                check_cancelled(cancel)?;
+            }
             if fa != INT_FILL_VALUE && fb != INT_FILL_VALUE {
                 let (a, b) = (fa as usize, fb as usize);
                 face_face[a * n_max_face_nodes + face_pos[a]] = fb;
@@ -304,16 +352,21 @@ impl SurfaceGrid {
         for &v in fnc.iter().filter(|&&v| v != INT_FILL_VALUE) {
             node_count[v as usize] += 1;
         }
+        check_cancelled(cancel)?;
         let n_max_node_faces = node_count.iter().copied().max().unwrap_or(0);
         let mut node_face = vec![INT_FILL_VALUE; n_node * n_max_node_faces];
         node_count.iter_mut().for_each(|c| *c = 0);
         for (f, row) in fnc.chunks(n_max_face_nodes).enumerate() {
+            if f & 0x3FFF == 0 {
+                check_cancelled(cancel)?;
+            }
             for &v in row.iter().filter(|&&v| v != INT_FILL_VALUE) {
                 let v = v as usize;
                 node_face[v * n_max_node_faces + node_count[v]] = f as i64;
                 node_count[v] += 1;
             }
         }
+        check_cancelled(cancel)?;
 
         let col = |k: usize| Array1::from_iter(node_xyz.iter().map(|p| p[k]));
         let fcol = |k: usize| Array1::from_iter(face_geom.iter().map(|g| g.0[k]));

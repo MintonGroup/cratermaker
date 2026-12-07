@@ -140,7 +140,7 @@ def _set_properties(
 
     def _set_properties_from_file(obj, config_file, key=None, **kwargs):
         try:
-            with Path.open(config_file) as f:
+            with Path.open(config_file, encoding="utf-8") as f:
                 properties = yaml.safe_load(f) or {}
         except Exception as e:
             warn(f"Could not read the file {config_file}.\n{e}", RuntimeWarning, stacklevel=2)

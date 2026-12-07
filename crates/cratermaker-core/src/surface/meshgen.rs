@@ -9,10 +9,14 @@ use crate::rng::new_rng;
 use crate::rootfind::{BRENTQ_MAXITER, BRENTQ_RTOL, BRENTQ_XTOL, BrentqResult, brentq};
 use crate::scaling::FinalScaling;
 use crate::surface::geodesy::{lonlat_deg_to_unit_xyz, unit_xyz_to_lonlat_deg};
-use crate::{CratermakerError, Result};
+use crate::{CratermakerError, Result, check_cancelled};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::f64::consts::{PI, TAU};
+use std::sync::atomic::AtomicBool;
+
+/// Maximum face count permitted in interactive/local mesh construction before refusing allocation (`100M` faces).
+pub const MAX_SAFE_GRID_FACES: u64 = 100_000_000;
 
 /// Minimum allowed `pix / target_radius` ratio for `HiResLocalSurface`.
 pub const HIRESLOCAL_PIX_THRESHOLD_FACTOR: f64 = 1.6e-7;
@@ -137,6 +141,28 @@ pub struct IcosphereVoronoiMesh {
 /// and each icosphere triangle's spherical circumcenter becomes a Voronoi node.
 /// Every face's vertices are ordered strictly counter-clockwise (CCW) viewed from outside the sphere.
 pub fn build_icosphere_voronoi(gridlevel: usize, fill_value: i64) -> IcosphereVoronoiMesh {
+    build_icosphere_voronoi_cancellable(gridlevel, fill_value, None)
+        .expect("icosphere gridlevel within bounds")
+}
+
+/// Cancellable variant of [`build_icosphere_voronoi`] with safety bounds on extreme `gridlevel`.
+pub fn build_icosphere_voronoi_cancellable(
+    gridlevel: usize,
+    fill_value: i64,
+    cancel: Option<&AtomicBool>,
+) -> Result<IcosphereVoronoiMesh> {
+    check_cancelled(cancel)?;
+    let pow4 = (2usize)
+        .checked_mul(gridlevel)
+        .and_then(|sh| (sh < 64).then(|| 1u64 << sh))
+        .unwrap_or(u64::MAX);
+    let est_faces = 10u64.saturating_mul(pow4).saturating_add(2);
+    if est_faces > MAX_SAFE_GRID_FACES {
+        return Err(CratermakerError::InvalidInput(format!(
+            "Icosphere grid_level={gridlevel} would allocate {est_faces} faces, exceeding the safety limit ({MAX_SAFE_GRID_FACES})"
+        )));
+    }
+
     // 1. Standard unit icosahedron (12 vertices, 20 outward-CCW triangles)
     let t = (1.0 + 5.0_f64.sqrt()) * 0.5;
     let raw_verts: [[f64; 3]; 12] = [
@@ -184,6 +210,7 @@ pub fn build_icosphere_voronoi(gridlevel: usize, fill_value: i64) -> IcosphereVo
 
     // 2. Recursive midpoint subdivision (4^gridlevel triangles)
     for _ in 0..gridlevel {
+        check_cancelled(cancel)?;
         let mut edge_mid: FxHashMap<u64, u32> =
             FxHashMap::with_capacity_and_hasher(tris.len() * 3 / 2, Default::default());
         let mut next_tris: Vec<[u32; 3]> = Vec::with_capacity(tris.len() * 4);
@@ -207,7 +234,10 @@ pub fn build_icosphere_voronoi(gridlevel: usize, fill_value: i64) -> IcosphereVo
             idx
         };
 
-        for &[a, b, c] in &tris {
+        for (ti, &[a, b, c]) in tris.iter().enumerate() {
+            if ti & 0x3FFF == 0 {
+                check_cancelled(cancel)?;
+            }
             let ab = midpoint(a, b, &mut verts);
             let bc = midpoint(b, c, &mut verts);
             let ca = midpoint(c, a, &mut verts);
@@ -219,6 +249,7 @@ pub fn build_icosphere_voronoi(gridlevel: usize, fill_value: i64) -> IcosphereVo
         tris = next_tris;
     }
 
+    check_cancelled(cancel)?;
     let n_face = verts.len();
     let n_node = tris.len();
 
@@ -232,7 +263,10 @@ pub fn build_icosphere_voronoi(gridlevel: usize, fill_value: i64) -> IcosphereVo
         .zip(node_lon.par_iter_mut())
         .zip(node_lat.par_iter_mut())
         .enumerate()
-        .for_each(|(ti, ((xyz, lon), lat))| {
+        .try_for_each(|(ti, ((xyz, lon), lat))| -> Result<()> {
+            if ti & 0x3FFF == 0 {
+                check_cancelled(cancel)?;
+            }
             let [ia, ib, ic] = tris[ti];
             let c = triangle_outward_circumcenter(
                 verts[ia as usize],
@@ -243,12 +277,17 @@ pub fn build_icosphere_voronoi(gridlevel: usize, fill_value: i64) -> IcosphereVo
             let (l, la) = unit_xyz_to_lonlat_deg(c);
             *lon = l;
             *lat = la;
-        });
+            Ok(())
+        })?;
 
+    check_cancelled(cancel)?;
     // 4. Collect incident triangles per vertex (5 for the 12 original vertices, 6 for all others)
     let mut inc_tris: Vec<[u32; 6]> = vec![[0u32; 6]; n_face];
     let mut inc_cnt: Vec<u8> = vec![0u8; n_face];
     for (ti, &[ia, ib, ic]) in tris.iter().enumerate() {
+        if ti & 0x7FFF == 0 {
+            check_cancelled(cancel)?;
+        }
         let t_u32 = ti as u32;
         for v in [ia as usize, ib as usize, ic as usize] {
             let k = inc_cnt[v] as usize;
@@ -259,35 +298,41 @@ pub fn build_icosphere_voronoi(gridlevel: usize, fill_value: i64) -> IcosphereVo
 
     // 5. Sort each face's 5 or 6 Voronoi vertices in CCW order around the outward normal `v` in parallel
     let mut conn: Vec<i64> = vec![fill_value; n_face * 6];
-    conn.par_chunks_mut(6).enumerate().for_each(|(fi, row)| {
-        let v = verts[fi];
-        let k = inc_cnt[fi] as usize;
-        let (e1, e2) = tangent_basis_ccw(v);
+    conn.par_chunks_mut(6)
+        .enumerate()
+        .try_for_each(|(fi, row)| -> Result<()> {
+            if fi & 0x1FFF == 0 {
+                check_cancelled(cancel)?;
+            }
+            let v = verts[fi];
+            let k = inc_cnt[fi] as usize;
+            let (e1, e2) = tangent_basis_ccw(v);
 
-        let mut pairs: [(f64, u32); 6] = [(0.0, 0); 6];
-        for j in 0..k {
-            let tid = inc_tris[fi][j];
-            let c = node_xyz[tid as usize];
-            let dx = c[0] - v[0];
-            let dy = c[1] - v[1];
-            let dz = c[2] - v[2];
-            let x1 = dx * e1[0] + dy * e1[1] + dz * e1[2];
-            let x2 = dx * e2[0] + dy * e2[1] + dz * e2[2];
-            pairs[j] = (x2.atan2(x1), tid);
-        }
-        pairs[..k].sort_by(|a, b| a.0.total_cmp(&b.0));
-        for j in 0..k {
-            row[j] = pairs[j].1 as i64;
-        }
-    });
+            let mut pairs: [(f64, u32); 6] = [(0.0, 0); 6];
+            for j in 0..k {
+                let tid = inc_tris[fi][j];
+                let c = node_xyz[tid as usize];
+                let dx = c[0] - v[0];
+                let dy = c[1] - v[1];
+                let dz = c[2] - v[2];
+                let x1 = dx * e1[0] + dy * e1[1] + dz * e1[2];
+                let x2 = dx * e2[0] + dy * e2[1] + dz * e2[2];
+                pairs[j] = (x2.atan2(x1), tid);
+            }
+            pairs[..k].sort_by(|a, b| a.0.total_cmp(&b.0));
+            for j in 0..k {
+                row[j] = pairs[j].1 as i64;
+            }
+            Ok(())
+        })?;
 
-    IcosphereVoronoiMesh {
+    Ok(IcosphereVoronoiMesh {
         node_lon,
         node_lat,
         face_node_connectivity: conn,
         n_face,
         n_node,
-    }
+    })
 }
 
 /// Deserno (2004) equidistributed points on a sphere, matching `ArbitraryResolutionSurface._distribute_points`.
@@ -299,27 +344,54 @@ pub fn distribute_points_deserno(
     lon_range: (f64, f64),
     lat_range: (f64, f64),
 ) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    distribute_points_deserno_cancellable(distance, radius, lon_range, lat_range, None)
+        .expect("deserno point count within bounds")
+}
+
+/// Cancellable variant of [`distribute_points_deserno`] with safety bounds on point count.
+pub fn distribute_points_deserno_cancellable(
+    distance: f64,
+    radius: f64,
+    lon_range: (f64, f64),
+    lat_range: (f64, f64),
+    cancel: Option<&AtomicBool>,
+) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>)> {
+    check_cancelled(cancel)?;
+    if !(distance > 0.0 && distance.is_finite()) {
+        return Err(CratermakerError::InvalidInput(
+            "distribute_points_deserno requires finite positive angular distance".into(),
+        ));
+    }
     let phi_lo = lon_range.0.to_radians() + PI;
     let phi_hi = lon_range.1.to_radians() + PI;
     let theta_lo = lat_range.0.to_radians() + PI * 0.5;
     let theta_hi = lat_range.1.to_radians() + PI * 0.5;
 
-    let n = (4.0 * PI / (distance * distance)) as usize;
+    let n_f64 = 4.0 * PI / (distance * distance);
+    if n_f64 > MAX_SAFE_GRID_FACES as f64 * 2.0 {
+        return Err(CratermakerError::InvalidInput(format!(
+            "Requested Deserno point count (~{n_f64:.0}) exceeds safety limit ({MAX_SAFE_GRID_FACES})"
+        )));
+    }
+    let n = n_f64 as usize;
     if n < 1 {
-        return (Vec::new(), Vec::new(), Vec::new());
+        return Ok((Vec::new(), Vec::new(), Vec::new()));
     }
 
     let a = 4.0 * PI / (n as f64);
     let d = a.sqrt();
-    let mtheta = (PI / d).round() as usize;
+    let mtheta = ((PI / d).round() as usize).max(1);
     let dtheta = PI / (mtheta as f64);
     let dphi = a / dtheta;
 
-    let mut xs = Vec::with_capacity(n + 16);
-    let mut ys = Vec::with_capacity(n + 16);
-    let mut zs = Vec::with_capacity(n + 16);
+    let mut xs = Vec::with_capacity(n.min(MAX_SAFE_GRID_FACES as usize) + 16);
+    let mut ys = Vec::with_capacity(n.min(MAX_SAFE_GRID_FACES as usize) + 16);
+    let mut zs = Vec::with_capacity(n.min(MAX_SAFE_GRID_FACES as usize) + 16);
 
     for it in 0..mtheta {
+        if it & 0xF == 0 {
+            check_cancelled(cancel)?;
+        }
         let theta = PI * (it as f64 + 0.5) / (mtheta as f64);
         if theta < theta_lo || theta >= theta_hi {
             continue;
@@ -330,6 +402,9 @@ pub fn distribute_points_deserno(
         let mphi = ((2.0 * PI * sin_t / dphi).round() as usize).max(1);
         let step_phi = 2.0 * PI / (mphi as f64);
         for ip in 0..mphi {
+            if ip & 0x7FFF == 0 {
+                check_cancelled(cancel)?;
+            }
             let phi = step_phi * (ip as f64);
             if phi < phi_lo || phi >= phi_hi {
                 continue;
@@ -341,7 +416,7 @@ pub fn distribute_points_deserno(
         }
     }
 
-    (xs, ys, zs)
+    Ok((xs, ys, zs))
 }
 
 /// Find all pairs of 3D points within chord distance `tolerance` using a flat sorted 3D spatial hash
@@ -500,6 +575,25 @@ pub fn build_spherical_voronoi_from_hull(
     merge_tolerance: f64,
     fill_value: i64,
 ) -> SphericalVoronoiMesh {
+    build_spherical_voronoi_from_hull_cancellable(
+        points,
+        simplices,
+        merge_tolerance,
+        fill_value,
+        None,
+    )
+    .expect("uncancelled spherical Voronoi build")
+}
+
+/// Cancellable variant of [`build_spherical_voronoi_from_hull`].
+pub fn build_spherical_voronoi_from_hull_cancellable(
+    points: &[[f64; 3]],
+    simplices: &[[i32; 3]],
+    merge_tolerance: f64,
+    fill_value: i64,
+    cancel: Option<&AtomicBool>,
+) -> Result<SphericalVoronoiMesh> {
+    check_cancelled(cancel)?;
     let n_face = points.len();
     // 1. Compute outward-oriented unit-sphere circumcenter of every valid hull triangle in parallel
     let valid_simplices: Vec<[usize; 3]> = simplices
@@ -518,15 +612,26 @@ pub fn build_spherical_voronoi_from_hull(
             }
         })
         .collect();
+    check_cancelled(cancel)?;
     let n_tri = valid_simplices.len();
     let tri_xyz: Vec<[f64; 3]> = valid_simplices
         .par_iter()
-        .map(|&[ia, ib, ic]| triangle_outward_circumcenter(points[ia], points[ib], points[ic]))
-        .collect();
+        .enumerate()
+        .map(|(ti, &[ia, ib, ic])| {
+            if ti & 0x3FFF == 0 {
+                check_cancelled(cancel)?;
+            }
+            Ok(triangle_outward_circumcenter(
+                points[ia], points[ib], points[ic],
+            ))
+        })
+        .collect::<Result<_>>()?;
+    check_cancelled(cancel)?;
 
     // 2. Optionally merge coincident/co-circular Voronoi vertices in XYZ space
     let (kept_xyz, tri_to_node): (Vec<[f64; 3]>, Vec<i64>) =
         if let Some(parent) = cluster_coincident_xyz(&tri_xyz, merge_tolerance) {
+            check_cancelled(cancel)?;
             let mut new_index = vec![0i64; n_tri];
             let mut kept = Vec::with_capacity(n_tri);
             for i in 0..n_tri {
@@ -544,6 +649,7 @@ pub fn build_spherical_voronoi_from_hull(
             let idx = (0..n_tri as i64).collect();
             (tri_xyz, idx)
         };
+    check_cancelled(cancel)?;
 
     let n_node = kept_xyz.len();
 
@@ -554,11 +660,16 @@ pub fn build_spherical_voronoi_from_hull(
         .par_iter_mut()
         .zip(node_lat.par_iter_mut())
         .enumerate()
-        .for_each(|(i, (lon, lat))| {
+        .try_for_each(|(i, (lon, lat))| -> Result<()> {
+            if i & 0x3FFF == 0 {
+                check_cancelled(cancel)?;
+            }
             let (l, la) = unit_xyz_to_lonlat_deg(kept_xyz[i]);
             *lon = l;
             *lat = la;
-        });
+            Ok(())
+        })?;
+    check_cancelled(cancel)?;
 
     // 4. Build CSR incidence list mapping each site (face) -> incident Voronoi node IDs
     let mut counts = vec![0u32; n_face];
@@ -574,6 +685,9 @@ pub fn build_spherical_voronoi_from_hull(
     let mut cursor = offsets[..n_face].to_vec();
     let mut site_nodes = vec![0i64; offsets[n_face]];
     for (ti, &[ia, ib, ic]) in valid_simplices.iter().enumerate() {
+        if ti & 0x7FFF == 0 {
+            check_cancelled(cancel)?;
+        }
         let nid = tri_to_node[ti];
         for v in [ia, ib, ic] {
             let pos = cursor[v];
@@ -585,7 +699,10 @@ pub fn build_spherical_voronoi_from_hull(
     // 5. Deduplicate and sort each face's Voronoi vertices CCW around its site vector in parallel
     let faces: Vec<Vec<i64>> = (0..n_face)
         .into_par_iter()
-        .map(|fi| {
+        .map(|fi| -> Result<Vec<i64>> {
+            if fi & 0x1FFF == 0 {
+                check_cancelled(cancel)?;
+            }
             let raw = &site_nodes[offsets[fi]..offsets[fi + 1]];
             let mut uniq: Vec<i64> = Vec::with_capacity(raw.len());
             for &nid in raw {
@@ -594,7 +711,7 @@ pub fn build_spherical_voronoi_from_hull(
                 }
             }
             if uniq.len() < 3 {
-                return Vec::new();
+                return Ok(Vec::new());
             }
             let v = points[fi];
             let v_inv = 1.0 / (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-30);
@@ -613,9 +730,10 @@ pub fn build_spherical_voronoi_from_hull(
                 })
                 .collect();
             pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
-            pairs.into_iter().map(|(_, nid)| nid).collect()
+            Ok(pairs.into_iter().map(|(_, nid)| nid).collect())
         })
-        .collect();
+        .collect::<Result<_>>()?;
+    check_cancelled(cancel)?;
 
     let n_max_corners = faces.iter().map(|r| r.len()).max().unwrap_or(0);
     let mut conn = vec![fill_value; n_face * n_max_corners];
@@ -627,14 +745,14 @@ pub fn build_spherical_voronoi_from_hull(
             });
     }
 
-    SphericalVoronoiMesh {
+    Ok(SphericalVoronoiMesh {
         node_lon,
         node_lat,
         face_node_connectivity: conn,
         n_face,
         n_node,
         n_max_corners,
-    }
+    })
 }
 
 /// Merge coincident nodes within `tolerance` (chord distance on unit sphere) using an O(N) 3D spatial hash + union-find.
@@ -967,24 +1085,60 @@ pub fn build_superdomain_rings(
     slope: f64,
     exponent: f64,
 ) -> Vec<[f64; 3]> {
+    build_superdomain_rings_cancellable(
+        theta_start,
+        pix,
+        local_radius,
+        target_radius,
+        slope,
+        exponent,
+        None,
+    )
+    .expect("superdomain ring count within bounds")
+}
+
+/// Cancellable variant of [`build_superdomain_rings`] with safety bounds on extreme ring counts.
+pub fn build_superdomain_rings_cancellable(
+    theta_start: f64,
+    pix: f64,
+    local_radius: f64,
+    target_radius: f64,
+    slope: f64,
+    exponent: f64,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<[f64; 3]>> {
+    check_cancelled(cancel)?;
     let mut exterior = Vec::new();
     let mut theta = theta_start;
     let mut ring_idx = 0usize;
     while theta < PI {
+        check_cancelled(cancel)?;
         let arc_distance = target_radius * theta;
-        let pix_local = superdomain_pix(arc_distance, pix, local_radius, slope, exponent);
+        let pix_local = superdomain_pix(arc_distance, pix, local_radius, slope, exponent).max(1e-6);
         if (PI * target_radius - arc_distance) < pix_local {
             break;
         }
-        let theta_next = theta + pix_local / target_radius;
+        let step_theta = (pix_local / target_radius).max(1e-12);
+        let theta_next = theta + step_theta;
         let (sin_theta, cos_theta) = theta.sin_cos();
-        let n_phi = ((TAU * target_radius * sin_theta / pix_local).round() as usize).max(1);
+        let n_phi_f64 = (TAU * target_radius * sin_theta / pix_local)
+            .round()
+            .max(1.0);
+        if (exterior.len() as u64).saturating_add(n_phi_f64 as u64) > MAX_SAFE_GRID_FACES {
+            return Err(CratermakerError::InvalidInput(format!(
+                "Superdomain ring point count exceeds safety limit ({MAX_SAFE_GRID_FACES})"
+            )));
+        }
+        let n_phi = n_phi_f64 as usize;
         let phi_offset = if ring_idx % 2 == 1 {
             PI / (n_phi as f64)
         } else {
             0.0
         };
         for k in 0..n_phi {
+            if k & 0x7FFF == 0 {
+                check_cancelled(cancel)?;
+            }
             let phi = (TAU * (k as f64) / (n_phi as f64) + phi_offset).rem_euclid(TAU);
             let (sin_phi, cos_phi) = phi.sin_cos();
             exterior.push([sin_theta * cos_phi, sin_theta * sin_phi, cos_theta]);
@@ -992,7 +1146,7 @@ pub fn build_superdomain_rings(
         theta = theta_next;
         ring_idx += 1;
     }
-    exterior
+    Ok(exterior)
 }
 
 /// Build the interior local grid + staggered concentric superdomain rings for `HiResLocalSurface`,
@@ -1008,21 +1162,58 @@ pub fn build_hireslocal_face_distribution(
     slope: f64,
     exponent: f64,
 ) -> Result<(usize, usize, Vec<[f64; 3]>)> {
+    build_hireslocal_face_distribution_cancellable(
+        pix,
+        local_radius,
+        target_radius,
+        local_lon_deg,
+        local_lat_deg,
+        slope,
+        exponent,
+        None,
+    )
+}
+
+/// Cancellable variant of [`build_hireslocal_face_distribution`] with safety bounds on face count.
+#[allow(clippy::too_many_arguments)]
+pub fn build_hireslocal_face_distribution_cancellable(
+    pix: f64,
+    local_radius: f64,
+    target_radius: f64,
+    local_lon_deg: f64,
+    local_lat_deg: f64,
+    slope: f64,
+    exponent: f64,
+    cancel: Option<&AtomicBool>,
+) -> Result<(usize, usize, Vec<[f64; 3]>)> {
+    check_cancelled(cancel)?;
     if pix / target_radius < HIRESLOCAL_PIX_THRESHOLD_FACTOR {
         return Err(CratermakerError::InvalidInput(format!(
             "the value of pix is too small. Must be > {}",
             HIRESLOCAL_PIX_THRESHOLD_FACTOR * target_radius
         )));
     }
+    let ratio = (local_radius / pix).floor().max(0.0);
+    let approx_interior = PI * ratio * ratio;
+    if !approx_interior.is_finite() || approx_interior > MAX_SAFE_GRID_FACES as f64 {
+        return Err(CratermakerError::InvalidInput(format!(
+            "HiResLocal interior face count (~{approx_interior:.0}) exceeds safety limit ({MAX_SAFE_GRID_FACES}). Increase pix or reduce local_radius."
+        )));
+    }
     let delta = pix / target_radius;
-    let n = (local_radius / pix).floor() as i64;
-    let n2 = n * n;
-    let mut pts = Vec::new();
+    let n = ratio as i64;
+    let n2 = n.saturating_mul(n);
+    let mut pts = Vec::with_capacity((approx_interior as usize).saturating_add(16));
     for i in -n..=n {
+        check_cancelled(cancel)?;
         let i2 = i * i;
         let lat = (i as f64) * delta;
         let (sin_lat, cos_lat) = lat.sin_cos();
-        for j in -n..=n {
+        let j_max = ((n2 - i2).max(0) as f64).sqrt().floor() as i64;
+        for j in -j_max..=j_max {
+            if (j & 0x3FFF) == 0 {
+                check_cancelled(cancel)?;
+            }
             if i2 + j * j <= n2 {
                 let lon = (j as f64) * delta;
                 let (sin_lon, cos_lon) = lon.sin_cos();
@@ -1032,16 +1223,24 @@ pub fn build_hireslocal_face_distribution(
     }
     let n_interior = pts.len();
     let theta_start = (n as f64 + 0.5) * delta;
-    let exterior = build_superdomain_rings(
+    let exterior = build_superdomain_rings_cancellable(
         theta_start,
         pix,
         local_radius,
         target_radius,
         slope,
         exponent,
-    );
+        cancel,
+    )?;
     let n_exterior = exterior.len();
+    if (n_interior as u64).saturating_add(n_exterior as u64) > MAX_SAFE_GRID_FACES {
+        return Err(CratermakerError::InvalidInput(format!(
+            "Total HiResLocal face count ({}) exceeds safety limit ({MAX_SAFE_GRID_FACES})",
+            n_interior + n_exterior
+        )));
+    }
     pts.extend_from_slice(&exterior);
+    check_cancelled(cancel)?;
 
     // Match `np.unique(points, axis=0)`: lexicographic sort and exact deduplication
     pts.par_sort_unstable_by(|a, b| {
@@ -1050,6 +1249,7 @@ pub fn build_hireslocal_face_distribution(
             .then_with(|| a[2].total_cmp(&b[2]))
     });
     pts.dedup();
+    check_cancelled(cancel)?;
 
     let rotated = rotate_point_cloud_from_north_pole(&pts, local_lon_deg, local_lat_deg);
     Ok((n_interior, n_exterior, rotated))

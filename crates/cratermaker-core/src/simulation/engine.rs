@@ -4,7 +4,7 @@
 
 use crate::counting::depthcount::{CountedCrater, CountedType, DepthCountModel};
 use crate::counting::storage::{ColData, CountingStore, CraterTable};
-use crate::counting::{TAG_EXTENT, TallyCraterInput, tally_craters};
+use crate::counting::{TAG_EXTENT, TallyCraterInput, tally_craters_cancellable};
 use crate::crater::crater_id;
 use crate::gis::{ExportCraterRecord, extract_local_dem_patch, sample_raster_onto_lonlat};
 use crate::impact::{Given, ImpactModel, SizeKind};
@@ -16,7 +16,7 @@ use crate::morphology::basicmoon::{
 };
 use crate::morphology::form_crater::{
     BasicMoonModel, CraterProfile, CraterRegionView, CraterSurfaceState, FormCraterOptions,
-    RealMoonModel, build_crater_event_infos, form_crater,
+    RealMoonModel, build_crater_event_infos, form_crater_cancellable,
 };
 use crate::morphology::realmoon::{RealMoonField, WallLevels, compute_min_wavelength_rho};
 use crate::morphology::realmoon_texture::HfieldModel;
@@ -28,7 +28,7 @@ use crate::rng::{SimRng, from_state, get_state, integer as rng_integer, new_rng}
 use crate::scaling::{FinalScaling, LUNAR_TRANSITION_DIAMETER, MorphologyType};
 use crate::simulation::config::{
     DEFAULT_MATERIAL_ALBEDO, DEFAULT_MATERIAL_CONDUCTIVITY, DEFAULT_MATERIAL_DENSITY,
-    ManualCraterSpec, MorphologyModelKind, QuasiMcEntry, RunScheduleSpec,
+    MAX_SAFE_GRID_FACES, ManualCraterSpec, MorphologyModelKind, QuasiMcEntry, RunScheduleSpec,
     SHOWCASE_DEMO_FOCUS_LONLAT, ScalingModelKind, SimulationConfig, SubsurfaceDepositSpec,
     SurfaceModelKind,
 };
@@ -40,20 +40,21 @@ use crate::surface::grid::{
     GridRegion, INT_FILL_VALUE, SurfaceGrid, read_grid_region, read_grid_store, write_grid_region,
     write_grid_store,
 };
-use crate::surface::hull::build_spherical_voronoi;
+use crate::surface::hull::build_spherical_voronoi_cancellable;
 use crate::surface::kdtree::{SphericalKDTree, lonlat_deg_to_unit_xyz};
 use crate::surface::meshgen::{
-    build_hireslocal_face_distribution, build_icosphere_voronoi, build_superdomain_rings,
-    distribute_points_deserno, fit_superdomain_parameters, rotate_point_cloud_from_north_pole,
+    build_hireslocal_face_distribution_cancellable, build_icosphere_voronoi_cancellable,
+    build_superdomain_rings_cancellable, distribute_points_deserno_cancellable,
+    fit_superdomain_parameters, rotate_point_cloud_from_north_pole,
 };
 use crate::surface::ragged::{RaggedCol, RaggedDtype, RaggedFaceData};
 use crate::surface::storage::{SurfaceStore, VarData, VarPayload};
 use crate::surface::{
-    GlobalConnectivity, LocalSurfaceView, apply_diffusion_step, build_local_connectivity,
-    build_region_indices, compute_distances_and_bearings, compute_edge_distances,
-    compute_one_distance, interpolate_node_elevation_from_faces,
+    GlobalConnectivity, LocalSurfaceView, apply_diffusion_step_cancellable,
+    build_local_connectivity, build_region_indices, compute_distances_and_bearings,
+    compute_edge_distances, compute_one_distance, interpolate_node_elevation_from_faces,
 };
-use crate::{CratermakerError, Result};
+use crate::{CratermakerError, Result, check_cancelled};
 use ndarray::{Array1, Array2, ArrayView1};
 use rand::distr::Distribution;
 use rand_distr::weighted::WeightedIndex;
@@ -160,6 +161,9 @@ pub struct SimulationProgress {
 /// `(progress, face_elevation_slice, node_elevation_slice)`.
 pub type ProgressCallback<'a> = &'a mut dyn FnMut(&SimulationProgress, &[f64], &[f64]);
 
+/// Callback invoked during [`Simulation::create_with_options`] with `(stage_message, fraction_0_to_1)`.
+pub type BuildStageCallback<'a> = &'a mut dyn FnMut(&str, f32);
+
 /// Summary of a completed simulation interval.
 #[derive(Clone, Debug)]
 pub struct IntervalSummary {
@@ -240,7 +244,12 @@ struct DerivedGridMetrics {
     face_kdtree: SphericalKDTree,
 }
 
-fn compute_grid_metrics(grid: &SurfaceGrid, body_radius_m: f64) -> Result<DerivedGridMetrics> {
+fn compute_grid_metrics_cancellable(
+    grid: &SurfaceGrid,
+    body_radius_m: f64,
+    cancel: Option<&AtomicBool>,
+) -> Result<DerivedGridMetrics> {
+    check_cancelled(cancel)?;
     let face_area_m2 = grid.face_area.mapv(|sr| sr * body_radius_m * body_radius_m);
     let min_face_area_m2 = face_area_m2
         .iter()
@@ -249,6 +258,7 @@ fn compute_grid_metrics(grid: &SurfaceGrid, body_radius_m: f64) -> Result<Derive
         .max(f64::MIN_POSITIVE);
     let face_area_sampler = WeightedIndex::new(face_area_m2.as_slice().unwrap_or(&[]))
         .map_err(|e| CratermakerError::InvalidInput(format!("Invalid mesh face areas: {e}")))?;
+    check_cancelled(cancel)?;
 
     let face_lon_rad = grid.face_lon.mapv(f64::to_radians);
     let face_lat_rad = grid.face_lat.mapv(f64::to_radians);
@@ -260,18 +270,21 @@ fn compute_grid_metrics(grid: &SurfaceGrid, body_radius_m: f64) -> Result<Derive
         node_lat_rad.view(),
         body_radius_m,
     )?;
+    check_cancelled(cancel)?;
     let edge_face_distance_m = compute_edge_distances(
         grid.edge_face_connectivity.view(),
         face_lon_rad.view(),
         face_lat_rad.view(),
         body_radius_m,
     )?;
+    check_cancelled(cancel)?;
     let face_kdtree = SphericalKDTree::from_xyz(
         grid.face_x.as_slice().unwrap_or(&[]),
         grid.face_y.as_slice().unwrap_or(&[]),
         grid.face_z.as_slice().unwrap_or(&[]),
         body_radius_m,
     );
+    check_cancelled(cancel)?;
 
     Ok(DerivedGridMetrics {
         face_area_m2,
@@ -372,48 +385,50 @@ impl Simulation {
 
     /// Build a fresh `Simulation` in `config.sim_dir` (creating `grid.zarr`, `surface.zarr`,
     /// `craters.parquet`, initial subsurface stratigraphy, Interval 0, and `cratermaker.yaml`).
-    pub fn create(mut config: SimulationConfig) -> Result<Self> {
-        let sim_dir = config.sim_dir.clone();
-        if sim_dir.exists() {
-            let data_dir = sim_dir.join("data");
-            if data_dir.exists() {
-                let _ = fs::remove_dir_all(&data_dir);
-            }
-        }
-        let data_dir = sim_dir.join("data");
-        fs::create_dir_all(&data_dir).map_err(|e| {
-            CratermakerError::Storage(format!("Failed to create {}: {e}", data_dir.display()))
-        })?;
+    pub fn create(config: SimulationConfig) -> Result<Self> {
+        Self::create_with_options(config, None, None)
+    }
 
+    /// Cancellable variant of [`Self::create`] with stage progress reporting and staging protection
+    /// so cancelling a grid build leaves any pre-existing `config.sim_dir` completely intact.
+    pub fn create_with_options(
+        mut config: SimulationConfig,
+        cancel: Option<&AtomicBool>,
+        mut on_stage: Option<BuildStageCallback<'_>>,
+    ) -> Result<Self> {
+        check_cancelled(cancel)?;
+        let est = config.estimate_grid_resources();
+        if est.pix_below_precision_limit {
+            return Err(CratermakerError::InvalidInput(
+                est.warning_message()
+                    .unwrap_or_else(|| "pix is below floating-point precision limit".to_string()),
+            ));
+        }
+        if est.total_faces > MAX_SAFE_GRID_FACES {
+            return Err(CratermakerError::InvalidInput(
+                est.warning_message()
+                    .unwrap_or_else(|| "Requested grid exceeds safety limit".to_string()),
+            ));
+        }
+
+        if let Some(cb) = on_stage.as_deref_mut() {
+            cb("Initializing target & scaling...", 0.02);
+        }
         let rng = match config.rng_state {
             Some(ref st) => from_state(st),
             None => new_rng(config.seed, 0),
         };
-
         let final_scaling = build_final_scaling(&config)?;
-        let (grid, local_region, initial_face_elev) = build_surface_mesh(&config, &final_scaling)?;
+        let (grid, local_region, initial_face_elev) = if let Some(cb) = on_stage.as_deref_mut() {
+            let mut stage_fn = |msg: &str, frac: f32| cb(msg, frac);
+            build_surface_mesh_cancellable(&config, &final_scaling, cancel, Some(&mut stage_fn))?
+        } else {
+            build_surface_mesh_cancellable(&config, &final_scaling, cancel, None)?
+        };
 
-        let grid_zarr = data_dir.join("grid.zarr");
-        let mut gattrs = serde_json::Map::new();
-        gattrs.insert(
-            "surface_type".into(),
-            serde_json::Value::String(config.surface.model.as_str().to_string()),
-        );
-        gattrs.insert(
-            "target_radius".into(),
-            serde_json::Value::from(config.target.radius_m),
-        );
-        write_grid_store(
-            &grid_zarr,
-            grid.node_lon.view(),
-            grid.node_lat.view(),
-            grid.face_node_connectivity.view(),
-            &gattrs,
-        )?;
-        if let Some(ref reg) = local_region {
-            write_grid_region(&grid_zarr, "local", reg)?;
+        if let Some(cb) = on_stage.as_deref_mut() {
+            cb("Computing geodesic edge metrics & KD-tree...", 0.78);
         }
-
         let DerivedGridMetrics {
             face_area_m2,
             min_face_area_m2,
@@ -421,8 +436,9 @@ impl Simulation {
             edge_length_m,
             edge_face_distance_m,
             face_kdtree,
-        } = compute_grid_metrics(&grid, config.target.radius_m)?;
+        } = compute_grid_metrics_cancellable(&grid, config.target.radius_m, cancel)?;
 
+        check_cancelled(cancel)?;
         let face_elevation = initial_face_elev.unwrap_or_else(|| Array1::zeros(grid.n_face));
         let node_elevation = if face_elevation.iter().any(|&z| z != 0.0) {
             let kview = make_global_kernel_view(
@@ -440,6 +456,9 @@ impl Simulation {
         let crater_tags =
             RaggedFaceData::new_scalar(grid.n_face, RaggedDtype::U64, serde_json::Map::new());
 
+        if let Some(cb) = on_stage.as_deref_mut() {
+            cb("Initializing subsurface stratigraphy...", 0.85);
+        }
         let local_faces = local_region
             .as_ref()
             .and_then(|r| r.face_indices.as_slice());
@@ -450,6 +469,81 @@ impl Simulation {
             local_faces,
             &mut regolith_thickness,
         )?;
+        check_cancelled(cancel)?;
+
+        if let Some(cb) = on_stage.as_deref_mut() {
+            cb("Writing grid.zarr & Interval 0...", 0.90);
+        }
+        let sim_dir = config.sim_dir.clone();
+        fs::create_dir_all(&sim_dir).map_err(|e| {
+            CratermakerError::Storage(format!("Failed to create {}: {e}", sim_dir.display()))
+        })?;
+
+        struct TempDirGuard(Option<PathBuf>);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                if let Some(ref p) = self.0 {
+                    let _ = fs::remove_dir_all(p);
+                }
+            }
+        }
+        static STAGING_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+        let staging_dir = sim_dir.join(format!(".data.staging-{}-{seq}", std::process::id()));
+        if staging_dir.exists() {
+            let _ = fs::remove_dir_all(&staging_dir);
+        }
+        fs::create_dir_all(&staging_dir).map_err(|e| {
+            CratermakerError::Storage(format!("Failed to create {}: {e}", staging_dir.display()))
+        })?;
+        let mut staging_guard = TempDirGuard(Some(staging_dir.clone()));
+
+        let staging_grid_zarr = staging_dir.join("grid.zarr");
+        let mut gattrs = serde_json::Map::new();
+        gattrs.insert(
+            "surface_type".into(),
+            serde_json::Value::String(config.surface.model.as_str().to_string()),
+        );
+        gattrs.insert(
+            "target_radius".into(),
+            serde_json::Value::from(config.target.radius_m),
+        );
+        write_grid_store(
+            &staging_grid_zarr,
+            grid.node_lon.view(),
+            grid.node_lat.view(),
+            grid.face_node_connectivity.view(),
+            &gattrs,
+        )?;
+        if let Some(ref reg) = local_region {
+            write_grid_region(&staging_grid_zarr, "local", reg)?;
+        }
+        check_cancelled(cancel)?;
+
+        let data_dir = sim_dir.join("data");
+        let backup_dir = sim_dir.join(format!(".data.backup-{}-{seq}", std::process::id()));
+        if backup_dir.exists() {
+            let _ = fs::remove_dir_all(&backup_dir);
+        }
+        let had_existing_data = data_dir.exists();
+        if had_existing_data {
+            fs::rename(&data_dir, &backup_dir).map_err(|e| {
+                CratermakerError::Storage(format!("Failed to stage {}: {e}", data_dir.display()))
+            })?;
+        }
+        if let Err(e) = fs::rename(&staging_dir, &data_dir) {
+            if had_existing_data {
+                let _ = fs::rename(&backup_dir, &data_dir);
+            }
+            return Err(CratermakerError::Storage(format!(
+                "Failed to finalize {}: {e}",
+                data_dir.display()
+            )));
+        }
+        staging_guard.0 = None;
+        if had_existing_data {
+            let _ = fs::remove_dir_all(&backup_dir);
+        }
 
         let surface_store = SurfaceStore::open_or_create(
             data_dir.join("surface.zarr"),
@@ -499,11 +593,20 @@ impl Simulation {
 
         sim.save_static_masks()?;
         sim.persist_current_interval(0)?;
+        if let Some(cb) = on_stage {
+            cb("Grid ready", 1.0);
+        }
         Ok(sim)
     }
 
     /// Open an existing Cratermaker `sim_dir` from disk.
     pub fn open(sim_dir: &Path) -> Result<Self> {
+        Self::open_with_cancel(sim_dir, None)
+    }
+
+    /// Cancellable variant of [`Self::open`].
+    pub fn open_with_cancel(sim_dir: &Path, cancel: Option<&AtomicBool>) -> Result<Self> {
+        check_cancelled(cancel)?;
         let mut config = if sim_dir.join("cratermaker.yaml").is_file() {
             SimulationConfig::from_yaml_file(sim_dir)?
         } else {
@@ -516,8 +619,12 @@ impl Simulation {
 
         let (grid_path, surf_path, count_path) = resolve_store_paths(sim_dir)?;
         let topo = read_grid_store(&grid_path)?;
-        let grid =
-            SurfaceGrid::from_topology(topo.node_lon, topo.node_lat, topo.face_node_connectivity)?;
+        let grid = SurfaceGrid::from_topology_cancellable(
+            topo.node_lon,
+            topo.node_lat,
+            topo.face_node_connectivity,
+            cancel,
+        )?;
         let local_region = read_grid_region(&grid_path, "local")?;
 
         let DerivedGridMetrics {
@@ -527,7 +634,7 @@ impl Simulation {
             edge_length_m,
             edge_face_distance_m,
             face_kdtree,
-        } = compute_grid_metrics(&grid, config.target.radius_m)?;
+        } = compute_grid_metrics_cancellable(&grid, config.target.radius_m, cancel)?;
 
         let surface_store = SurfaceStore::open_or_create(
             &surf_path,
@@ -573,8 +680,10 @@ impl Simulation {
             paused_run: None,
         };
 
+        check_cancelled(cancel)?;
         sim.rebuild_catalog_from_store()?;
         if !saved_ivs.is_empty() {
+            check_cancelled(cancel)?;
             sim.load_interval(latest_iv)?;
         }
         Ok(sim)
@@ -688,10 +797,34 @@ impl Simulation {
         deposit: &SubsurfaceDepositSpec,
         save_interval: bool,
     ) -> Result<usize> {
+        self.apply_subsurface_deposit_with_cancel(deposit, save_interval, None)
+    }
+
+    /// Cancellable variant of [`Self::apply_subsurface_deposit`].
+    pub fn apply_subsurface_deposit_with_cancel(
+        &mut self,
+        deposit: &SubsurfaceDepositSpec,
+        save_interval: bool,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<usize> {
+        check_cancelled(cancel)?;
         let local_faces = self
             .local_region
             .as_ref()
             .and_then(|r| r.face_indices.as_slice());
+        let (faces, _) = select_faces_and_area(
+            &deposit.shape,
+            self.grid.face_lon.as_slice().unwrap_or(&[]),
+            self.grid.face_lat.as_slice().unwrap_or(&[]),
+            self.face_area_m2.as_slice().unwrap_or(&[]),
+            local_faces,
+            self.config.target.radius_m,
+        );
+        check_cancelled(cancel)?;
+        if faces.is_empty() || deposit.thickness_m <= 0.0 {
+            return Ok(0);
+        }
+
         if self.composition.is_none() {
             self.config.subsurface.enabled = true;
             let mut reg_dummy = self.regolith_thickness.clone();
@@ -703,19 +836,8 @@ impl Simulation {
                 &mut reg_dummy,
             )?
             .unwrap_or_else(|| CompositionStack::new(self.grid.n_face));
+            check_cancelled(cancel)?;
             self.composition = Some(stack);
-        }
-
-        let (faces, _) = select_faces_and_area(
-            &deposit.shape,
-            self.grid.face_lon.as_slice().unwrap_or(&[]),
-            self.grid.face_lat.as_slice().unwrap_or(&[]),
-            self.face_area_m2.as_slice().unwrap_or(&[]),
-            local_faces,
-            self.config.target.radius_m,
-        );
-        if faces.is_empty() || deposit.thickness_m <= 0.0 {
-            return Ok(0);
         }
 
         if let Some(ref mut stack) = self.composition {
@@ -748,7 +870,20 @@ impl Simulation {
         spec: &ManualCraterSpec,
         save_as_new_interval: bool,
     ) -> Result<Option<SimCraterRecord>> {
+        self.emplace_crater_with_cancel(spec, save_as_new_interval, None)
+    }
+
+    /// Cancellable variant of [`Self::emplace_crater`]: if cancelled mid-formation, leaves surface
+    /// elevations, subsurface stratigraphy, crater tags, and RNG state completely untouched.
+    pub fn emplace_crater_with_cancel(
+        &mut self,
+        spec: &ManualCraterSpec,
+        save_as_new_interval: bool,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Option<SimCraterRecord>> {
+        check_cancelled(cancel)?;
         self.ensure_hfield_model()?;
+        let rng_before = self.rng.clone();
         let impact_model = build_impact_model(&self.config)?;
         let given = Given {
             velocity: spec.velocity_m_s,
@@ -804,14 +939,21 @@ impl Simulation {
         };
 
         let age = spec.age_ma.or(Some(self.config.time_ma));
-        let formed = self.form_single_sampled_crater(
+        let formed = match self.form_single_sampled_crater(
             (spec.lon_deg, spec.lat_deg),
             &impact,
             &morph,
             peak.as_ref(),
             age,
             spec.name.as_deref(),
-        )?;
+            cancel,
+        ) {
+            Ok(f) => f,
+            Err(e) => {
+                self.rng = rng_before;
+                return Err(e);
+            }
+        };
 
         if let Some(ref rec) = formed {
             self.catalog_craters.insert(rec.id, rec.clone());
@@ -865,7 +1007,19 @@ impl Simulation {
         if self.config.interval < self.max_saved_interval() {
             self.truncate_after(self.config.interval)?;
         }
+        if cancel.is_some_and(|f| f.load(Ordering::Relaxed)) {
+            return Ok(IntervalSummary {
+                interval: self.config.interval,
+                time_start_ma,
+                time_end_ma,
+                emplaced_count: 0,
+                observed_count: self.observed_craters.len(),
+                subpixel_applied: false,
+                cancelled: true,
+            });
+        }
         self.ensure_hfield_model()?;
+        let rng_entry = self.rng.clone();
 
         let prod_model = self
             .config
@@ -1064,8 +1218,21 @@ impl Simulation {
                     }
                 }
                 if k_sub > 0.0 && k_sub.is_finite() {
+                    if cancel.is_some_and(|f| f.load(Ordering::Relaxed)) {
+                        self.rng = rng_entry;
+                        return Ok(IntervalSummary {
+                            interval: self.config.interval,
+                            time_start_ma,
+                            time_end_ma,
+                            emplaced_count: 0,
+                            observed_count: self.observed_craters.len(),
+                            subpixel_applied: false,
+                            cancelled: true,
+                        });
+                    }
                     let k_arr = Array1::from_elem(self.grid.n_face, k_sub);
-                    let delta = {
+                    let comp_backup = self.composition.clone();
+                    let delta_res = {
                         let kview = make_global_kernel_view(
                             &self.grid,
                             &self.face_area_m2,
@@ -1073,12 +1240,30 @@ impl Simulation {
                             &self.edge_length_m,
                             &self.edge_face_distance_m,
                         );
-                        apply_diffusion_step(
+                        apply_diffusion_step_cancellable(
                             k_arr.view(),
                             self.face_elevation.view(),
                             &kview,
                             self.composition.as_mut(),
-                        )?
+                            cancel,
+                        )
+                    };
+                    let delta = match delta_res {
+                        Ok(d) => d,
+                        Err(CratermakerError::Cancelled(_)) => {
+                            self.composition = comp_backup;
+                            self.rng = rng_entry;
+                            return Ok(IntervalSummary {
+                                interval: self.config.interval,
+                                time_start_ma,
+                                time_end_ma,
+                                emplaced_count: 0,
+                                observed_count: self.observed_craters.len(),
+                                subpixel_applied: false,
+                                cancelled: true,
+                            });
+                        }
+                        Err(e) => return Err(e),
                     };
                     self.face_elevation += &delta;
                     if self.config.morphology.regolith_diffusion {
@@ -1220,8 +1405,9 @@ impl Simulation {
                 break;
             }
 
+            let rng_before = self.rng.clone();
             let (is_qmc, orig_idx) = state.merged_order[step_idx];
-            let formed_opt = if is_qmc {
+            let form_res = if is_qmc {
                 let entry = &state.qmc_active[orig_idx];
                 let age = state.qmc_times[orig_idx];
                 let given = Given::default();
@@ -1263,7 +1449,8 @@ impl Simulation {
                     peak.as_ref(),
                     Some(age),
                     Some(entry.name.as_str()),
-                )?
+                    cancel,
+                )
             } else {
                 let r_i = state.kept_rng_indices[orig_idx];
                 let nc = &state.sampled_rng[r_i];
@@ -1275,7 +1462,18 @@ impl Simulation {
                     nc.peak.as_ref(),
                     Some(age),
                     None,
-                )?
+                    cancel,
+                )
+            };
+            let formed_opt = match form_res {
+                Ok(f) => f,
+                Err(CratermakerError::Cancelled(_)) => {
+                    self.rng = rng_before;
+                    cancelled = true;
+                    paused_at = step_idx;
+                    break;
+                }
+                Err(e) => return Err(e),
             };
 
             let last_diam = formed_opt.as_ref().map_or(0.0, |r| r.diameter);
@@ -1349,6 +1547,17 @@ impl Simulation {
         &mut self,
         schedule: &RunScheduleSpec,
     ) -> Result<Option<SimCraterRecord>> {
+        self.step_single_sampled_crater_with_cancel(schedule, None)
+    }
+
+    /// Cancellable variant of [`Self::step_single_sampled_crater`].
+    pub fn step_single_sampled_crater_with_cancel(
+        &mut self,
+        schedule: &RunScheduleSpec,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Option<SimCraterRecord>> {
+        check_cancelled(cancel)?;
+        let rng_before = self.rng.clone();
         let min_pix = self.min_face_area_m2.sqrt().max(1.0);
         let d_lo = self
             .config
@@ -1422,7 +1631,13 @@ impl Simulation {
                 ..ManualCraterSpec::default()
             }
         };
-        self.emplace_crater(&spec, true)
+        match self.emplace_crater_with_cancel(&spec, true, cancel) {
+            Ok(res) => Ok(res),
+            Err(e) => {
+                self.rng = rng_before;
+                Err(e)
+            }
+        }
     }
 
     /// Reset all craters, counting records, and subsurface history back to pristine Interval 0
@@ -1509,6 +1724,7 @@ impl Simulation {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn form_single_sampled_crater(
         &mut self,
         location: (f64, f64),
@@ -1517,7 +1733,9 @@ impl Simulation {
         peak: Option<&crate::morphology::basicmoon::RealMoonPeak>,
         age_ma: Option<f64>,
         name: Option<&str>,
+        cancel: Option<&AtomicBool>,
     ) -> Result<Option<SimCraterRecord>> {
+        check_cancelled(cancel)?;
         let mtype_str = impact.morphology_type.as_str();
         let mut bm_crater = morph.crater(impact.diameter, mtype_str);
         bm_crater.transient_radius = Some(0.5 * impact.transient_diameter);
@@ -1574,16 +1792,19 @@ impl Simulation {
             n_edge: self.grid.n_edge,
             fill_value: INT_FILL_VALUE,
         };
+        check_cancelled(cancel)?;
         let (f_idx, n_idx, e_idx) = build_region_indices(ArrayView1::from(&seed_faces), &gconn)?;
         if f_idx.len() < 3 || n_idx.len() < 3 {
             return Ok(None);
         }
+        check_cancelled(cancel)?;
         let lconn = build_local_connectivity(
             ArrayView1::from(&f_idx),
             ArrayView1::from(&n_idx),
             ArrayView1::from(&e_idx),
             &gconn,
         )?;
+        check_cancelled(cancel)?;
 
         let (fd, fb, fpx, fpy) = compute_distances_and_bearings(
             self.grid.face_lon.view(),
@@ -1638,10 +1859,10 @@ impl Simulation {
             edge_face_connectivity: lconn.edge_face.view(),
         };
 
-        let local_cols = self.composition.as_mut().map(|comp| {
+        let local_cols = self.composition.as_ref().map(|comp| {
             f_idx
                 .iter()
-                .map(|&g| std::mem::replace(&mut comp.columns[g as usize], FaceColumn::new(0)))
+                .map(|&g| comp.columns[g as usize].clone())
                 .collect::<Vec<FaceColumn>>()
         });
         let mut state = CraterSurfaceState {
@@ -1737,6 +1958,7 @@ impl Simulation {
                 &mut self.rng,
             )?;
             let mut finished = hmodel.execute_prepared_batch(&[&job])?;
+            check_cancelled(cancel)?;
             let (rim, field, rho_max) = finished.pop().expect("single batch item");
             let wall_opt = match &job {
                 crate::morphology::realmoon_texture::PreparedHfieldJob::Finish {
@@ -1764,31 +1986,33 @@ impl Simulation {
                     min_wavelength_rho: min_wl,
                 },
             };
-            form_crater(
+            form_crater_cancellable(
                 &rm_model as &dyn CraterProfile,
                 &region_view,
                 &mut state,
                 &options,
+                cancel,
             )
         } else {
             let bm_model = BasicMoonModel { crater: &bm_crater };
-            form_crater(
+            form_crater_cancellable(
                 &bm_model as &dyn CraterProfile,
                 &region_view,
                 &mut state,
                 &options,
+                cancel,
             )
         };
+
+        let outcome = outcome_res?;
+        if outcome.conservation_factor.is_none() {
+            return Ok(None);
+        }
 
         if let (Some(comp), Some(local_cols)) = (&mut self.composition, state.composition.take()) {
             for (&g, col) in f_idx.iter().zip(local_cols) {
                 comp.columns[g as usize] = col;
             }
-        }
-
-        let outcome = outcome_res?;
-        if outcome.conservation_factor.is_none() {
-            return Ok(None);
         }
 
         for (k, &g) in f_idx.iter().enumerate() {
@@ -1920,7 +2144,7 @@ impl Simulation {
             None
         };
 
-        let (measurements, _) = tally_craters(
+        let (measurements, _) = tally_craters_cancellable(
             &inputs,
             self.face_elevation.view(),
             self.face_area_m2.view(),
@@ -1932,6 +2156,7 @@ impl Simulation {
             self.config.target.radius_m,
             active_faces,
             false,
+            None,
         )?;
 
         let final_scaling = build_final_scaling(&self.config)?;
@@ -2219,67 +2444,128 @@ fn build_impact_model(config: &SimulationConfig) -> Result<ImpactModel> {
     })
 }
 
-fn build_surface_mesh(
+fn build_surface_mesh_cancellable(
     config: &SimulationConfig,
     final_scaling: &FinalScaling,
+    cancel: Option<&AtomicBool>,
+    mut on_stage: Option<BuildStageCallback<'_>>,
 ) -> Result<(SurfaceGrid, Option<GridRegion>, Option<Array1<f64>>)> {
     let body_r = config.target.radius_m;
     match config.surface.model {
         SurfaceModelKind::Icosphere => {
-            let ico = build_icosphere_voronoi(config.surface.grid_level, INT_FILL_VALUE);
+            if let Some(cb) = on_stage.as_deref_mut() {
+                cb("Subdividing icosphere Voronoi mesh...", 0.12);
+            }
+            let ico = build_icosphere_voronoi_cancellable(
+                config.surface.grid_level,
+                INT_FILL_VALUE,
+                cancel,
+            )?;
+            if let Some(cb) = on_stage.as_deref_mut() {
+                cb("Deriving UGRID mesh connectivity...", 0.55);
+            }
             let fnc = Array2::from_shape_vec((ico.n_face, 6), ico.face_node_connectivity)
                 .map_err(|e| CratermakerError::DimensionMismatch(e.to_string()))?;
-            let grid = SurfaceGrid::from_topology(
+            let grid = SurfaceGrid::from_topology_cancellable(
                 Array1::from_vec(ico.node_lon),
                 Array1::from_vec(ico.node_lat),
                 fnc,
+                cancel,
             )?;
             Ok((grid, None, None))
         }
         SurfaceModelKind::Arbitrary => {
+            if let Some(cb) = on_stage.as_deref_mut() {
+                cb("Distributing Deserno sphere points...", 0.08);
+            }
             let target_nf = config.surface.arbitrary_n_face.max(12) as f64;
             let dist = (4.0 * PI / target_nf).sqrt();
-            let (xs, ys, zs) = distribute_points_deserno(dist, 1.0, (-180.0, 180.0), (-90.0, 90.0));
+            let (xs, ys, zs) = distribute_points_deserno_cancellable(
+                dist,
+                1.0,
+                (-180.0, 180.0),
+                (-90.0, 90.0),
+                cancel,
+            )?;
             let pts: Vec<[f64; 3]> = xs
                 .into_iter()
                 .zip(ys)
                 .zip(zs)
                 .map(|((x, y), z)| [x, y, z])
                 .collect();
-            let vor = build_spherical_voronoi(&pts, 1e-9, INT_FILL_VALUE)?;
+            let vor = if let Some(cb) = on_stage.as_deref_mut() {
+                let mut vor_cb = |f: f32| cb("Building spherical Voronoi dual...", 0.15 + 0.45 * f);
+                build_spherical_voronoi_cancellable(
+                    &pts,
+                    1e-9,
+                    INT_FILL_VALUE,
+                    cancel,
+                    Some(&mut vor_cb),
+                )?
+            } else {
+                build_spherical_voronoi_cancellable(&pts, 1e-9, INT_FILL_VALUE, cancel, None)?
+            };
+            if let Some(cb) = on_stage.as_deref_mut() {
+                cb("Deriving UGRID mesh connectivity...", 0.62);
+            }
             let fnc =
                 Array2::from_shape_vec((vor.n_face, vor.n_max_corners), vor.face_node_connectivity)
                     .map_err(|e| CratermakerError::DimensionMismatch(e.to_string()))?;
-            let grid = SurfaceGrid::from_topology(
+            let grid = SurfaceGrid::from_topology_cancellable(
                 Array1::from_vec(vor.node_lon),
                 Array1::from_vec(vor.node_lat),
                 fnc,
+                cancel,
             )?;
             Ok((grid, None, None))
         }
         SurfaceModelKind::HiResLocal => {
+            if let Some(cb) = on_stage.as_deref_mut() {
+                cb("Fitting superdomain & local cap points...", 0.08);
+            }
             let pix = config.surface.pix.max(1.0);
             let loc_r = config.surface.local_radius.max(2.0 * pix);
             let (llon, llat) = config.surface.local_location;
             let deg_params = config.morphology.degradation_params();
             let (slope, exponent) =
                 resolve_superdomain_params(config, final_scaling, pix, loc_r, &deg_params);
-            let (_, _, pts) = build_hireslocal_face_distribution(
-                pix, loc_r, body_r, llon, llat, slope, exponent,
+            let (_, _, pts) = build_hireslocal_face_distribution_cancellable(
+                pix, loc_r, body_r, llon, llat, slope, exponent, cancel,
             )?;
-            let vor = build_spherical_voronoi(&pts, 1e-8, INT_FILL_VALUE)?;
+            let vor = if let Some(cb) = on_stage.as_deref_mut() {
+                let mut vor_cb = |f: f32| cb("Building spherical Voronoi dual...", 0.18 + 0.42 * f);
+                build_spherical_voronoi_cancellable(
+                    &pts,
+                    1e-8,
+                    INT_FILL_VALUE,
+                    cancel,
+                    Some(&mut vor_cb),
+                )?
+            } else {
+                build_spherical_voronoi_cancellable(&pts, 1e-8, INT_FILL_VALUE, cancel, None)?
+            };
+            if let Some(cb) = on_stage.as_deref_mut() {
+                cb("Deriving UGRID mesh connectivity...", 0.62);
+            }
             let fnc =
                 Array2::from_shape_vec((vor.n_face, vor.n_max_corners), vor.face_node_connectivity)
                     .map_err(|e| CratermakerError::DimensionMismatch(e.to_string()))?;
-            let grid = SurfaceGrid::from_topology(
+            let grid = SurfaceGrid::from_topology_cancellable(
                 Array1::from_vec(vor.node_lon),
                 Array1::from_vec(vor.node_lat),
                 fnc,
+                cancel,
             )?;
+            if let Some(cb) = on_stage.as_deref_mut() {
+                cb("Extracting local high-resolution cap...", 0.74);
+            }
             let local_reg = build_local_cap_region(&grid, llon, llat, loc_r, body_r, pix)?;
             Ok((grid, Some(local_reg), None))
         }
         SurfaceModelKind::DataSurface => {
+            if let Some(cb) = on_stage.as_deref_mut() {
+                cb("Preparing DataSurface & superdomain...", 0.08);
+            }
             let pix = config.surface.pix.max(1.0);
             let loc_r = config.surface.local_radius.max(2.0 * pix);
             let (llon, llat) = config.surface.local_location;
@@ -2288,24 +2574,43 @@ fn build_surface_mesh(
                 resolve_superdomain_params(config, final_scaling, pix, loc_r, &deg_params);
 
             if config.surface.dem_files.is_empty() {
-                let (_, _, pts) = build_hireslocal_face_distribution(
-                    pix, loc_r, body_r, llon, llat, slope, exponent,
+                let (_, _, pts) = build_hireslocal_face_distribution_cancellable(
+                    pix, loc_r, body_r, llon, llat, slope, exponent, cancel,
                 )?;
-                let vor = build_spherical_voronoi(&pts, 1e-8, INT_FILL_VALUE)?;
+                let vor = if let Some(cb) = on_stage.as_deref_mut() {
+                    let mut vor_cb =
+                        |f: f32| cb("Building spherical Voronoi dual...", 0.18 + 0.42 * f);
+                    build_spherical_voronoi_cancellable(
+                        &pts,
+                        1e-8,
+                        INT_FILL_VALUE,
+                        cancel,
+                        Some(&mut vor_cb),
+                    )?
+                } else {
+                    build_spherical_voronoi_cancellable(&pts, 1e-8, INT_FILL_VALUE, cancel, None)?
+                };
+                if let Some(cb) = on_stage.as_deref_mut() {
+                    cb("Deriving UGRID mesh connectivity...", 0.62);
+                }
                 let fnc = Array2::from_shape_vec(
                     (vor.n_face, vor.n_max_corners),
                     vor.face_node_connectivity,
                 )
                 .map_err(|e| CratermakerError::DimensionMismatch(e.to_string()))?;
-                let grid = SurfaceGrid::from_topology(
+                let grid = SurfaceGrid::from_topology_cancellable(
                     Array1::from_vec(vor.node_lon),
                     Array1::from_vec(vor.node_lat),
                     fnc,
+                    cancel,
                 )?;
                 let local_reg = build_local_cap_region(&grid, llon, llat, loc_r, body_r, pix)?;
                 return Ok((grid, Some(local_reg), None));
             }
 
+            if let Some(cb) = on_stage.as_deref_mut() {
+                cb("Extracting local DEM raster patch...", 0.12);
+            }
             let dem_pathbufs: Vec<PathBuf> =
                 config.surface.dem_files.iter().map(PathBuf::from).collect();
             let dem_refs: Vec<&Path> = dem_pathbufs.iter().map(PathBuf::as_path).collect();
@@ -2318,6 +2623,13 @@ fn build_surface_mesh(
                 &config.target.name,
                 body_r,
             )?;
+            check_cancelled(cancel)?;
+            if patch.interior_lon_deg.len() as u64 > MAX_SAFE_GRID_FACES {
+                return Err(CratermakerError::InvalidInput(format!(
+                    "Extracted DEM patch has {} points, exceeding safety limit ({MAX_SAFE_GRID_FACES})",
+                    patch.interior_lon_deg.len()
+                )));
+            }
             let mut pts: Vec<[f64; 3]> = patch
                 .interior_lon_deg
                 .iter()
@@ -2326,8 +2638,15 @@ fn build_surface_mesh(
                 .collect();
 
             let theta_start = (loc_r + 0.5 * pix) / body_r;
-            let ext_north =
-                build_superdomain_rings(theta_start, pix, loc_r, body_r, slope, exponent);
+            let ext_north = build_superdomain_rings_cancellable(
+                theta_start,
+                pix,
+                loc_r,
+                body_r,
+                slope,
+                exponent,
+                cancel,
+            )?;
             let ext_rot = rotate_point_cloud_from_north_pole(&ext_north, llon, llat);
             pts.extend_from_slice(&ext_rot);
             pts.sort_unstable_by(|a, b| {
@@ -2336,21 +2655,42 @@ fn build_surface_mesh(
                     .then_with(|| a[2].total_cmp(&b[2]))
             });
             pts.dedup();
+            check_cancelled(cancel)?;
 
-            let vor = build_spherical_voronoi(&pts, 1e-8, INT_FILL_VALUE)?;
+            let vor = if let Some(cb) = on_stage.as_deref_mut() {
+                let mut vor_cb = |f: f32| cb("Building spherical Voronoi dual...", 0.22 + 0.38 * f);
+                build_spherical_voronoi_cancellable(
+                    &pts,
+                    1e-8,
+                    INT_FILL_VALUE,
+                    cancel,
+                    Some(&mut vor_cb),
+                )?
+            } else {
+                build_spherical_voronoi_cancellable(&pts, 1e-8, INT_FILL_VALUE, cancel, None)?
+            };
+            if let Some(cb) = on_stage.as_deref_mut() {
+                cb("Deriving UGRID mesh connectivity...", 0.62);
+            }
             let fnc =
                 Array2::from_shape_vec((vor.n_face, vor.n_max_corners), vor.face_node_connectivity)
                     .map_err(|e| CratermakerError::DimensionMismatch(e.to_string()))?;
-            let grid = SurfaceGrid::from_topology(
+            let grid = SurfaceGrid::from_topology_cancellable(
                 Array1::from_vec(vor.node_lon),
                 Array1::from_vec(vor.node_lat),
                 fnc,
+                cancel,
             )?;
             let local_reg = build_local_cap_region(&grid, llon, llat, loc_r, body_r, pix)?;
 
+            if let Some(cb) = on_stage {
+                cb("Sampling DEM elevations onto mesh...", 0.74);
+            }
+            check_cancelled(cancel)?;
             let flons = grid.face_lon.as_slice().unwrap_or(&[]);
             let flats = grid.face_lat.as_slice().unwrap_or(&[]);
             let sampled_local = patch.sample_lonlat(flons, flats);
+            check_cancelled(cancel)?;
             let super_elev = if let Some(ref sd_file) = config.surface.superdomain_dem_file
                 && !sd_file.trim().is_empty()
             {
@@ -2369,6 +2709,9 @@ fn build_surface_mesh(
             let lat0 = llat.to_radians();
             let mut face_elev = Array1::<f64>::zeros(grid.n_face);
             for f in 0..grid.n_face {
+                if f & 0x7FFF == 0 {
+                    check_cancelled(cancel)?;
+                }
                 let d = compute_one_distance(
                     lon0,
                     lat0,
@@ -3049,6 +3392,101 @@ mod tests {
         sim.composition = None;
         sim.load_interval(99).expect("load legacy composition key");
         assert!(sim.composition.is_some());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cancelled_grid_rebuild_preserves_existing_sim_dir_and_cancelled_emplace_is_atomic() {
+        let tmp = std::env::temp_dir().join(format!(
+            "cm_cancel_preservation_test_{}_{}",
+            std::process::id(),
+            43
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+
+        let mut cfg = SimulationConfig {
+            sim_dir: tmp.clone(),
+            seed: Some(777),
+            ..SimulationConfig::default()
+        };
+        cfg.surface.grid_level = 4;
+        cfg.subsurface.enabled = true;
+        cfg.subsurface.initial_regolith_m = 6.0;
+
+        let mut sim = Simulation::create(cfg.clone()).expect("initial create");
+        let rec = sim
+            .emplace_crater(
+                &ManualCraterSpec {
+                    lon_deg: 10.0,
+                    lat_deg: -5.0,
+                    diameter_m: Some(280_000.0),
+                    ..ManualCraterSpec::default()
+                },
+                true,
+            )
+            .expect("emplace initial crater")
+            .expect("crater formed");
+        assert_eq!(sim.max_saved_interval(), 1);
+
+        // Snapshot state before a cancelled manual crater emplacement
+        let pre_elev = sim.face_elevation.clone();
+        let pre_reg = sim.regolith_thickness.clone();
+        let pre_rng = get_state(&sim.rng);
+        let pre_col0_reg = sim.composition.as_ref().unwrap().columns[0].regolith_thickness(0.5);
+        let pre_cancelled = AtomicBool::new(true);
+        let err = sim
+            .emplace_crater_with_cancel(
+                &ManualCraterSpec {
+                    lon_deg: 10.0,
+                    lat_deg: -5.0,
+                    diameter_m: Some(320_000.0),
+                    ..ManualCraterSpec::default()
+                },
+                true,
+                Some(&pre_cancelled),
+            )
+            .expect_err("must cancel immediately");
+        assert!(err.is_cancelled());
+        assert_eq!(sim.face_elevation, pre_elev);
+        assert_eq!(sim.regolith_thickness, pre_reg);
+        assert_eq!(get_state(&sim.rng), pre_rng);
+        assert_eq!(
+            sim.composition.as_ref().unwrap().columns[0].regolith_thickness(0.5),
+            pre_col0_reg
+        );
+        assert_eq!(sim.max_saved_interval(), 1);
+        drop(sim);
+
+        // Attempt a mid-build cancelled rebuild on the same `sim_dir`
+        let mut rebuild_cfg = cfg;
+        rebuild_cfg.surface.model = SurfaceModelKind::Arbitrary;
+        rebuild_cfg.surface.arbitrary_n_face = 40_000;
+        let rebuild_cancel = AtomicBool::new(false);
+        let mut stage_cb = |_msg: &str, frac: f32| {
+            if frac >= 0.15 {
+                rebuild_cancel.store(true, Ordering::Relaxed);
+            }
+        };
+        let rebuild_res = Simulation::create_with_options(
+            rebuild_cfg,
+            Some(&rebuild_cancel),
+            Some(&mut stage_cb),
+        );
+        assert!(rebuild_res.is_err());
+        assert!(rebuild_res.err().unwrap().is_cancelled());
+
+        // Existing `sim_dir` must still open cleanly at Interval 1 with `rec` intact and no staging dirs!
+        let reopened = Simulation::open(&tmp).expect("reopen preserved sim_dir");
+        assert_eq!(reopened.saved_intervals(), vec![0, 1]);
+        assert!(reopened.catalog_craters.contains_key(&rec.id));
+        for entry in fs::read_dir(&tmp).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            assert!(
+                !name.starts_with(".data.staging"),
+                "leftover staging dir: {name}"
+            );
+        }
 
         let _ = fs::remove_dir_all(&tmp);
     }

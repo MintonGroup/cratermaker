@@ -688,7 +688,7 @@ class CratermakerBase:
         p.mkdir(parents=True, exist_ok=True)
         p = p.resolve()
         with contextlib.suppress(ValueError):
-            p = p.relative_to(Path.cwd())
+            p = p.relative_to(Path.cwd().resolve())
         self._simdir = p
         _RESOLVED_SIMDIRS[id(p)] = p
         return

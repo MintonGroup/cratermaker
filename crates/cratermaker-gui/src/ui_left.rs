@@ -15,8 +15,9 @@ use crate::{EmplaceSizeMode, ExecutionMode};
 use cratermaker_core::counting::sfd::STANDARD_REF_DIAMETERS_M;
 use cratermaker_core::scaling::MATERIAL_CATALOGUE;
 use cratermaker_core::simulation::{
-    IntervalSubdivisionMode, MorphologyModelKind, ProductionModelKind, ProjectileModelKind,
-    RunScheduleMode, ScalingModelKind, SurfaceModelKind,
+    GridResourceEstimate, GridResourceSeverity, IntervalSubdivisionMode, MAX_SAFE_GRID_FACES,
+    MorphologyModelKind, ProductionModelKind, ProjectileModelKind, RunScheduleMode,
+    ScalingModelKind, SurfaceModelKind, format_byte_size, format_element_count,
 };
 use cratermaker_core::subsurface::TransportMode;
 use cratermaker_core::target::TARGET_CATALOGUE;
@@ -405,14 +406,16 @@ pub fn build_target_surface_dialog(app: &CratermakerApp) -> Element<'_, Message>
     .spacing(6)
     .width(Length::FillPortion(1));
 
+    let est = v.config.estimate_grid_resources();
+
     match v.config.surface.model {
         SurfaceModelKind::Icosphere => {
             let gl = v.config.surface.grid_level;
-            let nf = v.config.surface.estimated_faces(v.config.target.radius_m);
-            let px_km = v.config.surface.estimated_pix_m(v.config.target.radius_m) * 1e-3;
+            let nf_str = format_element_count(est.total_faces);
+            let px_str = format_resolution_m(est.effective_pix_m);
             surf_col = surf_col
                 .push(
-                    text(format!("Grid level: {gl} ({nf} faces, ~{px_km:.1} km/px)"))
+                    text(format!("Grid level: {gl} ({nf_str} faces, ~{px_str}/cell)"))
                         .size(11)
                         .style(text::secondary),
                 )
@@ -539,34 +542,58 @@ pub fn build_target_surface_dialog(app: &CratermakerApp) -> Element<'_, Message>
     .spacing(8)
     .align_y(Alignment::Center);
 
-    let mut action_row = row![Space::new().width(Length::Fill)]
-        .spacing(8)
-        .align_y(Alignment::Center);
-    if v.grid_locked {
-        action_row = action_row.push(
-            button(text("Cancel").size(12))
-                .padding([6, 12])
-                .style(button::secondary)
-                .on_press_maybe((!busy).then_some(Message::CloseSurfaceSetupDialog)),
-        );
-    }
-    let build_label = if busy {
-        "Building Surface Grid..."
-    } else if v.grid_locked {
-        "Replace Existing & Build Surface Grid"
-    } else {
-        "Build Surface Grid"
-    };
-    action_row = action_row.push(
-        button(text(build_label).size(12.5))
+    let estimate_panel = build_grid_resource_estimate_box(&est);
+    let blocked_by_limits = est.pix_below_precision_limit || est.total_faces > MAX_SAFE_GRID_FACES;
+    let cancelling = app.worker.as_ref().is_some_and(|w| w.is_cancelling());
+
+    let action_row = if busy {
+        row![
+            text(&v.status_text).size(11.5).style(text::secondary),
+            Space::new().width(Length::Fill),
+            button(
+                text(if cancelling {
+                    "Cancelling..."
+                } else {
+                    "✕  Cancel Build"
+                })
+                .size(12.5),
+            )
             .padding([7, 16])
-            .style(if v.grid_locked {
-                button::danger
-            } else {
-                button::primary
-            })
-            .on_press_maybe((!busy).then_some(Message::Left(LeftMsg::BuildSurfaceGrid))),
-    );
+            .style(button::danger)
+            .on_press_maybe((!cancelling).then_some(Message::CancelActiveWorker)),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+    } else {
+        let mut r = row![Space::new().width(Length::Fill)]
+            .spacing(8)
+            .align_y(Alignment::Center);
+        if v.grid_locked {
+            r = r.push(
+                button(text("Close").size(12))
+                    .padding([6, 12])
+                    .style(button::secondary)
+                    .on_press(Message::CloseSurfaceSetupDialog),
+            );
+        }
+        let build_label = if v.grid_locked {
+            "Replace Existing & Build Surface Grid"
+        } else {
+            "Build Surface Grid"
+        };
+        r.push(
+            button(text(build_label).size(12.5))
+                .padding([7, 16])
+                .style(if v.grid_locked {
+                    button::danger
+                } else {
+                    button::primary
+                })
+                .on_press_maybe(
+                    (!blocked_by_limits).then_some(Message::Left(LeftMsg::BuildSurfaceGrid)),
+                ),
+        )
+    };
 
     let mut card_col = column![
         row![
@@ -592,6 +619,7 @@ pub fn build_target_surface_dialog(app: &CratermakerApp) -> Element<'_, Message>
             .spacing(14)
             .height(Length::Shrink),
         rule::horizontal(1),
+        estimate_panel,
         action_row,
     ]
     .spacing(10);
@@ -1412,12 +1440,32 @@ fn build_three_way_execution_card(app: &CratermakerApp) -> Element<'_, Message> 
                     ))
                     .size(10)
                     .style(text::secondary),
-                )
-                .push(
+                );
+            if running {
+                let cancelling = app.worker.as_ref().is_some_and(|w| w.is_cancelling());
+                body = body.push(
+                    column![
+                        button(
+                            text(if cancelling {
+                                "Cancelling..."
+                            } else {
+                                "✕  Cancel Operation"
+                            })
+                            .size(12),
+                        )
+                        .padding([6, 12])
+                        .width(Length::Fill)
+                        .style(button::danger)
+                        .on_press_maybe((!cancelling).then_some(Message::CancelActiveWorker)),
+                        progress_bar(0.0..=1.0, app.worker_progress_frac).girth(PROGRESS_BAR_GIRTH),
+                    ]
+                    .spacing(5),
+                );
+            } else {
+                body = body.push(
                     row![
                         red_circle_action_button(
-                            (!running && !read_only_watch)
-                                .then_some(Message::Left(LeftMsg::EmplaceManualNow)),
+                            (!read_only_watch).then_some(Message::Left(LeftMsg::EmplaceManualNow)),
                         ),
                         column![
                             text("Emplace Crater").size(12),
@@ -1430,6 +1478,7 @@ fn build_three_way_execution_card(app: &CratermakerApp) -> Element<'_, Message> 
                     .spacing(10)
                     .align_y(Alignment::Center),
                 );
+            }
         }
 
         ExecutionMode::Populate => {
@@ -1726,14 +1775,49 @@ fn build_run_or_pause_controls<'a>(
     start_msg: Message,
 ) -> Element<'a, Message> {
     if running {
-        column![
+        let cancelling = app.worker.as_ref().is_some_and(|w| w.is_cancelling());
+        let supports_pause = app.worker.as_ref().is_some_and(|w| w.supports_pause());
+        let controls_row = if supports_pause {
             row![
-                button(text("||  Pause Simulation").size(12))
-                    .padding([6, 12])
-                    .width(Length::Fill)
+                button(text("||  Pause").size(12))
+                    .padding([6, 10])
+                    .width(Length::FillPortion(3))
                     .style(button::warning)
-                    .on_press(Message::Left(LeftMsg::PauseSimulation)),
-            ],
+                    .on_press_maybe(
+                        (!cancelling).then_some(Message::Left(LeftMsg::PauseSimulation)),
+                    ),
+                button(
+                    text(if cancelling {
+                        "Cancelling..."
+                    } else {
+                        "✕  Cancel"
+                    })
+                    .size(12),
+                )
+                .padding([6, 10])
+                .width(Length::FillPortion(2))
+                .style(button::danger)
+                .on_press_maybe((!cancelling).then_some(Message::CancelActiveWorker)),
+            ]
+            .spacing(6)
+        } else {
+            row![
+                button(
+                    text(if cancelling {
+                        "Cancelling..."
+                    } else {
+                        "✕  Cancel Operation"
+                    })
+                    .size(12),
+                )
+                .padding([6, 12])
+                .width(Length::Fill)
+                .style(button::danger)
+                .on_press_maybe((!cancelling).then_some(Message::CancelActiveWorker)),
+            ]
+        };
+        column![
+            controls_row,
             progress_bar(0.0..=1.0, app.worker_progress_frac).girth(PROGRESS_BAR_GIRTH),
         ]
         .spacing(5)
@@ -1818,6 +1902,102 @@ fn red_circle_action_button(on_press: Option<Message>) -> Element<'static, Messa
             st
         })
         .on_press_maybe(on_press)
+        .into()
+}
+
+fn format_resolution_m(pix_m: f64) -> String {
+    if pix_m >= 1_000.0 {
+        format!("{:.2} km", pix_m * 1e-3)
+    } else if pix_m >= 10.0 {
+        format!("{pix_m:.1} m")
+    } else {
+        format!("{pix_m:.2} m")
+    }
+}
+
+fn build_grid_resource_estimate_box(est: &GridResourceEstimate) -> Element<'static, Message> {
+    let (badge_label, badge_style): (&'static str, fn(&Theme) -> text::Style) = match est.severity {
+        GridResourceSeverity::Nominal => ("Nominal", text::success),
+        GridResourceSeverity::Moderate => ("Moderate", text::primary),
+        GridResourceSeverity::Heavy => ("Heavy — High RAM/CPU", text::warning),
+        GridResourceSeverity::Extreme => ("Extreme / Exceeds Limit", text::danger),
+    };
+
+    let cell_str = format_resolution_m(est.effective_pix_m);
+    let topology_line = if let (Some(loc), Some(sup)) = (est.local_faces, est.superdomain_faces) {
+        format!(
+            "Topology: {} faces ({} local + {} superdomain)  •  {} nodes  •  cell ≈ {cell_str}",
+            format_element_count(est.total_faces),
+            format_element_count(loc),
+            format_element_count(sup),
+            format_element_count(est.total_nodes),
+        )
+    } else {
+        format!(
+            "Topology: {} faces  •  {} nodes  •  {} edges  •  cell ≈ {cell_str}",
+            format_element_count(est.total_faces),
+            format_element_count(est.total_nodes),
+            format_element_count(est.total_edges),
+        )
+    };
+
+    let ram_line = format!(
+        "Memory (RAM): ~{} active  •  ~{} peak during grid build",
+        format_byte_size(est.steady_ram_bytes),
+        format_byte_size(est.peak_build_ram_bytes),
+    );
+    let disk_line = format!(
+        "Disk (Zarr):  ~{} initial (grid + Interval 0)  •  +~{} / saved interval",
+        format_byte_size(est.initial_disk_bytes),
+        format_byte_size(est.per_interval_disk_bytes),
+    );
+
+    let mut col = column![
+        row![
+            text("ESTIMATED GRID RESOURCES").size(10.5),
+            Space::new().width(Length::Fill),
+            text(badge_label).size(11).style(badge_style),
+        ]
+        .align_y(Alignment::Center),
+        text(topology_line).size(11).style(text::secondary),
+        text(ram_line).size(11).style(text::secondary),
+        text(disk_line).size(11).style(text::secondary),
+    ]
+    .spacing(3);
+
+    if let Some(warn) = est.warning_message() {
+        let warn_style: fn(&Theme) -> text::Style = if est.severity == GridResourceSeverity::Extreme
+        {
+            text::danger
+        } else {
+            text::warning
+        };
+        col = col.push(text(warn).size(11).style(warn_style));
+    }
+
+    let severity = est.severity;
+    container(col)
+        .padding([8, 11])
+        .width(Length::Fill)
+        .style(move |theme: &Theme| {
+            let ext = theme.extended_palette();
+            let border_color = match severity {
+                GridResourceSeverity::Nominal | GridResourceSeverity::Moderate => {
+                    ext.background.strong.color
+                }
+                GridResourceSeverity::Heavy => ext.warning.base.color,
+                GridResourceSeverity::Extreme => ext.danger.base.color,
+            };
+            container::Style {
+                background: Some(ext.background.weak.color.into()),
+                border: Border {
+                    color: border_color,
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                ..Default::default()
+            }
+        })
         .into()
 }
 

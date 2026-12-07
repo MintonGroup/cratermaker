@@ -7,14 +7,14 @@ Cratermaker
 Simulate the evolution of a landscape dominated by impact bombardment.
 
 **Useful links**:
-:ref:`Download Desktop App <download>` |
 :ref:`Python / CLI Installation <ug-installation>` |
 `Code Repository <https://github.com/MintonGroup/cratermaker>`__ |
 `Issues <https://github.com/MintonGroup/cratermaker/issues>`__ |
 `Discussions <https://github.com/MintonGroup/cratermaker/discussions>`__ |
 `Releases <https://github.com/MintonGroup/cratermaker/releases>`__
 
-.. raw:: html
+.. Desktop installer download hero disabled until code signing is set up.
+   To re-enable, replace these two lines with ".. raw:: html".
 
    <div class="cm-download-hero" id="cm-download-hero">
      <div class="cm-download-hero-copy">
@@ -121,7 +121,6 @@ Simulate the evolution of a landscape dominated by impact bombardment.
    :hidden:
    :caption: For users
 
-   Download Desktop App <download>
    Installation <user-guide/installation>
    User Guide <user-guide/index>
    Gallery <auto_examples/index>

@@ -7,7 +7,9 @@ use cratermaker_core::CratermakerError;
 use cratermaker_core::crater::Crater;
 use cratermaker_core::morphology::basicmoon::BasicMoonCrater;
 use numpy::PyReadonlyArray1;
-use pyo3::exceptions::{PyAttributeError, PyIOError, PyIndexError, PyKeyError, PyValueError};
+use pyo3::exceptions::{
+    PyAttributeError, PyIOError, PyIndexError, PyKeyError, PyKeyboardInterrupt, PyValueError,
+};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString};
 use std::collections::BTreeMap;
@@ -47,6 +49,7 @@ pub fn to_py_err(err: CratermakerError) -> PyErr {
         CratermakerError::IndexOutOfBounds(msg) => PyIndexError::new_err(msg),
         CratermakerError::NotFound(msg) => PyKeyError::new_err(msg),
         CratermakerError::Storage(msg) => PyIOError::new_err(msg),
+        CratermakerError::Cancelled(msg) => PyKeyboardInterrupt::new_err(msg),
     }
 }
 

@@ -163,9 +163,19 @@ class TestCrater(unittest.TestCase):
             )
             scc_files = list(sim.counting.export_dir.glob("*.scc"))
             self.assertGreaterEqual(len(scc_files), 1)
+            # Exported .scc must always be valid strict UTF-8 (including '<km²>' on Windows)
+            scc_text = scc_files[0].read_bytes().decode("utf-8")
+            self.assertIn("<km²>", scc_text)
             loaded = Crater.from_file(scc_files[0])
             self.assertEqual(len(loaded), 1)
             self.assertAlmostEqual(loaded[0].diameter, 1000.0, delta=20.0)
+
+            # Legacy CP-1252 encoded .scc files (lone 0xb2 byte for '²') must also load cleanly
+            cp1252_scc = scc_files[0].parent / "legacy_cp1252.scc"
+            cp1252_scc.write_bytes(scc_text.encode("cp1252"))
+            loaded_cp1252 = Crater.from_file(cp1252_scc)
+            self.assertEqual(len(loaded_cp1252), 1)
+            self.assertAlmostEqual(loaded_cp1252[0].diameter, 1000.0, delta=20.0)
 
             fb_diams, fb_lons, fb_lats = _read_scc_columns_fallback(scc_files[0])
             self.assertEqual(len(fb_diams), 1)

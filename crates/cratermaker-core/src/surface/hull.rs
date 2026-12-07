@@ -1,8 +1,11 @@
 //! Pure-Rust 3D spherical convex hull / spherical Delaunay triangulation on `S^2`
 //! with Shewchuk adaptive exact geometric predicates (`robust` crate) and BRIO Morton spatial ordering.
 
-use crate::surface::meshgen::{SphericalVoronoiMesh, build_spherical_voronoi_from_hull};
-use crate::{CratermakerError, Result};
+use crate::surface::meshgen::{
+    SphericalVoronoiMesh, build_spherical_voronoi_from_hull_cancellable,
+};
+use crate::{CratermakerError, Result, check_cancelled};
+use std::sync::atomic::AtomicBool;
 
 #[inline]
 fn to_coord(p: [f64; 3]) -> robust::Coord3D<f64> {
@@ -368,6 +371,16 @@ fn lawson_flip_stack(
 ///
 /// Returns `(2 * n_unique - 4)` outward-CCW triangles `[i, j, k]`.
 pub fn spherical_convex_hull(points: &[[f64; 3]]) -> Result<Vec<[i32; 3]>> {
+    spherical_convex_hull_cancellable(points, None, None)
+}
+
+/// Cancellable variant of [`spherical_convex_hull`] with optional `[0.0, 1.0]` progress reporting.
+pub fn spherical_convex_hull_cancellable(
+    points: &[[f64; 3]],
+    cancel: Option<&AtomicBool>,
+    mut on_progress: Option<&mut dyn FnMut(f32)>,
+) -> Result<Vec<[i32; 3]>> {
+    check_cancelled(cancel)?;
     let n = points.len();
     if n < 4 {
         return Err(CratermakerError::InvalidInput(
@@ -378,6 +391,9 @@ pub fn spherical_convex_hull(points: &[[f64; 3]]) -> Result<Vec<[i32; 3]>> {
     // Normalize every input vector onto S^2
     let mut pts = Vec::with_capacity(n);
     for (idx, &p) in points.iter().enumerate() {
+        if idx & 0x3FFF == 0 {
+            check_cancelled(cancel)?;
+        }
         let norm2 = p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
         if !(norm2 > 0.0 && norm2.is_finite()) {
             return Err(CratermakerError::InvalidInput(format!(
@@ -389,6 +405,7 @@ pub fn spherical_convex_hull(points: &[[f64; 3]]) -> Result<Vec<[i32; 3]>> {
     }
 
     let ([u, v, w, d], ray_origin) = find_seed_tetrahedron(&pts)?;
+    check_cancelled(cancel)?;
     let o_vec = ray_origin.unwrap_or([0.0, 0.0, 0.0]);
 
     // Preallocate flat triangle vertex array (`tris`) and twin half-edge array (`opp`)
@@ -408,10 +425,20 @@ pub fn spherical_convex_hull(points: &[[f64; 3]]) -> Result<Vec<[i32; 3]>> {
     opp.extend_from_slice(&[5, 8, 11, 10, 6, 0, 4, 9, 1, 7, 3, 2]);
 
     let order = build_brio_morton_order(&pts, [u, v, w, d]);
+    check_cancelled(cancel)?;
+    let order_len = order.len().max(1);
     let mut cur_tri = 0usize;
     let mut stack: Vec<usize> = Vec::with_capacity(64);
 
-    for p_idx in order {
+    for (step_idx, p_idx) in order.into_iter().enumerate() {
+        if step_idx & 0xFFF == 0 {
+            check_cancelled(cancel)?;
+            if step_idx & 0x3FFF == 0
+                && let Some(cb) = on_progress.as_deref_mut()
+            {
+                cb((step_idx as f32 / order_len as f32) * 0.95);
+            }
+        }
         let p = pts[p_idx];
         let p_u32 = p_idx as u32;
 
@@ -645,6 +672,9 @@ pub fn spherical_convex_hull(points: &[[f64; 3]]) -> Result<Vec<[i32; 3]>> {
     // Final global verification sweep over all half-edges to guarantee 100% global convexity
     stack.clear();
     for he in 0..tris.len() {
+        if he & 0x3FFF == 0 {
+            check_cancelled(cancel)?;
+        }
         if he < opp[he] {
             let a = tris[he] as usize;
             let b = tris[next_he(he)] as usize;
@@ -656,7 +686,12 @@ pub fn spherical_convex_hull(points: &[[f64; 3]]) -> Result<Vec<[i32; 3]>> {
         }
     }
     if !stack.is_empty() {
+        check_cancelled(cancel)?;
         lawson_flip_stack(&pts, ray_origin, &mut tris, &mut opp, &mut stack, None);
+    }
+    check_cancelled(cancel)?;
+    if let Some(cb) = on_progress {
+        cb(1.0);
     }
 
     let out: Vec<[i32; 3]> = tris
@@ -675,8 +710,23 @@ pub fn build_spherical_voronoi(
     merge_tolerance: f64,
     fill_value: i64,
 ) -> Result<SphericalVoronoiMesh> {
+    build_spherical_voronoi_cancellable(points, merge_tolerance, fill_value, None, None)
+}
+
+/// Cancellable variant of [`build_spherical_voronoi`] with optional `[0.0, 1.0]` progress reporting.
+pub fn build_spherical_voronoi_cancellable(
+    points: &[[f64; 3]],
+    merge_tolerance: f64,
+    fill_value: i64,
+    cancel: Option<&AtomicBool>,
+    mut on_progress: Option<&mut dyn FnMut(f32)>,
+) -> Result<SphericalVoronoiMesh> {
+    check_cancelled(cancel)?;
     let mut unit_pts = Vec::with_capacity(points.len());
     for (idx, &p) in points.iter().enumerate() {
+        if idx & 0x3FFF == 0 {
+            check_cancelled(cancel)?;
+        }
         let norm2 = p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
         if !(norm2 > 0.0 && norm2.is_finite()) {
             return Err(CratermakerError::InvalidInput(format!(
@@ -686,13 +736,26 @@ pub fn build_spherical_voronoi(
         let inv = 1.0 / norm2.sqrt();
         unit_pts.push([p[0] * inv, p[1] * inv, p[2] * inv]);
     }
-    let simplices = spherical_convex_hull(&unit_pts)?;
-    Ok(build_spherical_voronoi_from_hull(
+    let simplices = if let Some(cb) = on_progress.as_deref_mut() {
+        let mut hull_cb = |f: f32| cb(f * 0.70);
+        spherical_convex_hull_cancellable(&unit_pts, cancel, Some(&mut hull_cb))?
+    } else {
+        spherical_convex_hull_cancellable(&unit_pts, cancel, None)?
+    };
+    if let Some(cb) = on_progress.as_deref_mut() {
+        cb(0.75);
+    }
+    let vor = build_spherical_voronoi_from_hull_cancellable(
         &unit_pts,
         &simplices,
         merge_tolerance,
         fill_value,
-    ))
+        cancel,
+    )?;
+    if let Some(cb) = on_progress {
+        cb(1.0);
+    }
+    Ok(vor)
 }
 
 #[cfg(test)]

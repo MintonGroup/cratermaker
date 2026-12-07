@@ -10,7 +10,8 @@ Cratermaker is designed to be both user-friendly and highly configurable, ensuri
 
 Cratermaker is a Python package that requires **Python 3.12 or later** on macOS, Linux, and Windows. Its performance-critical numerical, mesh, and storage engines are written in Rust (built with `Maturin <https://www.maturin.rs/>`__). Pre-built wheels on PyPI include the compiled Rust extension, so you only need a Rust toolchain if you are installing from source or on a platform without a pre-built wheel.
 
-.. tip::
+.. Desktop installer tip disabled until code signing is set up.
+   To re-enable, replace these two lines with ".. tip::".
 
     **Looking for the standalone 3D desktop GUI?** You can install **Cratermaker Desktop** directly using native ``.pkg`` (macOS Apple Silicon), ``.msi`` (Windows), ``.deb`` (Ubuntu/Debian), or ``.rpm`` (RHEL/Rocky/Fedora) installers without setting up Python—see :ref:`download`.
 

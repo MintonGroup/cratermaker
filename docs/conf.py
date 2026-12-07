@@ -62,7 +62,7 @@ templates_path = ["_templates"]
 
 # List of patterns, relative to source directory, that match files and
 # directories to ignore when looking for source files.
-exclude_patterns = ["_build", "_prerendered", "Thumbs.db", ".DS_Store", "**.ipynb_checkpoints"]
+exclude_patterns = ["_build", "_prerendered", "Thumbs.db", ".DS_Store", "**.ipynb_checkpoints", "download.rst"]  # download.rst disabled until installer code signing is set up
 
 
 # The name of the Pygments (syntax highlighting) style to use.

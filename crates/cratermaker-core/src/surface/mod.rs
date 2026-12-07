@@ -14,9 +14,10 @@ pub mod slope;
 pub mod storage;
 pub mod vtksz;
 
-pub(crate) use diffusion::apply_diffusion_with_topology;
+pub(crate) use diffusion::apply_diffusion_with_topology_cancellable;
 pub use diffusion::{
-    DiffusionTopology, apply_diffusion, apply_diffusion_step, apply_diffusion_with_transfers,
+    DiffusionTopology, apply_diffusion, apply_diffusion_step, apply_diffusion_step_cancellable,
+    apply_diffusion_with_transfers,
 };
 pub use geodesy::*;
 pub use noise::{
@@ -25,7 +26,7 @@ pub use noise::{
 };
 pub use reference::{fit_reference_plane, reference_surface};
 pub use region::*;
-pub(crate) use slope::slope_collapse_with_topology;
+pub(crate) use slope::slope_collapse_with_topology_cancellable;
 pub use slope::{
     compute_azimuthal_gradient, compute_radial_gradient, compute_slope, slope_collapse,
     slope_collapse_field, slope_collapse_field_with_transfers, slope_collapse_step,
