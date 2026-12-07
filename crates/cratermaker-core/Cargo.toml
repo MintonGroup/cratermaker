@@ -21,7 +21,7 @@ realfft = "3.4"
 robust = "1.2"
 rustc-hash = "2.1"
 base64 = "0.22"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 zarrs = { version = "0.23", default-features = false, features = ["filesystem", "zstd", "gzip", "crc32c"] }
 arrow-array = "54"
 arrow-schema = "54"
