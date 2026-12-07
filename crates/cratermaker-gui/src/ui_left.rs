@@ -420,7 +420,7 @@ pub fn build_target_surface_dialog(app: &CratermakerApp) -> Element<'_, Message>
                     slider(1.0..=12.0, gl as f32, |val| {
                         Message::Left(LeftMsg::SurfaceGridLevelChanged(val))
                     })
-                    .step(1.0),
+                    .step(1.0_f32),
                 );
         }
         SurfaceModelKind::HiResLocal | SurfaceModelKind::DataSurface => {

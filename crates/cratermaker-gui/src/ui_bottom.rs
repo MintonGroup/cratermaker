@@ -123,7 +123,7 @@ pub fn build_bottom_dock(app: &CratermakerApp) -> Element<'_, Message> {
         slider(0.0..=max_slider, cur_idx as f32, |val| {
             Message::Bottom(BottomMsg::TimelineScrub(val))
         })
-        .step(1.0)
+        .step(1.0_f32)
         .width(Length::Fill)
         .into()
     } else {
