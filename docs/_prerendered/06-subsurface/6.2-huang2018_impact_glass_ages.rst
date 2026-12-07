@@ -27,17 +27,21 @@ This example uses Cratermaker's |Subsurface| age-binned impact-product engine to
 
 Each simulation tracks impact glass spherules in 50 Ma age bins (0–3000 Ma), coupling:
 
-- Abramov et al. (2012) melt-zone production (``model="huang2018_glass"``),
+- Abramov et al. (2012) [#]_ melt-zone production (``model="huang2018_glass"``),
 - Zone I (melt) and Zone III (shock > 5 GPa) destruction of preexisting glass vs. Zone II survival,
 - Distal onset-distance cutoff (``onset_radius_ratio`` = 0, 3, 10, and 20 crater radii), and
-- CTEM/Blevins crater rays (``do_rays=True``), lateral diffusion/slope collapse, and Costello et al. (2018) / Gault (1974) vertical gardening.
+- Crater rays as modeled by Blevins et al. (2025a) [#]_ (``do_rays=True``), lateral diffusion/slope collapse, and a hybrid model of vertical gardening based on Costello et al. (2018) [#]_ but with a treatment of ray-like distal/secondary effects derived from the model of Minton et al. (2019) [#]_ vertical gardening.
 
 References
 ----------
 
-.. [#] Huang, Y.-H., Minton, D. A., Zellner, N. E. B., Hirabayashi, M., Richardson, J. E., & Fassett, C. I. (2018). No change in the recent lunar impact flux required based on modeling of impact glass spherule age distributions. *Geophysical Research Letters*, 45, 6805–6813. `doi:10.1029/2018GL077254 <https://doi.org/10.1029/2018GL077254>`_
+.. [#] Huang, Y.-H., Minton, D.A., Zellner, N.E.B., Hirabayashi, M., Richardson, J.E., Fassett, C.I., 2018. No Change in the Recent Lunar Impact Flux Required Based on Modeling of Impact Glass Spherule Age Distributions. Geophysical Research Letters 45, 6805-6813. `doi:10.1029/2018GL077254 <https://doi.org/10.1029/2018GL077254>`_
+.. [#] Abramov, O., Wong, S.M., Kring, D.A., 2012. Differential melt scaling for oblique impacts on terrestrial planets. Icarus 218, 906-916. `doi:10.1016/j.icarus.2011.12.022 <https://doi.org/10.1016/j.icarus.2011.12.022>`_
+.. [#] Blevins, A.M., Minton, D.A., Huang, Y.H., Du, J., Tremblay, M.M., Fassett, C.I., 2025. Apollo Impact Melts Record a Rapidly Declining Impact Rate in the Late Imbrian. Journal of Geophysical Research: Planets 130, e2024JE008722. `doi:10.1029/2024JE008722 <https://doi.org/10.1029/2024JE008722>`_
+.. [#] Costello, E.S., Ghent, R.R., Lucey, P.G., 2018. The mixing of lunar regolith: Vital updates to a canonical model. Icarus 314, 327-344. `doi:10.1016/j.icarus.2018.05.023 <https://doi.org/10.1016/j.icarus.2018.05.023>`_
+.. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
 
-.. GENERATED FROM PYTHON SOURCE LINES 21-159
+.. GENERATED FROM PYTHON SOURCE LINES 25-161
 
 
 
@@ -51,125 +55,109 @@ References
 
  .. code-block:: none
 
-    Generating a new grid.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
-    Local region pixel size: 250.0 m
-    Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Local region pixel size: 25.00 m
+    Generated 125629 points in the local region.
+    Generated 43629 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
-    Local region pixel size: 250.0 m
-    Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Local region pixel size: 25.00 m
+    Generated 125629 points in the local region.
+    Generated 43629 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
-    Local region pixel size: 250.0 m
-    Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Local region pixel size: 25.00 m
+    Generated 125629 points in the local region.
+    Generated 43629 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
-    Local region pixel size: 250.0 m
-    Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Local region pixel size: 25.00 m
+    Generated 125629 points in the local region.
+    Generated 43629 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
-    Local region pixel size: 250.0 m
-    Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Local region pixel size: 25.00 m
+    Generated 125629 points in the local region.
+    Generated 43629 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
-    Local region pixel size: 250.0 m
-    Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Local region pixel size: 25.00 m
+    Generated 125629 points in the local region.
+    Generated 43629 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
-    Local region pixel size: 250.0 m
-    Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Local region pixel size: 25.00 m
+    Generated 125629 points in the local region.
+    Generated 43629 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
-    Local region pixel size: 250.0 m
-    Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Local region pixel size: 25.00 m
+    Generated 125629 points in the local region.
+    Generated 43629 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
-    Local region pixel size: 250.0 m
-    Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Local region pixel size: 25.00 m
+    Generated 125629 points in the local region.
+    Generated 43629 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
-    Local region pixel size: 250.0 m
-    Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Local region pixel size: 25.00 m
+    Generated 125629 points in the local region.
+    Generated 43629 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
-    Local region pixel size: 250.0 m
-    Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Local region pixel size: 25.00 m
+    Generated 125629 points in the local region.
+    Generated 43629 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
-    Local region pixel size: 250.0 m
-    Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Local region pixel size: 25.00 m
+    Generated 125629 points in the local region.
+    Generated 43629 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
-    Local region pixel size: 250.0 m
-    Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Local region pixel size: 25.00 m
+    Generated 125629 points in the local region.
+    Generated 43629 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
-    Local region pixel size: 250.0 m
-    Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Local region pixel size: 25.00 m
+    Generated 125629 points in the local region.
+    Generated 43629 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
-    Local region pixel size: 250.0 m
-    Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    Generating a new grid.
+    Local region pixel size: 25.00 m
+    Generated 125629 points in the local region.
+    Generated 43629 points in the superdomain region.
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 5.000 km
-    Local region pixel size: 250.0 m
-    Generated 1257 points in the local region.
-    Generated 25399 points in the superdomain region.
-    onset=10R, depth=0.10 m -> fraction < 500 Ma:   4.1% (uniform = 16.7%)
-    onset=10R, depth=1.00 m -> fraction < 500 Ma:   1.9% (uniform = 16.7%)
-    onset=10R, depth=3.00 m -> fraction < 500 Ma:   1.2% (uniform = 16.7%)
-    depth=0.10 m, onset= 0.0 R -> fraction < 500 Ma:   4.5% (uniform = 16.7%)
-    depth=0.10 m, onset= 3.0 R -> fraction < 500 Ma:   4.4% (uniform = 16.7%)
-    depth=0.10 m, onset=10.0 R -> fraction < 500 Ma:   4.1% (uniform = 16.7%)
-    depth=0.10 m, onset=20.0 R -> fraction < 500 Ma:   5.0% (uniform = 16.7%)
+    Local region pixel size: 25.00 m
+    Generated 125629 points in the local region.
+    Generated 43629 points in the superdomain region.
+    onset=10R, depth=0.10 m -> fraction < 500 Ma:  35.0% (uniform = 16.7%)
+    onset=10R, depth=1.00 m -> fraction < 500 Ma:  27.7% (uniform = 16.7%)
+    onset=10R, depth=3.00 m -> fraction < 500 Ma:  25.3% (uniform = 16.7%)
+    depth=0.10 m, onset= 0.0 R -> fraction < 500 Ma:  32.8% (uniform = 16.7%)
+    depth=0.10 m, onset= 3.0 R -> fraction < 500 Ma:  33.2% (uniform = 16.7%)
+    depth=0.10 m, onset=10.0 R -> fraction < 500 Ma:  35.0% (uniform = 16.7%)
+    depth=0.10 m, onset=20.0 R -> fraction < 500 Ma:  53.8% (uniform = 16.7%)
 
 
 
@@ -199,7 +187,7 @@ References
         bin_width: float = 50.0,
         sigma: float = 50.0,
         local_radius: float = 5e3,
-        pix: float = 250.0,
+        pix: float = 25.0,
         largest_crater: float = 30e3,
         base_seed: int = 100,
     ) -> dict[float, dict[str, np.ndarray]]:
@@ -234,7 +222,7 @@ References
                     glass_fraction=0.05,
                     onset_radius_ratio=onset_radius_ratio,
                 )
-                comp.set_mixing("poisson", excavation_ratio=0.1, secondary_factor=0.1)
+                comp.set_mixing("hybrid", excavation_ratio=0.1, secondary_factor=0.1)
 
                 sim.largest_crater = largest_crater
                 sim.run(time_start=time_start, time_end=0.0, n_intervals=6)
@@ -282,9 +270,7 @@ References
         if onset == 10.0:
             onset_results[onset] = depth_results[0.10]
         else:
-            onset_results[onset] = run_glass_ensemble(
-                onset_radius_ratio=onset, n_runs=4, depths=(0.10,)
-            )[0.10]
+            onset_results[onset] = run_glass_ensemble(onset_radius_ratio=onset, n_runs=4, depths=(0.10,))[0.10]
 
     from cratermaker.utils.plotting_utils import AgeDistributionPlot
 
@@ -322,7 +308,7 @@ References
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (1 minutes 6.618 seconds)
+   **Total running time of the script:** (45 minutes 7.602 seconds)
 
 
 .. _sphx_glr_download_auto_examples_06-subsurface_6.2-huang2018_impact_glass_ages.py:

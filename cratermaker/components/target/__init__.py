@@ -2,17 +2,17 @@ from __future__ import annotations
 
 from typing import Any
 
-import numpy as np
-from astropy.constants import G
-
+from cratermaker.bindings import scaling_bindings, target_bindings
 from cratermaker.constants import FloatLike
 from cratermaker.core.base import ComponentBase, import_components
 from cratermaker.utils.general_utils import (
-    _create_catalogue,
     _set_properties,
     format_large_units,
     parameter,
 )
+
+# CODATA 2022 Newtonian constant of gravitation [m^3 kg^-1 s^-2]
+GRAVITATIONAL_CONSTANT: float = float(target_bindings.GRAVITATIONAL_CONSTANT)
 
 
 class Target(ComponentBase):
@@ -29,78 +29,11 @@ class Target(ComponentBase):
         "material",
         "transition_scale_type",
     ]
-    # The catalogue was created with Swiftest
-    _catalogue_values = [
-        ("Mercury", 2439.40e3, 3.301001e23, "Soft Rock", "silicate"),
-        ("Venus", 6051.84e3, 4.867306e24, "Hard Rock", "silicate"),
-        ("Earth", 6371.01e3, 5.972168e24, "Wet Soil", "silicate"),
-        ("Moon", 1737.53e3, 7.345789e22, "Soft Rock", "silicate"),
-        ("Mars", 3389.92e3, 6.416909e23, "Soft Rock", "silicate"),
-        ("Phobos", 11.17e3, 1.080000e16, "Soft Rock", "silicate"),
-        ("Deimos", 6.30e3, 1.800000e15, "Soft Rock", "silicate"),
-        ("Ceres", 469.70e3, 9.383516e20, "Soft Rock", "ice"),
-        ("Vesta", 262.70e3, 2.590270e20, "Soft Rock", "silicate"),
-        ("Io", 1821.49e3, 8.929649e22, "Hard Rock", "silicate"),
-        ("Europa", 1560.80e3, 4.798574e22, "Ice", "ice"),
-        ("Ganymede", 2631.20e3, 1.481479e23, "Ice", "ice"),
-        ("Callisto", 2410.30e3, 1.075661e23, "Ice", "ice"),
-        ("Metis", 21.50e3, 3.745711e16, "Ice", "ice"),
-        ("Amalthea", 83.50e3, 2.466176e18, "Ice", "ice"),
-        ("Thebe", 49.30e3, 4.509836e17, "Ice", "ice"),
-        ("Himalia", 85.00e3, 2.270680e18, "Ice", "ice"),
-        ("Titan", 2575.50e3, 1.345181e23, "Ice", "ice"),
-        ("Rhea", 764.50e3, 2.306459e21, "Ice", "ice"),
-        ("Dione", 562.50e3, 1.095486e21, "Ice", "ice"),
-        ("Tethys", 536.30e3, 6.174430e20, "Ice", "ice"),
-        ("Enceladus", 252.30e3, 1.080318e20, "Ice", "ice"),
-        ("Mimas", 198.80e3, 3.750939e19, "Ice", "ice"),
-        ("Prometheus", 46.00e3, 1.400000e17, "Ice", "ice"),
-        ("Pandora", 41.50e3, 1.300000e17, "Ice", "ice"),
-        ("Epimetheus", 58.40e3, 5.500000e17, "Ice", "ice"),
-        ("Janus", 90.33e3, 1.980000e18, "Ice", "ice"),
-        ("Telesto", 12.63e3, 7.191765e15, "Ice", "ice"),
-        ("Calypso", 10.30e3, 3.595883e15, "Ice", "ice"),
-        ("Helene", 16.00e3, 7.127939e15, "Ice", "ice"),
-        ("Hyperion", 133.00e3, 5.551144e18, "Ice", "ice"),
-        ("Iapetus", 734.50e3, 1.805732e21, "Ice", "ice"),
-        ("Phoebe", 106.60e3, 8.312482e18, "Ice", "ice"),
-        ("Ariel", 578.90e3, 1.250019e21, "Ice", "ice"),
-        ("Umbriel", 584.70e3, 1.279535e21, "Ice", "ice"),
-        ("Titania", 788.90e3, 3.338178e21, "Ice", "ice"),
-        ("Oberon", 761.40e3, 3.076577e21, "Ice", "ice"),
-        ("Miranda", 235.70e3, 6.442623e19, "Ice", "ice"),
-        ("Cordelia", 13.00e3, 9.2e15, "Ice", "ice"),
-        ("Ophelia", 16.00e3, 1.7e16, "Ice", "ice"),
-        ("Bianca", 22.00e3, 4.5e16, "Ice", "ice"),
-        ("Cressida", 33.00e3, 1.5e17, "Ice", "ice"),
-        ("Desdemona", 29.00e3, 1.0e17, "Ice", "ice"),
-        ("Juliet", 42.00e3, 3.1e17, "Ice", "ice"),
-        ("Portia", 55.00e3, 7.0e17, "Ice", "ice"),
-        ("Rosalind", 29.00e3, 1.0e17, "Ice", "ice"),
-        ("Belinda", 34.00e3, 1.6e17, "Ice", "ice"),
-        ("Puck", 77.00e3, 1.9e18, "Ice", "ice"),
-        ("Triton", 1352.60e3, 2.140292e22, "Ice", "ice"),
-        ("Naiad", 29.00e3, 1.278037e17, "Ice", "ice"),
-        ("Thalassa", 40.00e3, 3.534453e17, "Ice", "ice"),
-        ("Despina", 74.00e3, 1.748947e18, "Ice", "ice"),
-        ("Galatea", 79.00e3, 2.845242e18, "Ice", "ice"),
-        ("Larissa", 96.00e3, 3.818228e18, "Ice", "ice"),
-        ("Proteus", 208.00e3, 3.865574e19, "Ice", "ice"),
-        ("Nereid", 170.00e3, 2.1e19, "Ice", "ice"),
-        ("Charon", 606.00e3, 1.589680e21, "Ice", "ice"),
-        ("Pluto", 1188.30e3, 1.302498e22, "Ice", "ice"),
-        ("Arrokoth", 9.13e3, 7.485000e14, "Ice", "ice"),
-    ]
-    _catalogue = _create_catalogue(_catalogue_header, _catalogue_values)
+    _catalogue = target_bindings.target_catalogue()
 
     _density_catalogue = {
-        "Water": 1000.0,
-        "Sand": 1750.0,
-        "Dry Soil": 1500.0,
-        "Wet Soil": 2000.0,
-        "Soft Rock": 2250.0,
-        "Hard Rock": 2500.0,
-        "Ice": 900.0,
+        name: float(entry["density"])
+        for name, entry in scaling_bindings.material_catalogue().items()
     }
 
     def __init__(
@@ -141,8 +74,8 @@ class Target(ComponentBase):
         - The `radius` and `diameter` parameters are mutually exclusive. Only one of them should be provided.
         - Parameters set explicitly using keyword arguments will override those drawn from the catalogue.
         """
-        object.__setattr__(self, "_updating", False)  # guard against recursive updates
         super().__init__(**kwargs)
+        pre_user_defined = set(self._user_defined)
         object.__setattr__(self, "_name", None)
         object.__setattr__(self, "_radius", None)
         object.__setattr__(self, "_mass", None)
@@ -168,8 +101,20 @@ class Target(ComponentBase):
             name = "Moon"
         catalogue = kwargs.pop("catalogue", self.__class__._catalogue)
 
+        user_overrides: set[str] = set()
+        if radius is not None or diameter is not None:
+            user_overrides.add("target_radius")
+        if mass is not None:
+            user_overrides.add("target_mass")
+        if material is not None:
+            user_overrides.add("target_material")
+        if density is not None:
+            user_overrides.add("target_density")
+        if transition_scale_type is not None:
+            user_overrides.add("target_transition_scale_type")
+
         # Set properties for the Target object based on the arguments passed to the function
-        _set_properties(
+        matched, _ = _set_properties(
             self,
             name=name,
             radius=radius,
@@ -180,12 +125,22 @@ class Target(ComponentBase):
             transition_scale_type=transition_scale_type,
             **kwargs,
         )
+        file_target_keys = {k for k in matched if k.startswith("target_")}
+        self._user_defined = pre_user_defined | user_overrides | file_target_keys
+        if (
+            self._transition_scale_type is None
+            and self.diameter is not None
+            and self.mass is not None
+            and isinstance(self.material, str)
+        ):
+            self._transition_scale_type = target_bindings.infer_transition_scale_type(self.material)
+
         arg_check = sum(x is None for x in [self.name, self.diameter, self.mass, self.transition_scale_type])
         if arg_check > 0:
             raise ValueError("Invalid Target")
 
-        if self._density is None and self.material in self._density_catalogue:
-            self._density = self._density_catalogue[self.material]
+        if self._density is None and isinstance(self.material, str) and self.material.title() in self._density_catalogue:
+            self._density = self._density_catalogue[self.material.title()]
 
     def __str__(self) -> str:
         diameter = format_large_units(self.diameter, quantity="length")
@@ -209,6 +164,7 @@ class Target(ComponentBase):
         target_radius: FloatLike | None = None,
         target_diameter: FloatLike | None = None,
         target_mass: FloatLike | None = None,
+        target_transition_scale_type: str | None = None,
         transition_scale_type: str | None = None,
         target_material: str | None = None,
         target_density: FloatLike | None = None,
@@ -222,9 +178,9 @@ class Target(ComponentBase):
         target : str, Target, or None
             Name of the target body or a Target object.
         target_radius : FloatLike or None
-            Radius of the target body in km.
+            Radius of the target body in meters.
         target_diameter : FloatLike or None
-            Diameter of the target body in km.
+            Diameter of the target body in meters.
         target_mass : FloatLike or None
             Mass of the target body in kg.
         transition_scale_type : str or None
@@ -258,6 +214,8 @@ class Target(ComponentBase):
         target_mass = legacy["mass"]
         target_material = legacy["material"]
         target_density = legacy["density"]
+        if target_transition_scale_type is not None:
+            transition_scale_type = target_transition_scale_type
         if target is None:
             try:
                 target = cls(
@@ -297,6 +255,10 @@ class Target(ComponentBase):
         """The radius of the target body in meters."""
         return self._radius
 
+    @target_radius.setter
+    def target_radius(self, value: FloatLike) -> None:
+        self.radius = value
+
     @property
     def radius(self) -> float | None:
         """The radius of the target body in meters."""
@@ -307,6 +269,7 @@ class Target(ComponentBase):
         if value is not None and value <= 0:
             raise ValueError("Radius must be positive")
         self._radius = float(value)
+        self._user_defined.add("target_radius")
 
     @property
     def diameter(self) -> float | None:
@@ -318,24 +281,28 @@ class Target(ComponentBase):
     def surface_area(self) -> float | None:
         """The surface area of the target body in m²."""
         if self.radius is not None:
-            return 4 * np.pi * self.radius**2
+            return target_bindings.surface_area(float(self.radius))
 
     @property
     def volume(self) -> float | None:
         """The volume of the target body in m³."""
         if self.radius is not None:
-            return (4 / 3) * np.pi * self.radius**3
+            return target_bindings.sphere_volume(float(self.radius))
 
     @property
     def circumference(self) -> float | None:
         """The circumference of the target body in meters."""
         if self.radius is not None:
-            return 2 * np.pi * self.radius
+            return target_bindings.circumference(float(self.radius))
 
     @parameter
     def target_mass(self) -> float:
         """The mass of the target body in kilograms."""
         return self._mass
+
+    @target_mass.setter
+    def target_mass(self, value: FloatLike) -> None:
+        self.mass = value
 
     @property
     def mass(self) -> float | None:
@@ -347,6 +314,7 @@ class Target(ComponentBase):
         if value is not None and value <= 0:
             raise ValueError("Mass must be positive")
         self._mass = float(value)
+        self._user_defined.add("target_mass")
 
     @property
     def name(self):
@@ -364,6 +332,10 @@ class Target(ComponentBase):
         """The name of the material composition of the target body's surface, which is used for crater scaling."""
         return self._material
 
+    @target_material.setter
+    def target_material(self, value) -> None:
+        self.material = value
+
     @property
     def material(self):
         """The name of the material composition of the target body's surface, which is used for crater scaling."""
@@ -374,11 +346,16 @@ class Target(ComponentBase):
         if not isinstance(value, str) and value is not None:
             raise TypeError("material must be a string or None")
         self._material = value
+        self._user_defined.add("target_material")
 
     @parameter
     def target_density(self):
         """The volumetric density of the surface of the target body in kg/m³."""
         return self._density
+
+    @target_density.setter
+    def target_density(self, value) -> None:
+        self.density = value
 
     @property
     def density(self):
@@ -395,6 +372,7 @@ class Target(ComponentBase):
             self._density = float(value)
         else:
             self._density = None
+        self._user_defined.add("target_density")
         return
 
     @property
@@ -427,6 +405,15 @@ class Target(ComponentBase):
         """The key used to identify the property used as the key in a catalogue."""
         return "name"
 
+    @parameter
+    def target_transition_scale_type(self) -> str | None:
+        """The type of simple-to-complex transition scaling used for the surface, either 'silicate' or 'ice'."""
+        return self._transition_scale_type
+
+    @target_transition_scale_type.setter
+    def target_transition_scale_type(self, value) -> None:
+        self.transition_scale_type = value
+
     @property
     def transition_scale_type(self):
         """The type of simple-to-complex transition scaling used for the surface, either 'silicate' or 'ice'."""
@@ -438,16 +425,17 @@ class Target(ComponentBase):
         if value not in valid_types and value is not None:
             raise ValueError(f"Invalid transition_scale_type: {value}. Must be one of {valid_types} or None")
         self._transition_scale_type = value
+        self._user_defined.add("target_transition_scale_type")
 
     @property
     def escape_velocity(self) -> float:
         """The escape velocity for the target body in m/s."""
-        return np.sqrt(2 * self.radius * self.gravity)
+        return target_bindings.escape_velocity(float(self.mass), float(self.radius))
 
     @property
     def gravity(self) -> float | None:
         """The gravitational acceleration at the surface of the target body in m/s²."""
-        return G.value * self.mass / (self.radius**2)
+        return target_bindings.surface_gravity(float(self.mass), float(self.radius))
 
 
 import_components(__name__, __path__)

@@ -10,6 +10,11 @@ Cratermaker is designed to be both user-friendly and highly configurable, ensuri
 
 Cratermaker is a Python package that requires **Python 3.12 or later** on macOS, Linux, and Windows. Its performance-critical numerical, mesh, and storage engines are written in Rust (built with `Maturin <https://www.maturin.rs/>`__). Pre-built wheels on PyPI include the compiled Rust extension, so you only need a Rust toolchain if you are installing from source or on a platform without a pre-built wheel.
 
+.. Desktop installer tip disabled until code signing is set up.
+   To re-enable, replace these two lines with ".. tip::".
+
+    **Looking for the standalone 3D desktop GUI?** You can install **Cratermaker Desktop** directly using native ``.pkg`` (macOS Apple Silicon), ``.msi`` (Windows), ``.deb`` (Ubuntu/Debian), or ``.rpm`` (RHEL/Rocky/Fedora) installers without setting up Python—see :ref:`download`.
+
 Normal Installation
 ===================
 
@@ -39,7 +44,7 @@ If you plan to contribute to Cratermaker, or want to try out the latest unreleas
 System prerequisites
 --------------------
 
-Building Cratermaker from source requires a **nightly Rust toolchain** (Rust 2024 edition; automatically selected via ``rust-toolchain.toml`` when using ``rustup``). Installation instructions can be found in `the Rust documentation <https://www.rust-lang.org/tools/install>`__.
+Building Cratermaker from source requires a **stable Rust toolchain** (Rust 2024 edition; automatically selected via ``rust-toolchain.toml`` when using ``rustup``). Installation instructions can be found in `the Rust documentation <https://www.rust-lang.org/tools/install>`__.
 
 On Linux and macOS, ``pkg-config`` and OpenSSL development headers may also be required when compiling Rust crates from source:
 
@@ -129,9 +134,9 @@ For more information, see the `Import Hook <https://www.maturin.rs/import_hook.h
 Migrating Legacy Simulations
 ============================
 
-Cratermaker stores surface time series in a Rust-backed **Zarr v3** keyframe-sharded store (``surface/surface.zarr``) and crater counting records in **Apache Parquet** (``counting/craters.parquet``). Older Cratermaker runs saved per-interval NetCDF files (``surface/surface*.nc``, ``counting/observed_craters*.nc``, and ``counting/emplaced_craters*.nc``).
+Cratermaker stores surface time series in a Rust-backed **Zarr v3** keyframe-sharded store (``data/surface.zarr``), grid topology in ``data/grid.zarr``, and crater counting records in **Apache Parquet** (``data/craters.parquet``). Older Cratermaker runs saved per-interval NetCDF files (``surface/surface*.nc``, ``counting/observed_craters*.nc``, and ``counting/emplaced_craters*.nc``).
 
-Legacy NetCDF simulations remain readable automatically, so existing scripts will continue to work. However, migrating old runs to Zarr v3 and Parquet provides substantially smaller disk footprints, much faster interval stepping in :meth:`~Simulation.show3d`, and fast metadata inspection via ``cratermaker info``.
+Legacy NetCDF simulations created prior to 2026.12.0 remain readable automatically in Python (legacy ``grid.nc`` meshes are converted to ``grid.zarr`` on load and dense ``crater_id`` arrays are upgraded in memory), so existing read-only analysis scripts will continue to work. However, migrating legacy runs to the unified ``data/`` Zarr v3 and Parquet layout is required to resume runs, save new intervals or ragged per-face datasets, or open runs in ``cratermaker-gui``, and provides substantially smaller disk footprints, much faster interval stepping in :meth:`~Simulation.show3d`, and instant metadata inspection via ``cratermaker info``.
 
 You can migrate one or more simulation directories using the ``cratermaker migrate`` command (see :ref:`ug-cli-migrate` for all options):
 
@@ -145,7 +150,7 @@ You can migrate one or more simulation directories using the ``cratermaker migra
 
 .. note::
 
-    ``surface/grid.nc`` is **never** deleted by ``--remove-legacy``—only the per-interval ``surface*.nc`` and counting ``*_craters*.nc`` files are removed, and only after verification succeeds.
+    A legacy ``surface/grid.nc`` is converted to the grid store ``data/grid.zarr`` (simulations with only ``grid.nc`` are also converted automatically when loaded), but ``grid.nc`` itself is **never** deleted by ``--remove-legacy``—only the per-interval ``surface*.nc`` and counting ``*_craters*.nc`` files are removed, and only after verification succeeds.
 
 You can also invoke the migration utilities directly from Python:
 
@@ -173,16 +178,3 @@ If Cargo reports a lockfile or dependency resolution conflict after pulling new 
 .. code-block:: console
 
     cargo update
-
-Installing polars on legacy hardware
-------------------------------------
-
-``uxarray`` depends on ``polars``. If you ever see an error like this::
-
-    illegal hardware instruction (core dumped)
-
-or a message about ``polars`` and incompatible hardware (e.g., older CPUs without AVX2), install the runtime-compatibility build of ``polars``:
-
-.. code-block:: console
-
-    pip install "polars[rtcompat]"

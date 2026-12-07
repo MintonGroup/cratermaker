@@ -15,6 +15,7 @@ The ``Crater`` class is the base class for all crater objects in the simulation.
 
 .. autoclass:: cratermaker.components.crater.Crater
     :members:
+    :inherited-members: CratermakerBase, ComponentBase, ABC, object
     :undoc-members:
     :no-index-entry:
 

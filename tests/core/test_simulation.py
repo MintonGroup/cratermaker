@@ -7,7 +7,6 @@ import warnings
 from pathlib import Path
 
 import numpy as np
-import xarray as xr
 
 import cratermaker
 from cratermaker import Crater, Target
@@ -21,12 +20,11 @@ def warning_with_breakpoint(message, category, filename, lineno, file=None, line
     return
 
 
-warnings.simplefilter("always")  # Always trigger the warnings
-warnings.showwarning = warning_with_breakpoint
-
-
 class TestSimulation(unittest.TestCase):
     def setUp(self):
+        orig_showwarning = warnings.showwarning
+        warnings.showwarning = warning_with_breakpoint
+        self.addCleanup(setattr, warnings, "showwarning", orig_showwarning)
         # Initialize a target and surface for testing
         target = Target(name="Moon")
         self.pix = target.radius / 10.0
@@ -72,7 +70,7 @@ class TestSimulation(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             cdiam = 2 * self.pix
             sim = cratermaker.Simulation(sim_dir=simdir, grid_level=self.gridlevel, save_actions=None)
-            crater = cratermaker.Crater.maker(diameter=cdiam)
+            crater = cratermaker.Crater(diameter=cdiam)
             sim.emplace(crater)
             pdiam = crater.projectile_diameter
 
@@ -281,7 +279,7 @@ class TestSimulation(unittest.TestCase):
     def test_resume_reproduces_run(self):
         # A run resumed from its saved state continues exactly as an uninterrupted run would: the state of the random number
         # generator saved with the simulation is restored, not replaced by one freshly seeded (and advanced by the setup)
-        kw = dict(morphology="basicmoon", seed=230982307, grid_level=4, save_actions=[], do_counting=True)
+        kw = {"morphology": "basicmoon", "seed": 230982307, "grid_level": 4, "save_actions": [], "do_counting": True}
 
         def interval_craters(sim_obj, interval):
             _obs, emp = sim_obj.counting.read_saved_output(interval=interval)
@@ -292,16 +290,16 @@ class TestSimulation(unittest.TestCase):
         ) as resumed:
             sim_cont = cratermaker.Simulation(sim_dir=continuous, overwrite=True, **kw)
             sim_cont.run(time_start=4310, time_end=4290, time_interval=10)
-            final_state = sim_cont.rng.bit_generator.state
+            final_state = sim_cont.rng.state
 
             sim = cratermaker.Simulation(sim_dir=resumed, overwrite=True, **kw)
             sim.run(time_start=4310, time_end=4300, time_interval=10)
-            saved_state = sim.rng.bit_generator.state
+            saved_state = sim.rng.state
             del sim
             sim = cratermaker.Simulation.load(resumed, **kw)
-            self.assertEqual(sim.rng.bit_generator.state, saved_state)
+            self.assertEqual(sim.rng.state, saved_state)
             sim.run(time_start=4310, time_end=4290, time_interval=10)
-            self.assertEqual(sim.rng.bit_generator.state, final_state)
+            self.assertEqual(sim.rng.state, final_state)
             np.testing.assert_array_equal(interval_craters(sim_cont, 2), interval_craters(sim, 2))
 
     def test_crater_size_limits(self):
@@ -387,7 +385,7 @@ class TestSimulation(unittest.TestCase):
             self.assertEqual(sim.largest_crater, min_diameter)
 
             sim.quasimc_craters.append(
-                sim.Crater.maker(
+                sim.Crater(
                     name="Copernicus",
                     location=(339.9214, 9.6209),
                     diameter=96070,
@@ -462,8 +460,8 @@ class TestSimulation(unittest.TestCase):
                 )
 
                 for iteration in range(2):
-                    crater = sim.Crater.maker(diameter=5000.0, time=1000.0)
-                    new_crater = sim.Crater.maker(crater=crater, time=2000.0)
+                    crater = sim.Crater(diameter=5000.0, time=1000.0)
+                    new_crater = sim.Crater(crater=crater, time=2000.0)
                     crater_dict = crater.as_dict()
                     crater_vals.append(crater_dict)
                     new_crater_dict = new_crater.as_dict()
@@ -646,9 +644,18 @@ class TestPre10API(unittest.TestCase):
             warnings.simplefilter("always", DeprecationWarning)
             with cratermaker.Simulation(grid_level=3, morphology="basicmoon", do_rays=False, seed=5) as sim:
                 sim.run(age=100.0, n_intervals=1)
+                _ = sim.Crater(diameter=1000.0)
+            _ = cratermaker.Crater(diameter=1000.0)
             surf = cratermaker.Surface("icosphere", grid_level=3, sim_dir=sim.sim_dir)
             self.assertEqual(surf.grid_level, 3)
-        cm_deprecations = [w for w in caught if issubclass(w.category, DeprecationWarning) and "is deprecated" in str(w.message)]
+        cm_pkg_dir = Path(cratermaker.__file__).resolve().parent
+        cm_deprecations = [
+            w
+            for w in caught
+            if issubclass(w.category, DeprecationWarning)
+            and "is deprecated" in str(w.message)
+            and Path(w.filename).resolve().is_relative_to(cm_pkg_dir)
+        ]
         self.assertEqual(cm_deprecations, [])
 
         # Legacy API calls should emit clear DeprecationWarnings
@@ -666,8 +673,19 @@ class TestPre10API(unittest.TestCase):
                 )
                 sim.run(age=100.0, ninterval=1)
                 _ = cratermaker.Surface.maker("icosphere", gridlevel=3, simdir=simdir)
+                _ = cratermaker.Crater.maker(diameter=1000.0)
         msgs = [str(w.message) for w in caught if issubclass(w.category, DeprecationWarning)]
-        for expected in ("simdir", "gridlevel", "dorays", "rng_seed", "reset", "ask_overwrite", "ninterval", "Surface.maker"):
+        for expected in (
+            "simdir",
+            "gridlevel",
+            "dorays",
+            "rng_seed",
+            "reset",
+            "ask_overwrite",
+            "ninterval",
+            "Surface.maker",
+            "Crater.maker",
+        ):
             self.assertTrue(any(expected in m for m in msgs), f"Expected DeprecationWarning for '{expected}', got: {msgs}")
 
     def test_unified_directory_layout_and_lazy_creation(self):
@@ -731,6 +749,25 @@ class TestPre10API(unittest.TestCase):
             self.assertEqual(leg_surf.output_dir.resolve(), (legacy_dir / "surface").resolve())
             leg_cnt = cratermaker.Counting("depthcount", surface=leg_surf, sim_dir=legacy_dir)
             self.assertEqual(leg_cnt.output_dir.resolve(), (legacy_dir / "counting").resolve())
+
+    def test_smallest_and_largest_crater_projectile_bounds(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = cratermaker.Simulation(
+                sim_dir=simdir,
+                target="Europa",
+                grid_level=4,
+                overwrite=True,
+                save_actions=[],
+                quiet=True,
+            )
+            self.assertEqual(sim.production.generator_type, "projectile")
+            sim.smallest_crater = 200e3
+            sim.largest_crater = 800e3
+            p_lo, p_hi = sim.production.diameter_range
+            self.assertGreater(p_lo, 0.0)
+            self.assertGreater(p_hi, p_lo)
+            self.assertAlmostEqual(sim.smallest_crater, 200e3, delta=10.0)
+            self.assertAlmostEqual(sim.largest_crater, 800e3, delta=100.0)
 
 
 if __name__ == "__main__":

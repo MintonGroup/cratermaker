@@ -26,7 +26,7 @@
 Morphology
 ==========
 
-The Morphology component is used to alter the topography of a :ref:`Surface <ug-surface>` object using a :ref:`Crater <ug-crater>` object. The morphology model determines how crater geometry and ejecta are emplaced. Two models are available: ``"realmoon"`` (default, with ``dorays=True``), which adds the irregular shapes, terraces, central peaks, and textures of real fresh lunar craters (see :ref:`ug-realmoon`), and ``"basicmoon"`` (with ``dorays=False``), an axisymmetric model of lunar craters. Like other components, a :py:class:`~cratermaker.components.morphology.Morphology` model is generated using the :py:meth:`Morphology.maker() <cratermaker.components.morphology.Morphology.maker>` method:
+The Morphology component is used to alter the topography of a :ref:`Surface <ug-surface>` object using a :ref:`Crater <ug-crater>` object. The morphology model determines how crater geometry and ejecta are emplaced. Two models are available: ``"realmoon"`` (default, with ``do_rays=True``), which adds the irregular shapes, terraces, central peaks, and textures of real fresh lunar craters (see :ref:`ug-realmoon`), and ``"basicmoon"`` (with ``do_rays=False``), an axisymmetric model of lunar craters. Like other components, a :py:class:`~cratermaker.components.morphology.Morphology` model is instantiated directly via :py:class:`~cratermaker.components.morphology.Morphology` or configured through |Simulation|:
 
 .. warning::
 

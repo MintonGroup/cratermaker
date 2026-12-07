@@ -6,26 +6,29 @@ from typing import Any, Literal
 import numpy as np
 from matplotlib.axes import Axes
 from numpy.typing import ArrayLike, NDArray
-from scipy.spatial.transform import Rotation
 from uxarray import UxDataArray
 
+from cratermaker.bindings import basicmoon_bindings, scaling_bindings, surface_bindings
 from cratermaker.components.morphology import Morphology
 from cratermaker.components.surface import LocalSurface, Surface
 from cratermaker.components.target import Target
 from cratermaker.constants import FloatLike, PairOfFloats
 from cratermaker.utils.general_utils import format_large_units, parameter, validate_and_normalize_location
 
-_PIX_THRESHOLD_FACTOR = 1.6e-7
+# Name of the region in the grid store that holds the face, node, and edge indices of the local region
+_LOCAL_REGION_NAME = "local"
+
+_PIX_THRESHOLD_FACTOR = surface_bindings.HIRESLOCAL_PIX_THRESHOLD_FACTOR
 
 
 @Surface.register("hireslocal")
 class HiResLocalSurface(Surface):
     """
-    Create a uniform grid configuration with the given pixel size.
+    Create a variable-resolution global grid with a high-resolution uniform local patch.
 
     Parameters
     ----------
-    pix : FloatLike
+    resolution : FloatLike
         The approximate face size inside the local region in meters.
     local_radius : FloatLike
         The radius of the local region in meters.
@@ -43,8 +46,8 @@ class HiResLocalSurface(Surface):
         Flag to indicate whether to reset the surface. Default is True.
     regrid : bool, optional
         Flag to indicate whether to regrid the surface. Default is False.
-    simdir : str | Path
-        |simdir|
+    sim_dir : str | Path, optional
+        |sim_dir|
 
     Returns
     -------
@@ -54,16 +57,18 @@ class HiResLocalSurface(Surface):
 
     def __init__(
         self,
-        pix: FloatLike | None = None,
+        resolution: FloatLike | None = None,
         local_radius: FloatLike = None,
         local_location: PairOfFloats | None = None,
-        resolution: FloatLike | None = None,
         superdomain_scale_factor: FloatLike | None = None,
         superdomain_function_slope: FloatLike | None = None,
         superdomain_function_exponent: FloatLike | None = None,
         target: Target | str | None = None,
         reset: bool = True,
         regrid: bool = False,
+        sim_dir: str | Path | None = None,
+        *,
+        pix: FloatLike | None = None,
         simdir: str | Path | None = None,
         **kwargs: Any,
     ):
@@ -81,10 +86,9 @@ class HiResLocalSurface(Surface):
         object.__setattr__(self, "_superdomain_scale_factor", None)
         object.__setattr__(self, "_superdomain_function_slope", None)
         object.__setattr__(self, "_superdomain_function_exponent", None)
-        object.__setattr__(self, "_local_grid_indices_file_extension", "npz")
-        super().__init__(target=target, simdir=simdir, **kwargs)
+        super().__init__(target=target, sim_dir=sim_dir, simdir=simdir, **kwargs)
 
-        self.pix = pix
+        self.resolution = pix
         self.local_radius = local_radius
         if local_location is None:
             local_location = (0.0, 0.0)
@@ -152,12 +156,15 @@ class HiResLocalSurface(Surface):
         FloatLike
             The effective pixel size at the given distance from the local center.
         """
-        retval = np.where(
-            r < self.local_radius,
-            self.pix,
-            self.pix + self.superdomain_function_slope * (r - self.local_radius) ** self.superdomain_function_exponent,
+        return float(
+            surface_bindings.superdomain_pix(
+                float(r),
+                float(self.pix),
+                float(self.local_radius),
+                float(self.superdomain_function_slope),
+                float(self.superdomain_function_exponent),
+            )
         )
-        return float(retval.item())
 
     def extract_region(
         self,
@@ -229,9 +236,6 @@ class HiResLocalSurface(Surface):
             time_variables=time_variables,
             **kwargs,
         )
-        if not self.local.grid_file.exists():
-            self.local._write_grid_file()
-
         return
 
     def export(
@@ -489,85 +493,28 @@ class HiResLocalSurface(Surface):
         **kwargs : Any
             |kwargs|
         """
-        from scipy.optimize import curve_fit
-
-        from cratermaker import Crater
-
         morphology = Morphology.maker(morphology, surface=self, target=self.target, **kwargs)
-        # The ejecta reach is that of the nominal basicmoon crater, with the simulation's scaling (and so its projectiles), and
-        # a generator of its own, so that the grid does not depend on the simulation's random draws
-        deg_forward = {
-            k: getattr(morphology, k)
-            for k in (
-                "fe",
-                "deg_rb",
-                "deg_psi_1",
-                "deg_psi_2",
-                "deg_delta",
-                "deg_kv1",
-                "deg_neq1",
-                "deg_eta",
-                "deg_gamma",
-                "deg_beta",
-            )
-            if hasattr(morphology, k)
-        }
-        if getattr(morphology, "_deg_kd1", None) is not None:
-            deg_forward["deg_kd1"] = morphology.deg_kd1
-        sizing = Morphology.maker(
-            "basicmoon",
-            surface=self,
-            target=self.target,
-            scaling=morphology.scaling,
-            simdir=self.simdir,
-            rng_seed=0,
-            do_subpixel_degradation=False,
-            **deg_forward,
+        default_fe = getattr(basicmoon_bindings, "DEFAULT_FE", basicmoon_bindings.DEFAULT_DEGRADATION_FE)
+        fe_val = float(getattr(morphology, "fe", default_fe))
+        deg_params = (
+            morphology._degradation_params_dict()
+            if hasattr(morphology, "_degradation_params_dict")
+            else None
         )
-
-        # Disable MC scaling so that the superdomain scaling is always the same for a given set of surface parameters.
-        monte_carlo_orig = morphology.scaling.monte_carlo
-        morphology.scaling.monte_carlo = False
-
-        antipode_distance = np.pi * self.target.radius
-        projectile_velocity = morphology.scaling.projectile.mean_velocity * 10
-
-        distance = 1.0
-        dvals = []
-        sdvals = []
-        superdomain_size = distance * 0.1
-
-        while distance < antipode_distance:
-            for diameter in np.logspace(
-                np.log10(superdomain_size),
-                np.log10(self.target.radius * 2),
-                1000,
-            ):
-                crater = sizing.Crater.maker(
-                    diameter=diameter, angle=90.0, projectile_velocity=projectile_velocity, conserve_volume=False
-                )
-                rmax = sizing.rmax(crater=crater, minimum_thickness=1e-3)
-                if rmax >= distance:
-                    superdomain_size = crater.diameter
-                    break
-            dvals.append(distance)
-            sdvals.append(superdomain_size)
-            distance = distance + superdomain_size
-
-        def plaw(x, a, b):
-            return a * x**b
-
-        try:
-            popt = curve_fit(plaw, dvals, sdvals, p0=[1.0, 1.0])[0]
-            self.superdomain_function_slope = popt[0]
-            self.superdomain_function_exponent = popt[1]
-        except Exception:
-            print("Could not fit superdomain function, using default values.")
-            self.superdomain_function_slope = 1.0
-            self.superdomain_function_exponent = 1.0
+        rust_final_scaling = getattr(morphology.scaling, "_final_scaling", None)
+        transition_nominal = float(getattr(morphology.scaling, "transition_nominal", scaling_bindings.LUNAR_TRANSITION_DIAMETER))
+        slope, exponent = surface_bindings.fit_superdomain_parameters(
+            float(self.target.radius),
+            float(self.pix),
+            transition_nominal,
+            scaling=rust_final_scaling,
+            fe=fe_val,
+            degradation_params=deg_params,
+        )
+        self.superdomain_function_slope = slope
+        self.superdomain_function_exponent = exponent
+        antipode_distance = float(np.pi * self.target.radius)
         self.superdomain_scale_factor = self.superdomain_function(antipode_distance)
-
-        morphology.scaling.monte_carlo = monte_carlo_orig
 
         self._load_from_files(reset=reset, regrid=regrid, **kwargs)
         return
@@ -589,174 +536,82 @@ class HiResLocalSurface(Surface):
         return
 
     def _rotate_point_cloud(self, points):
-        """
-        Rotate a point cloud so that the point at [0,0,1] moves to (lon,lat).
-
-        The following convention is used:
-            - Longitude [-180, 180] degrees, increasing eastward.
-            - Latitude [-90, 90] degrees, increasing northward.
-            - (0,0) lon/lat corresponds to [0,0,1] in Cartesian space.
-
-        Parameters
-        ----------
-            points (np.ndarray): Nx3 array of (x,y,z) points.
-
-        Returns
-        -------
-            np.ndarray: Rotated Nx3 point cloud.
-        """
-        # Convert target lon, lat to radians
-        lon_rad, lat_rad = (
-            np.radians(self.local_location[0]),
-            np.radians(self.local_location[1]),
+        """Rotate an `(N, 3)` point cloud from `[0, 0, 1]` to `self.local_location` in Rust."""
+        pts = np.ascontiguousarray(np.asarray(points, dtype=np.float64).reshape(-1, 3))
+        return surface_bindings.rotate_point_cloud(
+            pts,
+            float(self.local_location[0]),
+            float(self.local_location[1]),
         )
 
-        # Compute target unit vector
-        target = np.array(
-            [
-                np.cos(lat_rad) * np.cos(lon_rad),
-                np.cos(lat_rad) * np.sin(lon_rad),
-                np.sin(lat_rad),
-            ]
+    def _build_superdomain_rings(self, theta_start: float) -> NDArray[np.float64]:
+        """Generate staggered concentric superdomain rings `(N, 3)` on the unit sphere in Rust."""
+        return surface_bindings.build_superdomain_rings(
+            float(theta_start),
+            float(self.pix),
+            float(self.local_radius),
+            float(self.radius),
+            float(self.superdomain_function_slope),
+            float(self.superdomain_function_exponent),
         )
-
-        # Original vector is the north pole
-        original = np.array([0, 0, 1])
-
-        axis = np.cross(original, target)
-        axis_norm = np.linalg.norm(axis)
-
-        if axis_norm < 1e-10:
-            return points
-
-        axis /= axis_norm
-        angle = np.arccos(np.clip(np.dot(original, target), -1.0, 1.0))
-
-        rotvec = axis * angle
-        rotation = Rotation.from_rotvec(rotvec)
-        return rotation.apply(points)
 
     def _generate_face_distribution(self, **kwargs: Any) -> NDArray:
         """
-        Creates the points that define the mesh centers.
+        Creates the points that define the mesh centers in Rust.
 
         Returns
         -------
         (3,n) ndarray of np.float64
             Array of points on a unit sphere.
         """
-
-        def _interior_points():
-            delta = self.pix / self.radius
-            n = int(np.floor(self.local_radius / self.pix))
-            i, j = np.mgrid[-n : n + 1, -n : n + 1]
-            mask = i * i + j * j <= n * n
-            lat = i[mask] * delta
-            lon = j[mask] * delta
-            cos_lat = np.cos(lat)
-            theta = (n + 0.5) * delta
-            return np.column_stack([cos_lat * np.sin(lon), np.sin(lat), cos_lat * np.cos(lon)]), theta
-
-        def _exterior_distribution(theta, ring_idx):
-            r = self.radius
-            arc_distance = r * theta
-            pix_local = self.superdomain_function(arc_distance)
-            if (np.pi * r - arc_distance) < pix_local:
-                return [], np.pi
-
-            theta_next = theta + pix_local / r
-
-            sin_theta = np.sin(theta)
-            cos_theta = np.cos(theta)
-
-            n_phi = max(1, int(round(2 * np.pi * r * sin_theta / pix_local)))
-            # Stagger alternating rings by half an azimuthal step so adjacent rings do not
-            # form cocircular rectangles that alternate between quads and triangles in the dual mesh.
-            phi_offset = (np.pi / n_phi) if (ring_idx % 2 == 1) else 0.0
-            phi = (np.linspace(0, 2 * np.pi, n_phi, endpoint=False) + phi_offset) % (2 * np.pi)
-
-            x = sin_theta * np.cos(phi)
-            y = sin_theta * np.sin(phi)
-            z = np.full_like(phi, cos_theta)
-
-            points = np.column_stack((x, y, z))
-            return points.tolist(), theta_next
-
         if self.pix / self.target.radius < _PIX_THRESHOLD_FACTOR:
             raise ValueError(f"the value of pix is too small. Must be > {_PIX_THRESHOLD_FACTOR * self.target.radius}")
         print(f"Center of local region: {self.local_location}")
         print(f"Radius of local region: {format_large_units(self.local_radius, quantity='length')}")
         print(f"Local region pixel size: {format_large_units(self.pix, quantity='length')}")
 
-        interior_points, theta = _interior_points()
-        print(f"Generated {len(interior_points)} points in the local region.")
-
-        exterior_points = []
-        ring_idx = 0
-        while theta < np.pi:
-            new_points, theta = _exterior_distribution(theta, ring_idx)
-            exterior_points.extend(new_points)
-            ring_idx += 1
-        print(f"Generated {len(exterior_points)} points in the superdomain region.")
-        points = np.concatenate((interior_points, np.array(exterior_points)))
-        # decimals = max(12, -int(np.floor(np.log10(self.pix / self.radius))))
-
-        points = np.array(points)
-        # points = np.round(points, decimals=decimals)
-        points = np.unique(points, axis=0)
-        points = self._rotate_point_cloud(points).T  # rotates from the north pole to local_location
-
+        n_int, n_ext, points = surface_bindings.build_hireslocal_face_distribution(
+            float(self.pix),
+            float(self.local_radius),
+            float(self.target.radius),
+            float(self.local_location[0]),
+            float(self.local_location[1]),
+            float(self.superdomain_function_slope),
+            float(self.superdomain_function_exponent),
+        )
+        print(f"Generated {n_int} points in the local region.")
+        print(f"Generated {n_ext} points in the superdomain region.")
         return points
 
     def _load_from_files(self, reset: bool = False, **kwargs: Any):
-        is_same_grid = self._is_same_grid
         ask_overwrite = self.ask_overwrite  # Store the current value so we can temporarily turn it off for the reset
         super()._load_from_files(reset=reset, **kwargs)
         loaded_local = False
-        if is_same_grid and self.local_grid_indices_file is not None and Path(self.local_grid_indices_file).exists():
-            try:
-                with np.load(self.local_grid_indices_file) as grid_data:
-                    face_indices = grid_data["face_indices"]
-                    node_indices = grid_data["node_indices"]
-                    edge_indices = grid_data["edge_indices"]
-                    meta_ok = (
-                        "grid_id" in grid_data
-                        and "n_face" in grid_data
-                        and "n_node" in grid_data
-                        and "n_edge" in grid_data
-                        and str(grid_data["grid_id"].item()) == self._id
-                        and int(grid_data["n_face"].item()) == self.n_face
-                        and int(grid_data["n_node"].item()) == self.n_node
-                        and int(grid_data["n_edge"].item()) == self.n_edge
-                    )
-                    bounds_ok = (
-                        face_indices.size > 0
-                        and node_indices.size > 0
-                        and edge_indices.size > 0
-                        and int(face_indices.min()) >= 0
-                        and int(face_indices.max()) < self.n_face
-                        and int(node_indices.min()) >= 0
-                        and int(node_indices.max()) < self.n_node
-                        and int(edge_indices.min()) >= 0
-                        and int(edge_indices.max()) < self.n_edge
-                    )
-                    if meta_ok and bounds_ok:
-                        self._local = LocalHiResLocalSurface(
-                            surface=self,
-                            face_indices=face_indices,
-                            node_indices=node_indices,
-                            edge_indices=edge_indices,
-                            location=self.local_location,
-                            region_radius=self.local_radius,
-                            **vars(self.common_args),
-                        )
-                        self._set_local_identifiers()
-                        loaded_local = True
-            except Exception:
-                loaded_local = False
+        # Writing a new grid store drops its regions, so a stored local region always belongs to the current grid
+        region = surface_bindings.load_grid_region(self.grid_file, _LOCAL_REGION_NAME)
+        if region is not None:
+            face_indices = region["face_indices"]
+            node_indices = region["node_indices"]
+            edge_indices = region["edge_indices"]
+            in_bounds = all(
+                idx.size > 0 and int(idx.min()) >= 0 and int(idx.max()) < n
+                for idx, n in ((face_indices, self.n_face), (node_indices, self.n_node), (edge_indices, self.n_edge))
+            )
+            if in_bounds:
+                self._local = LocalHiResLocalSurface(
+                    surface=self,
+                    face_indices=face_indices,
+                    node_indices=node_indices,
+                    edge_indices=edge_indices,
+                    location=self.local_location,
+                    region_radius=self.local_radius,
+                    **vars(self.common_args),
+                )
+                self._set_local_identifiers()
+                loaded_local = True
         if not loaded_local:
             self.ask_overwrite = False
-            _ = self.local  # triggers extraction of local surface and saving of local grid indices file
+            _ = self.local  # triggers extraction of the local region and saving it to the grid store
         try:
             if reset:
                 self.reset(reset=reset, **kwargs)
@@ -807,19 +662,13 @@ class HiResLocalSurface(Surface):
         """
         if self._local is None:
             self._local = self.extract_region(location=self.local_location, region_radius=self.local_radius)
-            self.local.grid_file.unlink(missing_ok=True)
-            self.local_grid_indices_file.parent.mkdir(parents=True, exist_ok=True)
-            self.local_grid_indices_file.unlink(missing_ok=True)
-            np.savez_compressed(
-                file=self.local_grid_indices_file,
-                face_indices=self.local.face_indices,
-                node_indices=self.local.node_indices,
-                edge_indices=self.local.edge_indices,
-                grid_id=np.array(self._id),
-                n_face=np.int64(self.n_face),
-                n_node=np.int64(self.n_node),
-                n_edge=np.int64(self.n_edge),
-                allow_pickle=False,
+            surface_bindings.save_grid_region(
+                self.grid_file,
+                _LOCAL_REGION_NAME,
+                np.ascontiguousarray(self.local.face_indices, dtype=np.int64),
+                np.ascontiguousarray(self.local.node_indices, dtype=np.int64),
+                np.ascontiguousarray(self.local.edge_indices, dtype=np.int64),
+                {"location": [float(v) for v in self.local_location], "region_radius": float(self.local_radius)},
             )
             self._set_local_identifiers()
 
@@ -849,17 +698,26 @@ class HiResLocalSurface(Surface):
         return
 
     @parameter
-    def pix(self) -> FloatLike:
+    def resolution(self) -> FloatLike:
         """
-        The approximate face size for a cell of the mesh.
+        The approximate face size for a cell of the local mesh in meters.
         """
         return self._pix
 
-    @pix.setter
-    def pix(self, value: FloatLike):
+    @resolution.setter
+    def resolution(self, value: FloatLike) -> None:
         if not isinstance(value, FloatLike) or np.isnan(value) or np.isinf(value) or value <= 0:
             raise TypeError("pix must be a positive float")
         self._pix = value
+
+    @property
+    def pix(self) -> FloatLike:
+        """Alias for :py:attr:`resolution`."""
+        return self._pix
+
+    @pix.setter
+    def pix(self, value: FloatLike) -> None:
+        self.resolution = value
 
     @parameter
     def local_radius(self) -> FloatLike:
@@ -890,13 +748,6 @@ class HiResLocalSurface(Surface):
         if not isinstance(value, tuple | list | np.ndarray) or len(value) != 2:
             raise TypeError("local_location must be a tuple of two floats")
         self._local_location = validate_and_normalize_location(value)
-
-    @property
-    def local_grid_indices_file(self) -> Path:
-        """
-        The path to the local grid indices file.
-        """
-        return self.output_dir / f"local_{self._grid_file_prefix}_indices.{self._local_grid_indices_file_extension}"
 
     @parameter
     def superdomain_function_slope(self):
@@ -1040,7 +891,7 @@ class LocalHiResLocalSurface(LocalSurface):
         else:
             return super().add_tag(name=name, tag=tag, long_name=long_name, **kwargs)
 
-    def apply_diffusion(self, kdiff: FloatLike | NDArray) -> None:
+    def apply_diffusion(self, kdiff: FloatLike | NDArray, track_regolith: bool = False) -> None:
         """
         Apply diffusion to the surface.
 
@@ -1050,6 +901,8 @@ class LocalHiResLocalSurface(LocalSurface):
             The degradation state of the surface, which is the product of diffusivity and time. It can be a scalar or an array of the same size as the number of faces in the grid.
             If it is a scalar, the same value is applied to all faces. If it is an array, it must have the same size as the number of faces in the grid.
             The value of kdiff must be greater than 0.0.
+        track_regolith : bool, optional
+            Whether diffusive erosion/deposition updates regolith thickness. Default is False.
 
         Notes
         -----
@@ -1058,10 +911,13 @@ class LocalHiResLocalSurface(LocalSurface):
         if self.local_overlap:
             if not np.isscalar(kdiff):
                 kdiff = kdiff[self.face_mask]
-            self.local_overlap.apply_diffusion(kdiff)
+            self.local_overlap.apply_diffusion(kdiff, track_regolith=track_regolith)
         return
 
-    def slope_collapse(self, critical_slope_angle: FloatLike = 40.0) -> NDArray:
+    def slope_collapse(
+        self,
+        critical_slope_angle: FloatLike = basicmoon_bindings.DEFAULT_CRITICAL_SLOPE_ANGLE,
+    ) -> NDArray:
         """
         Collapse all slopes larger than the critical slope angle.
 
@@ -1129,11 +985,6 @@ class LocalHiResLocalSurface(LocalSurface):
             return None
 
         return LocalHiResLocalSurface(region)
-
-    @property
-    def local_grid_indices_file(self) -> Path:
-        """The path to the local grid file."""
-        return self.surface.local_grid_indices_file
 
     @property
     def local_overlap(self) -> LocalSurface | None:

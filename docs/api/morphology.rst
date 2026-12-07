@@ -57,15 +57,6 @@ See `Morphology`_ for inherited methods and attributes.
    :undoc-members:
    :no-index-entry:
 
-Profile layout functions
-========================
-
-.. autosummary::
-   :toctree: generated/
-
-    peak_ring_layout
-    scarp_layout
-
 Usage example
 =============
 

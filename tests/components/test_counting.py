@@ -1,8 +1,6 @@
 import tempfile
 import unittest
 
-from numpy.random import default_rng
-
 from cratermaker import Counting, Crater, Morphology, Surface, Target
 
 target = Target(name="Moon")
@@ -49,8 +47,8 @@ class TestCounting(unittest.TestCase):
                 counting = Counting(surface=surface)
                 morphology = Morphology(counting=counting, ejecta_truncation=4.0)
                 diameter = crater[surface_type]["diameter"]
-                crater1 = Crater.maker(diameter=diameter, location=local_location)
-                crater2 = Crater.maker(diameter=2 * diameter, location=local_location)
+                crater1 = Crater(diameter=diameter, location=local_location)
+                crater2 = Crater(diameter=2 * diameter, location=local_location)
                 morphology.emplace(crater1)
                 self.assertEqual(counting.n_observed, 1, msg=f"Failed for surface type {surface_type}")
                 self.assertEqual(counting.n_emplaced, 1, msg=f"Failed for surface type {surface_type}")
@@ -98,12 +96,11 @@ class TestCounting(unittest.TestCase):
     def test_to_xarray_and_from_xarray_roundtrip(self):
         """Counting.to_xarray and Crater.from_xarray preserve dtypes, missing/optional fields, intervals, and legacy ring skips."""
         import numpy as np
-        import numpy as np
         import xarray as xr
 
         morphology = Morphology("realmoon", seed=17)
-        c1 = morphology.Crater.maker(final_diameter=1200.0, location=(10.0, -20.0), morphology=morphology, conserve_volume=False)
-        c2 = morphology.Crater.maker(
+        c1 = morphology.Crater(final_diameter=1200.0, location=(10.0, -20.0), morphology=morphology, conserve_volume=False)
+        c2 = morphology.Crater(
             final_diameter=45e3,
             location=(30.0, 40.0),
             morphology=morphology,
@@ -125,10 +122,12 @@ class TestCounting(unittest.TestCase):
 
         # NetCDF round-trip with interval coordinate and 0-D interval-scoped time variables (as written by Counting.save)
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            from cratermaker.utils.general_utils import default_netcdf_engine
+
             nc_path = f"{simdir}/craters.nc"
             ds_interval = ds.expand_dims(dim="interval").assign_coords({"interval": [0]})
             ds_interval["elapsed_time"] = xr.DataArray(data=[44.13], dims=["interval"], coords={"interval": [0]})
-            ds_interval.to_netcdf(nc_path, engine="h5netcdf")
+            ds_interval.to_netcdf(nc_path, engine=default_netcdf_engine())
             loaded = morphology.Crater.from_file(nc_path, morphology=morphology)
 
         by_id = {c.id: c for c in loaded}
@@ -159,7 +158,7 @@ class TestCounting(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             surface = Surface("icosphere", grid_level=4, sim_dir=simdir)
             morphology = Morphology("realmoon", surface=surface, sim_dir=simdir, seed=17)
-            crater = morphology.Crater.maker(final_diameter=500e3, location=(25.0, 30.0), conserve_volume=False)
+            crater = morphology.Crater(final_diameter=500e3, location=(25.0, 30.0), conserve_volume=False)
             ds = Counting.to_xarray([crater])
 
             with patch.object(Surface, "maker", side_effect=AssertionError("Surface.maker should not be called")):
@@ -236,6 +235,8 @@ class TestCounting(unittest.TestCase):
             kv = counting.visibility_function(c_simple)
             self.assertGreater(kv / r2, 0.15)
             self.assertLess(kv / r2, 0.35)
+            # The rim of a fresh crater is measured within half a face of its radius
+            self.assertAlmostEqual(c_simple.measured_radius, c_simple.radius, delta=0.5 * 12.5)
             # Explicit Kv1 override remains supported
             self.assertAlmostEqual(counting.visibility_function(c_simple, Kv1=0.17), 0.17 * r2)
 
@@ -275,12 +276,12 @@ class TestCounting(unittest.TestCase):
             self.assertAlmostEqual(k_meas_c, 0.12, delta=0.025)
 
             # 3. Visibility scaling across sizes and Monte Carlo depth scatter
-            c_50m = morphology.Crater.maker(diameter=50.0, morphology=morphology, morphology_type="simple", monte_carlo=False, conserve_volume=False)
-            c_5km = morphology.Crater.maker(diameter=5000.0, morphology=morphology, morphology_type="simple", monte_carlo=False, conserve_volume=False)
-            c_deep = morphology.Crater.maker(
+            c_50m = morphology.Crater(diameter=50.0, morphology=morphology, morphology_type="simple", monte_carlo=False, conserve_volume=False)
+            c_5km = morphology.Crater(diameter=5000.0, morphology=morphology, morphology_type="simple", monte_carlo=False, conserve_volume=False)
+            c_deep = morphology.Crater(
                 diameter=1000.0, floor_elevation=-220.0, rim_height=50.0, morphology=morphology, morphology_type="simple", conserve_volume=False
             )
-            c_shallow = morphology.Crater.maker(
+            c_shallow = morphology.Crater(
                 diameter=1000.0, floor_elevation=-120.0, rim_height=30.0, morphology=morphology, morphology_type="simple", conserve_volume=False
             )
             self.assertLess(counting.visibility_function(c_50m) / c_50m.radius**2, counting.visibility_function(c_5km) / c_5km.radius**2)
@@ -335,10 +336,8 @@ class TestCountingParquetStore(unittest.TestCase):
         """Counting saves to sharded Parquet, reloads exact Crater objects, and migrates legacy NetCDF counting files."""
         import shutil
         import tempfile
-        from pathlib import Path
 
         import numpy as np
-        import xarray as xr
 
         from cratermaker import Simulation, migrate_counting_storage
 
@@ -370,18 +369,21 @@ class TestCountingParquetStore(unittest.TestCase):
             shutil.rmtree(sim.counting.parquet_store_path)
             sim.counting._counting_store = None
 
+            from cratermaker.utils.general_utils import default_netcdf_engine
+
+            nc_engine = default_netcdf_engine()
             if isinstance(obs_all, dict):
                 for iv, ds in obs_all.items():
-                    ds.to_netcdf(cdir / f"observed_craters{iv:06d}.nc")
+                    ds.to_netcdf(cdir / f"observed_craters{iv:06d}.nc", engine=nc_engine)
             elif obs_all is not None and len(obs_all) > 0:
                 iv = int(obs_all.interval.values[0])
-                obs_all.to_netcdf(cdir / f"observed_craters{iv:06d}.nc")
+                obs_all.to_netcdf(cdir / f"observed_craters{iv:06d}.nc", engine=nc_engine)
             if isinstance(emp_all, dict):
                 for iv, ds in emp_all.items():
-                    ds.to_netcdf(cdir / f"emplaced_craters{iv:06d}.nc")
+                    ds.to_netcdf(cdir / f"emplaced_craters{iv:06d}.nc", engine=nc_engine)
             elif emp_all is not None and len(emp_all) > 0:
                 iv = int(emp_all.interval.values[0])
-                emp_all.to_netcdf(cdir / f"emplaced_craters{iv:06d}.nc")
+                emp_all.to_netcdf(cdir / f"emplaced_craters{iv:06d}.nc", engine=nc_engine)
 
             self.assertFalse(sim.counting._has_parquet_store())
             res = migrate_counting_storage(simdir, shard_size=2, verify="all", remove_legacy=True, show_progress=False)
@@ -436,6 +438,25 @@ class TestCountingParquetStore(unittest.TestCase):
             gdf_shp = gpd.read_file(shp_path)
             self.assertEqual(len(gdf_shp), 2)
             self.assertTrue(all(len(c) <= 10 for c in gdf_shp.columns if c != "geometry"))
+
+    def test_depthcount_target_scaled_transition_diameter(self):
+        """DepthCount scales its simple-to-complex transition diameter with target gravity and composition."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            s_moon = Surface("icosphere", grid_level=3, target="Moon", sim_dir=f"{simdir}/moon")
+            s_earth = Surface("icosphere", grid_level=3, target="Earth", sim_dir=f"{simdir}/earth")
+            s_europa = Surface("icosphere", grid_level=3, target="Europa", sim_dir=f"{simdir}/europa")
+            c_moon = Counting("depthcount", surface=s_moon)
+            c_earth = Counting("depthcount", surface=s_earth)
+            c_europa = Counting("depthcount", surface=s_europa)
+            dtr_moon = c_moon._transition_diameter()
+            dtr_earth = c_earth._transition_diameter()
+            dtr_europa = c_europa._transition_diameter()
+            self.assertLess(dtr_earth, dtr_moon)
+            self.assertLess(dtr_europa, dtr_moon)
+            # Visibility threshold for an untyped 5 km crater differs between Earth (complex) and Moon (simple)
+            c5 = Crater(diameter=5000.0)
+            c5._morphology_type = "unknown"
+            self.assertNotAlmostEqual(c_moon.visibility_function(c5), c_earth.visibility_function(c5))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,380 @@
+//! Axisymmetric lunar crater morphology profile, rays, and subpixel degradation.
+
+mod crater;
+mod degradation;
+mod params;
+mod profile;
+mod rays;
+
+pub use crater::{BasicMoonCrater, REBOUND_ONSET};
+pub use degradation::{
+    degradation_function, degradation_function_array, degradation_function_array_with_params,
+    degradation_function_with_params, expand_bin_kdiff, subpixel_degradation_quadrature,
+    subpixel_degradation_quadrature_with_params,
+};
+pub use params::{
+    DEFAULT_CRITICAL_SLOPE_ANGLE, DEFAULT_DEG_BETA, DEFAULT_DEG_DELTA, DEFAULT_DEG_ETA,
+    DEFAULT_DEG_GAMMA, DEFAULT_DEG_KV1, DEFAULT_DEG_NEQ1, DEFAULT_DEG_PSI_1, DEFAULT_DEG_PSI_2,
+    DEFAULT_DEG_RB, DEFAULT_DEGRADATION_FE, DEFAULT_EJECTA_SOFTEN_FACTOR, DEFAULT_RAY_NMAX,
+    DEFAULT_RAY_NPATT, DEFAULT_RAY_P, DEFAULT_RAY_Q, DEFAULT_RAY_REDUCTION, DegradationParams,
+    RayParams, VALID_DIAMETER_MAX, VALID_DIAMETER_MIN,
+};
+pub use profile::{
+    SCARP_BACK_SLOPE, basicmoon_parts, basicmoon_parts_one, basicmoon_profile,
+    basicmoon_profile_one, combine_profile, crater_profile_function, ejecta_profile_function, rmax,
+    rmax_with_degradation, scarp_function, volume_integrand, volume_integrand_fracs,
+    volume_integrand_fracs_parts,
+};
+pub(crate) use profile::{ejecta_rim_function, interior_wall_elevation, upliftfunc};
+pub use rays::{
+    ray_intensity, ray_intensity_with_params, ray_patterns, ray_patterns_with_params,
+    resolve_ray_rotation_rad,
+};
+
+pub use crate::morphology::morphometry::{
+    COMPLEX_X_MAX, MorphometryOverrides, MorphometrySettings, NewCrater, RealMoonPeak,
+    RealMoonPeakGiven, SIMPLE_X_MIN, SampledBasicMoonMorphometry, estimate_volume,
+    nominal_nonsimple_relief, nominal_relief, nominal_simple_relief, peak_ring_fraction,
+    realmoon_peak_height, sample_basicmoon_morphometry, sample_new_craters, sample_realmoon_peak,
+    sample_realmoon_peak_from_scalars, solve_ejecta_volume_balance,
+    solve_ejecta_volume_balance_for_radius,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::crater::COMPLEX_BRECCIA_DEPTH_RATIO;
+    use super::profile::{quintic_hermite, wallfunc, wallfunc_derivatives};
+    use super::*;
+    use ndarray::prelude::*;
+    use std::f64::consts::{PI, TAU};
+
+    #[test]
+    fn degradation_function_scalar_matches_array() {
+        let d = Array1::from(vec![1e-8, 1.0, 999.9, 1000.0, 1000.1, 2.5e4, 3.0e5]);
+        let arr = degradation_function_array(d.view(), 100.0);
+        for (i, &di) in d.iter().enumerate() {
+            assert_eq!(arr[i].to_bits(), degradation_function(di, 100.0).to_bits());
+        }
+    }
+
+    #[test]
+    fn degradation_function_is_power_law_far_from_break() {
+        // Far below the break the slope in log-log space tends to psi_1, far above it tends to psi_2.
+        let slope = |d1: f64, d2: f64| {
+            (degradation_function(d2, 100.0) / degradation_function(d1, 100.0)).ln()
+                / (d2 / d1).ln()
+        };
+        assert!((slope(1e-3, 2e-3) - DEFAULT_DEG_PSI_1).abs() < 1e-5);
+        assert!((slope(1e8, 2e8) - DEFAULT_DEG_PSI_2).abs() < 1e-5);
+    }
+
+    #[test]
+    fn wallfunc_derivatives_match_finite_differences() {
+        let (radius, rf, hr, hf) = (1000.0, 180.0, 75.0, -350.0);
+        for &beta in &[1.0, 2.8, 5.0, 10.0] {
+            for &r in &[0.0, 90.0, 180.0, 260.0, 500.0, 900.0, 1000.0, 1300.0] {
+                let (w, w1, w2) = wallfunc_derivatives(r, radius, rf, hr, hf, beta);
+                let h = 1e-3;
+                let (wp, wm) = (
+                    wallfunc(r + h, radius, rf, hr, hf, beta),
+                    wallfunc(r - h, radius, rf, hr, hf, beta),
+                );
+                assert!((w - wallfunc(r, radius, rf, hr, hf, beta)).abs() < 1e-9);
+                assert!(
+                    (w1 - (wp - wm) / (2.0 * h)).abs() < 1e-6 * (1.0 + w1.abs()),
+                    "slope beta={beta} r={r}"
+                );
+                assert!(
+                    (w2 - (wp - 2.0 * w + wm) / (h * h)).abs() < 1e-3 * (1.0 + w2.abs()),
+                    "curvature beta={beta} r={r}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn quintic_hermite_matches_end_conditions() {
+        let (length, start, end) = (170.0, (-350.0, 0.0, 0.0), (-310.0, 0.42, 0.0013));
+        let f = |u: f64| quintic_hermite(u, length, start, end);
+        let du = 1e-5;
+        for (u, (h, s, k)) in [(0.0, start), (1.0, end)] {
+            let slope = (f(u + du) - f(u - du)) / (2.0 * du * length);
+            let curv = (f(u + du) - 2.0 * f(u) + f(u - du)) / (du * du * length * length);
+            assert!((f(u) - h).abs() < 1e-9);
+            assert!((slope - s).abs() < 1e-6, "slope at u={u}: {slope} vs {s}");
+            assert!((curv - k).abs() < 1e-4, "curvature at u={u}: {curv} vs {k}");
+        }
+    }
+
+    #[test]
+    fn simple_crater_profile_is_smooth() {
+        // No breaks in slope anywhere: the change in slope between neighbouring samples stays at the level set by curvature
+        let crater = BasicMoonCrater {
+            diameter: 2000.0,
+            radius: 1000.0,
+            transient_radius: Some(1000.0 / 1.19),
+            floor_elevation: -347.0,
+            floor_radius: 151.0,
+            wall_curvature: 0.2,
+            floor_blend: 0.56,
+            rim_width: 354.0,
+            rim_height: 70.7,
+            frac_ejrim: 0.61,
+            ejprofile: -3.58,
+            peak_height: 0.0,
+            peak_width: 0.0,
+            peak_ring_radius: 0.0,
+            peak_center_distance: 0.0,
+            peak_center_bearing: 0.0,
+            peak_elongation: 1.0,
+            peak_elongation_bearing: 0.0,
+            floor_tilt: 0.0,
+            floor_tilt_bearing: 0.0,
+            level_floor: false,
+            peak_seed: 0,
+            scarp_radius: 0.0,
+            scarp_height: 0.0,
+            scarp_width: 0.0,
+        };
+        let dr = 0.05;
+        for (include_crater, include_ejecta) in [(true, true), (true, false), (false, true)] {
+            let h: Vec<f64> = (0..60000)
+                .map(|i| {
+                    basicmoon_profile_one(
+                        i as f64 * dr,
+                        0.0,
+                        &crater,
+                        include_crater,
+                        include_ejecta,
+                    )
+                })
+                .collect();
+            let slope: Vec<f64> = h.windows(2).map(|w| (w[1] - w[0]) / dr).collect();
+            let max_step = slope
+                .windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0.0, f64::max);
+            assert!(
+                max_step < 1e-3,
+                "slope jumps by {max_step} between samples ({include_crater}, {include_ejecta})"
+            );
+        }
+    }
+
+    #[test]
+    fn breccia_lens_simple_and_complex_profiles() {
+        let simple = BasicMoonCrater {
+            diameter: 100.0,
+            radius: 50.0,
+            transient_radius: Some(42.0),
+            floor_elevation: -11.6,
+            floor_radius: 5.0,
+            wall_curvature: 0.2,
+            floor_blend: 0.5,
+            rim_width: 15.0,
+            rim_height: 3.3,
+            frac_ejrim: 0.3,
+            ejprofile: -3.0,
+            peak_height: 0.0,
+            peak_width: 0.0,
+            peak_ring_radius: 0.0,
+            peak_center_distance: 0.0,
+            peak_center_bearing: 0.0,
+            peak_elongation: 1.0,
+            peak_elongation_bearing: 0.0,
+            floor_tilt: 0.0,
+            floor_tilt_bearing: 0.0,
+            level_floor: false,
+            peak_seed: 0,
+            scarp_radius: 0.0,
+            scarp_height: 0.0,
+            scarp_width: 0.0,
+        };
+        let expected_max = (2.0 / 3.0) * 42.0 - 11.6;
+        assert!((simple.breccia_lens_one(0.0, 1.0) - expected_max).abs() < 1e-9);
+        assert!((simple.breccia_lens_one(21.0, 1.0) - 0.75 * expected_max).abs() < 1e-9);
+        assert_eq!(simple.breccia_lens_one(42.0, 1.0), 0.0);
+        assert_eq!(simple.breccia_lens_one(45.0, 1.0), 0.0);
+
+        let complex = BasicMoonCrater {
+            diameter: 50_000.0,
+            radius: 25_000.0,
+            transient_radius: Some(15_000.0),
+            floor_elevation: -2345.0,
+            floor_radius: 12_500.0,
+            level_floor: true,
+            peak_height: 1000.0,
+            peak_width: 2500.0,
+            peak_ring_radius: 0.0,
+            ..simple
+        };
+        let expected_floor = COMPLEX_BRECCIA_DEPTH_RATIO * 2345.0;
+        assert!((complex.breccia_lens_one(0.0, 1.0) - expected_floor).abs() < 1e-9);
+        // Outer terrace zone (>= 0.85 R) is bare rock
+        assert_eq!(complex.breccia_lens_one(0.85 * 25_000.0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn test_ctem_ray_patterns() {
+        let diameter = 2_000.0;
+        let radius = diameter / 2.0;
+        let n_theta = 720usize;
+        let radii_norm = [0.5, 2.0, 3.0, 5.0, 7.0, 9.5];
+        let mut r_vec = Vec::with_capacity(radii_norm.len() * n_theta);
+        let mut b_vec = Vec::with_capacity(radii_norm.len() * n_theta);
+        for &rn in &radii_norm {
+            for k in 0..n_theta {
+                r_vec.push(rn * radius);
+                b_vec.push(TAU * (k as f64) / (n_theta as f64));
+            }
+        }
+        let r_arr = Array1::from_vec(r_vec);
+        let b_arr = Array1::from_vec(b_vec);
+
+        let (ej1, diff1) = ray_patterns(
+            r_arr.view(),
+            b_arr.view(),
+            diameter,
+            42,
+            DEFAULT_DEGRADATION_FE,
+        )
+        .unwrap();
+        let (ej2, diff2) = ray_patterns(
+            r_arr.view(),
+            b_arr.view(),
+            diameter,
+            42,
+            DEFAULT_DEGRADATION_FE,
+        )
+        .unwrap();
+        assert_eq!(
+            ej1, ej2,
+            "ray_patterns must be deterministic for a given seed"
+        );
+        assert_eq!(diff1, diff2);
+
+        // Inside the crater rim (r = 0.5 R), ejecta multiplier is 1.0 (no cliff at r = 1 R)
+        // while distal degradation is 0.0.
+        for k in 0..n_theta {
+            assert_eq!(ej1[k], 1.0);
+            assert_eq!(diff1[k], 0.0);
+        }
+
+        // Azimuthal mean at r = 2..5 R should be close to 1.0 (conserves axisymmetric mean).
+        for ring_idx in [1usize, 2, 3] {
+            let start = ring_idx * n_theta;
+            let mean: f64 = ej1.slice(s![start..start + n_theta]).mean().unwrap();
+            assert!(
+                (mean - 1.0).abs() < 0.05,
+                "expected azimuthal mean ~1.0 at r={}R, got {mean}",
+                radii_norm[ring_idx]
+            );
+        }
+
+        // Peak ray ejecta height (r^-3 * ej_max) must decay monotonically with distance (no distal hills).
+        let mut prev_peak_height = f64::INFINITY;
+        for (ring_idx, &rn) in radii_norm.iter().enumerate().skip(1) {
+            let start = ring_idx * n_theta;
+            let ej_max = ej1
+                .slice(s![start..start + n_theta])
+                .iter()
+                .copied()
+                .fold(0.0_f64, f64::max);
+            let peak_height = rn.powi(-3) * ej_max;
+            assert!(
+                peak_height < prev_peak_height,
+                "expected monotonic decay of peak ray height at r={rn}R: {peak_height} >= {prev_peak_height}"
+            );
+            prev_peak_height = peak_height;
+        }
+
+        // Distal degradation intensity should be finite, non-negative, and conserve the unit area-average
+        // over the DEGRADATION_FE = 100 R disk (Minton et al., 2019 Eq. 32).
+        let n_r = 120usize;
+        let n_b = 1440usize;
+        let r_min_norm = 1.001_f64;
+        let r_max_norm = DEFAULT_DEGRADATION_FE;
+        let log_lo = r_min_norm.ln();
+        let log_hi = r_max_norm.ln();
+        let d_log = (log_hi - log_lo) / ((n_r - 1) as f64);
+        let mut r_grid = Vec::with_capacity(n_r * n_b);
+        let mut b_grid = Vec::with_capacity(n_r * n_b);
+        for ir in 0..n_r {
+            let r_val = (log_lo + (ir as f64) * d_log).exp() * radius;
+            for ib in 0..n_b {
+                r_grid.push(r_val);
+                b_grid.push(TAU * (ib as f64) / (n_b as f64));
+            }
+        }
+        let (_, diff_grid) = ray_patterns(
+            Array1::from_vec(r_grid).view(),
+            Array1::from_vec(b_grid).view(),
+            diameter,
+            42,
+            DEFAULT_DEGRADATION_FE,
+        )
+        .unwrap();
+        let mut area_int = 0.0;
+        for ir in 0..(n_r - 1) {
+            let r0 = (log_lo + (ir as f64) * d_log).exp();
+            let r1 = (log_lo + ((ir + 1) as f64) * d_log).exp();
+            let m0: f64 = diff_grid
+                .slice(s![ir * n_b..(ir + 1) * n_b])
+                .mean()
+                .unwrap();
+            let m1: f64 = diff_grid
+                .slice(s![(ir + 1) * n_b..(ir + 2) * n_b])
+                .mean()
+                .unwrap();
+            area_int += 0.5 * (m0 * r0 + m1 * r1) * (r1 - r0) * TAU;
+        }
+        let area_avg = area_int / (PI * DEFAULT_DEGRADATION_FE * DEFAULT_DEGRADATION_FE);
+        assert!(
+            (area_avg - 1.0).abs() < 0.02,
+            "expected unit area-average distal degradation over 100R disk, got {area_avg}"
+        );
+
+        // Extreme crater sizes (1 m and 1000 km) must remain finite and non-negative.
+        for d in [1.0, 1_000_000.0] {
+            let r_test = Array1::from_vec(vec![0.5 * d, 1.5 * d, 3.0 * d, 10.0 * d]);
+            let b_test = Array1::from_vec(vec![0.0, 1.0, 2.0, 3.0]);
+            let (e, df) = ray_patterns(r_test.view(), b_test.view(), d, 7, 50.0).unwrap();
+            assert!(e.iter().all(|v| v.is_finite() && *v >= 0.0));
+            assert!(df.iter().all(|v| v.is_finite() && *v >= 0.0));
+        }
+    }
+
+    #[test]
+    fn test_subpixel_degradation_quadrature_and_expand() {
+        let dc_min = 1e-8;
+        let dc_max = 250.0;
+        let fe = 100.0;
+        let (diameters, wt_kernel) = subpixel_degradation_quadrature(dc_min, dc_max, fe);
+        let expected_intervals = ((2.0 * (dc_max / dc_min).log10()).ceil() as usize).max(1);
+        assert_eq!(diameters.len(), expected_intervals * 8);
+        assert_eq!(wt_kernel.len(), diameters.len());
+        assert!(diameters.iter().all(|&d| d > dc_min && d < dc_max));
+        assert!(wt_kernel.iter().all(|&w| w.is_finite() && w > 0.0));
+
+        // Verify dot product with a power-law CSFD D^-3 is finite and matches direct summation.
+        let direct: f64 = diameters
+            .iter()
+            .zip(wt_kernel.iter())
+            .map(|(&d, &wk)| wk * d.powi(-3))
+            .sum();
+        assert!(direct.is_finite() && direct > 0.0);
+
+        // Degenerate bounds return empty arrays.
+        let (d_empty, w_empty) = subpixel_degradation_quadrature(10.0, 10.0, fe);
+        assert!(d_empty.is_empty() && w_empty.is_empty());
+
+        // Verify expand_bin_kdiff scatters bin values onto the right faces.
+        let b0 = Array1::from_vec(vec![0i64, 2, 4]);
+        let b1 = Array1::from_vec(vec![1i64, 3]);
+        let expanded = expand_bin_kdiff(6, &[b0.view(), b1.view()], &[1.5, 2.5]);
+        assert_eq!(
+            expanded.as_slice().unwrap(),
+            &[1.5, 2.5, 1.5, 2.5, 1.5, 0.0]
+        );
+    }
+}

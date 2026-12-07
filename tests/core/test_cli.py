@@ -1,45 +1,124 @@
-"""Unit tests for the `cratermaker` command-line interface."""
+"""Unit tests for the unified ``cratermaker`` command-line interface."""
 
-import contextlib
-import io
-import tempfile
-import unittest
-from pathlib import Path
+from __future__ import annotations
 
-import cratermaker as cm
-from cratermaker.cli import main
+import shutil
+import sys
+from unittest.mock import patch
 
+import pytest
 
-class TestCLI(unittest.TestCase):
-    def test_info_command_on_saved_simulation(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
-            sim = cm.Simulation(sim_dir=simdir, grid_level=3, morphology="basicmoon", seed=1)
-            sim.emplace(diameter=300e3, location=(0.0, 0.0))
-            sim.save()
-
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                rc = main(["info", simdir])
-            self.assertEqual(rc, 0)
-            out = buf.getvalue()
-            self.assertIn("Moon", out)
-
-    def test_info_command_missing_directory_returns_nonzero(self):
-        missing = str(Path(tempfile.gettempdir()) / "cratermaker_definitely_does_not_exist_12345")
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            rc = main(["info", missing])
-        self.assertNotEqual(rc, 0)
-
-    def test_help_exits_cleanly(self):
-        buf = io.StringIO()
-        with self.assertRaises(SystemExit) as ctx, contextlib.redirect_stdout(buf):
-            main(["--help"])
-        self.assertEqual(ctx.exception.code, 0)
-        out = buf.getvalue()
-        for subcmd in ("info", "plot", "show3d", "migrate"):
-            self.assertIn(subcmd, out)
+from cratermaker import Simulation
+from cratermaker.cli import main as cli_main
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_cli_info_and_plot(tmp_path, capsys):
+    simdir = tmp_path / "cli_sim"
+    sim = Simulation(
+        sim_dir=simdir,
+        grid_level=4,
+        overwrite=True,
+        save_actions=[],
+        quiet=True,
+        seed=7,
+    )
+    sim.emplace(diameter=200e3, location=(10.0, -5.0))
+    sim.save()
+
+    rc = cli_main(["info", str(simdir)])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "Zarr v3" in out
+    assert "Parquet" in out
+
+    out_png = tmp_path / "cli_plot.png"
+    rc_plot = cli_main(["plot", str(simdir), "--no-show", "-o", str(out_png)])
+    assert rc_plot == 0
+    assert out_png.exists() and out_png.stat().st_size > 1000
+
+    # Missing directory returns exit code 1
+    rc_missing = cli_main(["info", str(tmp_path / "does_not_exist")])
+    assert rc_missing == 1
+
+    # --version exits cleanly with code 0
+    with pytest.raises(SystemExit) as exc:
+        cli_main(["--version"])
+    assert exc.value.code == 0
+
+
+def test_cli_migrate_on_temporary_directory(tmp_path, capsys):
+    simdir = tmp_path / "legacy_sim"
+    sim = Simulation(
+        sim_dir=simdir,
+        grid_level=4,
+        morphology="basicmoon",
+        overwrite=True,
+        save_actions=[],
+        save_observed=True,
+        save_emplaced=True,
+        quiet=True,
+        seed=123,
+    )
+    sim.run(age=4100.0, n_intervals=2)
+
+    # Export legacy NetCDF surface and counting interval files, then remove Zarr/Parquet stores
+    from cratermaker.utils.general_utils import default_netcdf_engine
+
+    nc_engine = default_netcdf_engine()
+    data_dir = sim.data_dir
+    uxds = sim.surface.read_saved_output(interval=-1)
+    iv_last = int(uxds.interval.values[-1]) if "interval" in uxds.coords and uxds.interval.ndim > 0 else int(sim.interval)
+    uxds.to_netcdf(data_dir / f"surface{iv_last:06d}.nc", engine=nc_engine)
+    obs_ds, emp_ds = sim.counting.read_saved_output(interval=-1)
+    assert obs_ds is not None and emp_ds is not None
+    obs_ds.to_netcdf(data_dir / f"observed_craters{iv_last:06d}.nc", engine=nc_engine)
+    emp_ds.to_netcdf(data_dir / f"emplaced_craters{iv_last:06d}.nc", engine=nc_engine)
+
+    shutil.rmtree(sim.surface.zarr_store_path)
+    shutil.rmtree(sim.counting.parquet_store_path)
+    assert not sim.surface.zarr_store_path.exists()
+    assert not sim.counting.parquet_store_path.exists()
+
+    rc_mig = cli_main(["migrate", str(simdir), "--verify", "all", "--remove-legacy", "--quiet"])
+    assert rc_mig == 0
+    out = capsys.readouterr().out
+    assert "[OK surface]" in out
+    assert "[OK counting]" in out
+    assert sim.surface.zarr_store_path.exists()
+    assert sim.counting.parquet_store_path.exists()
+    assert not (data_dir / f"surface{iv_last:06d}.nc").exists()
+    assert not (data_dir / f"observed_craters{iv_last:06d}.nc").exists()
+
+
+def test_cli_gui_help_forwarding_and_missing_binary(tmp_path, capsys):
+    # `cratermaker gui --help` prints subcommand help and exits with code 0
+    with pytest.raises(SystemExit) as exc:
+        cli_main(["gui", "--help"])
+    assert exc.value.code == 0
+    help_out = capsys.readouterr().out
+    assert "cratermaker-gui" in help_out
+
+    # Missing binary prints clear Cargo build instructions and returns non-zero
+    with patch("cratermaker.cli._find_gui_binary", return_value=None):
+        rc_missing = cli_main(["gui", "--open", str(tmp_path)])
+    assert rc_missing != 0
+    err_out = capsys.readouterr().err
+    assert "cargo run --release -p cratermaker-gui" in err_out
+
+    # Present binary under `<repo_root>/target/release/cratermaker-gui` launches and forwards extra flags
+    if sys.platform != "win32":
+        release_dir = tmp_path / "repo" / "target" / "release"
+        release_dir.mkdir(parents=True)
+        fake_bin = release_dir / "cratermaker-gui"
+        args_log = tmp_path / "forwarded_args.txt"
+        fake_bin.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > '{args_log}'\nexit 0\n")
+        fake_bin.chmod(0o755)
+        with patch("cratermaker.cli.shutil.which", return_value=None):
+            from cratermaker.cli import _find_gui_binary
+
+            found = _find_gui_binary(repo_root=tmp_path / "repo")
+            assert found == fake_bin
+        with patch("cratermaker.cli._find_gui_binary", return_value=fake_bin):
+            rc_ok = cli_main(["gui", "--open", str(tmp_path), "--mode", "local"])
+        assert rc_ok == 0
+        assert args_log.read_text().splitlines() == ["--open", str(tmp_path), "--mode", "local"]

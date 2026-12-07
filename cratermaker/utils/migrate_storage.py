@@ -17,6 +17,8 @@ from tqdm import tqdm
 from cratermaker.bindings import counting_bindings, surface_bindings
 from cratermaker.components.counting import Counting
 from cratermaker.components.surface import _STATIC_VAR_NAMES
+from cratermaker.components.surface._grid import convert_legacy_grid_file
+from cratermaker.utils.general_utils import default_netcdf_engine
 
 _INTERVAL_FILE_RE = re.compile(r"^surface(\d+)\.nc$")
 _OBSERVED_FILE_RE = re.compile(r"^observed_craters(\d+)\.nc$")
@@ -51,7 +53,7 @@ def _read_legacy_nc(
     fallback_interval: int,
 ) -> tuple[int, dict[str, tuple[list[str], np.ndarray, dict[str, Any]]], dict[str, tuple[list[str], np.ndarray, dict[str, Any]]], dict[str, float]]:
     """Read a single legacy `surfaceXXXXXX.nc` file into `(interval, dynamic_vars, static_vars, time_vars)`."""
-    with xr.open_dataset(path, engine="h5netcdf") as ds:
+    with xr.open_dataset(path, engine=default_netcdf_engine()) as ds:
         if "interval" in ds.coords and ds["interval"].size > 0:
             iv = int(np.asarray(ds["interval"].values).ravel()[0])
         else:
@@ -98,7 +100,8 @@ def migrate_surface_storage(
     Migrate legacy per-interval NetCDF surface files (`surfaceXXXXXX.nc`) to the sharded Zarr v3 store (`surface.zarr`).
 
     Conversion streams one interval at a time (constant memory footprint) into a staging directory (`surface.zarr.migrating`),
-    verifies integrity before atomically moving it into place as `surface.zarr`, and never touches `grid.nc` or `local_grid.nc`.
+    verifies integrity before atomically moving it into place as `surface.zarr`. A legacy UGRID grid file (`grid.nc`) is converted
+    to the grid store (`grid.zarr`) if that store does not exist yet; `grid.nc` and `local_grid.nc` themselves are never touched.
 
     Parameters
     ----------
@@ -126,11 +129,16 @@ def migrate_surface_storage(
     -------
     dict[str, Any]
         Summary dictionary with keys: `surface_dir`, `zarr_store_path`, `n_intervals`, `n_shards`,
-        `original_bytes`, `zarr_bytes`, `compression_ratio`, `elapsed_seconds`, `verified`, `removed_legacy_files`.
+        `original_bytes`, `zarr_bytes`, `compression_ratio`, `elapsed_seconds`, `verified`, `removed_legacy_files`,
+        `grid_converted`.
     """
     surface_dir = _resolve_surface_dir(path)
     if not surface_dir.is_dir():
         raise FileNotFoundError(f"Surface directory not found: {surface_dir}")
+
+    grid_converted = (surface_dir / "grid.nc").exists() and not (surface_dir / "grid.zarr").exists()
+    if grid_converted:
+        convert_legacy_grid_file(surface_dir / "grid.nc", surface_dir / "grid.zarr")
 
     legacy_files = _find_legacy_surface_files(surface_dir)
     if not legacy_files:
@@ -252,6 +260,7 @@ def migrate_surface_storage(
         "elapsed_seconds": elapsed,
         "verified": verified,
         "removed_legacy_files": removed_count,
+        "grid_converted": grid_converted,
     }
 
 
@@ -285,7 +294,7 @@ def _find_legacy_counting_files(counting_dir: Path) -> tuple[dict[int, Path], di
 
 
 def _read_legacy_counting_nc(path: Path) -> tuple[tuple[np.ndarray, dict[str, Any]] | None, dict[str, float]]:
-    with xr.open_dataset(path, engine="h5netcdf") as ds:
+    with xr.open_dataset(path, engine=default_netcdf_engine()) as ds:
         ds.load()
         tvars: dict[str, float] = {}
         for name in ds.data_vars:
@@ -369,7 +378,7 @@ def migrate_counting_storage(
                     got_ids, got_cols = reopened.load_observed(int(iv))
                     if ref_tbl is not None:
                         np.testing.assert_array_equal(ref_tbl[0], got_ids)
-                        for k, ref_v in ref_tbl[1].items():
+                        for k, _ref_v in ref_tbl[1].items():
                             if k not in got_cols:
                                 raise RuntimeError(f"Missing observed column '{k}' at interval {iv}")
                 if iv in emp_files:
@@ -468,10 +477,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = _build_arg_parser()
-    args = parser.parse_args(argv)
-
+def run_migration_cli(args: argparse.Namespace) -> int:
+    """Execute surface and/or counting storage migration from parsed CLI arguments."""
     shard_size = None if args.shard_size <= 0 else args.shard_size
     verify_opt: bool | str = {"sample": True, "all": "all", "none": False}[args.verify]
 
@@ -526,6 +533,12 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"[ERROR counting] {p}: {exc}", file=sys.stderr)
                 exit_code = 1
     return exit_code
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_arg_parser()
+    args = parser.parse_args(argv)
+    return run_migration_cli(args)
 
 
 if __name__ == "__main__":

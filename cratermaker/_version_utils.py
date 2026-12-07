@@ -49,6 +49,17 @@ def normalize_git_describe(raw: str) -> str:
     return ver
 
 
+def to_cargo_semver(version: str) -> str:
+    """
+    Ensure ``version`` is valid Cargo SemVer 2.0 (inserting ``-`` before PEP 440 pre-release suffixes like ``2026.12.0a0``).
+    """
+    ver = normalize_git_describe(version)
+    m = re.match(r"^(\d+\.\d+\.\d+)(a|b|rc|dev)(\d+.*)$", ver)
+    if m:
+        return f"{m.group(1)}-{m.group(2)}{m.group(3)}"
+    return ver
+
+
 def git_version(repo_root: Path | None = None) -> str | None:
     """Return the normalized ``git describe --tags`` version for ``repo_root``, or ``None`` if unavailable."""
     root = (Path(__file__).resolve().parents[1] if repo_root is None else Path(repo_root)).resolve()

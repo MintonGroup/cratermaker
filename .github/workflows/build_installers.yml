@@ -1,0 +1,481 @@
+name: build_installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_override:
+        description: "Optional version override (defaults to git describe --tags)"
+        required: false
+        default: ""
+  workflow_call:
+    inputs:
+      version_override:
+        description: "Optional version override (defaults to git describe --tags)"
+        required: false
+        type: string
+        default: ""
+  # PR trigger disabled until installer code signing is set up.
+  # pull_request:
+  #   branches:
+  #     - main
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && github.event_name != 'release' }}
+
+jobs:
+  macos_pkg:
+    name: Build macOS arm64 (.pkg)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Fetch git history and tags for CalVer resolution
+        run: |
+          git fetch --prune --unshallow || true
+          git fetch --force --tags origin
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Provision minimal GDAL prefix via micromamba
+        uses: mamba-org/setup-micromamba@v3
+        with:
+          environment-name: gdal-pkg
+          create-args: >-
+            -c conda-forge
+            libgdal-core=3.10.*
+            pkg-config
+            ca-certificates
+
+      - name: Stamp workspace version
+        shell: bash -el {0}
+        env:
+          VERSION_OVERRIDE: ${{ inputs.version_override }}
+        run: |
+          if [[ -n "${VERSION_OVERRIDE}" ]]; then
+            python buildscripts/set_version.py --cargo --version "${VERSION_OVERRIDE}"
+          else
+            python buildscripts/set_version.py --cargo
+          fi
+
+      - name: Configure optional Apple code-signing keychain
+        shell: bash
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          if [[ -z "${APPLE_CERTIFICATE_P12}" || -z "${APPLE_CERTIFICATE_PASSWORD}" ]]; then
+            echo "No Apple signing certificate configured — building unsigned (ad-hoc signed) arm64 .pkg."
+            exit 0
+          fi
+          KEYCHAIN_PATH="${RUNNER_TEMP}/cratermaker-signing.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+          CERT_PATH="${RUNNER_TEMP}/certificate.p12"
+          echo "${APPLE_CERTIFICATE_P12}" | base64 --decode > "${CERT_PATH}"
+
+          security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+          security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security import "${CERT_PATH}" -P "${APPLE_CERTIFICATE_PASSWORD}" -A -t cert -f pkcs12 \
+            -k "${KEYCHAIN_PATH}" -T /usr/bin/codesign -T /usr/bin/productsign
+          security list-keychain -d user -s "${KEYCHAIN_PATH}" login.keychain-db
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          rm -f "${CERT_PATH}"
+
+      - name: Build Cratermaker.app and Cratermaker-macos-arm64.pkg
+        shell: bash -el {0}
+        env:
+          CRATERMAKER_VERSION: ${{ inputs.version_override }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_INSTALLER_IDENTITY: ${{ secrets.APPLE_INSTALLER_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          export PKG_CONFIG_PATH="${CONDA_PREFIX}/lib/pkgconfig"
+          export GDAL_HOME="${CONDA_PREFIX}"
+          packaging/macos/build_macos_pkg.sh
+
+      - name: Install .pkg and smoke-test installed Cratermaker.app in clean environment
+        shell: bash
+        run: |
+          sudo installer -dumplog -pkg dist/Cratermaker-macos-arm64.pkg -target /
+          codesign --verify --deep --strict /Applications/Cratermaker.app
+          env -i HOME="${HOME}" PATH="/usr/bin:/bin" /Applications/Cratermaker.app/Contents/MacOS/cratermaker-gui --version
+          env -i HOME="${HOME}" PATH="/usr/bin:/bin" /Applications/Cratermaker.app/Contents/MacOS/cratermaker-gui --list
+
+      - name: Clean up temporary signing keychain
+        if: always()
+        shell: bash
+        run: |
+          KEYCHAIN_PATH="${RUNNER_TEMP}/cratermaker-signing.keychain-db"
+          if [[ -f "${KEYCHAIN_PATH}" ]]; then
+            security delete-keychain "${KEYCHAIN_PATH}" || true
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer-macos-arm64
+          path: dist/Cratermaker-macos-arm64.pkg
+          retention-days: 7 
+
+  windows_msi:
+    name: Build Windows x64 (.msi)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Configure Windows short Cargo home and Git longpaths
+        shell: pwsh
+        run: |
+          git config --system core.longpaths true
+          git config --global core.longpaths true
+          $ShortCargo = "D:\c"
+          New-Item -ItemType Directory -Path "$ShortCargo\bin" -Force | Out-Null
+          if (Test-Path "$env:USERPROFILE\.cargo\bin") {
+            Copy-Item "$env:USERPROFILE\.cargo\bin\*" "$ShortCargo\bin\" -Force
+          }
+          "CARGO_HOME=$ShortCargo" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$ShortCargo\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Fetch git history and tags for CalVer resolution
+        shell: pwsh
+        run: |
+          git fetch --prune --unshallow ; if ($LASTEXITCODE -ne 0) { $global:LASTEXITCODE = 0 }
+          git fetch --force --tags origin
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install WiX Toolset v5
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.*
+          Join-Path $HOME ".dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Provision minimal GDAL prefix via micromamba
+        uses: mamba-org/setup-micromamba@v3
+        with:
+          environment-name: gdal-msi
+          create-args: >-
+            -c conda-forge
+            libgdal-core=3.10.*
+            ca-certificates
+
+      - name: Stamp workspace version
+        shell: pwsh
+        env:
+          VERSION_OVERRIDE: ${{ inputs.version_override }}
+        run: |
+          if ($env:VERSION_OVERRIDE) {
+            python buildscripts/set_version.py --cargo --version "$env:VERSION_OVERRIDE"
+          } else {
+            python buildscripts/set_version.py --cargo
+          }
+
+      - name: Configure optional Windows code-signing certificate
+        shell: pwsh
+        env:
+          WINDOWS_SIGN_PFX_BASE64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
+        run: |
+          if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGN_PFX_BASE64)) {
+            $PfxPath = Join-Path $env:RUNNER_TEMP "cratermaker-win-sign.pfx"
+            [System.IO.File]::WriteAllBytes($PfxPath, [System.Convert]::FromBase64String($env:WINDOWS_SIGN_PFX_BASE64))
+            "WINDOWS_SIGN_PFX_PATH=$PfxPath" | Out-File -FilePath $env:GITHUB_ENV -Append
+          } else {
+            Write-Host "No Windows code-signing secret configured — building unsigned .msi."
+          }
+
+      - name: Build Cratermaker-windows-x64.msi
+        shell: pwsh
+        env:
+          VERSION_OVERRIDE: ${{ inputs.version_override }}
+          WINDOWS_SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
+          WINDOWS_SIGN_THUMBPRINT: ${{ secrets.WINDOWS_SIGN_THUMBPRINT }}
+        run: |
+          $GdalRoot = Join-Path $env:MAMBA_ROOT_PREFIX "envs\gdal-msi\Library"
+          if ($env:VERSION_OVERRIDE) {
+            ./packaging/windows/build_windows_msi.ps1 -GdalRoot $GdalRoot -Version "$env:VERSION_OVERRIDE"
+          } else {
+            ./packaging/windows/build_windows_msi.ps1 -GdalRoot $GdalRoot
+          }
+
+      - name: Install .msi and smoke-test installed application
+        shell: pwsh
+        run: |
+          $MsiPath = (Resolve-Path "dist\Cratermaker-windows-x64.msi").Path
+          $LogPath = Join-Path $env:RUNNER_TEMP "cratermaker-msi-install.log"
+          $Proc = Start-Process -FilePath "msiexec.exe" -ArgumentList @("/i", "`"$MsiPath`"", "/qn", "/norestart", "/l*v", "`"$LogPath`"") -Wait -PassThru
+          if ($Proc.ExitCode -ne 0) {
+            if (Test-Path $LogPath) { Get-Content $LogPath -Tail 80 }
+            throw "msiexec install failed with exit code $($Proc.ExitCode)"
+          }
+          $InstalledExe = Join-Path $env:LOCALAPPDATA "Programs\Cratermaker\cratermaker-gui.exe"
+          if (-not (Test-Path $InstalledExe)) {
+            throw "Installed executable not found at $InstalledExe"
+          }
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $VerOut = (& $InstalledExe --version | Out-String).Trim()
+          Write-Host "Installed MSI smoke test: $VerOut"
+          if (-not $VerOut.StartsWith("cratermaker-gui")) {
+            throw "Unexpected --version output from installed MSI: '$VerOut'"
+          }
+          $null = (& $InstalledExe --list | Out-String)
+          if ($LASTEXITCODE -ne 0) {
+            throw "Installed MSI --list failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Clean up temporary Windows PFX
+        if: always()
+        shell: pwsh
+        run: |
+          $PfxPath = Join-Path $env:RUNNER_TEMP "cratermaker-win-sign.pfx"
+          if (Test-Path $PfxPath) { Remove-Item $PfxPath -Force }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer-windows-x64
+          path: dist/Cratermaker-windows-x64.msi
+          retention-days: 7
+
+  linux_deb:
+    name: Build Debian/Ubuntu .deb (${{ matrix.deb_arch }})
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ubuntu:22.04
+      env:
+        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            deb_arch: amd64
+            mamba_arch: "64"
+          - runner: ubuntu-24.04-arm
+            deb_arch: arm64
+            mamba_arch: "aarch64"
+    steps:
+      - name: Install container build tools
+        shell: bash
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config curl bzip2 ca-certificates git dpkg-dev file
+
+      - uses: actions/checkout@v7
+
+      - name: Fetch git history and tags for CalVer resolution
+        shell: bash
+        run: |
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+          git fetch --prune --unshallow || true
+          git fetch --force --tags origin
+
+      - name: Provision Python 3.13 + GDAL prefix via micromamba
+        shell: bash
+        run: |
+          curl -Ls "https://micro.mamba.pm/api/micromamba/linux-${{ matrix.mamba_arch }}/latest" | tar -xvj -C /usr/local/bin --strip-components=1 bin/micromamba
+          micromamba create -y -p /opt/gdal-env -c conda-forge \
+            python=3.13 \
+            libgdal-core=3.10.* \
+            pkg-config \
+            patchelf \
+            ca-certificates
+
+      - name: Install Rust stable toolchain
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+
+      - name: Stamp version and build .deb package
+        shell: bash
+        env:
+          VERSION_OVERRIDE: ${{ inputs.version_override }}
+          CONDA_PREFIX: /opt/gdal-env
+          GDAL_HOME: /opt/gdal-env
+          PKG_CONFIG_PATH: /opt/gdal-env/lib/pkgconfig
+          PYTHON_BIN: /opt/gdal-env/bin/python3
+        run: |
+          export PATH="/opt/gdal-env/bin:${HOME}/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+          if [[ -n "${VERSION_OVERRIDE}" ]]; then
+            /opt/gdal-env/bin/python3 buildscripts/set_version.py --cargo --version "${VERSION_OVERRIDE}"
+            packaging/linux/build_linux_packages.sh --format deb --version "${VERSION_OVERRIDE}"
+          else
+            /opt/gdal-env/bin/python3 buildscripts/set_version.py --cargo
+            packaging/linux/build_linux_packages.sh --format deb
+          fi
+
+      - name: Install .deb and smoke-test installed package
+        shell: bash
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get install -y "./dist/cratermaker_${{ matrix.deb_arch }}.deb"
+          env -i HOME=/root PATH=/usr/bin:/bin /usr/bin/cratermaker-gui --version
+          env -i HOME=/root PATH=/usr/bin:/bin /usr/bin/cratermaker-gui --list
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer-linux-deb-${{ matrix.deb_arch }}
+          path: dist/cratermaker_${{ matrix.deb_arch }}.deb
+          retention-days: 7
+
+  linux_rpm:
+    name: Build RHEL/Rocky/Fedora .rpm (${{ matrix.rpm_arch }})
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: rockylinux:9
+      env:
+        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            rpm_arch: x86_64
+            mamba_arch: "64"
+          - runner: ubuntu-24.04-arm
+            rpm_arch: aarch64
+            mamba_arch: "aarch64"
+    steps:
+      - name: Install container build tools
+        shell: bash
+        run: |
+          dnf install -y gcc gcc-c++ make cmake pkgconf-pkg-config bzip2 tar ca-certificates git rpm-build file findutils
+
+      - uses: actions/checkout@v7
+
+      - name: Fetch git history and tags for CalVer resolution
+        shell: bash
+        run: |
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+          git fetch --prune --unshallow || true
+          git fetch --force --tags origin
+
+      - name: Provision Python 3.13 + GDAL prefix via micromamba
+        shell: bash
+        run: |
+          curl -Ls "https://micro.mamba.pm/api/micromamba/linux-${{ matrix.mamba_arch }}/latest" | tar -xvj -C /usr/local/bin --strip-components=1 bin/micromamba
+          micromamba create -y -p /opt/gdal-env -c conda-forge \
+            python=3.13 \
+            libgdal-core=3.10.* \
+            pkg-config \
+            patchelf \
+            ca-certificates
+
+      - name: Install Rust stable toolchain
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+
+      - name: Stamp version and build .rpm package
+        shell: bash
+        env:
+          VERSION_OVERRIDE: ${{ inputs.version_override }}
+          CONDA_PREFIX: /opt/gdal-env
+          GDAL_HOME: /opt/gdal-env
+          PKG_CONFIG_PATH: /opt/gdal-env/lib/pkgconfig
+          PYTHON_BIN: /opt/gdal-env/bin/python3
+        run: |
+          export PATH="/opt/gdal-env/bin:${HOME}/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+          if [[ -n "${VERSION_OVERRIDE}" ]]; then
+            /opt/gdal-env/bin/python3 buildscripts/set_version.py --cargo --version "${VERSION_OVERRIDE}"
+            packaging/linux/build_linux_packages.sh --format rpm --version "${VERSION_OVERRIDE}"
+          else
+            /opt/gdal-env/bin/python3 buildscripts/set_version.py --cargo
+            packaging/linux/build_linux_packages.sh --format rpm
+          fi
+
+      - name: Install .rpm and smoke-test installed package
+        shell: bash
+        run: |
+          dnf install -y "./dist/cratermaker.${{ matrix.rpm_arch }}.rpm"
+          env -i HOME=/root PATH=/usr/bin:/bin /usr/bin/cratermaker-gui --version
+          env -i HOME=/root PATH=/usr/bin:/bin /usr/bin/cratermaker-gui --list
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer-linux-rpm-${{ matrix.rpm_arch }}
+          path: dist/cratermaker.${{ matrix.rpm_arch }}.rpm
+          retention-days: 7
+
+  release_manifest:
+    name: Assemble installers, release-manifest.json & SHA256SUMS.txt
+    needs: [macos_pkg, windows_msi, linux_deb, linux_rpm]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Fetch git history and tags for CalVer resolution
+        run: |
+          git fetch --prune --unshallow || true
+          git fetch --force --tags origin
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: installer-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate release-manifest.json, SHA256SUMS.txt, and reviewer summary
+        env:
+          VERSION_OVERRIDE: ${{ inputs.version_override }}
+        run: |
+          VER_ARGS=()
+          if [[ -n "${VERSION_OVERRIDE}" ]]; then
+            VER_ARGS=(--version "${VERSION_OVERRIDE}")
+          fi
+          DISPLAY_VER="$(python packaging/normalize_version.py ${VER_ARGS[@]+"${VER_ARGS[@]}"} --field display)"
+          RELEASE_TAG="$(python packaging/normalize_version.py ${VER_ARGS[@]+"${VER_ARGS[@]}"} --field tag)"
+          python packaging/generate_manifest.py \
+            --dist-dir dist \
+            --version "${DISPLAY_VER}" \
+            --tag "${RELEASE_TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --require-all
+          cat dist/SHA256SUMS.txt
+          cat dist/release-manifest.json
+
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          {
+            echo "## Cratermaker Desktop Installers (\`${DISPLAY_VER}\`)"
+            echo ""
+            echo "Download any platform installer directly from the [**Workflow Run Artifacts**](${RUN_URL}#artifacts) section below (unzip the downloaded artifact archive first):"
+            echo ""
+            echo "| Platform | Installer File | Artifact Name | Reviewer Install & First-Launch Notes |"
+            echo "| :--- | :--- | :--- | :--- |"
+            echo "| **macOS 14+ (Apple Silicon)** | \`Cratermaker-macos-arm64.pkg\` | \`installer-macos-arm64\` | Double-click \`.pkg\` (or \`sudo installer -pkg Cratermaker-macos-arm64.pkg -target /\`). If unsigned, approve in *System Settings → Privacy & Security → Open Anyway* or run \`xattr -dr com.apple.quarantine /Applications/Cratermaker.app\`. |"
+            echo "| **Windows 10/11 (x64)** | \`Cratermaker-windows-x64.msi\` | \`installer-windows-x64\` | Double-click \`.msi\` (installs per-user to \`%LOCALAPPDATA%\\Programs\\Cratermaker\`, no admin required). If unsigned, click *More info → Run anyway* in SmartScreen. |"
+            echo "| **Ubuntu 22.04+ / Debian 12+ (x86_64)** | \`cratermaker_amd64.deb\` | \`installer-linux-deb-amd64\` | \`sudo apt install ./cratermaker_amd64.deb\` |"
+            echo "| **Ubuntu 22.04+ / Debian 12+ (ARM64)** | \`cratermaker_arm64.deb\` | \`installer-linux-deb-arm64\` | \`sudo apt install ./cratermaker_arm64.deb\` |"
+            echo "| **RHEL / Rocky / Fedora (x86_64)** | \`cratermaker.x86_64.rpm\` | \`installer-linux-rpm-x86_64\` | \`sudo dnf install ./cratermaker.x86_64.rpm\` |"
+            echo "| **RHEL / Rocky / Fedora (ARM64)** | \`cratermaker.aarch64.rpm\` | \`installer-linux-rpm-aarch64\` | \`sudo dnf install ./cratermaker.aarch64.rpm\` |"
+            echo "| **All Platforms + Manifest** | All 6 installers + \`SHA256SUMS.txt\` | \`cratermaker-installers-bundle\` | Complete release bundle matching GitHub Releases |"
+            echo ""
+            echo "### SHA-256 Checksums"
+            echo '```text'
+            cat dist/SHA256SUMS.txt
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cratermaker-installers-bundle
+          path: dist/*
+          retention-days: 7

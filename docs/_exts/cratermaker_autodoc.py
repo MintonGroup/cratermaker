@@ -1,6 +1,5 @@
 def process_component_docstring(app, what, name, obj, options, lines):
     from cratermaker.components.counting import Counting
-    from cratermaker.components.crater import Crater
     from cratermaker.components.morphology import Morphology
     from cratermaker.components.production import Production
     from cratermaker.components.projectile import Projectile
@@ -17,7 +16,6 @@ def process_component_docstring(app, what, name, obj, options, lines):
         "Projectile": Projectile,
         "Target": Target,
         "Counting": Counting,
-        "Crater": Crater,
         "Subsurface": Subsurface,
     }
 
@@ -25,7 +23,7 @@ def process_component_docstring(app, what, name, obj, options, lines):
         parent_name = name.rsplit(".", 1)[0]
         cls_name = parent_name.split(".")[-1].capitalize()
         cls = component_classes.get(cls_name)
-        if cls:
+        if cls and hasattr(cls, "available"):
             try:
                 available = cls.available()
                 if available:
@@ -39,5 +37,11 @@ def process_component_docstring(app, what, name, obj, options, lines):
                 lines.append(f"*Error listing available components: {e}*")
 
 
+def strip_private_mixins(app, name, obj, options, bases):
+    """Hide internal ``_``-prefixed mixin classes from rendered inheritance lists."""
+    bases[:] = [b for b in bases if not getattr(b, "__name__", "").startswith("_")]
+
+
 def setup(app):
     app.connect("autodoc-process-docstring", process_component_docstring)
+    app.connect("autodoc-process-bases", strip_private_mixins)

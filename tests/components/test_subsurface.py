@@ -24,6 +24,8 @@ class TestSubsurfaceComposition(unittest.TestCase):
                 quiet=True,
             )
             comp = sim.subsurface.composition
+            self.assertEqual(comp.component_name, "composition")
+            self.assertEqual(sim.subsurface.component_name, ["composition"])
             comp.add_material("anorthosite", bulk_density=2700.0, albedo=0.35)
             comp.add_material("basalt", bulk_density=3000.0, albedo=0.09)
             with self.assertRaises(ValueError):
@@ -104,6 +106,8 @@ class TestSubsurfaceComposition(unittest.TestCase):
                 quiet=True,
             )
             comp = sim.subsurface.composition
+            self.assertEqual(comp.component_name, "composition")
+            self.assertEqual(sim.subsurface.component_name, ["composition"])
             comp.add_material("anorthosite", bulk_density=2700.0, albedo=0.35)
             comp.add_material("basalt", bulk_density=3000.0, albedo=0.09)
             comp.set_basement("anorthosite")
@@ -217,16 +221,18 @@ class TestSubsurfaceComposition(unittest.TestCase):
             glass_iv0 = reloaded.subsurface.composition.surface_fraction("impact glass", depth=1.0)
             np.testing.assert_allclose(glass_iv0, 0.0, atol=1e-12)
 
-            # Reload final interval and emplace a fresh young crater to confirm glass production persists after reload
+            # Reload final interval and emplace a fresh young crater to confirm glass production persists after reload. The
+            # crater is small enough that its glass, deposited beyond onset_radius_ratio crater radii (2.5 km), reaches the
+            # local region, so the youngest age bin must grow
             reloaded.load(interval=-1, save_current_interval=False)
             before_young = float(
                 reloaded.subsurface.composition.age_distribution("impact glass", depth=1.0)["abundances"][0]
             )
-            reloaded.emplace(diameter=4e3, location=(0.4, 0.0), time=10.0)
+            reloaded.emplace(diameter=500.0, location=(0.05, 0.0), time=10.0)
             after_young = float(
                 reloaded.subsurface.composition.age_distribution("impact glass", depth=1.0)["abundances"][0]
             )
-            self.assertGreaterEqual(after_young, before_young)
+            self.assertGreater(after_young, before_young)
 
     def test_inert_tracer_central_peak_ballistic_sedimentation_and_subpixel_time(self):
         """Regression tests for zero tracer loss, complex crater conservation, Oberbeck mixing, and 100% subpixel time."""
@@ -245,6 +251,8 @@ class TestSubsurfaceComposition(unittest.TestCase):
                 quiet=True,
             )
             comp = sim.subsurface.composition
+            self.assertEqual(comp.component_name, "composition")
+            self.assertEqual(sim.subsurface.component_name, ["composition"])
             comp.add_material("anorthosite", bulk_density=2700.0, albedo=0.35)
             comp.add_material("basalt", bulk_density=3000.0, albedo=0.09)
             comp.add_material("tracer", bulk_density=2800.0, albedo=0.20)
@@ -368,6 +376,8 @@ class TestSubsurfaceComposition(unittest.TestCase):
                 quiet=True,
             )
             comp = sim.subsurface.composition
+            self.assertEqual(comp.component_name, "composition")
+            self.assertEqual(sim.subsurface.component_name, ["composition"])
             comp.add_material("anorthosite", bulk_density=2700.0, albedo=0.35)
             comp.add_material("basalt", bulk_density=3000.0, albedo=0.09)
             comp.add_material("local glass", bulk_density=2850.0, albedo=0.14)
@@ -381,7 +391,7 @@ class TestSubsurfaceComposition(unittest.TestCase):
             comp.set_production("exotic glass", glass_fraction=0.05, onset_radius_ratio=5.0, min_crater_distance=300e3)
 
             # 1. Emplace Copernicus (~396 km away = 8.25 R) aimed directly at Apollo 12
-            cop = Crater.maker(
+            cop = Crater(
                 name="Copernicus",
                 diameter=96.07e3,
                 location=copernicus_loc,
@@ -405,7 +415,7 @@ class TestSubsurfaceComposition(unittest.TestCase):
             self.assertGreater(center_glass_col, float(g_cop_col.mean()))
 
             # 2. Emplace an unnamed exotic crater (>300 km away) aimed at Apollo 12 -> must go into exotic glass only
-            other = Crater.maker(
+            other = Crater(
                 name="Kepler_Analog",
                 diameter=60e3,
                 location=(-38.0, 8.1),
@@ -432,6 +442,8 @@ class TestSubsurfaceComposition(unittest.TestCase):
                 quiet=True,
             )
             comp = sim.subsurface.composition
+            self.assertEqual(comp.component_name, "composition")
+            self.assertEqual(sim.subsurface.component_name, ["composition"])
             comp.add_material("anorthosite", bulk_density=2700.0, albedo=0.35)
             comp.add_material("impact melt", bulk_density=2800.0, albedo=0.12)
             comp.set_basement("anorthosite")
@@ -501,6 +513,8 @@ class TestSubsurfaceComposition(unittest.TestCase):
                 quiet=True,
             )
             comp = sim.subsurface.composition
+            self.assertEqual(comp.component_name, "composition")
+            self.assertEqual(sim.subsurface.component_name, ["composition"])
             comp.add_material("anorthosite", bulk_density=2700.0, albedo=0.35)
             comp.add_material("impact melt", bulk_density=2800.0, albedo=0.12)
             comp.set_basement("anorthosite")

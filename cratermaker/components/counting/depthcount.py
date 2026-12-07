@@ -1,50 +1,38 @@
 import math
+from collections.abc import Sequence
 from typing import Any
 
+import numpy as np
+from numpy.typing import NDArray
+
+from cratermaker.bindings import basicmoon_bindings, counting_bindings, scaling_bindings
 from cratermaker.components.counting import Counting
 from cratermaker.components.crater import Crater
-from cratermaker.components.morphology.basicmoon import (
-    _FLOOR_ELEVATION_PARAMS,
-    _RIM_HEIGHT_PARAMS,
-    _nominal_nonsimple_relief,
-)
-from cratermaker.constants import _VSMALL, FloatLike
+from cratermaker.constants import FloatLike
 from cratermaker.utils.general_utils import parameter
 
-# Diameter boundaries (m) matching BasicMoonMorphology and MonteCarloScaling:
-# - Below _D_SIMPLE_MIN (114.29 m), simple craters are extrapolated by geometric similarity.
-# - _DTR (14.4 km) is the lunar nominal simple-to-transitional transition diameter.
-# - Above _D_BASIN_MAX (650 km), multiring basin scarps and post-relaxation ejecta reach geometric similarity.
-_D_SIMPLE_MIN = 114.29288745466218
-_DTR = 14.4e3
-_D_BASIN_MAX = 650.0e3
 
-# Empirically calibrated diffusive depth-decay parameters from `calibrate_degradation_measurement`
-# for d/d_orig = (a / (K/r² + a))^p0 across simple, transitional, complex, peak-ring, and multiring craters.
-_P0 = 3.87700720632987
-_S0 = 0.2785880932972645
-_S1 = 0.01207922600990713
-_C0 = _S0 + _S1 * math.log(_DTR)
-_C1 = 0.03732874552063362
-_C2 = -0.01269710944722264
-
-# Human recognition depth-to-diameter threshold for simple craters (calibrated for Cratermaker's
-# rim-to-floor measurement), and the matching fractional relief retention at the simple-to-complex transition _DTR.
-_D_OVER_D_CUTOFF = 0.025
-_F_COMPLEX_NOM = 0.12076638085489855
+def _morphology_code(crater: Crater) -> int:
+    """The morphology of a crater as the Rust depth-to-diameter model takes it: 0 simple, 1 other types, 2 not known."""
+    mtype = crater.morphology_type
+    if mtype is None or mtype.upper() == "UNKNOWN":
+        return 2
+    return 0 if mtype == "simple" else 1
 
 
-def _nominal_simple_d_over_D(diameter: float) -> float:
-    """Nominal initial depth-to-diameter ratio of a lunar simple crater of `diameter` (m)."""
-    fc = _FLOOR_ELEVATION_PARAMS["simple"]["coefficients"]
-    rc = _RIM_HEIGHT_PARAMS["simple"]["coefficients"]
-    dc = min(max(diameter, _FLOOR_ELEVATION_PARAMS["simple"]["x_min"]), _FLOOR_ELEVATION_PARAMS["simple"]["x_max"])
-    lx = math.log(dc)
-    floor_depth = math.exp(fc[0] + fc[1] * lx + fc[2] * lx * lx) * (diameter / dc)
-    dc_r = min(max(diameter, _RIM_HEIGHT_PARAMS["simple"]["x_min"]), _RIM_HEIGHT_PARAMS["simple"]["x_max"])
-    lx_r = math.log(dc_r)
-    rim_height = math.exp(rc[0] + rc[1] * lx_r + rc[2] * lx_r * lx_r) * (diameter / dc_r)
-    return (rim_height + floor_depth) / max(diameter, _VSMALL)
+def _crater_arrays(craters: Sequence[Crater]) -> tuple[NDArray, NDArray, NDArray]:
+    """The diameters, initial depth-to-diameter (NaN if not known) and morphology codes of craters."""
+    n = len(craters)
+    diameters = np.empty(n)
+    initial = np.full(n, np.nan)
+    codes = np.empty(n, dtype=np.int8)
+    for k, c in enumerate(craters):
+        diameters[k] = c.diameter
+        d_over_d = getattr(c, "depth_to_diameter", None)
+        if d_over_d is not None:
+            initial[k] = d_over_d
+        codes[k] = _morphology_code(c)
+    return diameters, initial, codes
 
 
 @Counting.register("depthcount")
@@ -72,9 +60,9 @@ class DepthCount(Counting):
         gamma: FloatLike | None = None,
         **kwargs: Any,
     ):
-        object.__setattr__(self, "_d_over_D_cutoff", float(_D_OVER_D_CUTOFF))
+        object.__setattr__(self, "_d_over_D_cutoff", float(counting_bindings.D_OVER_D_CUTOFF))
         object.__setattr__(self, "_Kv1", None)
-        object.__setattr__(self, "_gamma", 2.0)
+        object.__setattr__(self, "_gamma", float(getattr(basicmoon_bindings, "DEFAULT_DEG_GAMMA", 2.0)))
         if d_over_D_cutoff is not None:
             self.d_over_D_cutoff = d_over_D_cutoff
         if Kv1 is not None:
@@ -99,7 +87,7 @@ class DepthCount(Counting):
 
     @parameter
     def Kv1(self) -> float | None:
-        """Optional explicit power-law visibility coefficient $K_{v,1}$ (Minton et al. 2019 Eq. 7)."""
+        """Optional explicit power-law visibility coefficient $K_{v,1}$ (Minton et al. 2019 [#dc_vis_m19]_ Eq. 7)."""
         return self._Kv1
 
     @Kv1.setter
@@ -128,34 +116,54 @@ class DepthCount(Counting):
             raise ValueError("gamma must be finite and positive")
         self._gamma = val
 
-    @staticmethod
-    def _is_simple(crater: Crater) -> bool:
-        mtype = crater.morphology_type
-        if mtype is not None and mtype != "UNKNOWN":
-            return mtype == "simple"
-        return crater.measured_diameter < _DTR
+    def _transition_diameter(self) -> float:
+        """Simple-to-complex transition diameter (m) for this counting model's target."""
+        morph = getattr(self, "morphology", None)
+        if morph is not None and getattr(morph, "scaling", None) is not None:
+            return float(morph.scaling.transition_nominal)
+        surf = getattr(self, "surface", None)
+        target = getattr(surf, "target", None) if surf is not None else None
+        if target is not None and getattr(target, "gravity", None) is not None and target.gravity > 0.0:
+            scale_type = getattr(target, "transition_scale_type", "silicate") or "silicate"
+            return float(scaling_bindings.transition_diameter_from_gravity(float(target.gravity), scale_type))
+        return float(scaling_bindings.LUNAR_TRANSITION_DIAMETER)
 
-    @classmethod
-    def _a_and_p(cls, crater: Crater) -> tuple[float, float]:
-        diameter = max(float(crater.measured_diameter), _VSMALL)
-        if cls._is_simple(crater):
-            dc = min(max(diameter, _D_SIMPLE_MIN), _DTR)
-            a = _S0 + _S1 * math.log(dc)
-        else:
-            dc = min(max(diameter, _DTR), _D_BASIN_MAX)
-            lx = math.log(dc / _DTR)
-            a = _C0 + _C1 * lx + _C2 * lx * lx
-        return a, _P0
+    def _model(
+        self, Kv1: float | None = None, gamma: float | None = None, d_over_D_cutoff: float | None = None
+    ) -> counting_bindings.DepthCountModel:
+        """The Rust depth-to-diameter model with this counting model's settings, or the ones given."""
+        return counting_bindings.DepthCountModel(
+            d_over_d_cutoff=float(self.d_over_D_cutoff if d_over_D_cutoff is None else d_over_D_cutoff),
+            gamma=float(self.gamma if gamma is None else gamma),
+            kv1=self.Kv1 if Kv1 is None else float(Kv1),
+            transition_diameter=self._transition_diameter(),
+        )
 
-    @classmethod
-    def _initial_d_over_D(cls, crater: Crater) -> float:
-        d_over_D = getattr(crater, "depth_to_diameter", None)
-        if d_over_D is not None and math.isfinite(d_over_D) and d_over_D > 0.0:
-            return float(d_over_D)
-        diameter = max(float(crater.diameter), _VSMALL)
-        if cls._is_simple(crater):
-            return _nominal_simple_d_over_D(diameter)
-        return _nominal_nonsimple_relief(diameter) / diameter
+    def _degradation_and_visibility(
+        self, craters: Sequence[Crater], relief: NDArray[np.float64], **kwargs: Any
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """The degradation states and visibility thresholds of many craters at once (see `Counting.tally`)."""
+        if (
+            type(self).measure_degradation_state is not DepthCount.measure_degradation_state
+            or type(self).visibility_function is not DepthCount.visibility_function
+        ):
+            return super()._degradation_and_visibility(craters, relief, **kwargs)
+        diameters, initial, codes = _crater_arrays(craters)
+        model = self._model(**{k: kwargs.get(k) for k in ("Kv1", "gamma", "d_over_D_cutoff")})
+        measured_d_over_D = np.asarray(relief, dtype=np.float64) / np.array([c.measured_diameter for c in craters])
+        kd, kv = model.degradation_and_visibility(diameters, measured_d_over_D, initial, codes)
+        for crater, k in zip(craters, kd, strict=True):
+            crater._var._degradation_state = float(k)
+        return kd, kv
+
+    def _one(self, crater: Crater, **kwargs: Any) -> tuple[float, float]:
+        """The degradation state and visibility threshold of one crater."""
+        measured = getattr(crater, "measured_depth_to_diameter", None)
+        diameters, initial, codes = _crater_arrays([crater])
+        kd, kv = self._model(**kwargs).degradation_and_visibility(
+            diameters, np.array([np.nan if measured is None else measured]), initial, codes
+        )
+        return float(kd[0]), float(kv[0])
 
     def measure_degradation_state(self, crater: Crater, **kwargs: Any) -> float:
         """
@@ -176,23 +184,13 @@ class DepthCount(Counting):
 
         References
         ----------
-        .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., (2019). The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
-        .. [#] Riedel, C., Minton, D.A., Michael, G., Orgel, C., Bogert, C.H. van der, Hiesinger, H., 2020. Degradation of Small Simple and Large Complex Lunar Craters: Not a Simple Scale Dependence. Journal of Geophysical Research: Planets 125, e2019JE006273. `doi:10.1029/2019JE006273 <https://doi.org/10.1029/2019JE006273>`_
+        .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
+        .. [#] Riedel, C., Minton, D.A., Michael, G., Orgel, C., van der Bogert, C.H., Hiesinger, H., 2020. Degradation of Small Simple and Large Complex Lunar Craters: Not a Simple Scale Dependence. Journal of Geophysical Research: Planets 125, e2019JE006273. `doi:10.1029/2019JE006273 <https://doi.org/10.1029/2019JE006273>`_
         """
-        measured_dd = crater.measured_depth_to_diameter
-        if measured_dd is None or not math.isfinite(measured_dd):
+        measured = crater.measured_depth_to_diameter
+        if measured is None or not math.isfinite(measured):
             return 0.0
-
-        d_over_D_orig = self._initial_d_over_D(crater)
-        ratio = measured_dd / max(d_over_D_orig, _VSMALL)
-        if ratio >= 1.0:
-            crater.degradation_state = 0.0
-            return 0.0
-        if ratio < _VSMALL:
-            ratio = _VSMALL
-
-        a, p = self._a_and_p(crater)
-        crater.degradation_state = a * (ratio ** (-1.0 / p) - 1.0) * crater.measured_radius**2
+        crater.degradation_state = self._one(crater)[0]
         return crater.degradation_state
 
     def visibility_function(
@@ -209,7 +207,8 @@ class DepthCount(Counting):
         When ``Kv1`` is None (default), $K_v$ is evaluated from the calibrated depth-decay curve at the recognition
         threshold: simple craters become unrecognizable when their depth-to-diameter reaches ``d_over_D_cutoff`` (0.025),
         accounting for both small-crater initial shallowing and per-crater Monte Carlo depth scatter, while non-simple
-        craters and basins transition continuously at $D_{tr} = 14.4\\text{ km}$ to a fractional relief retention threshold.
+        craters and basins transition continuously at the target's simple-to-complex transition diameter $D_{tr}$
+        ($14.4\\text{ km}$ on the Moon) to a fractional relief retention threshold.
         If ``Kv1`` is explicitly supplied, the power-law form $K_v = K_{v,1} r^\\gamma$ (eq. 7 of Minton et al., 2019 [#dc_vis_m19]_) is used.
 
         Parameters
@@ -236,21 +235,4 @@ class DepthCount(Counting):
         ----------
         .. [#dc_vis_m19] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
         """
-        eff_kv1 = self.Kv1 if Kv1 is None else Kv1
-        eff_gamma = self.gamma if gamma is None else float(gamma)
-        eff_cutoff = self.d_over_D_cutoff if d_over_D_cutoff is None else float(d_over_D_cutoff)
-        if eff_kv1 is not None:
-            return float(eff_kv1 * crater.measured_radius**eff_gamma)
-
-        diameter = max(float(crater.measured_diameter), _VSMALL)
-        d_over_D_orig = self._initial_d_over_D(crater)
-        if self._is_simple(crater):
-            f_cut = eff_cutoff / max(d_over_D_orig, _VSMALL)
-        else:
-            d_over_D_nom = _nominal_nonsimple_relief(diameter) / diameter
-            f_complex = _F_COMPLEX_NOM * (eff_cutoff / _D_OVER_D_CUTOFF)
-            f_cut = f_complex * (d_over_D_nom / max(d_over_D_orig, _VSMALL))
-
-        f_cut = min(max(f_cut, 0.05), 0.90)
-        a, p = self._a_and_p(crater)
-        return float(a * (f_cut ** (-1.0 / p) - 1.0) * crater.measured_radius**2)
+        return self._one(crater, Kv1=Kv1, gamma=gamma, d_over_D_cutoff=d_over_D_cutoff)[1]

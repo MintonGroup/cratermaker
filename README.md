@@ -48,7 +48,7 @@ pip install --upgrade cratermaker
 
 If you plan to contribute to Cratermaker or want to try unreleased features, clone the [GitHub repository](https://github.com/MintonGroup/cratermaker).
 
-Building from source requires a **nightly Rust toolchain** (automatically selected via `rust-toolchain.toml` when using `rustup`). Installation instructions for your operating system are in [the Rust documentation](https://www.rust-lang.org/tools/install).
+Building from source requires a **stable Rust toolchain** (Rust 2024 edition; automatically selected via `rust-toolchain.toml` when using `rustup`). Installation instructions for your operating system are in [the Rust documentation](https://www.rust-lang.org/tools/install).
 
 For development, install the package in editable mode from the repository root:
 
@@ -61,6 +61,16 @@ Or build the optimized Rust extension directly into your active virtual environm
 ```sh
 maturin develop --release
 ```
+
+#### Native 3D Desktop Workbench (`cratermaker-gui`)
+
+Source checkouts also include `cratermaker-gui`, a standalone cross-platform 3D simulation and visualization workbench built in pure Rust (`iced` + `wgpu`) on top of `cratermaker-core` (requires a system GDAL >= 3.8 installation). Launch it from the repository root with:
+
+```sh
+cargo run --release -p cratermaker-gui
+```
+
+or via the CLI (`cratermaker gui`).
 
 #### Building documentation pages
 
@@ -101,30 +111,16 @@ See the [Import Hook](https://www.maturin.rs/import_hook.html) section of the Ma
 
 #### Make sure Rust is up to date
 
-Cratermaker uses Rust 2024 edition on the nightly toolchain (`rust-toolchain.toml`). If building from source fails with a compiler version error, update your toolchain:
+Cratermaker uses Rust 2024 edition on the stable toolchain (`rust-toolchain.toml`). If building from source fails with a compiler version error, update your toolchain:
 
 ```sh
-rustup update nightly
+rustup update stable
 ```
 
 If Cargo reports a lockfile or dependency resolution conflict after pulling new commits, update the lockfile:
 
 ```sh
 cargo update
-```
-
-#### Installing polars on legacy hardware
-
-If you see an error like:
-
-```
-illegal hardware instruction (core dumped)
-```
-
-or a message about `polars` and incompatible hardware (e.g., older CPUs without AVX2), install the runtime-compatibility build of `polars`:
-
-```sh
-pip install "polars[rtcompat]"
 ```
 
 ### Documentation

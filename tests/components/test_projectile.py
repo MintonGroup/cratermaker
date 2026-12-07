@@ -3,7 +3,7 @@ import unittest
 import numpy as np
 
 from cratermaker import Projectile, Target
-from cratermaker.utils.general_utils import _create_catalogue
+from cratermaker.bindings import projectile_bindings
 
 
 class TestProjectile(unittest.TestCase):
@@ -14,13 +14,13 @@ class TestProjectile(unittest.TestCase):
     def test_sample_false_defaults(self):
         projectile = Projectile("generic", monte_carlo=False, projectile_velocity=15e3)
         self.assertEqual(projectile.velocity, 15e3)
-        self.assertEqual(projectile.angle, 90.0)
+        self.assertEqual(projectile.angle, 45.0)
         self.assertEqual(projectile.direction, 0.0)
         self.assertEqual(projectile.density, 1000.0)
         self.assertEqual(projectile.location, (0.0, 0.0))
         projectile = projectile.new_projectile()
         self.assertEqual(projectile.velocity, 15e3)
-        self.assertEqual(projectile.angle, 90.0)
+        self.assertEqual(projectile.angle, 45.0)
         self.assertEqual(projectile.direction, 0.0)
         self.assertEqual(projectile.density, 1000.0)
         self.assertEqual(projectile.location, (0.0, 0.0))
@@ -53,7 +53,7 @@ class TestProjectile(unittest.TestCase):
 
         projectile = projectile.new_projectile()
         self.assertEqual(projectile.velocity, 10e3)
-        self.assertEqual(projectile.angle, 90.0)
+        self.assertEqual(projectile.angle, 45.0)
         self.assertEqual(projectile.direction, 0.0)
         self.assertEqual(projectile.density, 3000.0)
 
@@ -92,19 +92,18 @@ class TestProjectile(unittest.TestCase):
     def test_defaults(self):
         inner = ["Mercury", "Venus", "Earth", "Moon", "Vesta", "Ceres"]
         outer = ["Europa", "Umbriel", "Titan", "Triton", "Pluto", "Charon"]
-        unknown = ["Arrakis", "Salusa Secundus"]
-        body_properties = [
-            "name",
-            "radius",
-            "mass",
-            "material",
-            "transition_scale_type",
+        unknown_targets = [
+            Target(name="Arrakis", radius=5995.0e3, mass=4.98e24, material="Sand", transition_scale_type="silicate"),
+            Target(name="Salusa Secundus", radius=7200.0e3, mass=8.62e24, material="Hard Rock", transition_scale_type="silicate"),
         ]
-        body_values = [
-            ("Arrakis", 5995.0e3, 4.98e24, "Sand", "silicate"),
-            ("Salusa Secundus", 7200.0e3, 8.62e24, "Hard Rock", "silicate"),
-        ]
-        catalogue = _create_catalogue(body_properties, body_values)
+
+        # Real projectile velocity catalogues match Rust bindings and format cleanly via .catalogue
+        p_moon = Projectile("asteroids", target="Moon")
+        self.assertEqual(p_moon._catalogue, projectile_bindings.asteroid_velocities())
+        self.assertIn("Moon", p_moon.catalogue)
+        p_eur = Projectile("comets", target="Europa")
+        self.assertEqual(p_eur._catalogue, projectile_bindings.comet_velocities())
+        self.assertIn("Europa", p_eur.catalogue)
 
         for target in inner:
             projectile = Projectile(target=target)
@@ -114,26 +113,39 @@ class TestProjectile(unittest.TestCase):
             projectile = Projectile(target=target)
             self.assertEqual(projectile.target.name, target)
             self.assertEqual(projectile.population, "comets")
-        for planet in unknown:
-            target = Target(name=planet, catalogue=catalogue)
-            projectile = Projectile(target=target)
-            self.assertEqual(projectile.target.name, planet)
+        for target in unknown_targets:
+            with self.assertRaises(ValueError):
+                Projectile(target=target)
+            projectile = Projectile("generic", target=target)
+            self.assertEqual(projectile.target.name, target.name)
             self.assertEqual(projectile.population, "generic")
 
     def test_deterministic_mode_and_small_body_velocities(self):
-        # monte_carlo=False must work without crashing for both asteroids and comets
+        # monte_carlo=False must work without crashing for both asteroids and comets, with 45 deg nominal angle
         p_ast = Projectile("asteroids", target="Moon", monte_carlo=False)
         self.assertAlmostEqual(p_ast.velocity, p_ast.mean_velocity)
+        self.assertAlmostEqual(p_ast.mean_velocity, 17400.0)
+        self.assertEqual(p_ast.angle, 45.0)
         p_com = Projectile("comets", target="Europa", monte_carlo=False)
         self.assertAlmostEqual(p_com.velocity, p_com.mean_velocity)
+        self.assertEqual(p_com.angle, 45.0)
 
-        # Phobos & Deimos Mars-system asteroid velocities with gravitational focusing
+        # User-supplied projectile_mean_velocity is honored on catalogued populations
+        p_override = Projectile("asteroids", target="Moon", projectile_mean_velocity=25000.0, monte_carlo=False)
+        self.assertAlmostEqual(p_override.mean_velocity, 25000.0)
+        self.assertAlmostEqual(p_override.velocity, 25000.0)
+
+        # Phobos & Deimos Mars-system asteroid velocities with gravitational focusing (Minton & Malhotra 2010)
         p_phobos = Projectile(target="Phobos", monte_carlo=False)
         self.assertEqual(p_phobos.population, "asteroids")
-        self.assertAlmostEqual(p_phobos.mean_velocity, 10150.0)
+        self.assertAlmostEqual(p_phobos.mean_velocity, 12650.0)
         p_deimos = Projectile(target="Deimos", monte_carlo=False)
         self.assertEqual(p_deimos.population, "asteroids")
-        self.assertAlmostEqual(p_deimos.mean_velocity, 9730.0)
+        self.assertAlmostEqual(p_deimos.mean_velocity, 12320.0)
+
+        # Inner-body macroscopic JFC comet velocities (Jeffers et al. 2001 / Anslow et al. 2023)
+        p_moon_comet = Projectile("comets", target="Moon", monte_carlo=False)
+        self.assertAlmostEqual(p_moon_comet.mean_velocity, 21300.0)
 
         # Arrokoth comet velocity
         p_arr = Projectile(target="Arrokoth", monte_carlo=False)

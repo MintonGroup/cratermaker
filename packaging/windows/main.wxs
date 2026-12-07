@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="Cratermaker"
+    Manufacturer="Minton Group (Purdue University)"
+    Version="$(var.MsiVersion)"
+    UpgradeCode="8D7E41A6-53F9-4C8E-9D1A-62B0C97E3411"
+    Scope="perUser"
+    Language="1033"
+    Compressed="yes">
+
+    <SummaryInformation
+      Description="Cratermaker 3D Planetary Surface &amp; Cratering Simulation Workbench ($(var.DisplayVersion))"
+      Manufacturer="Minton Group (Purdue University)" />
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="CratermakerIcon" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="CratermakerIcon" />
+    <Property Id="ARPHELPLINK" Value="https://cratermaker.readthedocs.io" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/MintonGroup/cratermaker" />
+    <Property Id="ARPCOMMENTS" Value="Cratermaker v$(var.DisplayVersion)" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="PerUserProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Cratermaker" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppMenuFolder" Name="Cratermaker" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="ShortcutsAndAssociations">
+      <Component Id="StartMenuShortcutComponent" Directory="AppMenuFolder" Guid="4A92C81E-3B60-47F2-9D15-8E2C61B4A709">
+        <Shortcut
+          Id="ApplicationStartMenuShortcut"
+          Name="Cratermaker"
+          Description="Cratermaker 3D Planetary Cratering Workbench"
+          Target="[INSTALLFOLDER]cratermaker-gui.exe"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="CratermakerIcon" />
+        <RemoveFolder Id="CleanUpAppMenuFolder" Directory="AppMenuFolder" On="uninstall" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\MintonGroup\Cratermaker"
+          Name="InstalledVersion"
+          Type="string"
+          Value="$(var.DisplayVersion)"
+          KeyPath="yes" />
+      </Component>
+
+      <Component Id="VtkszFileAssociationComponent" Directory="INSTALLFOLDER" Guid="B71F0E54-92C3-4E18-A4B7-3D598C210E63">
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\Classes\.vtksz"
+          Type="string"
+          Value="Cratermaker.vtksz"
+          KeyPath="yes" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\Classes\Cratermaker.vtksz"
+          Type="string"
+          Value="Cratermaker VTKSZ Surface Scene" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\Classes\Cratermaker.vtksz\DefaultIcon"
+          Type="string"
+          Value="[INSTALLFOLDER]cratermaker-gui.exe,0" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\Classes\Cratermaker.vtksz\shell\open\command"
+          Type="string"
+          Value="&quot;[INSTALLFOLDER]cratermaker-gui.exe&quot; &quot;%1&quot;" />
+        <RemoveFolder Id="CleanUpInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+        <RemoveFolder Id="CleanUpPerUserProgramsFolder" Directory="PerUserProgramsFolder" On="uninstall" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="MainFeature" Title="Cratermaker Desktop Application" Level="1">
+      <ComponentGroupRef Id="StagedAppFiles" />
+      <ComponentGroupRef Id="ShortcutsAndAssociations" />
+    </Feature>
+  </Package>
+</Wix>

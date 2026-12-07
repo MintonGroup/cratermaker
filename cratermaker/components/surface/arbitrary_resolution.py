@@ -13,11 +13,11 @@ from cratermaker.utils.general_utils import format_large_units, parameter
 @Surface.register("arbitrary_resolution")
 class ArbitraryResolutionSurface(Surface):
     """
-    Create a uniform grid configuration with an arbitrary user-defined pixel size. This will not be as nice as the regular IcosphereSurface, but can be any resolution desired.
+    Create a uniform grid configuration with an arbitrary user-defined face resolution. This will not be as regular as IcosphereSurface, but can be any resolution desired.
 
     Parameters
     ----------
-    pix : float
+    resolution : float
         The approximate face size for the mesh in meters.
     target : Target, optional
         The target body or name of a known target body for the impact simulation.
@@ -25,22 +25,24 @@ class ArbitraryResolutionSurface(Surface):
         Flag to indicate whether to reset the surface. Default is True.
     regrid : bool, optional
         Flag to indicate whether to regrid the surface. Default is False.
-    simdir : str | Path
-        |simdir|
+    sim_dir : str | Path, optional
+        |sim_dir|
 
     Returns
     -------
     ArbitraryResolutionSurface
-        An instance of the ArbitraryResolutionSurface class initialized with the given pixel size.
+        An instance of the ArbitraryResolutionSurface class initialized with the given resolution.
     """
 
     def __init__(
         self,
-        pix: FloatLike | None = None,
         resolution: FloatLike | None = None,
         target: Target | str | None = None,
         reset: bool = True,
         regrid: bool = False,
+        sim_dir: str | Path | None = None,
+        *,
+        pix: FloatLike | None = None,
         simdir: str | Path | None = None,
         **kwargs: Any,
     ):
@@ -52,8 +54,8 @@ class ArbitraryResolutionSurface(Surface):
             _warn_deprecated("pix", "resolution", external_only=True)
         if resolution is not None:
             pix = resolution
-        super().__init__(target=target, simdir=simdir, **kwargs)
-        self.pix = coerce_length(pix)
+        super().__init__(target=target, sim_dir=sim_dir, simdir=simdir, **kwargs)
+        self.resolution = coerce_length(pix)
         self._load_from_files(reset=reset, regrid=regrid, **kwargs)
 
     def __str__(self) -> str:
@@ -71,14 +73,14 @@ class ArbitraryResolutionSurface(Surface):
         return super()._hashvars + [self.pix]
 
     @parameter
-    def pix(self):
+    def resolution(self) -> float:
         """
-        The approximate face size for a cell of the mesh.
+        The approximate face size for a cell of the mesh in meters.
         """
         return self._pix
 
-    @pix.setter
-    def pix(self, value: FloatLike):
+    @resolution.setter
+    def resolution(self, value: FloatLike | None) -> None:
         if value is None:
             value = (
                 np.sqrt(4 * np.pi * self.radius**2) * 1e-3
@@ -86,6 +88,15 @@ class ArbitraryResolutionSurface(Surface):
         elif not isinstance(value, FloatLike) or np.isnan(value) or np.isinf(value) or value <= 0:
             raise TypeError("pix must be a positive float")
         self._pix = float(value)
+
+    @property
+    def pix(self) -> float:
+        """Alias for :py:attr:`resolution`."""
+        return self._pix
+
+    @pix.setter
+    def pix(self, value: FloatLike | None) -> None:
+        self.resolution = value
 
     @staticmethod
     def _distribute_points(
@@ -118,7 +129,6 @@ class ArbitraryResolutionSurface(Surface):
         .. [#] Deserno, M., 2004. How to generate equidistributed points on the surface of a sphere. Max-Planck-Institut für Polymerforschung. `PDF <https://www.cmu.edu/biolphys/deserno/pdf/sphere_equi.pdf>`_
 
         """
-
         from cratermaker.bindings import surface_bindings
 
         points = surface_bindings.distribute_points_deserno(

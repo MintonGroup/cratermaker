@@ -4,20 +4,20 @@
 Scaling
 #######
 
-The `Scaling` class is an abstract base class for crater scaling relationships. 
-Use the `Scaling.maker` method to create a specific scaling model.
+The ``Scaling`` class is an abstract base class for crater scaling relationships.
+Instantiate ``Scaling`` directly with the model name to create a specific scaling model.
 
 *************************
 Available Implementations
 *************************
 
-+--------------------------------------------------------------------------+----------------+------------------------------------------------------------------------------------+
-| Class                                                                    | Argument name  | Example Usage                                                                      |
-+==========================================================================+================+====================================================================================+
-| :py:class:`~cratermaker.components.scaling.montecarlo.MonteCarloScaling` | "montecarlo"   | scaling_model = Scaling.maker("montecarlo", target="Mars", projectile="asteroids") |
-+--------------------------------------------------------------------------+----------------+------------------------------------------------------------------------------------+
-| :py:class:`~cratermaker.components.scaling.ctem.CTEMScaling`             | "ctem"         | scaling_model = Scaling.maker("ctem", target="Mars", projectile="asteroids")       |
-+--------------------------------------------------------------------------+----------------+------------------------------------------------------------------------------------+
++--------------------------------------------------------------------------+----------------+------------------------------------------------------------------------------+
+| Class                                                                    | Argument name  | Example Usage                                                                |
++==========================================================================+================+==============================================================================+
+| :py:class:`~cratermaker.components.scaling.montecarlo.MonteCarloScaling` | "montecarlo"   | scaling_model = Scaling("montecarlo", target="Mars", projectile="asteroids") |
++--------------------------------------------------------------------------+----------------+------------------------------------------------------------------------------+
+| :py:class:`~cratermaker.components.scaling.ctem.CTEMScaling`             | "ctem"         | scaling_model = Scaling("ctem", target="Mars", projectile="asteroids")       |
++--------------------------------------------------------------------------+----------------+------------------------------------------------------------------------------+
 
 .. autoclass:: cratermaker.components.scaling.Scaling
    :members:

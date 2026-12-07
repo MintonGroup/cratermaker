@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import importlib
 import pkgutil
 import re
@@ -9,15 +10,16 @@ import weakref
 from abc import ABC, ABCMeta
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import xarray as xr
-from numpy.random import BitGenerator, Generator, RandomState, SeedSequence
-from numpy.typing import ArrayLike
-from pyvista import Plotter
 from tqdm import tqdm
 
+if TYPE_CHECKING:
+    from pyvista import Plotter
+
+from cratermaker.core.rng import Rng
 from cratermaker.utils.general_utils import _warn_deprecated, _warn_deprecated_maker, parameter
 
 # Path objects already produced by the simdir setter, keyed by id(). Components pass their parent's simdir along by reference (e.g. a
@@ -44,8 +46,8 @@ class CommonArgs:
 
     simdir: Path
     """The root directory of the simulation."""
-    rng: Generator | None
-    """The random number generat or object."""
+    rng: Rng | None
+    """The random number generator object."""
     rng_seed: int | None
     """The random number seed."""
     rng_state: dict | None
@@ -62,9 +64,9 @@ class CratermakerBase:
     ----------
     simdir : str | Path
         |simdir|
-    rng : numpy.random.Generator | None
+    rng : cratermaker.Rng | None
         |rng|
-    rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+    rng_seed : int, optional
         |rng_seed|
     rng_state : dict, optional
         |rng_state|
@@ -78,7 +80,7 @@ class CratermakerBase:
         self,
         simdir: str | Path | None = None,
         sim_dir: str | Path | None = None,
-        rng: Generator | None = None,
+        rng: Rng | None = None,
         rng_seed: int | None = None,
         seed: int | None = None,
         rng_state: dict | None = None,
@@ -118,13 +120,21 @@ class CratermakerBase:
         object.__setattr__(self, "_save_actions", [])
         object.__setattr__(self, "_driver_to_extension_map", {})
 
-        self.simdir = simdir
+        self.sim_dir = simdir
         self.ask_overwrite = ask_overwrite
 
-        self._rng_seed = rng_seed
+        if rng_seed is not None:
+            self.seed = rng_seed
+        else:
+            self._rng_seed = None
         self.rng, self.rng_state = _rng_init(rng=rng, rng_seed=rng_seed, rng_state=rng_state)
 
         super().__init__()
+
+    @property
+    def name(self) -> str:
+        """Human-readable name for this object or component."""
+        return getattr(self, "_component_name", type(self).__name__)
 
     def reset(
         self,
@@ -244,7 +254,7 @@ class CratermakerBase:
         """
         pass
 
-    def get_saved_interval_numbers(self) -> tuple(list[int], ...) | None:
+    def get_saved_interval_numbers(self) -> tuple[list[int] | None, ...] | None:
         """
         Retrieved one or more lists of saved interval numbers that match the output file pattern(s).
 
@@ -396,12 +406,17 @@ class CratermakerBase:
                 continue
             if isinstance(ds, dict):
                 if interval is None:
-                    tda = []
-                    for d in ds.values():
-                        tda.append(extract_time_vars_from_ds(d))
-                    tda = xr.concat(tda, dim="interval", coords="all", compat="override")
+                    tda_list = [extract_time_vars_from_ds(d) for d in ds.values()]
+                    tda = xr.concat(tda_list, dim="interval", coords="all", compat="override") if tda_list else xr.DataArray()
                 else:
-                    tda = extract_time_vars_from_ds(d, interval)
+                    keys = list(ds.keys())
+                    if interval < 0 and -len(keys) <= interval < len(keys):
+                        d_sel = ds[keys[interval]]
+                        tda = extract_time_vars_from_ds(d_sel, keys[interval])
+                    elif interval in ds:
+                        tda = extract_time_vars_from_ds(ds[interval], interval)
+                    else:
+                        tda = xr.DataArray()
             else:
                 tda = extract_time_vars_from_ds(ds, interval)
             output_time_vars.append(tda)
@@ -446,18 +461,21 @@ class CratermakerBase:
         **kwargs : Any
             |kwargs|
         """
+        from cratermaker.utils.general_utils import default_netcdf_engine
+
+        nc_engine = default_netcdf_engine()
         if interval_index is not None:
-            with xr.open_dataset(data_file_list[interval_index], engine="h5netcdf") as ds:
+            with xr.open_dataset(data_file_list[interval_index], engine=nc_engine) as ds:
                 ds.load()
         elif len(data_file_list) == 1:
-            with xr.open_dataset(data_file_list[0], engine="h5netcdf") as ds:
+            with xr.open_dataset(data_file_list[0], engine=nc_engine) as ds:
                 ds.load()
         else:
             try:
                 ds = xr.open_mfdataset(
                     data_file_list,
                     parallel=False,
-                    engine="h5netcdf",
+                    engine=nc_engine,
                     compat="no_conflicts",
                     join="outer",
                     data_vars=None,
@@ -468,7 +486,7 @@ class CratermakerBase:
                 for data_file in tqdm(
                     data_file_list, desc="Reading in files....", unit="files", total=len(data_file_list), position=0, leave=False
                 ):
-                    with xr.open_mfdataset(data_file, engine="h5netcdf", data_vars=None, combine="nested") as ds_single:
+                    with xr.open_mfdataset(data_file, engine=nc_engine, data_vars=None, combine="nested") as ds_single:
                         ds[ds_single.interval.item()] = ds_single
                 ds = dict(sorted(ds.items()))
 
@@ -540,14 +558,12 @@ class CratermakerBase:
             |kwargs|
 
         """
-        import pyvista as pv
-
-        from cratermaker.constants import PYVISTA_SHOW_KWARGS
-
         if engine == "pyvista":
             plotter = self.pyvista_plotter(**kwargs)
             if plotter is None:
                 return
+            from cratermaker.constants import PYVISTA_SHOW_KWARGS
+
             plotter_kwargs = {k: v for k, v in kwargs.items() if k in PYVISTA_SHOW_KWARGS}
             plotter.show(**plotter_kwargs)
         else:
@@ -635,28 +651,10 @@ class CratermakerBase:
             raise TypeError("ask_overwrite must be a bool")
         self._ask_overwrite = value
 
-    @property
-    def sim_dir(self) -> Path:
-        """Alias for :py:attr:`simdir`."""
-        return self.simdir
-
-    @sim_dir.setter
-    def sim_dir(self, value) -> None:
-        self.simdir = value
-
-    @property
-    def seed(self) -> int | None:
-        """Alias for :py:attr:`rng_seed`."""
-        return self.rng_seed
-
-    @seed.setter
-    def seed(self, value) -> None:
-        self.rng_seed = value
-
     @parameter
-    def simdir(self):
+    def sim_dir(self) -> Path:
         """
-        |simdir|
+        Simulation output directory path.
 
         Returns
         -------
@@ -672,8 +670,8 @@ class CratermakerBase:
             _RESOLVED_SIMDIRS[id(p)] = p
         return self._simdir
 
-    @simdir.setter
-    def simdir(self, value):
+    @sim_dir.setter
+    def sim_dir(self, value) -> None:
         # Fast path: value is a Path that this setter already resolved (passed along from another component), so no filesystem calls are needed.
         if value is not None and _RESOLVED_SIMDIRS.get(id(value)) is value:
             self._simdir = value
@@ -689,13 +687,41 @@ class CratermakerBase:
             raise TypeError("simdir must be a path-like object (str, Path, or None)") from e
         p.mkdir(parents=True, exist_ok=True)
         p = p.resolve()
-        try:
-            p = p.relative_to(Path.cwd())
-        except ValueError:
-            pass
+        with contextlib.suppress(ValueError):
+            p = p.relative_to(Path.cwd().resolve())
         self._simdir = p
         _RESOLVED_SIMDIRS[id(p)] = p
         return
+
+    @property
+    def simdir(self) -> Path:
+        """Alias for :py:attr:`sim_dir`."""
+        return self.sim_dir
+
+    @simdir.setter
+    def simdir(self, value) -> None:
+        self.sim_dir = value
+
+    @parameter
+    def seed(self) -> int | None:
+        """
+        The random seed for the simulation RNG.
+
+        Returns
+        -------
+        int or None
+            The integer seed used to initialize the RNG, or None if not set.
+        """
+        return self._rng_seed
+
+    @seed.setter
+    def seed(self, value) -> None:
+        if value is not None:
+            if not isinstance(value, (int | np.integer)) or not 0 <= value < 2**64:
+                raise TypeError("rng_seed must be an integer in [0, 2**64)")
+            self._rng_seed = int(value)
+        else:
+            self._rng_seed = None
 
     @property
     def _is_temp_simdir(self) -> bool:
@@ -815,26 +841,14 @@ class CratermakerBase:
         """
         return self._output_file_extension
 
-    @parameter
-    def rng_seed(self):
-        """
-        The random rng_seed for the simulation RNG.
-
-        Returns
-        -------
-        int or None
-            The integer rng_seed used to initialize the RNG, or None if not set.
-        """
-        return self._rng_seed
+    @property
+    def rng_seed(self) -> int | None:
+        """Alias for :py:attr:`seed`."""
+        return self.seed
 
     @rng_seed.setter
-    def rng_seed(self, value):
-        if value is not None:
-            if not isinstance(value, (int | np.integer)) or np.isnan(value) or np.isinf(value) or value < 0:
-                raise TypeError("rng_seed must be a positive integer")
-            self._rng_seed = int(value)
-        else:
-            self._rng_seed = None
+    def rng_seed(self, value) -> None:
+        self.seed = value
 
     @property
     def rng(self):
@@ -843,7 +857,7 @@ class CratermakerBase:
 
         Returns
         -------
-        numpy.random.Generator or None
+        cratermaker.Rng or None
             The RNG instance, or None if not initialized.
         """
         return self._rng
@@ -862,7 +876,7 @@ class CratermakerBase:
         dict or None
             A dictionary representing the RNG state, or None if the RNG is not initialized.
         """
-        return self.rng.bit_generator.state if self.rng is not None else None
+        return self.rng.state if self.rng is not None else None
 
     @rng_state.setter
     def rng_state(self, value):
@@ -870,8 +884,8 @@ class CratermakerBase:
         if value is not None and self.rng is not None:
             if not isinstance(value, dict):
                 raise ValueError("rng_state must be a dictionary.")
-            self.rng.bit_generator.state = value
-            self._rng_state = self.rng.bit_generator.state
+            self.rng.state = value
+            self._rng_state = self.rng.state
         else:
             _, self._rng_state = _rng_init(rng=self.rng, rng_seed=self.rng_seed, rng_state=value)
 
@@ -1004,7 +1018,7 @@ class ComponentBase(CratermakerBase, ABC, metaclass=_ComponentMeta):
         return list(cls._registry.keys())
 
 
-def import_components(package_name: str, package_path: list[str]) -> None:
+def import_components(package_name: str, package_path: list[str], *, skip_private: bool = True) -> None:
     """
     Import all modules of a component package, optionally skipping private modules.
 
@@ -1014,63 +1028,68 @@ def import_components(package_name: str, package_path: list[str]) -> None:
         The full name of the package (e.g., "cratermaker.components.component").
     package_path : list[str]
         The __path__ attribute of the package (usually just __path__).
+    skip_private : bool, optional
+        If True (default), skip modules whose names start with ``_``.
     """
     for _, module_name, _ in pkgutil.iter_modules(package_path):
+        if skip_private and module_name.startswith("_"):
+            continue
         importlib.import_module(f"{package_name}.{module_name}")
 
 
 def _rng_init(
-    rng: Generator | None = None,
-    rng_seed: int | ArrayLike | SeedSequence | BitGenerator | Generator | RandomState | None = None,
+    rng: Rng | None = None,
+    seed: int | None = None,
+    rng_seed: int | None = None,
     rng_state: dict | None = None,
     **kwargs: Any,
-) -> tuple[Generator, dict]:
+) -> tuple[Rng, dict]:
     """
-    Initialize the random number generator (RNG) based on the provided rng_seed.
+    Initialize the random number generator (RNG).
 
     Parameters
     ----------
-    rng : Generator, optional
+    rng : cratermaker.Rng, optional
         |rng|
-    rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+    seed : int, optional
         |rng_seed|
+    rng_seed : int, optional
+        Deprecated alias for ``seed``.
     rng_state : dict, optional
         Set the rng_state of the RNG.
 
     Returns
     -------
-    Generator
+    Rng
         The initialized RNG instance.
     dict
         The state of the RNG.
 
     Notes
     -----
-    - If rng is provided, it will be used directly and any input rng_seed or rng_state will be ignored.
-    - If both rng_seed and rng_state are provided, rng_state will take precedence.
-    - If neither rng nor rng_seed is provided, a new RNG will be created using the default rng_seed and the state will be returned.
+    - If rng is provided, it is used directly and any input seed/rng_seed or rng_state is ignored.
+    - If both seed/rng_seed and rng_state are provided, rng_state takes precedence.
+    - If neither rng nor seed/rng_seed is provided, a new RNG is seeded from operating-system entropy.
     """
+    if seed is not None and rng_seed is not None and seed != rng_seed:
+        raise ValueError("Specify only one of 'seed' or 'rng_seed', not both.")
+    effective_seed = seed if seed is not None else rng_seed
     if rng is not None:
-        if not isinstance(rng, Generator):
-            raise ValueError("rng must be a numpy.random.Generator instance.")
+        if not isinstance(rng, Rng):
+            raise ValueError(f"rng must be a cratermaker.Rng instance, not {type(rng).__name__}.")
     else:
-        if rng_seed is None:
-            rng = np.random.default_rng()
+        try:
+            rng = Rng(seed=None if effective_seed is None else int(effective_seed))
+        except (OverflowError, TypeError, ValueError) as e:
+            raise ValueError("Invalid rng_seed provided: it must be an integer in [0, 2**64).") from e
         if rng_state is not None:
             if not isinstance(rng_state, dict):
                 raise ValueError("rng_state must be a dictionary.")
             try:
-                rng.bit_generator.state = rng_state
+                rng.state = rng_state
             except Exception as e:
-                raise ValueError("Invalid rng_state provided.") from e
-        elif rng_seed is not None:
-            try:
-                rng = np.random.default_rng(seed=rng_seed)
-            except Exception as e:
-                raise ValueError("Invalid rng_seed provided.") from e
-
-    rng_state = rng.bit_generator.state
-    return rng, rng_state
+                raise ValueError(f"Invalid rng_state provided: {e}") from e
+    return rng, rng.state
 
 
 def _convert_for_yaml(obj):
@@ -1094,8 +1113,14 @@ def _convert_for_yaml(obj):
         return str(obj)
 
 
+_COMMON_CONFIG_KEYS: frozenset[str] = frozenset(
+    {"simdir", "sim_dir", "rng", "rng_seed", "seed", "rng_state", "ask_overwrite"}
+)
+
+
 def _to_config(obj, remove_common_args: bool = False, **kwargs: Any) -> dict[str, Any]:
     config = _convert_for_yaml({name: getattr(obj, name) for name in obj._user_defined if hasattr(obj, name)})
     if remove_common_args:
-        config = {key: value for key, value in config.items() if key not in obj.common_args.__dict__}
+        drop_keys = _COMMON_CONFIG_KEYS | set(obj.common_args.__dict__)
+        config = {key: value for key, value in config.items() if key not in drop_keys}
     return {key: value for key, value in config.items() if value is not None}

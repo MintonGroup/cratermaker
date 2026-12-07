@@ -5,14 +5,15 @@ edition.workspace = true
 
 [lib]
 name = "bindings"
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+extension-module = ["pyo3/extension-module"]
 
 [dependencies]
-cratermaker-components = { path = "../cratermaker-components" }
+cratermaker-core = { path = "../cratermaker-core" }
 pyo3.workspace = true
 numpy.workspace = true
 serde_json.workspace = true
-
-[target.'cfg(not(target_env = "msvc"))'.dependencies.tikv-jemallocator]
-version = "0.6"
-features = ["disable_initial_exec_tls"]
+bytemuck.workspace = true

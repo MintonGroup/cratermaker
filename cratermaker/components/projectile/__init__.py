@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING, Any, Self, TypeAlias
+from typing import TYPE_CHECKING, Any, Self
+from warnings import warn
 
 import numpy as np
-from numpy.random import Generator
 
+from cratermaker.bindings import projectile_bindings
 from cratermaker.constants import FloatLike
 from cratermaker.core.base import ComponentBase, import_components
+from cratermaker.core.rng import Rng
 from cratermaker.utils import montecarlo_utils as mc
 from cratermaker.utils.general_utils import (
     format_large_units,
@@ -37,7 +39,7 @@ class Projectile(ComponentBase):
         projectile_direction: FloatLike | None = None,
         projectile_location: tuple[float, float] | None = None,
         target: Target | str | None = None,
-        rng: Generator | None = None,
+        rng: Rng | None = None,
         rng_seed: int | None = None,
         rng_state: dict | None = None,
         **kwargs,
@@ -57,16 +59,16 @@ class Projectile(ComponentBase):
         projectile_density : float, optional
             The projectile_density of the projectile in kg/m³.
         projectile_angle : float, optional
-            The impact projectile_angle in degrees. Default is 90.0 degrees (vertical impact) if `monte_carlo` is False. If `monte_carlo` is True, this value is ignored.
+            The impact projectile_angle in degrees. Default is 45.0 degrees if `monte_carlo` is False. If `monte_carlo` is True, this value is ignored.
         projectile_direction : float | None
             The impact projectile_direction in degrees. Default is 0.0 degrees (due North) if `monte_carlo` is False. If `monte_carlo` is True, this value is ignored.
         projectile_location : tuple[float, float] | None
             The projectile_location of the projectile on the target body in (lon, lat) coordinates. If None, the projectile_location will be sampled from a distribution.
         target : Target or str.
             The name of the target body for the impact. Default is "Moon"
-        rng : numpy.random.Generator | None
+        rng : cratermaker.Rng | None
             |rng|
-        rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+        rng_seed : int, optional
             |rng_seed|
         rng_state : dict, optional
             |rng_state|
@@ -77,14 +79,28 @@ class Projectile(ComponentBase):
 
         super().__init__(rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
 
-        object.__setattr__(self, "_monte_carlo", monte_carlo)
-        object.__setattr__(self, "_mean_velocity", projectile_mean_velocity)
-        object.__setattr__(self, "_velocity", projectile_velocity)
-        object.__setattr__(self, "_density", projectile_density)
-        object.__setattr__(self, "_angle", projectile_angle)
-        object.__setattr__(self, "_direction", projectile_direction)
-        object.__setattr__(self, "_location", projectile_location)
+        object.__setattr__(self, "_monte_carlo", None)
+        object.__setattr__(self, "_mean_velocity", None)
+        object.__setattr__(self, "_velocity", None)
+        object.__setattr__(self, "_density", None)
+        object.__setattr__(self, "_angle", None)
+        object.__setattr__(self, "_direction", None)
+        object.__setattr__(self, "_location", None)
         object.__setattr__(self, "_target", Target.maker(target, **kwargs))
+
+        self.monte_carlo = monte_carlo
+        if projectile_mean_velocity is not None:
+            self.projectile_mean_velocity = projectile_mean_velocity
+        if projectile_velocity is not None:
+            self.projectile_velocity = projectile_velocity
+        if projectile_density is not None:
+            self.projectile_density = projectile_density
+        if projectile_angle is not None:
+            self.projectile_angle = projectile_angle
+        if projectile_direction is not None:
+            self.projectile_direction = projectile_direction
+        if projectile_location is not None:
+            self.projectile_location = projectile_location
 
         if self.monte_carlo:
             if self.projectile_mean_velocity is None:
@@ -158,7 +174,7 @@ class Projectile(ComponentBase):
         projectile_direction: FloatLike | None = None,
         projectile_location: tuple[float, float] | None = None,
         target: Target | str | None = None,
-        rng: Generator | None = None,
+        rng: Rng | None = None,
         rng_seed: int | None = None,
         rng_state: dict | None = None,
         **kwargs: Any,
@@ -175,7 +191,7 @@ class Projectile(ComponentBase):
         projectile_density : float
             The projectile_density of the projectile in kg/m³.
         monte_carlo : bool
-            Flag that determines whether to sample impact velocities, angles, and directions from distributions. If set to False, impact velocities will be set to the mean projectile_velocity, impact angles will be set to 90 degrees (vertical impact), and directions will be 0.
+            Flag that determines whether to sample impact velocities, angles, and directions from distributions. If set to False, impact velocities will be set to the mean projectile_velocity, impact angles will be set to 45 degrees, and directions will be 0.
         projectile_angle : float
             The impact projectile_angle in degrees.
         projectile_velocity : float | None
@@ -186,9 +202,9 @@ class Projectile(ComponentBase):
             The projectile_location of the projectile on the target body in (lon, lat) coordinates. If None, the projectile_location will be sampled from a distribution
         target : Target or str.
             The name of the target body for the impact. Default is "Moon"
-        rng : numpy.random.Generator | None
+        rng : cratermaker.Rng | None
             |rng|
-        rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+        rng_seed : int, optional
             |rng_seed|
         rng_state : dict, optional
             |rng_state|
@@ -207,18 +223,17 @@ class Projectile(ComponentBase):
         TypeError
             If the specified projectile component type is not a string or a subclass of Projectile.
         """
-        from cratermaker.components.projectile.asteroids import AsteroidProjectiles
-        from cratermaker.components.projectile.comets import CometProjectiles
+        from cratermaker.bindings import target_bindings
         from cratermaker.components.target import Target
 
         target = Target.maker(target, **kwargs)
         if projectile is None:
-            if target.name in AsteroidProjectiles._catalogue:
-                projectile = "asteroids"
-            elif target.name in CometProjectiles._catalogue:
-                projectile = "comets"
-            else:
-                projectile = "generic"
+            projectile = target_bindings.default_projectile_model(target.name)
+            if projectile is None:
+                raise ValueError(
+                    f"Target '{target.name}' is not in the built-in impactor catalogues; "
+                    "please specify 'projectile' explicitly (e.g., 'asteroids', 'comets', or 'generic')."
+                )
 
         # if this is a brand new uninstantiated projectile, we need to flag it so that it its properties can be set propertly. Otherwise, it should just pass through as is.
         isfresh = (
@@ -274,7 +289,7 @@ class Projectile(ComponentBase):
         projectile_velocity : float | None
             The impact projectile_velocity in m/s. If None, the projectile_velocity will be sampled from a distribution if `monte_carlo` is True, otherwise it will be set to the value of `projectile_mean_velocity`.
         projectile_angle : float, optional
-            The impact projectile_angle in degrees. Default is 90.0 degrees (vertical impact) if `monte_carlo` is False.
+            The impact projectile_angle in degrees. Default is 45.0 degrees if `monte_carlo` is False.
         projectile_direction : float | None
             The impact projectile_direction in degrees. Default is 0.0 degrees (due North) if `monte_carlo` is False.
         projectile_location : tuple[float, float] | None
@@ -307,7 +322,7 @@ class Projectile(ComponentBase):
             elif self.projectile_angle is not None:
                 projectile_angle = self.projectile_angle
             else:
-                projectile_angle = 90.0
+                projectile_angle = float(projectile_bindings.DEFAULT_NOMINAL_ANGLE)
 
         if projectile_direction is None:
             if self.monte_carlo:
@@ -315,7 +330,7 @@ class Projectile(ComponentBase):
             elif self.projectile_direction is not None:
                 projectile_direction = self.projectile_direction
             else:
-                projectile_direction = 0.0
+                projectile_direction = float(projectile_bindings.DEFAULT_NOMINAL_DIRECTION)
 
         if projectile_location is None:
             if self.monte_carlo:
@@ -346,7 +361,7 @@ class Projectile(ComponentBase):
     @parameter
     def monte_carlo(self):
         """
-        Flag that determines whether to sample velocities, angles, and directions from distributions. If set to False, impact velocities will be set to the mean projectile_velocity, impact angles will be set to 90 degrees (vertical impact), and directions will be 0.
+        Flag that determines whether to sample velocities, angles, and directions from distributions. If set to False, impact velocities will be set to the mean projectile_velocity, impact angles will be set to 45 degrees, and directions will be 0.
 
         Returns
         -------
@@ -408,10 +423,10 @@ class Projectile(ComponentBase):
     def projectile_angle(self, value):
         if isinstance(value, np.ndarray):
             value = value.item()
-        if not isinstance(value, FloatLike):
+        if not isinstance(value, FloatLike) or isinstance(value, bool):
             raise TypeError("projectile_angle must be a numeric value")
-        if value < 0:
-            raise ValueError("projectile_angle must be a positive number")
+        if value < 0 or value > 90:
+            raise ValueError("projectile_angle must be between 0 and 90 degrees")
         self._angle = float(value)
 
     @property
@@ -498,9 +513,9 @@ class Projectile(ComponentBase):
 
     @projectile_density.setter
     def projectile_density(self, value):
-        if not isinstance(value, FloatLike):
+        if not isinstance(value, FloatLike) or isinstance(value, bool):
             raise TypeError("projectile_density must be a numeric value")
-        if value < 0:
+        if value <= 0:
             raise ValueError("projectile_density must be a positive number")
         self._density = float(value)
 
@@ -554,6 +569,74 @@ class Projectile(ComponentBase):
             formatted_velocity = format_large_units(projectile_velocity, quantity="velocity")
             lines.append(f"{name:<11}|     {formatted_velocity}")
         return "\n".join(lines)
+
+
+class CataloguedProjectile(Projectile):
+    """Shared base class for target-catalogued projectile populations (e.g. asteroids and comets)."""
+
+    _default_density: float = float(projectile_bindings.DEFAULT_GENERIC_DENSITY)
+    _fallback_target_key: str = "Moon"
+
+    def __init__(
+        self,
+        monte_carlo: bool = True,
+        projectile_mean_velocity: FloatLike | None = None,
+        projectile_velocity: FloatLike | None = None,
+        projectile_density: FloatLike | None = None,
+        projectile_angle: FloatLike | None = None,
+        projectile_direction: FloatLike | None = None,
+        projectile_location: tuple[FloatLike, FloatLike] | None = None,
+        target: Target | str | None = None,
+        rng: Rng | None = None,
+        rng_seed: int | None = None,
+        rng_state: dict | None = None,
+        **kwargs: Any,
+    ):
+        from cratermaker.components.target import Target
+
+        projectile_density = self._default_density if projectile_density is None else projectile_density
+        target_obj = target if isinstance(target, Target) else Target.maker(target, **kwargs)
+        object.__setattr__(self, "_target", target_obj)
+        if projectile_mean_velocity is None:
+            projectile_mean_velocity = self._lookup_mean_velocity()
+        if not monte_carlo:
+            projectile_velocity = projectile_mean_velocity if projectile_velocity is None else projectile_velocity
+            projectile_angle = (
+                float(projectile_bindings.DEFAULT_NOMINAL_ANGLE) if projectile_angle is None else projectile_angle
+            )
+            projectile_direction = (
+                float(projectile_bindings.DEFAULT_NOMINAL_DIRECTION) if projectile_direction is None else projectile_direction
+            )
+            projectile_location = (0.0, 0.0) if projectile_location is None else projectile_location
+        super().__init__(
+            monte_carlo=monte_carlo,
+            projectile_mean_velocity=projectile_mean_velocity,
+            projectile_velocity=projectile_velocity,
+            projectile_angle=projectile_angle,
+            projectile_direction=projectile_direction,
+            projectile_location=projectile_location,
+            projectile_density=projectile_density,
+            target=target_obj,
+            rng=rng,
+            rng_seed=rng_seed,
+            rng_state=rng_state,
+            **kwargs,
+        )
+
+    def __str__(self) -> str:
+        return super().__str__() + f"Target: {self.target.name}\n"
+
+    def _lookup_mean_velocity(self) -> float:
+        """Look up the default mean impact velocity (m/s) for ``self.target`` in ``_catalogue``."""
+        cat = self.__class__._catalogue
+        if self.target.name in cat:
+            return float(cat[self.target.name])
+        warn(
+            f"Target {self.target.name} not found in known targets. "
+            f"Known targets include {list(cat.keys())}. Defaulting to {self._fallback_target_key}.",
+            stacklevel=3,
+        )
+        return float(cat[self._fallback_target_key])
 
 
 import_components(__name__, __path__)

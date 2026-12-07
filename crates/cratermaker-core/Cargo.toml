@@ -1,0 +1,31 @@
+[package]
+name = "cratermaker-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ndarray.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+bytemuck.workspace = true
+rand = "0.10.1"
+rand_chacha = "0.10.0"
+rand_distr = "0.6"
+noise = "0.9.0"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+libm = "0.2"
+rustfft = "6.4"
+realfft = "3.4"
+robust = "1.2"
+rustc-hash = "2.1"
+base64 = "0.22"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+zarrs = { version = "0.23", default-features = false, features = ["filesystem", "zstd", "gzip", "crc32c"] }
+arrow-array = "54"
+arrow-schema = "54"
+parquet = { version = "54", default-features = false, features = ["arrow", "zstd"] }
+# Optional system GDAL (>= 3.8) enabling raster/vector GIS I/O and full simulation driver
+gdal = { git = "https://github.com/georust/gdal", rev = "c0a6266b987a2c2d44aea9956c2cae1ed71445cf", features = ["array"], optional = true }
+yaml-rust2 = "0.13"

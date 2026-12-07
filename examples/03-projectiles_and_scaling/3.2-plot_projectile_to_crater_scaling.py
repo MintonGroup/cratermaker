@@ -32,11 +32,8 @@ ax.set_xlabel("Projectile Diameter [km]")
 ax.set_ylabel("Final Crater Diameter [km]")
 ax.set_title("Projectile to Crater Scaling for Various Planetary Bodies")
 
-color_index = 0
-label_color_map = {}
-
-for body in bodies:
-    scaling = Scaling(target=body)
+for idx, body in enumerate(bodies):
+    scaling = Scaling(target=body, seed=200 + idx)
     crater_diams = []
     morphs = []
 

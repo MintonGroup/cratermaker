@@ -11,6 +11,9 @@ Each card is one function below. Image cards (rendered terrain) are a single tra
 used with ``:class-img-top: dark-light``. Plot cards (axes and text) are written as
 ``<name>_card_light.png`` and ``<name>_card_dark.png`` for the ``only-light``/``only-dark`` pairs.
 
+Composite cards (``gallery``) tile existing images, such as the example gallery's output from a docs
+build, and are rebuilt when those images change.
+
 A card is skipped when its inputs are unchanged since it was last built: the source of its
 function, ``common.py``, and every tracked file of the cratermaker package (``cratermaker/``,
 ``crates/``). Edits to docstrings, comments, or formatting alone don't count as changes.
@@ -27,11 +30,10 @@ import json
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 import numpy as np
 from common import (
-    CARD_DPI,
-    CARD_SIZE_IN,
     OUT_DIR,
     SEED,
     WINDOW_SIZE,
@@ -42,17 +44,32 @@ from common import (
     run_dir,
     save_image_card,
     save_plot_card,
-    theme,
 )
 
 from cratermaker import Simulation
 
 CARDS = {}
+# Cards built from existing images: name -> {"light"/"dark": panels, each (image file, crop box or None)}
+Panel = tuple[Path, tuple[float, float, float, float] | None]
+COMPOSITES: dict[str, dict[str, tuple[Panel, ...]]] = {}
 
 
 def card(func):
     CARDS[func.__name__] = func
     return func
+
+
+def composite(light: tuple[Panel, ...], dark: tuple[Panel, ...]):
+    """Register a card tiled from existing images, with separate ``light`` and ``dark`` panels.
+
+    It is rebuilt when any of the images or crops change.
+    """
+
+    def register(func):
+        COMPOSITES[func.__name__] = {"light": light, "dark": dark}
+        return card(func)
+
+    return register
 
 
 def local_sim(
@@ -64,11 +81,11 @@ def local_sim(
     """
     local_radius = extent * radius
     return Simulation(
-        simdir=run_dir(name),
+        sim_dir=run_dir(name),
         surface="hireslocal",
         local_location=location,
         local_radius=local_radius,
-        pix=local_radius / npix,
+        resolution=local_radius / npix,
         seed=SEED,
         ask_overwrite=False,
         reset=reset,
@@ -118,12 +135,12 @@ def crater():
 
 @card
 def subsurface():
-    """Ejecta thickness draped over hillshade around a fresh crater."""
+    """Regolith thickness draped over hillshade around a fresh crater."""
     radius = 10.0e3
     sim = local_sim("subsurface", radius)
     sim.emplace(radius=radius, location=(0.0, 0.0))
     fig, (ax,) = card_axes()
-    plot_terrain(sim, ax, variable_name="ejecta_thickness", cmap="magma")
+    plot_terrain(sim, ax, variable_name="regolith_thickness", cmap="magma")
     save_image_card(fig, "subsurface")
 
 
@@ -228,10 +245,10 @@ def defaults():
     import matplotlib.pyplot as plt
     from matplotlib.patches import FancyBboxPatch
 
-    sim = Simulation(simdir=run_dir("defaults"), ask_overwrite=False, reset=True)
+    sim = Simulation(sim_dir=run_dir("defaults"), ask_overwrite=False, reset=True)
     nodes = [
         ("Target", f"{sim.target.name}"),
-        ("Surface", f"{sim.surface._component_name} (level {sim.surface.gridlevel})"),
+        ("Surface", f"{sim.surface._component_name} (level {sim.surface.grid_level})"),
         ("Production", f"{sim.production._component_name} ({sim.production.version})"),
         ("Projectile", sim.projectile._component_name),
         ("Scaling", sim.scaling._component_name),
@@ -399,17 +416,17 @@ def projectile():
     """Impact velocity distributions of the default projectile populations on several bodies."""
     import matplotlib.pyplot as plt
 
-    from cratermaker import Projectile
+    from cratermaker import Projectile, Rng
     from cratermaker.utils.montecarlo_utils import get_random_velocity
 
     bodies = ["Mercury", "Moon", "Mars", "Ceres", "Europa", "Pluto"]
-    rng = np.random.default_rng(SEED)
+    rng = Rng(seed=SEED)
     bins = np.geomspace(0.8, 100, 60)  # km/s
     centers = np.sqrt(bins[1:] * bins[:-1])
     curves = {}
     for body in bodies:
         proj = Projectile(target=body)
-        v = get_random_velocity(proj.projectile_mean_velocity, proj.target.escape_velocity, size=200000, rng=rng) * 1e-3
+        v = get_random_velocity(proj.mean_velocity, proj.target.escape_velocity, size=200000, rng=rng) * 1e-3
         # Density per log-velocity interval, so curves at 2 and 40 km/s have comparable shapes
         hist, _ = np.histogram(np.log10(v), bins=np.log10(bins), density=True)
         curves[body] = (proj._component_name, hist)
@@ -447,6 +464,63 @@ def counting():
         return ax.figure
 
     save_plot_card("counting", draw)
+
+
+# --------------------------------------------------------------------------- composite cards
+
+
+GALLERY_DIR = OUT_DIR.parents[1] / "auto_examples"  # written by the sphinx-gallery docs build
+
+
+def gallery_image(section: str, image: str) -> Path:
+    return GALLERY_DIR / section / "images" / image
+
+
+SIM = "01-simulation_and_visualization"
+
+
+# Panels: (image, crop box as fractions (left, top, right, bottom) or None for the whole image).
+# The dark version uses the black-background PyVista renders, the light one the white-background plots.
+# The crops frame each globe and drop the PyVista time label and colorbar; keep them 4:3 in pixels.
+@composite(
+    light=(
+        (gallery_image("03-projectiles_and_scaling", "sphx_glr_3.1-plot_transition_diameter_001.png"), None),
+        (gallery_image("04-morphology", "sphx_glr_4.4-plot_ray_intensity_001.png"), None),
+        (gallery_image("04-morphology", "sphx_glr_4.7-realistic_morphology_examples_001.png"), None),
+        (gallery_image("02-production", "sphx_glr_2.1-plot_isochron_001.png"), None),
+    ),
+    dark=(
+        (gallery_image(SIM, "sphx_glr_1.8-Moon_quasimc_001.png"), (0.176, 0.176, 0.824, 0.824)),
+        (gallery_image(SIM, "sphx_glr_1.9-Paint_with_PDS_001.png"), (0.11, 0.06, 0.89, 0.84)),
+        (gallery_image(SIM, "sphx_glr_1.7-load_phobos_dem_001.png"), (0.216, 0.227, 0.776, 0.787)),
+        (gallery_image(SIM, "sphx_glr_1.5-Kepler_crater_datasurface_001.png"), None),
+    ),
+)
+def gallery():
+    """Front-page Example gallery icon: 2x2 tiles of example-gallery images (build the docs first)."""
+    from PIL import Image
+
+    tile_w, tile_h = WINDOW_SIZE
+    for mode, panels in COMPOSITES["gallery"].items():
+        canvas = Image.new("RGB", (2 * tile_w, 2 * tile_h))
+        for i, (path, crop) in enumerate(panels):
+            if not path.exists():
+                raise FileNotFoundError(f"{path} not found: build the documentation (make -C docs html) first")
+            im = Image.open(path).convert("RGBA")
+            background = Image.new("RGBA", im.size, im.getpixel((0, 0)))  # each image's own background color
+            background.alpha_composite(im)
+            im = background.convert("RGB")
+            if crop is not None:
+                w, h = im.size
+                im = im.crop((round(crop[0] * w), round(crop[1] * h), round(crop[2] * w), round(crop[3] * h)))
+            # Fit inside the tile, padded with the image's background color
+            im.thumbnail((tile_w, tile_h), Image.Resampling.LANCZOS)
+            tile = Image.new("RGB", (tile_w, tile_h), im.getpixel((0, 0)))
+            tile.paste(im, ((tile_w - im.width) // 2, (tile_h - im.height) // 2))
+            canvas.paste(tile, ((i % 2) * tile_w, (i // 2) * tile_h))
+        save_path = out_path("gallery", mode)
+        canvas.save(save_path)
+        print(f"wrote {save_path}")
 
 
 # --------------------------------------------------------------------------- CLI
@@ -504,7 +578,15 @@ def library_hash() -> str:
 
 def card_hash(name: str, lib_hash: str) -> str:
     source = code_fingerprint(inspect.getsource(CARDS[name]), ".py")
-    return hashlib.sha256((lib_hash + source).encode()).hexdigest()
+    h = hashlib.sha256(source.encode())
+    if name in COMPOSITES:
+        # Inputs are the source images and their crops, not the library
+        for path, crop in (panel for panels in COMPOSITES[name].values() for panel in panels):
+            h.update(repr(crop).encode())
+            h.update(path.read_bytes() if path.exists() else b"missing")
+    else:
+        h.update(lib_hash.encode())
+    return h.hexdigest()
 
 
 def card_outputs_exist(name: str) -> bool:

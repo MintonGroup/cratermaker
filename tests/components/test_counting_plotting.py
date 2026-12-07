@@ -25,9 +25,9 @@ def small_sim(tmp_path_factory):
         morphology="basicmoon",
         overwrite=True,
         save_actions=None,
-        seed=42,
+        seed=3,
     )
-    sim.run(age=3000.0, n_interval=2)
+    sim.run(age=3000.0, n_intervals=2)
     return sim
 
 
@@ -42,9 +42,12 @@ class TestCountingAndSimulationPlotting:
         assert obs_d.size > 0
         assert emp_d.size >= obs_d.size
 
-        cc = cnt.to_craterstats("observed")
-        assert cc.area == pytest.approx(cnt.counting_area * 1e-6)
-        assert len(cc.diam) == obs_d.size
+        import importlib.util
+
+        if importlib.util.find_spec("craterstats") is not None:
+            cc = cnt.to_craterstats("observed")
+            assert cc.area == pytest.approx(cnt.counting_area * 1e-6)
+            assert len(cc.diam) == obs_d.size
 
     def test_counting_sfd_plot_builder_and_one_liner(self, small_sim, tmp_path):
         cnt = small_sim.counting
@@ -119,3 +122,21 @@ class TestCountingAndSimulationPlotting:
         assert out_3p.exists()
         assert len(axes2) == 3
         plt.close(fig2)
+
+    def test_pyvista_custom_crater_list_and_unsaved_emplaced_diameters(self, small_sim):
+        cnt = small_sim.counting
+        extra = small_sim.crater(diameter=900.0, location=(0.0, 0.0))
+        plotter = cnt.pyvista_plotter(crater_type=[extra], enable_interactive=False)
+        try:
+            assert "custom_rings" in plotter.actors
+        finally:
+            plotter.close()
+
+        # Adding an unsaved crater in-memory must appear immediately in get_diameters("emplaced")
+        before = cnt.get_diameters("emplaced")
+        cnt.add(extra, add_to_observed=False, add_to_emplaced=True)
+        try:
+            after = cnt.get_diameters("emplaced")
+            assert after.size == before.size + 1
+        finally:
+            cnt.emplaced.pop()

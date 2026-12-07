@@ -4,8 +4,10 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from uxarray import INT_FILL_VALUE
 
-from cratermaker import Simulation, Surface, Target
+from cratermaker import Rng, Simulation, Surface, Target
+from cratermaker.bindings import surface_bindings
 from cratermaker.components.surface.hireslocal import HiResLocalSurface
 from cratermaker.utils.general_utils import normalize_coords
 from cratermaker.utils.montecarlo_utils import get_random_location
@@ -31,15 +33,29 @@ surface_args = {
     "datasurface": {
         "local_location": local_location,
         "local_radius": local_radius,
+        "resolution": pix,
         "superdomain_scale_factor": superdomain_scale_factor,
-        "dem_file_list": [
-            "https://pds-geosciences.wustl.edu/lro/lro-l-lola-3-rdr-v1/lrolol_1xxx/data/lola_gdr/cylindrical/float_img/ldem_4_float.xml"
-        ],
     },
 }
 
+PDS_LOLA_TEST_DEM_URL = (
+    "https://pds-geosciences.wustl.edu/lro/lro-l-lola-3-rdr-v1/"
+    "lrolol_1xxx/data/lola_gdr/cylindrical/float_img/ldem_4_float.xml"
+)
+
 for surface_type in surface_args:
     surface_args[surface_type]["ask_overwrite"] = False
+
+
+def _offline_surface_args(name: str, simdir: str | Path) -> dict:
+    args = dict(surface_args[name])
+    if name == "datasurface":
+        root = Path(simdir)
+        root.mkdir(parents=True, exist_ok=True)
+        dem_path = TestOfflineDataSurfaceAndComposer._write_synthetic_dem(root / "synthetic_moon.tif")
+        args["dem_file_list"] = [dem_path]
+        args["superdomain_dem_file"] = dem_path
+    return args
 
 
 class TestSurface(unittest.TestCase):
@@ -103,12 +119,13 @@ class TestSurface(unittest.TestCase):
     def test_update_elevation(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             surface = Surface(sim_dir=simdir, grid_level=gridlevel, target=target, reset=True)
+            rng = np.random.default_rng(42)
             # Test with valid elevation data
-            new_elev = np.random.rand(surface.uxds.uxgrid.n_node)  # Generate random elevation data
+            new_elev = rng.random(surface.uxds.uxgrid.n_node)  # Generate deterministic elevation data
             surface.update_elevation(new_elev)
 
             # Test with invalid elevation data (wrong size)
-            new_elev = np.random.rand(surface.uxds.uxgrid.n_node + 1)  # Incorrect size
+            new_elev = rng.random(surface.uxds.uxgrid.n_node + 1)  # Incorrect size
 
             # Expect ValueError for incorrect size
             with self.assertRaises(ValueError):
@@ -146,7 +163,7 @@ class TestSurface(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             surface = Surface(sim_dir=simdir, grid_level=gridlevel, target=target, reset=True)
 
-            location = get_random_location()[0]
+            location = get_random_location(rng=Rng(seed=42))[0]
             lon = location[0]
             lat = location[1]
 
@@ -193,7 +210,7 @@ class TestSurface(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             surface = Surface(sim_dir=simdir, grid_level=gridlevel, target=target, reset=True)
 
-            location = get_random_location()[0]
+            location = get_random_location(rng=Rng(seed=42))[0]
             lon = location[0]
             lat = location[1]
 
@@ -290,7 +307,7 @@ class TestSurface(unittest.TestCase):
     def test_get_random_on_face(self):
         # Tests that the random location is within the face we expect
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
-            surface = Surface(sim_dir=simdir, grid_level=gridlevel, target=target, reset=True)
+            surface = Surface(sim_dir=simdir, grid_level=gridlevel, target=target, seed=42, reset=True)
             n_per_face = 10
             for original_face_index in range(surface.n_face):
                 for _ in range(n_per_face):
@@ -316,8 +333,9 @@ class TestSurface(unittest.TestCase):
 
     def test_generate_grid(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
-            for name, args in surface_args.items():
-                surface = Surface(name, sim_dir=simdir, **args)
+            for name in surface_args:
+                sub_simdir = Path(simdir) / name
+                surface = Surface(name, sim_dir=sub_simdir, **_offline_surface_args(name, sub_simdir))
                 self.assertTrue(Path(surface.grid_file).exists())
 
         return
@@ -484,7 +502,7 @@ class TestSurface(unittest.TestCase):
             for name, expected in expected_conn.items():
                 np.testing.assert_array_equal(getattr(region, name), expected, err_msg=name)
 
-        rng = np.random.default_rng(42)
+        rng = Rng(42)
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             s = Surface(sim_dir=simdir, grid_level=5, target=target)
             for radius in [1.0, 50e3, 150e3, 400e3, 1000e3]:
@@ -511,7 +529,6 @@ class TestSurface(unittest.TestCase):
                         check_region(s, sub, reference(s, sub_seed))
 
     def test_export(self):
-        import os
 
         # Test a non-continguous set of save intervals
         save_intervals = [0, 1, 2, 4]
@@ -579,7 +596,7 @@ class TestSurface(unittest.TestCase):
                         for f in surface_dir.iterdir():
                             f.unlink()
 
-                    surface = Surface(surface=surface_name, sim_dir=simdir, **surface_args[surface_name])
+                    surface = Surface(surface=surface_name, sim_dir=simdir, **_offline_surface_args(surface_name, simdir))
                     for interval in save_intervals:
                         surface.save(interval=interval)
 
@@ -634,9 +651,6 @@ class TestHiResLocalGrid(unittest.TestCase):
             self.assertEqual(g[0], grids[0][0])
             self.assertEqual(g[1], grids[0][1])
             np.testing.assert_array_equal(g[2], grids[0][2])
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TestGeoTiffExport(unittest.TestCase):
@@ -809,7 +823,7 @@ class TestZarrSurfaceStore(unittest.TestCase):
             np.testing.assert_array_equal(ds["face_elevation"].values, vals)
 
     def test_migrate_surface_storage_tool(self):
-        """migrate_surface_storage converts legacy surface*.nc files to surface.zarr bit-identically and preserves grid.nc."""
+        """migrate_surface_storage converts legacy surface*.nc files to surface.zarr bit-identically and preserves the grid store."""
         import shutil
 
         from cratermaker.utils.migrate_storage import main as migrate_cli
@@ -980,6 +994,7 @@ class TestRaggedFaceData(unittest.TestCase):
     def test_legacy_dense_crater_id_auto_upgrade(self):
         """Opening a legacy NetCDF surface with dense (n_face, 8) uint64 crater_id auto-upgrades it to RaggedFaceData."""
         import shutil
+
         import uxarray as uxr
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
@@ -1028,7 +1043,7 @@ class TestIsSameGridRobustness(unittest.TestCase):
             orig_id = surf._id
             orig_mtime = surf.grid_file.stat().st_mtime_ns
 
-            # 1. Reopening with identical parameters reuses grid.nc without regridding
+            # 1. Reopening with identical parameters reuses the grid store without regridding
             reopened = Surface("hireslocal", sim_dir=simdir, reset=False, **kwargs)
             self.assertTrue(reopened._is_same_grid)
             self.assertEqual(reopened.grid_file.stat().st_mtime_ns, orig_mtime)
@@ -1040,16 +1055,13 @@ class TestIsSameGridRobustness(unittest.TestCase):
             self.assertNotEqual(reopened._id, orig_id)
             self.assertFalse(reopened._is_same_grid)
 
-            # 3. Stale/out-of-bounds local_grid_indices.npz is cleanly detected and regenerated instead of crashing
-            np.savez_compressed(
-                reopened.local_grid_indices_file,
-                face_indices=np.array([0, n_face_orig + 999], dtype=np.int64),
-                node_indices=np.array([0, n_node_orig + 999], dtype=np.int64),
-                edge_indices=np.array([0, 1], dtype=np.int64),
-                grid_id=np.array(orig_id),
-                n_face=np.int64(n_face_orig + 5),
-                n_node=np.int64(n_node_orig + 5),
-                allow_pickle=False,
+            # 3. An out-of-bounds stored local region is cleanly detected and regenerated instead of crashing
+            surface_bindings.save_grid_region(
+                reopened.grid_file,
+                "local",
+                np.array([0, n_face_orig + 999], dtype=np.int64),
+                np.array([0, n_node_orig + 999], dtype=np.int64),
+                np.array([0, 1], dtype=np.int64),
             )
             repaired = Surface("hireslocal", sim_dir=simdir, reset=False, **kwargs)
             self.assertLess(int(repaired.local.face_indices.max()), repaired.n_face)
@@ -1071,22 +1083,17 @@ class TestIsSameGridRobustness(unittest.TestCase):
             self.assertTrue(rebuilt._is_same_grid)
 
     def test_icosphere_expected_counts_catches_wrong_grid_size(self):
-        """Verify _is_same_grid rejects an icosphere grid.nc whose n_face/n_node don't match gridlevel even if _id matches."""
-        import xarray as xr
+        """Verify _is_same_grid rejects an icosphere grid store whose n_face/n_node don't match gridlevel even if _id matches."""
+        from cratermaker.components.surface._grid import save_grid
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             surf = Surface("icosphere", grid_level=3, sim_dir=simdir, reset=True)
             self.assertTrue(surf._is_same_grid)
 
-            # Overwrite grid.nc with a grid_level=2 mesh stamped with grid_level=3's _id
+            # Overwrite the grid store with a grid_level=2 mesh stamped with grid_level=3's _id
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp2:
                 surf2 = Surface("icosphere", grid_level=2, sim_dir=tmp2, reset=True)
-                with xr.open_dataset(surf2.grid_file, engine="h5netcdf") as ds:
-                    ds = ds.load()
-                ds.attrs["_id"] = surf._id
-                if "grid_topology" in ds:
-                    ds["grid_topology"].attrs["_id"] = surf._id
-                ds.to_netcdf(surf.grid_file)
+                save_grid(surf.grid_file, surf2.node_lon, surf2.node_lat, surf2.face_node_connectivity, surf._id)
 
             # Metadata-only check catches the count mismatch and triggers clean regrid
             self.assertFalse(surf._is_same_grid)
@@ -1094,6 +1101,55 @@ class TestIsSameGridRobustness(unittest.TestCase):
             self.assertEqual(rebuilt.n_face, 10 * 4**3 + 2)
             self.assertEqual(rebuilt.n_node, 20 * 4**3)
             self.assertTrue(rebuilt._is_same_grid)
+
+
+    def test_legacy_grid_nc_is_converted_on_load(self):
+        """A simulation directory with only a legacy grid.nc is converted to grid.zarr on load, without regridding."""
+        import shutil
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surf = Surface("icosphere", grid_level=3, sim_dir=simdir, reset=True)
+            vals = np.linspace(-10.0, 10.0, surf.n_face)
+            surf.update_elevation(vals, overwrite=True)
+            surf.save(interval=0)
+            grid_id = surf._id
+            # Write the grid the way older versions did (UGRID NetCDF with the hash in its attributes) and drop grid.zarr
+            from cratermaker.utils.general_utils import default_netcdf_engine
+
+            ds = surf.uxgrid.to_xarray()
+            ds.attrs["_id"] = grid_id
+            ds.to_netcdf(surf.legacy_grid_file, engine=default_netcdf_engine())
+            shutil.rmtree(surf.grid_file)
+
+            reopened = Surface("icosphere", grid_level=3, sim_dir=simdir, reset=False)
+            self.assertTrue(reopened.grid_file.exists())
+            self.assertTrue(reopened.legacy_grid_file.exists())
+            self.assertEqual(surface_bindings.read_grid_attrs(reopened.grid_file)["_id"], grid_id)
+            np.testing.assert_array_equal(reopened.face_node_connectivity, surf.face_node_connectivity)
+            # The saved data survived, so no regrid/reset happened
+            np.testing.assert_array_equal(reopened.face_elevation, vals)
+
+    def test_rust_grid_matches_uxarray(self):
+        """The Rust-derived grid has UXarray's connectivity numbering exactly and its geometry to rounding level."""
+        import uxarray as uxr
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            for name, args in (("icosphere", {"grid_level": 3}), ("arbitrary_resolution", {"resolution": 300e3})):
+                surf = Surface(name, sim_dir=simdir, reset=True, **args)
+                ref = uxr.Grid.from_topology(
+                    surf.node_lon, surf.node_lat, surf.face_node_connectivity, fill_value=INT_FILL_VALUE
+                )
+                for conn in (
+                    "edge_node_connectivity",
+                    "face_edge_connectivity",
+                    "edge_face_connectivity",
+                    "face_face_connectivity",
+                    "node_face_connectivity",
+                ):
+                    np.testing.assert_array_equal(getattr(surf, conn), getattr(ref, conn).values, err_msg=f"{name} {conn}")
+                np.testing.assert_allclose(surf.face_lat, ref.face_lat.values, rtol=0, atol=1e-12)
+                np.testing.assert_allclose(surf.face_x, ref.face_x.values * surf.radius, rtol=1e-14)
+                np.testing.assert_allclose(surf.face_area, ref.face_areas.values * surf.radius**2, rtol=1e-6)
 
 
 class TestOfflineDataSurfaceAndComposer(unittest.TestCase):
@@ -1133,7 +1189,6 @@ class TestOfflineDataSurfaceAndComposer(unittest.TestCase):
         return path
 
     def test_datasurface_and_datacomposer_from_synthetic_geotiff(self):
-        from cratermaker.components.surface import DataComposer
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             dem_path = self._write_synthetic_dem(Path(simdir) / "synthetic_moon.tif")
@@ -1172,3 +1227,21 @@ class TestOfflineDataSurfaceAndComposer(unittest.TestCase):
             # Check eastern hemisphere faces (lon in [5, 175]) away from the 0/360 wrap seam
             mask = (ico.face_lon > 5.0) & (ico.face_lon < 175.0) & (np.abs(ico.face_lat) < 80.0)
             np.testing.assert_allclose(got[mask], ico_expected[mask], atol=40.0)
+
+    @pytest.mark.network
+    def test_datasurface_remote_pds_dem(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surf = Surface(
+                "datasurface",
+                local_location=local_location,
+                local_radius=local_radius,
+                superdomain_scale_factor=superdomain_scale_factor,
+                dem_file_list=[PDS_LOLA_TEST_DEM_URL],
+                ask_overwrite=False,
+                sim_dir=simdir,
+            )
+            self.assertTrue(Path(surf.grid_file).exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

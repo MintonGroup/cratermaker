@@ -2,8 +2,6 @@ import math
 from pathlib import Path
 from typing import Any
 
-from numpy.typing import NDArray
-
 from cratermaker.components.surface import Surface
 from cratermaker.components.target import Target
 from cratermaker.utils.general_utils import format_large_units, parameter
@@ -11,12 +9,12 @@ from cratermaker.utils.general_utils import format_large_units, parameter
 
 @Surface.register("icosphere")
 class IcosphereSurface(Surface):
-    """
+    r"""
     Create a uniform grid configuration using an icosphere. This is the most accurate and efficient way to create a uniform grid, but is limited to a few resolutions.
 
     Parameters
     ----------
-    gridlevel : int, default 8
+    grid_level : int, default 8
         The subdivision level of the icosphere.
     target : Target, optional
         The target body or name of a known target body for the impact simulation.
@@ -24,13 +22,13 @@ class IcosphereSurface(Surface):
         Flag to indicate whether to reset the surface. Default is True.
     regrid : bool, optional
         Flag to indicate whether to regrid the surface. Default is False.
-    simdir : str | Path
-        |simdir|
+    sim_dir : str | Path, optional
+        |sim_dir|
 
     Returns
     -------
     IcosphereSurface
-        An instance of the IcosphereSurface class initialized with the given pixel size.
+        An instance of the IcosphereSurface class initialized with the given subdivision level.
 
     Notes
     -----
@@ -38,22 +36,24 @@ class IcosphereSurface(Surface):
 
     .. math::
 
-        n_{face} = 10 * 4^{gridlevel} + 2
+        n_{face} = 10 * 4^{\text{grid\_level}} + 2
 
     The number of nodes is given by the formula:
 
     .. math::
 
-        n_{node} = 20 * 4^{gridlevel}
+        n_{node} = 20 * 4^{\text{grid\_level}}
     """
 
     def __init__(
         self,
-        gridlevel: int | None = None,
         grid_level: int | None = None,
         target: Target | str | None = None,
         reset: bool = True,
         regrid: bool = False,
+        sim_dir: str | Path | None = None,
+        *,
+        gridlevel: int | None = None,
         simdir: str | Path | None = None,
         **kwargs: Any,
     ):
@@ -64,18 +64,29 @@ class IcosphereSurface(Surface):
 
             _warn_deprecated("gridlevel", "grid_level", external_only=True)
         level = grid_level if grid_level is not None else (gridlevel if gridlevel is not None else 8)
-        super().__init__(target=target, simdir=simdir, **kwargs)
-        self.gridlevel = level
+        super().__init__(target=target, sim_dir=sim_dir, simdir=simdir, **kwargs)
+        self.grid_level = level
         self._load_from_files(reset=reset, regrid=regrid, **kwargs)
 
-    @property
+    @parameter
     def grid_level(self) -> int:
-        """Alias for :py:attr:`gridlevel`."""
-        return self.gridlevel
+        """The subdivision level of the icosphere."""
+        return self._gridlevel
 
     @grid_level.setter
     def grid_level(self, value: int) -> None:
-        self.gridlevel = value
+        if value < 0:
+            raise ValueError("The value of gridlevel must be a non-negative integer.")
+        self._gridlevel = int(value)
+
+    @property
+    def gridlevel(self) -> int:
+        """Alias for :py:attr:`grid_level`."""
+        return self._gridlevel
+
+    @gridlevel.setter
+    def gridlevel(self, value: int) -> None:
+        self.grid_level = value
 
     def __str__(self) -> str:
         str_repr = super().__str__()
@@ -99,37 +110,16 @@ class IcosphereSurface(Surface):
 
     def _generate_grid(self, **kwargs: Any) -> None:
         """Generate the exact analytical spherical Voronoi dual mesh of the icosphere in Rust."""
-        import numpy as np
-        import uxarray as uxr
         from uxarray.constants import INT_FILL_VALUE
 
         from cratermaker.bindings import surface_bindings
 
-        orig_settings = np.seterr(divide="ignore", over="ignore", invalid="ignore")
         print(f"Generating a mesh with icosphere level {self.gridlevel}.")
         node_lon, node_lat, face_node_conn = surface_bindings.build_icosphere_voronoi(
             self.gridlevel,
             int(INT_FILL_VALUE),
         )
-        uxgrid = uxr.Grid.from_topology(node_lon, node_lat, face_node_conn, fill_value=INT_FILL_VALUE)
-        uxgrid.attrs["_id"] = self._id
-        self._write_grid_file(uxgrid=uxgrid)
-
-        if not self._is_same_grid:
-            raise ValueError("Grid file does not match the expected parameters.")
-        self._compute_face_size(uxgrid)
-        np.seterr(**orig_settings)
-
-    @parameter
-    def gridlevel(self) -> int:
-        """The subdivision level of the icosphere."""
-        return self._gridlevel
-
-    @gridlevel.setter
-    def gridlevel(self, value: int) -> None:
-        if value < 0:
-            raise ValueError("The value of gridlevel must be a non-negative integer.")
-        self._gridlevel = int(value)
+        self._save_grid(node_lon, node_lat, face_node_conn)
 
     @property
     def pix(self) -> float:

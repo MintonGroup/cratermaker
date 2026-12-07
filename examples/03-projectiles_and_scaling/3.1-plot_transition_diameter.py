@@ -9,7 +9,7 @@ This example demonstrates how to use the :ref:`Scaling <ug-scaling>` class to ca
 References
 ----------
 
-.. [#] Schenk, P., Castillo-Rogez, J., Otto, K.A., Marchi, S., O’Brien, D., Bland, M., Hughson, K., Schmidt, B., Scully, J., Buczkowski, D., Krohn, K., Hoogenboom, T., Kramer, G., Bray, V., Neesemann, A., Hiesinger, H., Platz, T., De Sanctis, M.C., Schroeder, S., Le Corre, L., McFadden, L., Sykes, M., Raymond, C., Russell, C.T., (2021) Compositional control on impact crater formation on mid-sized planetary bodies: Dawn at Ceres and Vesta, Cassini at Saturn. Icarus 359, 114343. `doi: 10.1016/j.icarus.2021.114343 <https://doi.org/10.1016/j.icarus.2021.114343>`_
+.. [#] Schenk, P., Castillo-Rogez, J., Otto, K.A., Marchi, S., O'Brien, D., Bland, M., Hughson, K., Schmidt, B., Scully, J., Buczkowski, D., Krohn, K., Hoogenboom, T., Kramer, G., Bray, V., Neesemann, A., Hiesinger, H., Platz, T., De Sanctis, M.C., Schroeder, S., Le Corre, L., McFadden, L., Sykes, M., Raymond, C., Russell, C.T., 2021. Compositional control on impact crater formation on mid-sized planetary bodies: Dawn at Ceres and Vesta, Cassini at Saturn. Icarus 359, 114343. `doi:10.1016/j.icarus.2021.114343 <https://doi.org/10.1016/j.icarus.2021.114343>`_
 
 """
 
@@ -37,12 +37,10 @@ ax.set_xlabel("Surface Gravity [cm/s²]")
 ax.set_ylabel("Transition Diameter [km]")
 ax.set_xlim((4, 2000))
 ax.set_ylim((0.6, 200))
-color_index = 0
-label_color_map = {}
 nsamples = 100
 bodies = silicate_bodies + ice_bodies
-for body in bodies:
-    scaling = Scaling(target=body)
+for idx, body in enumerate(bodies):
+    scaling = Scaling(target=body, seed=100 + idx)
     Dt_list = []
     g_list = []
     for _ in range(nsamples):

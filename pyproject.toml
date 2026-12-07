@@ -28,38 +28,37 @@ keywords = [
     'landscape evolution',
 ]
 dependencies = [
-    "astropy>=7.0",
-    "craterstats>=3.6.3",
+    "craterstats>=3.6.3; python_version < '3.15' and (sys_platform != 'linux' or platform_machine != 'aarch64')",
     "geopandas>=1.1.4",
     "h5netcdf>=1.4",
-    "h5py>=3.12",
+    "h5py>=3.12; python_version < '3.15'",
     "matplotlib>=3.9",
-    "numba>=0.60",
+    "netcdf4>=1.7.4",
     "numpy>=2.0",
-    "pandas>=2.2",
+    "pandas>=2.2.2",
     "pyproj>=3.8.0",
-    "pyvista>=0.44",
-    "PyYAML>=6.0",
+    "pyvista>=0.47",
+    "PyYAML>=6.0.2",
     "rasterio>=1.5.0",
     "scipy>=1.14",
-    "shapely>=2.0",
-    "tqdm>=4.66",
-    "uxarray[geo]>=2025.12.0",
+    "shapely>=2.1",
+    "tqdm>=4.66.3",
+    "uxarray[geo]>=2026.9.1",
     "vtk>=9.6",
     "xarray>=2026.1.0",
 ]
 
 [project.optional-dependencies]
 awkward = ["awkward>=2.6"]
-tests = ["pytest>=8.0"]
+craterstats = ["craterstats>=3.6.3"]
+units = ["astropy>=7.0"]
+tests = ["pytest>=8.0", "astropy>=7.0"]
 docs = [
     'sphinx',
     'sphinx-book-theme>=0.3.0',
     'sphinx-copybutton',
     'sphinx-design',
     'sphinx-inline-tabs',
-    'sphinxext-rediraffe',
-    'sphinxext-opengraph',
     'sphinx-gallery',
     'sphinxcontrib-video',
     'ipython',
@@ -89,30 +88,33 @@ build-backend = "maturin"
 python-source = "."
 include = [
     "cratermaker/_version*.py",
+    "cratermaker/py.typed",
     "cratermaker/**/*.py",
+    "cratermaker/**/*.pyi",
     "pyproject.toml",
     "Cargo.toml",
     "README.md",
     "COPYING",
     "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
     "cratermaker/components/morphology/hfield_model.nc",
 ]
 features = ["pyo3/extension-module"]
 manifest-path = "crates/cratermaker-py/Cargo.toml"
 module-name = "cratermaker.bindings"
+strip = false
 
 [tool.ruff]
 target-version = 'py312'
 
 exclude = [
-    "migrations",
     "__pycache__",
-    "manage.py",
-    "settings.py",
     "env",
     ".env",
     "venv",
     ".venv",
+    "docs/_build",
+    "docs/_prerendered",
 ]
 
 line-length = 132
@@ -153,23 +155,28 @@ ignore = [
     "D401",
     "E402",
     "E501",
-    "F401",
     "TRY003", # Avoid specifying messages outside exception class; overly strict, especially for ValueError
+    "TRY301", # Allow raising validation errors directly inside try blocks
     "SIM102", # Don't suggest combining nested if statements, as we often use these to help clarify logic
     "SIM108", # Don't suggest if else block instead of expression, as it can reduce readability
-    "N802",   # Allow uppercase functions 
-    "N803",   # Allow uppercase arguments 
+    "N802",   # Allow uppercase functions
+    "N803",   # Allow uppercase arguments
     "N806",   # Allow uppercase variable names
 ]
-
-[tool.ruff.lint.flake8-bugbear]
-extend-immutable-calls = ["chr", "typer.Argument", "typer.Option"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "numpy"
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*.py" = [
+"**/__init__.py" = ["F401"]
+"*.pyi" = ["N801", "D"]
+"cratermaker/_version_utils.py" = ["S603", "S607"]
+"cratermaker/core/_sim_plotting.py" = ["S603"]
+"docs/_exts/gallery_prerender.py" = ["S603", "S607"]
+"buildscripts/**/*.py" = ["S603", "S607"]
+"packaging/**/*.py" = ["S603", "S607"]
+"benchmarks/**/*.py" = ["S603", "S310"]
+"tests/**/*.py" = [
     "D100",
     "D101",
     "D102",
@@ -180,12 +187,53 @@ convention = "numpy"
     "D107",
     "S101",   # use of "assert"
     "S102",   # use of "exec"
-    "S106",   # possible hardcoded password.
+    "S106",   # possible hardcoded password
+    "S108",   # temporary paths in unit test assertions
+    "S603",   # subprocess in test fixtures
+    "S607",   # partial executable path in test fixtures
     "PGH001", # use of "eval"
 ]
-
-[tool.ruff.lint.pep8-naming]
-staticmethod-decorators = ["pydantic.validator", "pydantic.root_validator"]
+"examples/**/*.py" = [
+    "D",
+    "S101",
+    "N816",
+    "B905",
+    "B007",
+    "F841",
+    "F401",
+    "C420",
+]
 
 [tool.ruff.lint.isort]
 known-first-party = ["cratermaker"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--strict-markers"]
+norecursedirs = [
+    "notes",
+    "sandbox",
+    "docs",
+    "examples",
+    "benchmarks",
+    "target",
+    ".venv",
+    "build",
+    "dist",
+    ".*",
+    "_*",
+]
+markers = [
+    "smoke: fast (<2s) first-order smoke tests guarding imports, bindings, and core API",
+    "unit: fast isolated unit tests",
+    "integration: multi-component or physics-heavy simulation tests",
+    "network: tests requiring external network access (e.g., NASA PDS DEM downloads)",
+]
+filterwarnings = [
+    "ignore::FutureWarning:xarray",
+    "ignore::FutureWarning:uxarray",
+    "ignore::DeprecationWarning:geopandas._compat",
+    "ignore:numpy.ndarray size changed:RuntimeWarning",
+    "ignore:This cannot be guaranteed.*concave polygons:UserWarning",
+    "ignore:.*utcfromtimestamp.*:DeprecationWarning",
+]

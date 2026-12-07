@@ -1,15 +1,12 @@
 import difflib
 import inspect
-import tempfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, Literal
+from warnings import warn
 
 import numpy as np
-import pyvista
 import yaml
-from matplotlib.axes import Axes
-from numpy.random import Generator
 from numpy.typing import ArrayLike
 from tqdm import tqdm
 
@@ -23,7 +20,10 @@ from cratermaker.components.surface import Surface
 from cratermaker.components.surface.hireslocal import HiResLocalSurface
 from cratermaker.components.target import Target
 from cratermaker.constants import _COMPONENT_NAMES, _CONFIG_FILE_NAME, _DSTD, FloatLike, PairOfFloats
+from cratermaker.core._sim_plotting import _SimPlottingMixin
+from cratermaker.core._sim_viewer3d import _SimViewer3DMixin
 from cratermaker.core.base import CratermakerBase, _convert_for_yaml
+from cratermaker.core.rng import Rng
 from cratermaker.utils.general_utils import (
     _set_properties,
     _warn_deprecated,
@@ -133,7 +133,7 @@ def _collect_valid_kwargs(*objects: Any) -> set[str]:
     return valid
 
 
-class Simulation(CratermakerBase):
+class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
     """
     Creates a simulation of a crater population on a target body. It allows for the generation of craters based on a variety of parameters, including the target body, scaling laws, production functions, and morphology models.
 
@@ -159,9 +159,9 @@ class Simulation(CratermakerBase):
         Optional subsurface stratigraphy and material-tracking models (e.g., ``["composition"]``). Default is ``None`` (disabled).
     simdir : str | Path
         |simdir|
-    rng : numpy.random.Generator | None
+    rng : cratermaker.Rng | None
         |rng|
-    rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+    rng_seed : int, optional
         |rng_seed|
     rng_state : dict, optional
         |rng_state|
@@ -198,7 +198,7 @@ class Simulation(CratermakerBase):
         subsurface: Any | None = None,
         sim_dir: str | Path | None = None,
         simdir: str | Path | None = None,
-        rng: Generator | None = None,
+        rng: Rng | None = None,
         seed: int | None = None,
         rng_seed: int | None = None,
         rng_state: dict | None = None,
@@ -318,13 +318,20 @@ class Simulation(CratermakerBase):
             config_file = self.config_file
             object.__setattr__(self, "_config_readonly", True)
             # The saved production size limits, unless new ones are given (applied with them below)
-            with Path.open(config_file) as f:
+            with Path.open(config_file, encoding="utf-8") as f:
                 saved = yaml.safe_load(f) or {}
             smallest_crater = saved.get("smallest_crater") if smallest_crater is None else smallest_crater
             largest_crater = saved.get("largest_crater") if largest_crater is None else largest_crater
             # The state of the random number generator when the simulation was saved, unless a new one is given. It is restored
             # once the components are set up (which draws random numbers), so that the run continues exactly where it stopped.
             saved_rng_state = saved.get("rng_state") if rng_state is None else None
+            if isinstance(saved_rng_state, dict) and "bit_generator" in saved_rng_state:
+                warn(
+                    "The saved rng_state is from the numpy generator Cratermaker used before it moved to Rust; it cannot be "
+                    "restored, so the run continues from a new generator (seeded with the saved seed, if any).",
+                    stacklevel=2,
+                )
+                saved_rng_state = None
         else:
             config_file = None
             saved = {}
@@ -338,8 +345,10 @@ class Simulation(CratermakerBase):
             "regrid",
             "do_counting",
             "simdir",
+            "sim_dir",
             "rng",
             "rng_seed",
+            "seed",
             "rng_state",
             "save_actions",
             "save_observed",
@@ -356,11 +365,15 @@ class Simulation(CratermakerBase):
                 "projectile": projectile,
                 "surface": surface,
                 "counting": counting,
+                "subsurface": subsurface,
             }
             for comp_name, comp_val in passed_components.items():
                 if comp_val is not None:
                     saved_val = saved.get(comp_name)
-                    if not (isinstance(comp_val, str) and isinstance(saved_val, str) and comp_val.lower() == saved_val.lower()):
+                    if not (
+                        (isinstance(comp_val, str) and isinstance(saved_val, str) and comp_val.lower() == saved_val.lower())
+                        or comp_val == saved_val
+                    ):
                         allow_legacy_grid = False
                         break
             if allow_legacy_grid:
@@ -390,6 +403,7 @@ class Simulation(CratermakerBase):
             projectile=projectile,
             surface=surface,
             counting=counting,
+            subsurface=subsurface,
             config_file=config_file,
             **vars(self.common_args),
         )
@@ -406,6 +420,7 @@ class Simulation(CratermakerBase):
         target_config = unmatched.pop("target_config", {})
         projectile_config = unmatched.pop("projectile_config", {})
         counting_config = unmatched.pop("counting_config", {})
+        subsurface_config = unmatched.pop("subsurface_config", {})
         kwargs.update(unmatched)
         kwargs = {**kwargs, **vars(self.common_args)}
 
@@ -453,15 +468,18 @@ class Simulation(CratermakerBase):
         )
 
         # For surface types that use dem files for input, be sure not to let the input pix value override the one that is already set.
-        if "dem_file_list" in surface_config and "pix" in surface_config:
+        if "dem_file_list" in surface_config and ("pix" in surface_config or "resolution" in surface_config):
             kwargs.pop("pix", None)
             kwargs.pop("resolution", None)
-        if "grid_level" in kwargs:
+        if "grid_level" in kwargs or "gridlevel" in kwargs:
             surface_config.pop("gridlevel", None)
-        if "resolution" in kwargs:
+            surface_config.pop("grid_level", None)
+        if "resolution" in kwargs or "pix" in kwargs:
             surface_config.pop("pix", None)
-        if "do_rays" in kwargs:
+            surface_config.pop("resolution", None)
+        if "do_rays" in kwargs or "dorays" in kwargs:
             morphology_config.pop("dorays", None)
+            morphology_config.pop("do_rays", None)
         surface_config = {
             **surface_config,
             **kwargs,
@@ -515,14 +533,21 @@ class Simulation(CratermakerBase):
         if not self.is_new and self.counting is not None:
             self.counting.load(interval=-1)
 
-        if subsurface is not None or (not self.is_new and "subsurface_composition" in self.surface.ragged):
+        sub_val = subsurface if subsurface is not None else self._subsurface
+        if sub_val is not None or (not self.is_new and "subsurface_composition" in self.surface.ragged):
             from cratermaker.components.subsurface import Subsurface
 
-            sub_spec = subsurface if subsurface is not None else ["composition"]
+            sub_spec = sub_val if sub_val is not None else ["composition"]
             object.__setattr__(
                 self,
                 "_subsurface",
-                Subsurface.maker(sub_spec, surface=self.surface, reset=self.is_new, **vars(self.common_args)),
+                Subsurface.maker(
+                    sub_spec,
+                    surface=self.surface,
+                    reset=self.is_new,
+                    **subsurface_config,
+                    **vars(self.common_args),
+                ),
             )
 
         self._max_crater_diameter_range = (min(self.surface.face_size), self.target.diameter)
@@ -584,6 +609,8 @@ class Simulation(CratermakerBase):
     def close(self) -> None:
         """Close any open storage handles and clean up the temporary directory if ``sim_dir=None``."""
         if self._surface is not None:
+            if getattr(self._surface, "_surface_store", None) is not None:
+                self._surface._surface_store = None
             if getattr(self._surface, "_zarr_store", None) is not None:
                 self._surface._zarr_store = None
         if self._counting is not None:
@@ -939,18 +966,28 @@ class Simulation(CratermakerBase):
                     if current_time_end < 0.0:
                         current_time_end = 0.0
                     time_interval = time - current_time_end
-                self.elapsed_time += time_interval
-                self.elapsed_n1 += (
-                    self.production.function(
-                        diameter=_DSTD,
-                        time_start=time,
-                        time_end=current_time_end,
-                        validate_inputs=validate_inputs,
-                    ).item()
-                    * self.production.N_conversion_factor
-                )
-                self.time = current_time_end
-                self.interval += 1
+                prev_ro = self._config_readonly
+                object.__setattr__(self, "_config_readonly", True)
+                try:
+                    self.elapsed_time += time_interval
+                    eval_dstd = (
+                        float(self.scaling.nominal_final_to_projectile(_DSTD))
+                        if self.production.generator_type == "projectile" and self.scaling is not None
+                        else _DSTD
+                    )
+                    self.elapsed_n1 += (
+                        self.production.function(
+                            diameter=eval_dstd,
+                            time_start=time,
+                            time_end=current_time_end,
+                            validate_inputs=validate_inputs,
+                        ).item()
+                        * self.production.N_conversion_factor
+                    )
+                    self.time = current_time_end
+                    self.interval += 1
+                finally:
+                    object.__setattr__(self, "_config_readonly", prev_ro)
                 self.save(**kwargs)
                 pbar.update(1)
                 yield self.interval
@@ -1156,24 +1193,15 @@ class Simulation(CratermakerBase):
                 impact_diameters = impact_diameters[keep]
                 impact_times = impact_times[keep]
                 impact_locations = impact_locations[keep]
-            for diameter, location, time in tqdm(
-                zip(impact_diameters, impact_locations, impact_times, strict=False),
-                total=len(impact_diameters),
-                desc="Generating crater population",
-                unit="crater",
-                position=0,
-                leave=False,
-            ):
-                diam_arg = {diam_key: diameter}
-                craterlist.append(
-                    self.Crater.maker(
-                        location=location,
-                        time=time,
-                        **diam_arg,
-                        **vars(self.common_args),
-                        **kwargs,
-                    )
+            if self.morphology is not None:
+                craterlist = self.morphology.make_craters(
+                    impact_diameters, impact_locations, impact_times, kind=diam_key, **kwargs
                 )
+            else:
+                craterlist = [
+                    self.Crater.maker(location=location, time=time, **{diam_key: diameter}, **vars(self.common_args), **kwargs)
+                    for diameter, location, time in zip(impact_diameters, impact_locations, impact_times, strict=True)
+                ]
             if self._protected_zones and from_projectile and len(craterlist) > 0:
                 blocked = _protected_zone_mask(
                     diameters=[c.diameter for c in craterlist],
@@ -1443,895 +1471,6 @@ class Simulation(CratermakerBase):
 
         return
 
-    def labelmaker(
-        self,
-        interval: int | None = None,
-        interval_label: bool = False,
-        time_label: bool = True,
-        elapsed_label: bool = True,
-        N_label: bool = False,
-        N_diam_val: float | None = None,
-        compact: bool = False,
-        **kwargs: Any,
-    ) -> str:
-        """
-        Generates a label for the current state of the simulation based on the time variables and other parameters.
-
-        Parameters
-        ----------
-        interval : int, optional
-            The interval number to use for generating the label. Default is None, which will use the most current interval saved in the simulation.
-        interval_label : bool, optional
-            If True, the interval number will be included in the label. Default is False.
-        time_label : bool, optional
-            If True, the time variable will be included in the label if it is available. Default is True.
-        elapsed_label : bool, optional
-            If True, the elapsed time variable will be included in the label if it is available. Default is False.
-        N_label : bool, optional
-            If True, the elapsed N(D) variable will be included in the label if it is available. Default is False.
-        N_diam_val : float, optional
-            The D value in km to use for the N(D) label. If None, a default value is chosen based on the smallest crater size in the simulation. Default is None.
-        compact : bool, optional
-            If True, the label will be formatted in a more compact way with newlines separating the different components. If False, the components will be separated by three spaces. Default is False.
-        **kwargs : Any
-            |kwargs|
-        """
-        if interval is None:
-            interval = self.interval
-            time_variables = self.time_variables
-        else:
-            tda = self.surface.get_time_variables(interval=interval).compute()
-            time_variables = {}
-            for c in tda.coords:
-                time_variables[c] = tda[c].data.item()
-
-        if compact:
-            delim = "\n"
-        else:
-            delim = "   "
-
-        # Set a default value of the D for N(D) format based on the smallest pixel in the simulation
-        if N_diam_val is None:
-            if self.smallest_crater < 1e2:
-                N_diam_val = 1.0
-            elif self.smallest_crater < 10e3:
-                N_diam_val = 20.0
-            else:
-                N_diam_val = 64.0
-
-        time = time_variables.get("time")
-        time_label = time_label and time is not None
-
-        elapsed_time = time_variables.get("elapsed_time")
-        elapsed_label = elapsed_label and elapsed_time is not None
-
-        elapsed_n1 = time_variables.get("elapsed_n1")
-        N_label = N_label and elapsed_n1 is not None
-
-        label = []
-        if interval_label:
-            label.append(f"Interval: {interval}")
-        if elapsed_label:
-            label.append(f"Time (elapsed): {elapsed_time:.0f} My")
-        if time_label:
-            label.append(f"Time (BP): {time:.0f} My")
-        if N_label:
-            nfac = self.production.csfd(diameter=N_diam_val * self.production.D_conversion_factor) / self.production.csfd(
-                diameter=_DSTD
-            )
-            dtxt = f"{N_diam_val:.0f}"
-            ndval = elapsed_n1 * nfac
-            N_unit = self.production.N_unit.replace("⁶", "$^6$")
-            label.append(f"Elapsed N({dtxt}): {ndval:.4g} {N_unit}")
-
-        return delim.join(label)
-
-    def plot(
-        self,
-        filename: str | Path | None = None,
-        interval: int | None = None,
-        plot_style: str = "hillshade",
-        variable_name: str | None = None,
-        variable: Any | None = None,
-        label="default",
-        show=False,
-        save=True,
-        ax: Axes | None = None,
-        close_when_done: bool = True,
-        scalebar: bool | None = None,
-        colorbar: bool = True,
-        include_counting: bool = False,
-        observed_color: str | None = "white",
-        observed_original_color: str | None = None,
-        emplaced_color: str | None = None,
-        minimum_plot_width: float | None = 800.0,
-        superdomain: bool = False,
-        **kwargs: Any,
-    ) -> Axes:
-        """
-        Plot the current state of the surface.
-
-        Parameters
-        ----------
-        filename : Path | str | None, optional
-            The path to save the plot to. If None, and save is True, the plot will be saved to the default plot directory with a filename based on the interval number. Default is None.
-        include_counting : bool, optional
-            If True, the counting data will be included in the plot if counting is enabled. Default is False
-        interval : int, optional
-            The interval number to plot. Default is None, which will plot the most current interval saved in the simulation.
-        plot_style : str, optional
-            The style to use for surface plots. See :py:meth:`Surface.plot` for more details. Default is 'hillshade'.
-        variable_name : str | None, optional
-            The variable to plot. If None is provided then "face_elevation" is used in "map" mode.
-        cmap : str, optional
-            The colormap to use for the plot. If None, a default colormap will be used ("cividis" by default and "grey" when plot_style=="hillshade" and variable=="face_elevation").
-        observed_color : str | None, optional
-            The color to use for observed craters using their measured properties. If None, observed craters will not be plotted. Default is "white".
-        observed_original_color : str | None, optional
-            The color to use for observed craters using their original properties. If None, observed craters will not be plotted. Default is None.
-        emplaced_color : str | None, optional
-            The color to use for emplaced craters in the interval. If None, emplaced craters will not be plotted. Default is None.
-        label : str, optional
-            The label to use for the plot. Default is "default", which will use the labelmaker method to build a label based on the current time and age of the simulation.
-        scalebar : bool, optional
-            If True, a scalebar will be added to the plot. Default is False for global surfaces.
-        colorbar : bool, optional
-            If True, a colorbar will be added to the plot when using "map" plot_style or "hillshade" with a variable overlay. Default is True.
-        show : bool, optional
-            If True, the plot will be displayed. Default for local surfaces is True.
-        save : bool, optional
-            If True, the plot will be saved to the default plot directory. Default is False.
-        ax : matplotlib.axes.Axes, optional
-            An existing Axes object to plot on. If None, a new figure and axes will be created.
-        close_when_done : bool, optional
-            If True, the figure will be closed after plotting. Default is True when save is True and show is False, and False otherwise.
-        minimum_plot_width : float, optional
-            Because the width of the plot is determined by the number of faces, small regions will generate small plots with labels that are hard to read. This parameter sets a lower limit to the width of the image that is generated by the plot. By default it is 800. Set to None to turn it off.
-        superdomain : bool, optional
-            |HiResLocalSurface| variants only. If True, the full surface including the superdomain will be plotted. If False, only the local region will be plotted. Default is False
-        **kwargs : Any
-            |kwargs|
-
-        Returns
-        -------
-        Axes
-            The matplotlib Axes object created by the surface plot method.
-        """
-        if isinstance(variable, str) and variable_name is None:
-            variable_name = variable
-            variable = None
-        if label == "default":
-            compact = kwargs.pop("compact", issubclass(self.surface.__class__, HiResLocalSurface))
-            label = self.labelmaker(interval=interval, compact=compact, **kwargs)
-        if interval is None:
-            interval = self.interval
-            self.save(**kwargs, skip_actions=True)
-
-        plot_args = {
-            "interval": interval,
-            "plot_style": plot_style,
-            "variable_name": variable_name,
-            "variable": variable,
-            "filename": filename,
-            "label": label,
-            "show": show,
-            "save": save,
-            "scalebar": scalebar,
-            "colorbar": colorbar,
-            "observed_color": observed_color,
-            "observed_original_color": observed_original_color,
-            "emplaced_color": emplaced_color,
-            "ax": ax,
-            "close_when_done": close_when_done,
-            "minimum_plot_width": minimum_plot_width,
-            "superdomain": superdomain,
-            **kwargs,
-        }
-        if include_counting:
-            ax = self.counting.plot(**plot_args)
-        else:
-            ax = self.surface.plot(**plot_args)
-        return ax
-
-    def _resolve_interval_time_vars(self, interval: int | None = None) -> dict[str, float]:
-        """Return ``{'elapsed_n1', 'elapsed_time', 'time'}`` for the requested interval (or current state)."""
-        if interval is None or interval == self.interval:
-            return {
-                "elapsed_n1": float(self.elapsed_n1) if self.elapsed_n1 is not None else 1.0,
-                "elapsed_time": float(self.elapsed_time) if self.elapsed_time is not None else 0.0,
-                "time": float(self.time) if self.time is not None else 0.0,
-            }
-        tda, _ = self.counting.get_time_variables(interval=interval)
-        if tda.size == 0:
-            tda, _ = self.surface.get_time_variables(interval=interval)
-        out: dict[str, float] = {}
-        if tda.size > 0:
-            for key in ("elapsed_n1", "elapsed_time", "time"):
-                if key in tda.coords:
-                    val = float(np.asarray(tda.coords[key].values).ravel()[-1])
-                    if np.isfinite(val):
-                        out[key] = val
-        out.setdefault("elapsed_n1", float(self.elapsed_n1) if self.elapsed_n1 is not None else 1.0)
-        out.setdefault("elapsed_time", float(self.elapsed_time) if self.elapsed_time is not None else 0.0)
-        out.setdefault("time", float(self.time) if self.time is not None else 0.0)
-        return out
-
-    def sfd_plot(
-        self,
-        y_axis: str = "cumulative",
-        x_axis: Literal["diameter", "radius"] = "diameter",
-        units: Literal["auto", "m", "km"] = "auto",
-        interval: int | None = None,
-        ax: Axes | None = None,
-        figsize: tuple[float, float] = (6.2, 5.4),
-        dpi: int = 150,
-        d_min: float | None = None,
-        d_max: float | None = None,
-        palette: dict[str, str] | None = None,
-    ):
-        """Create a composable :py:class:`~cratermaker.utils.plotting_utils.SFDPlot` pre-bound to this Simulation's counting model, production function, and interval chronology."""
-        tv = self._resolve_interval_time_vars(interval=interval)
-        return self.counting.sfd_plot(
-            y_axis=y_axis,
-            x_axis=x_axis,
-            units=units,
-            interval=interval,
-            ax=ax,
-            figsize=figsize,
-            dpi=dpi,
-            production=self.production,
-            elapsed_n1=tv["elapsed_n1"],
-            d_min=d_min,
-            d_max=d_max,
-            palette=palette,
-        )
-
-    def plot_sfd(
-        self,
-        y_axis: str = "cumulative",
-        x_axis: Literal["diameter", "radius"] = "diameter",
-        units: Literal["auto", "m", "km"] = "auto",
-        interval: int | None = None,
-        title: str | None = "default",
-        **kwargs: Any,
-    ):
-        """
-        Generate a single-panel SFD plot with this Simulation's production function and chronology pre-wired.
-
-        See :py:meth:`Counting.plot_sfd` for all supported options (``observed``, ``emplaced``, ``expected``,
-        ``equilibrium``, ``saturation``, ``completeness``, ``isochrons``, ``errors``, ``return_plot``, etc.).
-        """
-        tv = self._resolve_interval_time_vars(interval=interval)
-        if title == "default":
-            title = self.labelmaker(interval=interval, compact=True)
-        kwargs.setdefault("production", self.production)
-        kwargs.setdefault("elapsed_n1", tv["elapsed_n1"])
-        return self.counting.plot_sfd(
-            y_axis=y_axis,
-            x_axis=x_axis,
-            units=units,
-            interval=interval,
-            title=title,
-            **kwargs,
-        )
-
-    def plot_density_vs_time(self, **kwargs: Any):
-        """Generate a single-panel crater density vs. time plot via :py:meth:`Counting.plot_density_vs_time`."""
-        return self.counting.plot_density_vs_time(**kwargs)
-
-    def plot_isochrons(
-        self,
-        *,
-        ages_my: ArrayLike | None = None,
-        time_start: float | None = None,
-        time_end: float | None = None,
-        n_isochrons: int | None = None,
-        step: float | None = None,
-        spacing: Literal["log", "linear"] = "log",
-        y_axis: str = "cumulative",
-        title: str | None = "default",
-        **kwargs: Any,
-    ):
-        r"""
-        Plot expected-value isochrons for this Simulation's active ``Production`` model.
-
-        Defaults to cumulative SFD axes (``y_axis="cumulative"``); pass ``y_axis="hartmann"`` for
-        Hartmann-style :math:`\sqrt{2}`-binned axes.
-        """
-        if title == "default":
-            title = f"{self.production.__class__.__name__} Isochrons"
-        return self.production.plot_isochrons(
-            ages_my=ages_my,
-            time_start=time_start,
-            time_end=time_end,
-            n_isochrons=n_isochrons,
-            step=step,
-            spacing=spacing,
-            y_axis=y_axis,
-            title=title,
-            **kwargs,
-        )
-
-    def plot_panels(
-        self,
-        panels: list[Any] = ("hillshade", "csfd"),
-        *,
-        interval: int | None = None,
-        figsize: tuple[float, float] | None = None,
-        dpi: int = 160,
-        width_ratios: list[float] | None = None,
-        height_ratios: list[float] | None = None,
-        panel_labels: bool | list[str] = True,
-        suptitle: str | None = "default",
-        filename: str | Path | None = None,
-        show: bool = False,
-        save: bool = True,
-        close_when_done: bool | None = None,
-        **_kwargs: Any,
-    ):
-        """
-        Compose a multi-panel figure by stitching together surface, counting, SFD, time-series, or custom panels.
-
-        Parameters
-        ----------
-        panels : list of panel specs (1D row or 2D grid), default=("hillshade", "csfd")
-            Each panel spec may be:
-
-            - A shorthand string: ``"hillshade"``, ``"map"``, ``"counting"``, ``"csfd"``, ``"dsfd"``,
-              ``"rplot"`` / ``"relative"``, ``"hartmann"``, ``"density_vs_time"``, ``"isochrons"``,
-              ``"composition"``, ``"core"``, ``"transect"``, ``"age_distribution"``.
-            - A ``(name, kwargs_dict)`` tuple to pass custom keyword arguments to that panel.
-            - A callable ``fn(sim, ax, interval)`` for arbitrary user-defined panels.
-        interval : int, optional
-            Simulation interval to plot across all panels. Defaults to ``self.interval``.
-        figsize : tuple of (width, height), optional
-            Figure size in inches. Auto-computed from grid shape if None.
-        dpi : int, default=160
-            Figure resolution in dots per inch.
-        width_ratios, height_ratios : list of float, optional
-            Relative column / row sizes passed to ``gridspec_kw``.
-        panel_labels : bool or list of str, default=True
-            Add uppercase panel labels (``"A"``, ``"B"``, ...) to the top-left corner of each panel.
-        suptitle : str or None, default="default"
-            Figure-level title. ``"default"`` uses :py:meth:`labelmaker`.
-        filename : str or Path, optional
-            Output file path when ``save=True``. Defaults to ``self.plot_dir / "panels<interval>.png"``.
-        show : bool, default=False
-            Display the figure interactively.
-        save : bool, default=True
-            Save the figure to disk.
-        close_when_done : bool, optional
-            Close the figure after saving/showing. Defaults to ``save and not show``.
-
-        Returns
-        -------
-        fig : matplotlib.figure.Figure
-        axes : list of matplotlib.axes.Axes
-        """
-        import string
-
-        import matplotlib.pyplot as plt
-
-        if close_when_done is None:
-            close_when_done = save and not show
-        if interval is None:
-            interval = self.interval
-
-        # Normalize 1D or 2D panel specification
-        panels_list = list(panels)
-        if panels_list and isinstance(panels_list[0], list):
-            nrows = len(panels_list)
-            ncols = max(len(row) for row in panels_list)
-            grid: list[list[Any]] = panels_list
-        else:
-            nrows = 1
-            ncols = len(panels_list)
-            grid = [panels_list]
-
-        if figsize is None:
-            figsize = (5.6 * ncols, 5.2 * nrows)
-
-        gridspec_kw: dict[str, Any] = {}
-        if width_ratios is not None:
-            gridspec_kw["width_ratios"] = width_ratios
-        elif nrows == 1 and ncols == 2:
-            gridspec_kw["width_ratios"] = [1.0, 1.15]
-        if height_ratios is not None:
-            gridspec_kw["height_ratios"] = height_ratios
-
-        fig, raw_axes = plt.subplots(
-            nrows,
-            ncols,
-            figsize=figsize,
-            dpi=dpi,
-            gridspec_kw=gridspec_kw or None,
-            layout="constrained",
-            squeeze=False,
-        )
-
-        if suptitle == "default":
-            suptitle_text = self.labelmaker(interval=interval, compact=False)
-        else:
-            suptitle_text = suptitle
-
-        axes_out: list[Axes] = []
-        panel_idx = 0
-        for r in range(nrows):
-            for c in range(ncols):
-                ax = raw_axes[r, c]
-                if c >= len(grid[r]) or grid[r][c] is None:
-                    ax.axis("off")
-                    continue
-                spec = grid[r][c]
-                if callable(spec):
-                    spec(self, ax, interval)
-                else:
-                    if isinstance(spec, tuple) and len(spec) == 2 and isinstance(spec[1], dict):
-                        name, pkw = str(spec[0]).strip().lower(), dict(spec[1])
-                    else:
-                        name, pkw = str(spec).strip().lower(), {}
-
-                    if name in ("hillshade", "map", "counting"):
-                        pkw.setdefault("plot_style", "map" if name == "map" else "hillshade")
-                        pkw.setdefault("include_counting", name == "counting")
-                        if suptitle_text is not None:
-                            pkw.setdefault("label", None)
-                        self.plot(
-                            interval=interval,
-                            ax=ax,
-                            save=False,
-                            show=False,
-                            close_when_done=False,
-                            **pkw,
-                        )
-                    elif name in ("csfd", "dsfd", "rplot", "relative", "hartmann", "cumulative", "differential", "sfd"):
-                        y_axis = "cumulative" if name == "sfd" else name
-                        pkw.setdefault("title", None)
-                        self.plot_sfd(
-                            y_axis=y_axis,
-                            interval=interval,
-                            ax=ax,
-                            save=False,
-                            show=False,
-                            close_when_done=False,
-                            **pkw,
-                        )
-                    elif name == "density_vs_time":
-                        pkw.setdefault("current_interval", interval)
-                        pkw.setdefault("title", None)
-                        self.plot_density_vs_time(
-                            ax=ax,
-                            save=False,
-                            show=False,
-                            close_when_done=False,
-                            **pkw,
-                        )
-                    elif name == "isochrons":
-                        pkw.setdefault("title", None)
-                        self.plot_isochrons(
-                            ax=ax,
-                            save=False,
-                            show=False,
-                            close_when_done=False,
-                            **pkw,
-                        )
-                    elif name in ("composition", "core", "transect", "age_distribution"):
-                        if self.subsurface is None or self.subsurface.composition is None:
-                            raise ValueError(f"Panel '{name}' requires subsurface=['composition'] to be enabled.")
-                        comp = self.subsurface.composition
-                        if name == "composition":
-                            mat = pkw.pop("material", None)
-                            depth = pkw.pop("depth", 1.0)
-                            if mat is not None:
-                                var = np.asarray(comp.surface_fraction(mat, depth=depth), dtype=np.float32) * 100.0
-                                pkw.setdefault("variable", var)
-                                pkw.setdefault("variable_name", f"{mat.capitalize()} Fraction")
-                                pkw.setdefault("units", "%")
-                                pkw.setdefault("vmin", 0.0)
-                                pkw.setdefault("vmax", 100.0)
-                            else:
-                                pkw.setdefault("variable", comp.surface_albedo(depth=depth))
-                                pkw.setdefault("variable_name", "Albedo")
-                                pkw.setdefault("cmap", "gray")
-                            pkw.setdefault("plot_style", "hillshade")
-                            if suptitle_text is not None:
-                                pkw.setdefault("label", None)
-                            self.plot(
-                                interval=interval,
-                                ax=ax,
-                                save=False,
-                                show=False,
-                                close_when_done=False,
-                                **pkw,
-                            )
-                        elif name == "core":
-                            pkw.setdefault("title", None)
-                            comp.plot_core(ax=ax, save=False, show=False, close_when_done=False, **pkw)
-                        elif name == "transect":
-                            mat = pkw.pop("material", comp.material_names[-1] if comp.material_names else "")
-                            pkw.setdefault("title", None)
-                            comp.plot_transect(mat, ax=ax, save=False, show=False, close_when_done=False, **pkw)
-                        elif name == "age_distribution":
-                            mat = pkw.pop("material", "impact glass")
-                            pkw.setdefault("title", None)
-                            comp.plot_age_distribution(mat, ax=ax, save=False, show=False, close_when_done=False, **pkw)
-                    else:
-                        raise ValueError(
-                            f"Unknown panel shorthand '{name}'. Valid options: 'hillshade', 'map', 'counting', "
-                            "'csfd', 'dsfd', 'rplot', 'hartmann', 'density_vs_time', 'isochrons', "
-                            "'composition', 'core', 'transect', 'age_distribution', or pass a callable fn(sim, ax, interval)."
-                        )
-
-                if panel_labels:
-                    lbl_txt = (
-                        panel_labels[panel_idx]
-                        if isinstance(panel_labels, (list, tuple))
-                        else string.ascii_uppercase[panel_idx % 26]
-                    )
-                    ax.text(
-                        0.025,
-                        0.975,
-                        lbl_txt,
-                        transform=ax.transAxes,
-                        fontsize=14,
-                        fontweight="bold",
-                        ha="left",
-                        va="top",
-                        zorder=500,
-                    )
-                axes_out.append(ax)
-                panel_idx += 1
-
-        if suptitle_text:
-            fig.suptitle(suptitle_text, fontsize=12, fontweight="bold")
-
-        if save:
-            if filename is None:
-                iv_str = f"{interval:06d}" if interval is not None else ""
-                filename = self.plot_dir / f"panels{iv_str}.{self.surface.output_image_file_extension}"
-            out_path = Path(filename)
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            fig.savefig(out_path, dpi=dpi)
-        if show:
-            plt.show()
-        if close_when_done:
-            plt.close(fig)
-
-        return fig, axes_out
-
-    def animate(
-        self,
-        panels: list[Any] = ("hillshade", "csfd"),
-        intervals: list[int] | None = None,
-        output_file: str | Path | None = None,
-        fps: int = 15,
-        dpi: int = 150,
-        keep_frames: bool = False,
-        **panel_kwargs: Any,
-    ) -> Path:
-        """
-        Render a sequence of intervals with :py:meth:`plot_panels` and encode an MP4 animation using ``ffmpeg``.
-
-        Parameters
-        ----------
-        panels : list of panel specs, default=("hillshade", "csfd")
-            Panel specification forwarded to :py:meth:`plot_panels`.
-        intervals : list of int, optional
-            Intervals to animate. Defaults to all saved surface/counting intervals.
-        output_file : str or Path, optional
-            Destination ``.mp4`` file. Defaults to ``self.plot_dir / "simulation.mp4"``.
-        fps : int, default=15
-            Frames per second.
-        dpi : int, default=150
-            Frame resolution.
-        keep_frames : bool, default=False
-            Retain individual PNG frame files after encoding.
-        **panel_kwargs : Any
-            Additional keyword arguments passed to :py:meth:`plot_panels`.
-
-        Returns
-        -------
-        Path
-            Path to the generated MP4 video.
-        """
-        import shutil
-        import subprocess
-        import tempfile
-
-        if shutil.which("ffmpeg") is None:
-            raise RuntimeError("ffmpeg is required for Simulation.animate() but was not found on PATH.")
-
-        if intervals is None:
-            obs_ivs, _ = self.counting.get_saved_interval_numbers()
-            intervals = list(obs_ivs) if obs_ivs else [self.interval]
-        if not intervals:
-            raise ValueError("No intervals available to animate.")
-
-        out_path = Path(output_file) if output_file is not None else (self.plot_dir / "simulation.mp4")
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-
-        frame_dir = (out_path.parent / f"{out_path.stem}_frames") if keep_frames else Path(tempfile.mkdtemp(prefix="cm_anim_"))
-        frame_dir.mkdir(parents=True, exist_ok=True)
-
-        try:
-            for idx, iv in enumerate(tqdm(intervals, desc="Rendering animation frames", unit="frame")):
-                frame_path = frame_dir / f"frame_{idx:06d}.png"
-                self.plot_panels(
-                    panels=panels,
-                    interval=int(iv),
-                    filename=frame_path,
-                    dpi=dpi,
-                    save=True,
-                    show=False,
-                    close_when_done=True,
-                    **panel_kwargs,
-                )
-
-            cmd = [
-                "ffmpeg",
-                "-y",
-                "-framerate",
-                str(fps),
-                "-i",
-                str(frame_dir / "frame_%06d.png"),
-                "-vf",
-                "pad=ceil(iw/2)*2:ceil(ih/2)*2",
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-                str(out_path),
-            ]
-            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        finally:
-            if not keep_frames:
-                shutil.rmtree(frame_dir, ignore_errors=True)
-
-        return out_path
-
-    def show3d(
-        self,
-        variable: str | Any | None = None,
-        **kwargs: Any,
-    ):
-        """
-        Show the component using an interactive 3D plot.
-
-        Valid arguments are those that are passed the engine functions (e.g. arguments to pyvista_plotter(), and plotter.show())
-
-        Parameters
-        ----------
-        engine : str, optional
-            The engine to use for plotting. Currently, only "pyvista" is supported. Default is "pyvista".
-        interval : int, optional
-            The interval number to plot. Default is None, which saves the current state and plots the current interval of the simulation.
-        label : str, optional
-            The label to use for the plot. Default is "default", which will use a label based on the current time and elapsed time of the simulation. When "default" is used, additional options for |sim.labelmaker| can be passed as kwargs.
-        plotter : pv.Plotter, optional
-            An existing PyVista Plotter object to use for the plot. If None, a new Plotter object will be created. Default is None.
-        enable_interactive : bool, optional
-            If True, the key events for the plotter will be updated to include custom events for navigating between intervals. Default is True.
-        variable_name : str | None, optional
-            The name of the variable to plot. If the name of the variable is not already stored on the surface mesh, then the `variable` argument must also be passed. Default is None, which will plot the surface with a uniform light grey matte material.
-        variable : (n_face) array, optional
-            An array of face values that will be used to color the surface mesh. This is required if `variable_name` is not a face variable that is already saved in the uxds dataset. Default is None.
-        log_scale : bool, optional
-            If True, use a logarithmic (base-10) color scale for scalar values. Press ``g`` during an interactive session to toggle between linear and log scale. Default is False.
-        theme : str, optional
-            The PyVista plot theme to use. If None, the default PyVista theme will be used. Default is "cratermaker".
-        transparent_background : bool, optional
-            If True, the background of the plot will be transparent. Default is None, which will use the default background setting for the chosen plot theme.
-        superdomain : bool, optional
-            If True, show the full surface including the superdomain (|HiResLocalSurface| variants only). If False, show only the local region. Default is False.
-        crater_type : Literal["observed", "emplaced", "both"] | list[Crater], optional
-            This is only used if enable_interactive is False, in which case it controls which crater data will be plotted. Default is "both".
-        crater_color : str or tuple of str, optional
-            The color to use for the plots. When used with enable_interactive or when craters is set to "both", this is a tuple where the first element is the color of observed craters and the second is the color of emplaced craters. Default is ("white", "red").
-        crater_style : Literal["rings", "points", "impacts", "spheres"], optional
-            Only used when enable_interactive is False. Sets the style of the mesh. Options are "rings", which creates polyline circles over the rim of each crater, "points" which creates a small sphere at the center of each crater, and "impacts" which places a point above the floor of the center of the crater and "spheres" which creates spheres with radius equal to the projectile radius at the location of each crater. Default is "rings".
-        crater_size_scale_factor : FloatLike, optional
-            A factor to scale the size of the craters in "point", "impacts", or "spheres" styles. Default is 1.0.
-        local_region_color : str, optional
-            The color of the outline of the local region of a |HiResLocalSurface|, drawn when the superdomain is shown and toggled
-            by the "o" key. Only used when counting is included (the outline is drawn by the Counting plotter). Default is "cyan".
-        **kwargs : Any
-            |kwargs|
-
-        """
-        if variable is not None:
-            if isinstance(variable, str):
-                kwargs.setdefault("variable_name", variable)
-            else:
-                kwargs.setdefault("variable", variable)
-        return super().show3d(**kwargs)
-
-    def pyvista_plotter(
-        self,
-        interval: int | None = None,
-        label: str = "default",
-        plotter: pyvista.Plotter | None = None,
-        enable_interactive: bool = True,
-        theme: str | None = "cratermaker",
-        transparent_background: bool | None = None,
-        include_counting: bool | None = None,
-        **kwargs: Any,
-    ) -> pyvista.Plotter:
-        """
-        Create a PyVista plotter for the current state of the surface.
-
-        Parameters
-        ----------
-        interval : int, optional
-            The interval number to plot. Default is None, which saves the current state and plots the current interval of the simulation.
-        label : str, optional
-            The label to use for the plot. Default is "default", which will use a label based on the current time and elapsed time of the simulation. When "default" is used, additional options for |sim.labelmaker| can be passed as kwargs.
-        plotter : pv.Plotter, optional
-            An existing PyVista Plotter object to use for the plot. If None, a new Plotter object will be created. Default is None.
-        enable_interactive : bool, optional
-            If True, the key events for the plotter will be updated to include custom events for navigating between intervals. Default is True.
-        variable_name : str | None, optional
-            The name of the variable to plot. If the name of the variable is not already stored on the surface mesh, then the `variable` argument must also be passed. Default is None, which will plot the surface with a uniform light grey matte material.
-        variable : (n_face) array, optional
-            An array of face values that will be used to color the surface mesh. This is required if `variable_name` is not a face variable that is already saved in the uxds dataset. Default is None.
-        log_scale : bool, optional
-            If True, use a logarithmic (base-10) color scale for scalar values. Press ``g`` during an interactive session to toggle between linear and log scale. Default is False.
-        theme : str, optional
-            The PyVista plot theme to use. If None, the default PyVista theme will be used. Default is "cratermaker".
-        transparent_background : bool, optional
-            If True, the background of the plot will be transparent. Default is None, which will use the default background setting for the chosen plot theme.
-        superdomain : bool, optional
-            If True, show the full surface including the superdomain (|HiResLocalSurface| variants only). If False, show only the local region. Default is False.
-        include_counting : bool, optional
-            If True, use the Counting version of pyvista_plotter that includes a representation of the craters. If False, use the Surface version of pyvista_plotter. Default is True if the counting attribute is initialized, and False if not.
-        crater_type : Literal["observed", "emplaced", "both"] | list[Crater], optional
-            This is only used if enable_interactive is False, in which case it controls which crater data will be plotted. Default is "both".
-        crater_color : str or tuple of str, optional
-            The color to use for the plots. When used with enable_interactive or when craters is set to "both", this is a tuple where the first element is the color of observed craters and the second is the color of emplaced craters. Default is ("white", "red").
-        crater_style : Literal["rings", "points", "impacts", "spheres"], optional
-            Only used when enable_interactive is False. Sets the style of the mesh. Options are "rings", which creates polyline circles over the rim of each crater, "points" which creates a small sphere at the center of each crater, and "impacts" which places a point above the floor of the center of the crater and "spheres" which creates spheres with radius equal to the projectile radius at the location of each crater. Default is "rings".
-        crater_size_scale_factor : FloatLike, optional
-            A factor to scale the size of the craters in "point", "impacts", or "spheres" styles. Default is 1.0.
-        local_region_color : str, optional
-            The color of the outline of the local region of a |HiResLocalSurface|, drawn when the superdomain is shown and toggled
-            by the "o" key. Only used when counting is included (the outline is drawn by the Counting plotter). Default is "cyan".
-        **kwargs : Any
-            |kwargs|
-
-        Returns
-        -------
-        pyvista.Plotter
-            A PyVista Plotter object created by the surface pyvista_plotter method.
-        """
-        from cratermaker.utils.visualization_utils import toggle_pyvista_actor, update_pyvista_help_message
-
-        class IntervalState:
-            def __init__(self, interval: int, saved_intervals: list[int]):
-                self._intervals = saved_intervals if saved_intervals else [interval]
-                self._pos = self._intervals.index(interval) if interval in self._intervals else len(self._intervals) - 1
-                self.step_state = None
-
-            @property
-            def interval(self) -> int:
-                return self._intervals[self._pos]
-
-            def update(self, forward: bool) -> tuple[int, int] | None:
-                old_interval = self.interval
-                new_pos = self._pos + 1 if forward else self._pos - 1
-                if new_pos < 0 or new_pos >= len(self._intervals):
-                    return None
-                self._pos = new_pos
-                return old_interval, self.interval
-
-        label_spec = label
-        compact_flag = kwargs.pop("compact", True)
-        text_arg_keys = ["position", "font_size", "color", "font", "shadow", "viewport", "orientation", "font_file", "render"]
-        new_plotter = plotter is None
-        plot_interval = interval
-        if interval is None:
-            saved_ivs_check = self.surface.get_saved_interval_numbers()
-            saved_list_check = saved_ivs_check[0] if saved_ivs_check and saved_ivs_check[0] else []
-            if self.interval not in saved_list_check:
-                self.save(**kwargs, skip_actions=True)
-            interval = self.interval
-
-        if include_counting is None:
-            include_counting = self.counting is not None
-        has_counting_data = False
-        if include_counting and self.counting is not None:
-            c_ivs = self.counting.get_saved_interval_numbers()
-            has_counting_data = bool(self.counting.observed) or bool(self.counting.emplaced) or bool(c_ivs and any(c_ivs))
-
-        def update_interval(plotter, istate, forward):
-            step = istate.update(forward)
-            if step is None:
-                return
-            old_interval, new_interval = step
-
-            # Fast in-place surface mesh update (reuses VTK PolyData & incremental Rust XOR stepping)
-            view = (
-                self.surface.local
-                if (issubclass(self.surface.__class__, HiResLocalSurface) and not kwargs.get("superdomain", False))
-                else self.surface._full()
-            )
-            if not has_counting_data and self.target.name in plotter.actors:
-                istate.step_state = view._update_pyvista_mesh_interval(
-                    plotter=plotter,
-                    prev_interval=old_interval,
-                    new_interval=new_interval,
-                    step_state=istate.step_state,
-                )
-                if label_spec is not None:
-                    new_label = (
-                        self.labelmaker(interval=new_interval, compact=compact_flag, **kwargs)
-                        if label_spec == "default"
-                        else label_spec
-                    )
-                    text_args = {k: kwargs[k] for k in text_arg_keys if k in kwargs}
-                    plotter.remove_actor("simulation-label")
-                    plotter.add_text(text=new_label, name="simulation-label", **text_args)
-                plotter.render()
-                return
-
-            plotter.clear_actors()
-            plotter = self.pyvista_plotter(
-                interval=new_interval,
-                plotter=plotter,
-                enable_interactive=enable_interactive,
-                theme=theme,
-                transparent_background=transparent_background,
-                include_counting=include_counting,
-                label=label_spec,
-                compact=compact_flag,
-                **kwargs,
-            )
-            plotter.render()
-            return
-
-        if include_counting:
-            plotter = self.counting.pyvista_plotter(
-                interval=plot_interval,
-                plotter=plotter,
-                enable_interactive=enable_interactive,
-                theme=theme,
-                transparent_background=transparent_background,
-                **kwargs,
-            )
-        else:
-            plotter = self.surface.pyvista_plotter(
-                interval=plot_interval,
-                plotter=plotter,
-                enable_interactive=enable_interactive,
-                theme=theme,
-                transparent_background=transparent_background,
-                **kwargs,
-            )
-
-        if label_spec is not None:
-            if label_spec == "default":
-                label_text = self.labelmaker(interval=interval, compact=compact_flag, **kwargs)
-            else:
-                label_text = label_spec
-            text_args = {k: kwargs[k] for k in text_arg_keys if k in kwargs}
-            label_actor = plotter.add_text(text=label_text, name="simulation-label", **text_args)
-            plotter.remove_actor("simulation-label")
-            plotter.add_actor(label_actor)
-        if new_plotter:
-            saved_ivs = self.surface.get_saved_interval_numbers()
-            iv_list = saved_ivs[0] if saved_ivs and saved_ivs[0] else list(range(self.interval + 1))
-            istate = IntervalState(interval, saved_intervals=iv_list)
-        if enable_interactive and new_plotter:
-            if label_spec is not None:
-                plotter = update_pyvista_help_message(plotter, new_message="l: Show/hide label")
-                plotter.add_key_event(
-                    "l", lambda plotter=plotter: toggle_pyvista_actor(plotter, plotter.actors["simulation-label"])
-                )
-            plotter = update_pyvista_help_message(plotter, new_message="Right: Next interval")
-            plotter = update_pyvista_help_message(plotter, new_message="Left: Previous interval")
-            plotter.add_key_event("Right", lambda plotter=plotter: update_interval(plotter, istate, forward=True))
-            plotter.add_key_event("Left", lambda plotter=plotter: update_interval(plotter, istate, forward=False))
-
-        return plotter
-
     def to_config(self, save_to_file: bool = True, **kwargs: Any) -> dict:
         """
         Converts values to types that can be used in yaml.safe_dump.
@@ -2373,7 +1512,7 @@ class Simulation(CratermakerBase):
 
         # Write the combined configuration to a YAML file
         if save_to_file and not self._config_readonly:
-            with Path.open(self.config_file, "w") as f:
+            with Path.open(self.config_file, "w", encoding="utf-8") as f:
                 yaml.safe_dump(sim_config, f, indent=4)
 
         return sim_config
@@ -2403,8 +1542,9 @@ class Simulation(CratermakerBase):
         if self.ask_overwrite:
             files_to_remove = []
             for component in _COMPONENT_NAMES:
-                if component not in skip_component and hasattr(self, component):
-                    files_to_remove += getattr(self, component).saved_output_files()
+                comp_obj = getattr(self, component, None)
+                if component not in skip_component and comp_obj is not None:
+                    files_to_remove += comp_obj.saved_output_files()
             if len(files_to_remove) > 0:
                 print("The following files will be deleted:")
                 for f in files_to_remove:
@@ -2416,8 +1556,9 @@ class Simulation(CratermakerBase):
                 elif response.lower() != "y":
                     raise RuntimeError("User aborted the reset operation.")
         for component in _COMPONENT_NAMES:
-            if component not in skip_component and hasattr(self, component):
-                getattr(self, component).reset()
+            comp_obj = getattr(self, component, None)
+            if component not in skip_component and comp_obj is not None:
+                comp_obj.reset()
         self.ask_overwrite = ask_overwrite_original
 
         self._interval = 0
@@ -2473,44 +1614,51 @@ class Simulation(CratermakerBase):
             The smallest crater diameter given a projectile diameter or the smallest projectile diameter given a crater diameter
         """
         scaling = Scaling.maker(self.scaling)
-        if limit == "smallest":
-            angle = 1.0
-            projectile_velocity = scaling.projectile.mean_velocity * 0.1
-        elif limit == "largest":
-            angle = 90.0
-            projectile_velocity = scaling.projectile.mean_velocity * 10.0
-        else:
-            raise ValueError("limit must either be 'smallest' or 'largest'")
-
         if (crater_diameter is None and projectile_diameter is None) or (
             crater_diameter is not None and projectile_diameter is not None
         ):
             raise ValueError("Must provide exactly one of either crater_diameter or projectile_diameter")
 
+        if limit not in ("smallest", "largest"):
+            raise ValueError("limit must either be 'smallest' or 'largest'")
+
         if crater_diameter is None:
+            # Forward (projectile -> crater): smallest crater comes from a slow grazing impact;
+            # largest crater comes from a fast vertical impact.
+            if limit == "smallest":
+                angle = 1.0
+                projectile_velocity = scaling.projectile.mean_velocity * 0.1
+            else:
+                angle = 90.0
+                projectile_velocity = scaling.projectile.mean_velocity * 10.0
             crater_diameter = self.Crater.maker(
                 projectile_diameter=projectile_diameter,
-                angle=angle,
+                projectile_angle=angle,
                 projectile_velocity=projectile_velocity,
+                monte_carlo=False,
                 **vars(self.common_args),
             ).diameter
-            if limit == "smallest":
-                return float(max(crater_diameter, self.max_crater_diameter_range[0]))
-            elif limit == "largest":
-                return float(min(crater_diameter, self.max_crater_diameter_range[1]))
+            return float(np.clip(crater_diameter, self.max_crater_diameter_range[0], self.max_crater_diameter_range[1]))
 
-        if projectile_diameter is None:
-            if limit == "smallest":
-                crater_diameter = max(crater_diameter, self.max_crater_diameter_range[0])
-            elif limit == "largest":
-                crater_diameter = min(crater_diameter, self.max_crater_diameter_range[1])
-            projectile_diameter = self.Crater.maker(
-                diameter=crater_diameter,
-                angle=angle,
-                projectile_velocity=projectile_velocity,
-                **vars(self.common_args),
-            ).projectile_diameter
-            return float(projectile_diameter)
+        # Inverse (crater -> projectile): the smallest projectile capable of reaching crater_diameter
+        # occurs in a fast vertical impact; the largest projectile that stays <= crater_diameter occurs
+        # in a slow grazing impact.
+        if limit == "smallest":
+            angle = 90.0
+            projectile_velocity = scaling.projectile.mean_velocity * 10.0
+            crater_diameter = max(crater_diameter, self.max_crater_diameter_range[0])
+        else:
+            angle = 1.0
+            projectile_velocity = scaling.projectile.mean_velocity * 0.1
+            crater_diameter = min(crater_diameter, self.max_crater_diameter_range[1])
+        projectile_diameter = self.Crater.maker(
+            diameter=crater_diameter,
+            projectile_angle=angle,
+            projectile_velocity=projectile_velocity,
+            monte_carlo=False,
+            **vars(self.common_args),
+        ).projectile_diameter
+        return float(projectile_diameter)
 
     @property
     def target(self) -> Target | str:
@@ -2610,6 +1758,10 @@ class Simulation(CratermakerBase):
         """
         return self._subsurface
 
+    @subsurface.setter
+    def subsurface(self, value):
+        self._subsurface = value
+
     @property
     def n_node(self):
         """
@@ -2691,7 +1843,7 @@ class Simulation(CratermakerBase):
         elif self.production.generator_type == "projectile":
             projectile_diameter = self.production.diameter_range[0]
             if projectile_diameter > 0:
-                return self._get_diameter_limit("smallest", projectile_diameter=projectile_diameter)
+                return self._get_diameter_limit("largest", projectile_diameter=projectile_diameter)
             else:
                 return projectile_diameter
 
@@ -2706,7 +1858,7 @@ class Simulation(CratermakerBase):
             minval = self._get_diameter_limit("smallest", crater_diameter=value)
             maxval = min(
                 self.production.diameter_range[1],
-                self._get_diameter_limit("smallest", crater_diameter=self.max_crater_diameter_range[1]),
+                self._get_diameter_limit("largest", crater_diameter=self.max_crater_diameter_range[1]),
             )
         else:
             raise ValueError("Unknown Production generator_type. Expecting either 'crater' or 'projectile'")
@@ -2725,7 +1877,7 @@ class Simulation(CratermakerBase):
         elif self.production.generator_type == "projectile":
             projectile_diameter = self.production.diameter_range[1]
             if not np.isinf(projectile_diameter):
-                return self._get_diameter_limit("largest", projectile_diameter=projectile_diameter)
+                return self._get_diameter_limit("smallest", projectile_diameter=projectile_diameter)
             else:
                 return projectile_diameter
 
@@ -2739,7 +1891,7 @@ class Simulation(CratermakerBase):
         elif self.production.generator_type == "projectile":
             minval = max(
                 self.production.diameter_range[0],
-                self._get_diameter_limit("largest", crater_diameter=self.max_crater_diameter_range[0]),
+                self._get_diameter_limit("smallest", crater_diameter=self.max_crater_diameter_range[0]),
             )
             maxval = self._get_diameter_limit("largest", crater_diameter=value)
         else:
@@ -2766,9 +1918,15 @@ class Simulation(CratermakerBase):
             return
         if self.production.generator_type == "projectile":
             minval = max(value, self._get_diameter_limit("smallest", crater_diameter=self.max_crater_diameter_range[0]))
-            maxval = min(self.production.diameter_range[1], self._get_diameter_limit("largest", self.max_crater_diameter_range[1]))
+            maxval = min(
+                self.production.diameter_range[1],
+                self._get_diameter_limit("largest", crater_diameter=self.max_crater_diameter_range[1]),
+            )
         elif self.production.generator_type == "crater":
-            minval = max(value, self.production.diameter_range[0])
+            minval = max(
+                self._get_diameter_limit("largest", projectile_diameter=value),
+                self.max_crater_diameter_range[0],
+            )
             maxval = min(self.production.diameter_range[1], self.max_crater_diameter_range[1])
         else:
             raise ValueError("Unknown Production generator_type. Expecting either 'crater' or 'projectile'")
@@ -2799,8 +1957,8 @@ class Simulation(CratermakerBase):
             )
             maxval = min(value, self._get_diameter_limit("largest", crater_diameter=self.max_crater_diameter_range[1]))
         elif self.production.generator_type == "crater":
-            minval = max(self.production.diameter_range[0], self.max_crater_diameter_range[1])
-            maxval = self._get_diameter_limit("largest", crater_diameter=value)
+            minval = max(self.production.diameter_range[0], self.max_crater_diameter_range[0])
+            maxval = self._get_diameter_limit("smallest", projectile_diameter=value)
         else:
             raise ValueError("Unknown Production generator_type. Expecting either 'crater' or 'projectile'")
 
@@ -2966,7 +2124,7 @@ class Simulation(CratermakerBase):
 
     @do_quasimc.setter
     def do_quasimc(self, value: bool | None):
-        if not isinstance(value, (bool, None)):
+        if value is not None and not isinstance(value, bool):
             raise TypeError("do_quasimc must be a boolean value or None")
         self._do_quasimc = value
 

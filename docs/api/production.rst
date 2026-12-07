@@ -15,7 +15,7 @@ Available Implementations
 +------------------------+-------------------+-----------------------------------------------------------------+
 | |RobbinsProduction|    | "robbins"         | production = Production("robbins")                              |
 +------------------------+-------------------+-----------------------------------------------------------------+
-| |ZahnleProduction|     | "zahnle"          | production = Production("zahnle", target="Europa", version="A") |
+| |ZahnleProduction|     | "zahnle"          | production = Production("zahnle", target="Europa", case="A")    |
 +------------------------+-------------------+-----------------------------------------------------------------+
 | |KuiperBeltProduction| | "kuiperbelt"      | production = Production("kuiperbelt", target="Pluto")           |
 +------------------------+-------------------+-----------------------------------------------------------------+
@@ -23,6 +23,12 @@ Available Implementations
 +------------------------+-------------------+-----------------------------------------------------------------+
 
 .. autoclass:: cratermaker.components.production.Production
+   :members:
+   :inherited-members: CratermakerBase, ComponentBase, ABC, object
+   :undoc-members:
+   :no-index-entry:
+
+.. autoclass:: cratermaker.components.production.ModelProduction
    :members:
    :undoc-members:
    :no-index-entry:
@@ -99,7 +105,7 @@ Usage example
 .. code-block:: python
 
     from cratermaker import Simulation
-    sim = Simulation(target="Europa", production="zahnle", version="A")
+    sim = Simulation(target="Europa", production="zahnle", case="A")
     print(sim.production)
 
 

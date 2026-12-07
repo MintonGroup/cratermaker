@@ -2,16 +2,16 @@
 //!
 //! Extracts Python `LocalSurface` views and global NumPy buffers, then delegates the entire
 //! overlap validation, gather/scatter, and Rayon-parallel crater formation batch to
-//! [`cratermaker_components::morphology::form_crater::form_craters_batch`] with the GIL released.
+//! [`cratermaker_core::morphology::form_crater::form_craters_batch`] with the GIL released.
 
+use crate::convert::to_py_err;
 use crate::subsurface::PyCompositionStack;
-use cratermaker_components::morphology::basicmoon::{DegradationParams, RayParams};
-use cratermaker_components::morphology::form_crater::{
+use cratermaker_core::morphology::basicmoon::{DegradationParams, RayParams};
+use cratermaker_core::morphology::form_crater::{
     CraterProfile, CraterRegionView, form_craters_batch, parse_regolith_sources,
 };
-use cratermaker_components::subsurface::composition::CraterEventInfo;
+use cratermaker_core::subsurface::composition::CraterEventInfo;
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
-use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::collections::HashMap;
 
@@ -94,81 +94,23 @@ impl<'py> PyCraterRegion<'py> {
     }
 }
 
+/// Parse optional Python degradation parameter overrides into [`DegradationParams`].
 pub fn parse_degradation_params(
     fe: Option<f64>,
     params: Option<&HashMap<String, f64>>,
 ) -> PyResult<DegradationParams> {
-    let mut out = DegradationParams::default();
-    if let Some(map) = params {
-        for (key, &val) in map {
-            match key.as_str() {
-                "fe" => out.fe = val,
-                "rb" | "deg_rb" => out.rb = val,
-                "psi_1" | "deg_psi_1" => out.psi_1 = val,
-                "psi_2" | "deg_psi_2" => out.psi_2 = val,
-                "delta" | "deg_delta" => out.delta = val,
-                "kv1" | "deg_kv1" => out.kv1 = val,
-                "neq1" | "deg_neq1" => out.neq1 = val,
-                "eta" | "deg_eta" => out.eta = val,
-                "gamma" | "deg_gamma" => out.gamma = val,
-                "beta" | "deg_beta" => out.beta = val,
-                "kd1" | "deg_kd1" => out.kd1 = Some(val),
-                other => {
-                    return Err(PyValueError::new_err(format!(
-                        "Unknown degradation parameter '{other}'"
-                    )));
-                }
-            }
-        }
-    }
-    if let Some(fe_val) = fe {
-        out.fe = fe_val;
-    }
-    out.validate().map_err(PyValueError::new_err)?;
-    Ok(out)
+    DegradationParams::from_map(fe, params).map_err(to_py_err)
 }
 
+/// Parse optional Python ray-pattern parameter overrides into [`RayParams`].
 pub fn parse_ray_params(params: Option<&HashMap<String, f64>>) -> PyResult<RayParams> {
-    let mut out = RayParams::default();
-    if let Some(map) = params {
-        for (key, &val) in map {
-            match key.as_str() {
-                "nmax" | "ray_nmax" => {
-                    if !(val.is_finite() && val >= 1.0) {
-                        return Err(PyValueError::new_err("ray_nmax must be >= 1"));
-                    }
-                    out.nmax = val.round() as usize;
-                }
-                "npatt" | "ray_npatt" => {
-                    if !(val.is_finite() && val >= 1.0) {
-                        return Err(PyValueError::new_err("ray_npatt must be >= 1"));
-                    }
-                    out.npatt = val.round() as usize;
-                }
-                "reduction" | "ray_reduction" => out.reduction = val,
-                "p" | "ray_p" => out.p = val,
-                "q" | "ray_q" => {
-                    if !(val.is_finite() && val >= 1.0) {
-                        return Err(PyValueError::new_err("ray_q must be >= 1"));
-                    }
-                    out.q = val.round() as i32;
-                }
-                other => {
-                    return Err(PyValueError::new_err(format!(
-                        "Unknown ray parameter '{other}'"
-                    )));
-                }
-            }
-        }
-    }
-    out.validate().map_err(PyValueError::new_err)?;
-    Ok(out)
+    RayParams::from_map(params).map_err(to_py_err)
 }
 
 /// Forms a batch of craters with non-overlapping regions, updating the global surface arrays in place.
 ///
 /// The craters are formed in parallel with the GIL released via
-/// [`cratermaker_components::morphology::form_crater::form_craters_batch`].
+/// [`cratermaker_core::morphology::form_crater::form_craters_batch`].
 #[allow(clippy::too_many_arguments)]
 pub fn run_form_craters<'py, P: CraterProfile>(
     py: Python<'py>,
@@ -193,8 +135,7 @@ pub fn run_form_craters<'py, P: CraterProfile>(
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
     let deg = parse_degradation_params(fe, degradation_params.as_ref())?;
     let ray = parse_ray_params(ray_params.as_ref())?;
-    let regolith_sources =
-        parse_regolith_sources(regolith_sources.as_ref()).map_err(PyValueError::new_err)?;
+    let regolith_sources = parse_regolith_sources(regolith_sources.as_ref()).map_err(to_py_err)?;
     let regions_py: Vec<PyCraterRegion> = regions
         .iter()
         .map(PyCraterRegion::from_py)
@@ -232,5 +173,5 @@ pub fn run_form_craters<'py, P: CraterProfile>(
             ejecta_soften_factor,
         )
     })
-    .map_err(PyValueError::new_err)
+    .map_err(to_py_err)
 }

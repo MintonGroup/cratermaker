@@ -17,12 +17,12 @@ Sources
 References
 ----------
 
-.. [#] Pike, R.J., 1977. Size-dependence in the shape of fresh impact craters on the moon. Presented at the In: Impact and explosion cratering: Planetary and terrestrial implications; Proceedings of the Symposium on Planetary Cratering Mechanics, pp. 489-509.
-.. [#] Fassett, C.I., Thomson, B.J., 2014. Crater degradation on the lunar maria: Topographic diffusion and the rate of erosion on the Moon. J. Geophys. Res. 119, 2014JE004698-2271. `doi:10.1002/2014JE004698 <https://doi.org/10.1002/2014JE004698>`_
+.. [#] Pike, R.J., 1977. Size-dependence in the shape of fresh impact craters on the moon, in: Roddy, D.J., Pepin, R.O., Merrill, R.B. (Eds.), Impact and Explosion Cratering: Planetary and Terrestrial Implications. Pergamon Press, New York, pp. 489-509. `ADS <https://ui.adsabs.harvard.edu/abs/1977iecp.symp..489P/abstract>`__
+.. [#] Fassett, C.I., Thomson, B.J., 2014. Crater degradation on the lunar maria: Topographic diffusion and the rate of erosion on the Moon. Journal of Geophysical Research: Planets 119, 2255-2271. `doi:10.1002/2014JE004698 <https://doi.org/10.1002/2014JE004698>`_
 .. [#] Yang, X., Fa, W., Du, J., Xie, M., Liu, T., 2021. Effect of Topographic Degradation on Small Lunar Craters: Implications for Regolith Thickness Estimation. Geophysical Research Letters 48, e2021GL095537. `doi:10.1029/2021GL095537 <https://doi.org/10.1029/2021GL095537>`_
 .. [#] Pike, R.J., 1974. Depth/diameter relations of fresh lunar craters: Revision from spacecraft data. Geophysical Research Letters 1, 291-294. `doi:10.1029/GL001i007p00291 <https://doi.org/10.1029/GL001i007p00291>`_
-.. [#] Stopar, J.D., Robinson, M.S., Barnouin, O.S., McEwen, A.S., Speyerer, E.J., Henriksen, M.R., Sutton, S.S., 2017. Relative depths of simple craters and the nature of the lunar regolith. Icarus. `doi:10.1016/j.icarus.2017.05.022 <https://doi.org/10.1016/j.icarus.2017.05.022>`_
-.. [#] Hoover, R.H., Robbins, S.J., Hynek, B.M., Hayne, P.O., 2024. Depth-to-diameter Ratios of Fresh Craters on the Moon and Implications for Surface Age Estimates. Planet. Sci. J. 5, 26. `doi:10.3847/PSJ/ad18d4 <https://doi.org/10.3847/PSJ/ad18d4>`_
+.. [#] Stopar, J.D., Robinson, M.S., Barnouin, O.S., McEwen, A.S., Speyerer, E.J., Henriksen, M.R., Sutton, S.S., 2017. Relative depths of simple craters and the nature of the lunar regolith. Icarus 298, 34-48. `doi:10.1016/j.icarus.2017.05.022 <https://doi.org/10.1016/j.icarus.2017.05.022>`_
+.. [#] Hoover, R.H., Robbins, S.J., Hynek, B.M., Hayne, P.O., 2024. Depth-to-diameter Ratios of Fresh Craters on the Moon and Implications for Surface Age Estimates. The Planetary Science Journal 5, 26. `doi:10.3847/PSJ/ad18d4 <https://doi.org/10.3847/PSJ/ad18d4>`_
 
 
 
@@ -33,7 +33,7 @@ References
 
 import matplotlib.pyplot as plt
 import numpy as np
-import polars as pl
+import pandas as pd
 
 from cratermaker import Simulation
 
@@ -46,19 +46,16 @@ ymin, ymax = 0.0, 0.30
 # Compute depth-to-diameter for 1000 craters in Cratermaker across the size range of interest
 sim = Simulation(sim_dir=simdir, grid_level=0, overwrite=True)
 cm_diameter = np.exp(sim.rng.uniform(low=np.log(xmin), high=np.log(xmax), size=1000))
-cm_dD = []
-for diameter in cm_diameter * 1e3:
-    crater = sim.crater(diameter=diameter)
-    cm_dD.append(crater.depth_to_diameter)
+cm_d_over_d = np.array([sim.crater(diameter=diameter).depth_to_diameter for diameter in cm_diameter * 1e3])
 
 
 # Read in observational data
-df_pike_mare = pl.read_csv("Pike1974-Mare.csv")
-df_pike_highlands = pl.read_csv("Pike1974-Highlands.csv")
-df_hoover = pl.read_csv("Hoover2024Table2.csv")
-df_stopar = pl.read_csv("S2-Stopar_et_al._Simple_Craters.csv")
+df_pike_mare = pd.read_csv("Pike1974-Mare.csv")
+df_pike_highlands = pd.read_csv("Pike1974-Highlands.csv")
+df_hoover = pd.read_csv("Hoover2024Table2.csv")
+df_stopar = pd.read_csv("S2-Stopar_et_al._Simple_Craters.csv")
 diam_stopar = df_stopar["Diameter, crater (m)"].to_numpy() * 1e-3
-dD_stopar = df_stopar["depth/ Diameter"].to_numpy()
+d_over_d_stopar = df_stopar["depth/ Diameter"].to_numpy()
 class_stopar = df_stopar["Class (FINAL)"].to_numpy()
 
 # Plot depth/diameter vs diameter
@@ -95,14 +92,14 @@ ax.errorbar(
 
 ax.scatter(
     x=diam_stopar[class_stopar == "A"],
-    y=dD_stopar[class_stopar == "A"],
+    y=d_over_d_stopar[class_stopar == "A"],
     label="Stopar et al. (2017) Class A",
     zorder=10,
 )
 
 ax.scatter(
     x=cm_diameter,
-    y=cm_dD,
+    y=cm_d_over_d,
     label="Cratermaker",
     marker="o",
     color="black",
@@ -146,14 +143,14 @@ ax.errorbar(
 )
 ax.scatter(
     x=diam_stopar[class_stopar == "A"],
-    y=dD_stopar[class_stopar == "A"] * diam_stopar[class_stopar == "A"],
+    y=d_over_d_stopar[class_stopar == "A"] * diam_stopar[class_stopar == "A"],
     label="Stopar et al. (2017) Class A",
     zorder=10,
 )
 
 ax.scatter(
     x=cm_diameter,
-    y=cm_dD * cm_diameter,
+    y=cm_d_over_d * cm_diameter,
     label="Cratermaker",
     marker="o",
     color="black",

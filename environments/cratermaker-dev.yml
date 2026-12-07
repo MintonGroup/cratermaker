@@ -13,21 +13,22 @@ dependencies:
   - h5netcdf >= 1.4
   - h5py >= 3.12
   - matplotlib >= 3.9
-  - numba >= 0.60
+  - netcdf4 >= 1.7.4
   - numpy >= 2.0
-  - pandas >= 2.2
+  - pandas >= 2.2.2
   - pyproj >= 3.8.0
-  - pyvista >= 0.44
-  - PyYAML >= 6.0
+  - pyvista >= 0.47
+  - PyYAML >= 6.0.2
   - rasterio >= 1.5.0
   - scipy >= 1.14
-  - shapely >= 2.0
-  - tqdm >= 4.66
-  - uxarray >= 2025.12.0
+  - shapely >= 2.1
+  - tqdm >= 4.66.3
+  - uxarray >= 2026.9.1
   - vtk >= 9.6
   - xarray >= 2026.1.0
-  # Testing
+  # Testing and linting
   - pytest >= 8.0
+  - ruff
   # Documentation
   - sphinx
   - sphinx-book-theme >= 0.3.0

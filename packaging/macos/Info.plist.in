@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>Cratermaker</string>
+  <key>CFBundleDisplayName</key>
+  <string>Cratermaker</string>
+  <key>CFBundleIdentifier</key>
+  <string>org.mintongroup.cratermaker</string>
+  <key>CFBundleExecutable</key>
+  <string>cratermaker-gui</string>
+  <key>CFBundleIconFile</key>
+  <string>Cratermaker</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@DISPLAY_VERSION@</string>
+  <key>CFBundleVersion</key>
+  <string>@PKG_VERSION@</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>14.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSSupportsAutomaticGraphicsSwitching</key>
+  <true/>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>Cratermaker VTKSZ Surface Scene</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Owner</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>org.mintongroup.cratermaker.vtksz</string>
+      </array>
+    </dict>
+  </array>
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>org.mintongroup.cratermaker.vtksz</string>
+      <key>UTTypeDescription</key>
+      <string>Cratermaker VTKSZ Surface Scene</string>
+      <key>UTTypeConformsTo</key>
+      <array>
+        <string>public.data</string>
+        <string>public.archive</string>
+      </array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array>
+          <string>vtksz</string>
+        </array>
+        <key>public.mime-type</key>
+        <string>application/x-cratermaker-vtksz</string>
+      </dict>
+    </dict>
+  </array>
+</dict>
+</plist>

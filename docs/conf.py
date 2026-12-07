@@ -1,9 +1,9 @@
 import datetime
-import inspect
 import os
-import re
 import sys
 from pathlib import Path
+
+os.environ.setdefault("TQDM_DISABLE", "1")
 
 import pyvista
 from pyvista.plotting.utilities.sphinx_gallery import DynamicScraper
@@ -62,7 +62,7 @@ templates_path = ["_templates"]
 
 # List of patterns, relative to source directory, that match files and
 # directories to ignore when looking for source files.
-exclude_patterns = ["_build", "_prerendered", "Thumbs.db", ".DS_Store", "**.ipynb_checkpoints"]
+exclude_patterns = ["_build", "_prerendered", "Thumbs.db", ".DS_Store", "**.ipynb_checkpoints", "download.rst"]  # download.rst disabled until installer code signing is set up
 
 
 # The name of the Pygments (syntax highlighting) style to use.
@@ -97,8 +97,6 @@ intersphinx_mapping = {
     "uxarray": ("https://uxarray.readthedocs.io/en/latest/", None),
 }
 
-templates_path = ["_templates"]
-
 sphinx_gallery_conf = {
     "examples_dirs": "../examples",
     "gallery_dirs": "auto_examples",
@@ -118,6 +116,7 @@ html_title = ""
 # relative to this directory. They are copied after the builtin static files,
 # so a file named "default.css" will overwrite the builtin "default.css".
 html_css_files = ["style.css"]
+html_js_files = ["download-detect.js"]
 html_static_path = ["_static"]
 
 html_context = {
@@ -157,10 +156,12 @@ def html_page_context(app, pagename, templatename, context, doctree):
 
 
 rst_prolog = """
-.. |simdir| replace:: The main project simulation directory. Default is the current working directory if None.
-.. |rng| replace:: A numpy random number generator. If None, a new generator is created using the rng_seed if it is provided.
-.. |rng_seed| replace:: The rng_seed for the RNG. If None, a new RNG is created.
-.. |rng_state| replace:: The state of the random number generator. If None, a new state is created.
+.. |sim_dir| replace:: The main project simulation directory. If None, an ephemeral temporary directory is used and cleaned up automatically when the simulation closes.
+.. |simdir| replace:: The main project simulation directory. If None, an ephemeral temporary directory is used and cleaned up automatically when the simulation closes.
+.. |rng| replace:: A :py:class:`~cratermaker.core.rng.Rng` random number generator (a ChaCha8 stream computed in Rust). If None, a new generator is created using ``seed`` if it is provided.
+.. |seed| replace:: The seed for the RNG, an integer in [0, 2**64). If None, a new RNG is seeded from operating-system entropy.
+.. |rng_seed| replace:: The seed for the RNG, an integer in [0, 2**64). If None, a new RNG is seeded from operating-system entropy.
+.. |rng_state| replace:: The state of the random number generator (the dict of :py:attr:`~cratermaker.core.rng.Rng.state`). If None, a new state is created.
 .. |kwargs| replace:: Additional keyword arguments that are either ignored or passed to internal functions as needed.
 .. |interval_export| replace:: The interval number to export. If None, all intervals currently saved will be exported. Default is None.
 .. |ask_overwrite_methods| replace:: If True, the user will be prompted to confirm before overwriting any existing files. If False, existing files will be overwritten without confirmation. If None, the default behavior of the class will be used. This will only persist for the duration of the export, and will be reset to its original value afterwards.
@@ -203,7 +204,7 @@ rst_prolog = """
 .. |surface.face_variables| replace:: :py:attr:`~cratermaker.components.surface.Surface.face_variables`
 .. |Target| replace:: :py:class:`~cratermaker.components.target.Target`
 .. |Crater| replace:: :py:class:`~cratermaker.components.crater.Crater`
-.. |Crater.maker| replace:: :py:meth:`Crater.maker() <cratermaker.components.crater.Crater.maker>`
+.. |Crater.maker| replace:: :py:class:`~cratermaker.components.crater.Crater`
 .. |Crater.from_file| replace:: :py:meth:`Crater.from_file() <cratermaker.components.crater.Crater.from_file>`
 .. |crater.diameter| replace:: :py:attr:`~cratermaker.components.crater.CraterFixed.diameter`
 .. |crater.projectile_diameter| replace:: :py:attr:`~cratermaker.components.crater.CraterFixed.projectile_diameter`

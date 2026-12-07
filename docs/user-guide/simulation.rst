@@ -46,7 +46,7 @@ Running a Simulation
 
 Once a |Simulation| instance has been created, the simulation can be run using the |sim.run| method. This method requires a ``time_start`` (or, alternatively ``age``) argument specifying the starting time of the simulation in million years before present (My bp). By default, the ``time_end`` will be 0, which indicates that the simulation runs up until the present day. 
 
-The following example configures a simulation targeting the Moon and runs it for 4 Gy, then we plot the number of true emplaced (countable) craters as well as the number of observed craters that the crater counting algorithm has determined are observable. To speed up the example, we have reduced the resolution of the surface grid from the default value of 8 to 6 using the ``gridlevel`` argument.
+The following example configures a simulation targeting the Moon and runs it for 4 Gy, then we plot the number of true emplaced (countable) craters as well as the number of observed craters that the crater counting algorithm has determined are observable. To speed up the example, we have reduced the resolution of the surface grid from the default value of 8 to 6 using the ``grid_level`` argument.
 
 
 .. ipython:: python
@@ -71,7 +71,7 @@ The following example configures a simulation targeting the Moon and runs it for
 Multi-interval Simulations
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The |sim.run| method can also be used to run a simulation in multiple intervals, which is useful for tracking the evolution of the cratered surface over time. To do this, you can pass either the `time_interval` or `ninterval` arguments. These two arguments are mutually exclusive, as they divide up the simulation in different ways. 
+The |sim.run| method can also be used to run a simulation in multiple intervals, which is useful for tracking the evolution of the cratered surface over time. To do this, you can pass either the ``time_interval`` or ``n_intervals`` arguments. These two arguments are mutually exclusive, as they divide up the simulation in different ways.
 
 Equal time intervals
 """"""""""""""""""""
@@ -91,7 +91,7 @@ In the example below, we demonstrate how a simulation with `time_interval=1000` 
 
     from cratermaker import Simulation
 
-    # We'll pass a rng_seed value so that the example always gives the same answer, and we'll make a low resolution grid because we're just going to be sampling from the production function. 
+    # We'll pass a seed value so that the example always gives the same answer, and we'll make a low resolution grid because we're just going to be sampling from the production function.
     sim = Simulation(seed=2029821, grid_level=5)
 
     production = sim.production
@@ -108,7 +108,7 @@ In this example the first billion years (from 4000 Ma to 3000 Ma before present)
 Equal number of craters per interval
 """"""""""""""""""""""""""""""""""""
 
-When passing the `ninterval` argument, the simulation is divided up into intervals that each contain approximately the same number of emplaced craters. The true number of craters produced in each interval won't be exactly the same because the number of craters is governed by the Poisson distribution. 
+When passing the ``n_intervals`` argument, the simulation is divided up into intervals that each contain approximately the same number of emplaced craters. The true number of craters produced in each interval won't be exactly the same because the number of craters is governed by the Poisson distribution.
 
 In the example below, we will demonstrate how a simulation with equal number intervals would behave by sampling an expected number of 100 craters larger than 10 km: 
 
@@ -126,7 +126,7 @@ As can be seen, the total numbers of craters is somewhat different in each sampl
 Emplace one or more specific craters
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The |sim.emplace| method is used to emplace one or more craters onto a surface. The arguments are either the parameters that you would pass to |Crater.maker| to generate a single crater, a single |Crater| object, or a list of |Crater| objects. So for instance, to emplace a single 300 km crater onto a random location on a surface, you would do:
+The |sim.emplace| method is used to emplace one or more craters onto a surface. The arguments are either the parameters that you would pass to |Crater| (or :py:meth:`Simulation.crater() <cratermaker.core.simulation.Simulation.crater>`) to generate a single crater, a single |Crater| object, or a list of |Crater| objects. So for instance, to emplace a single 300 km crater onto a random location on a surface, you would do:
 
 .. code-block:: python
 
@@ -158,7 +158,7 @@ Mix pre-determined impacts with random ones using :ref:`Quasi Monte-Carlo <ug-pr
 Save Actions
 ------------
 
-The |Simulation| class has a |save_actions| parameter that can be set by any component class and is used to invoke specific method calls on the component when its .save() method is called. This is useful to trigger specific postprocessing actions, like plotting or exporting, at the end of each interval of a Simulation run. The save_actions attribute takes a dictionary where each key is a valid method that can be called on the component (such as "plot", "export", "show3d", etc.) and the values are a dictionary of arguments that you would pass to that method. Currently, Cratermaker has a default save action that will run the plot command, which will get called at the beginning of a run in order to save the initial conditions, and at the end of each interval of a multi-interval run or at the end of the simulation's run command. 
+The |Simulation| class has a |save_actions| parameter that can be set on any component class to invoke specific methods when its ``.save()`` method is called. This is useful to trigger postprocessing actions, like plotting or exporting, at the end of each interval of a Simulation run. Each entry in ``save_actions`` is a dictionary whose keys are valid method names on the component (such as ``"plot"``, ``"export"``, ``"show3d"``, etc.) and whose values are dictionaries of keyword arguments passed to that method. By default, ``save_actions`` is empty (``[]``) so headless simulations run without plotting overhead; pass ``save_actions="default"`` to enable automatic surface hillshade plotting at the start of a run and at the end of each interval.
 
 .. ipython:: python
     :okwarning:
@@ -194,9 +194,10 @@ You can also have multiple save actions that use the same method, but with diffe
         local_location=(0, 0),
         resolution=10.0,
         local_radius=2500.0,
-                overwrite=True,
+        save_actions="default",
+        overwrite=True,
     )
-    # Add an extra plot command on top of the default one for Simulation so that we plot both the standard hillshade but also one with the craters overlaid.
+    # Add an extra plot command on top of the default one for Simulation so that we plot both the standard hillshade and one with the craters overlaid.
     sim.add_save_action({"plot": {"include_counting": True, "show": False, "save": True}})
     
     # Also export the craters in SCC format at the end of each interval as part of the Counting object's save_actions.
@@ -226,14 +227,14 @@ If you don't need to pass additional arguments to your custom function, you stil
 
     sim.add_save_action({func_without_args:{}})
 
-Disable save actions
-^^^^^^^^^^^^^^^^^^^^
+Default and explicit save actions
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The default save action for a |Simulation| object is to plot the surface. However, processing the raster data to generate a plot of the surface can be time consuming and is not always needed. To disable the save actions, simply override the default value with an argument. Passing an empty list will disable all save actions:
+By default ``save_actions`` is ``[]`` (no automatic plotting). Pass ``save_actions="default"`` to enable automatic hillshade plotting on every saved interval, or pass ``save_actions=[]`` explicitly to clear any configured actions:
 
 .. code-block:: python
 
-    sim = Simulation(save_actions=[])
+    sim = Simulation(save_actions="default")
 
 
 .. _ug-simulation-examples: 

@@ -24,11 +24,11 @@ Cratermaker's production module computes the cumulative size-frequency distribut
 
 Five production models are available in |Production|:
 
-- ``"neukum"`` (|NPF|): Inner solar system production and chronology model (Neukum et al., 2001 [#neukum2001]_; Ivanov, 2001 [#ivanov2001]_; Ivanov et al., 2001 [#ivanov2001proj]_), with ``"moon"``, ``"mars"``, and ``"projectile"`` versions. Default for the Moon and terrestrial planets (Mercury, Venus, Earth, Mars).
+- ``"neukum"`` (|NPF|): Inner solar system production and chronology model (Neukum et al., 2001 [#neukum2001]_; Ivanov, 2001 [#ivanov2001]_; Ivanov et al., 2001 [#ivanov2001proj]_), with ``"Moon"``, ``"Mars"``, and ``"Projectile"`` versions. Default for the Moon, Mars, Mercury, Venus, Earth, Phobos, Deimos, Vesta, and Ceres (with relative projectile flux multipliers from Le Feuvre & Wieczorek, 2011 [#lefeuvre2011]_, Marchi et al., 2012, 2016 [#marchi2012]_ [#marchi2016]_, and O'Brien et al., 2014 [#obrien2014]_).
 - ``"robbins"`` (|RobbinsProduction|): Lunar crater production and chronology model of Robbins (2014) [#robbins2014]_.
-- ``"zahnle"`` (|ZahnleProduction|): Outer solar system ecliptic-comet impactor production and chronology model of Zahnle et al. (2003) [#zahnle2003]_ (Cases A, B, and C, with ``chronology="decay"`` :math:`t^{-1}` or ``"constant"``). **Case A** with decaying chronology is the default for outer solar system satellites and KBOs (Jovian, Saturnian, Uranian, and Neptunian moons, Pluto, Charon, Arrokoth), corroborated by New Horizons Pluto/Charon counts (Singer et al., 2019 [#singer2019]_).
-- ``"kuiperbelt"`` (|KuiperBeltProduction|): Knee-and-elbow Kuiper Belt Object (KBO) projectile SFD model from Singer et al. (2019) [#singer2019]_ and Greenstreet et al. (2019) [#greenstreet2019]_ for Pluto, Charon, and Arrokoth.
-- ``"powerlaw"`` (|PowerLawProduction|): Configurable single power-law production function. Default for other bodies without a dedicated chronology.
+- ``"zahnle"`` (|ZahnleProduction|): Outer solar system ecliptic-comet impactor production and chronology model of Zahnle et al. (2003) [#zahnle2003]_ (Cases A, B, and C, with ``chronology="decay"`` :math:`t^{-1}` or ``"constant"``). **Case A** with decaying chronology is the default for giant-planet satellites (Jovian, Saturnian, Uranian, and Neptunian moons, including Triton).
+- ``"kuiperbelt"`` (|KuiperBeltProduction|): Knee-and-elbow Kuiper Belt Object (KBO) projectile SFD model from Singer et al. (2019) [#singer2019]_ and Greenstreet et al. (2019) [#greenstreet2019]_. Default for Pluto, Charon, and Arrokoth.
+- ``"powerlaw"`` (|PowerLawProduction|): Configurable single power-law production function for custom or idealized targets.
 
 The default Cratermaker target body is the Moon, so the default production function is ``"neukum"`` with the ``"moon"`` model. We can create a production function object and inspect its values using the following code:
 
@@ -177,17 +177,17 @@ When used inside a |Simulation|, the upper and lower bounds on the sizes of crat
 Quasi Monte Carlo craters
 -------------------------
 
-For some applications, you may want to specify a predefined population of craters that should be emplaced at a certain time and location along with the random population of craters drawn from the production function. To accomplish this, you can initialize a |Simulation| object with an argument `quasimc_file`, which points to either a CSV or NetCDF file containing the information needed to emplace the craters. Alternatively, you can pass a list of |Crater| objects with the `quasimc_craters` argument. When either argument is passed, the |sim.run| method will run in "Quasi Monte Carlo mode". 
+For some applications, you may want to specify a predefined population of craters that should be emplaced at a certain time and location along with the random population of craters drawn from the production function. To accomplish this, you can initialize a |Simulation| object with an argument ``quasimc_file``, which points to a CSV file containing the crater parameters and chronological or stratigraphic constraints needed to emplace the craters. Alternatively, you can pass a list of |Crater| objects with the ``quasimc_craters`` argument. When either argument is passed, the |sim.run| method will run in "Quasi Monte Carlo mode".
 
-Quasi Monte Carlo mode is a powerful tool that is very flexible. Here we will demonstrate the different ways you can specify craters in either a file via the |production.quasimc_file| property, or a list of |Crater| objects provided to the |production.quasimc_craters| property. The |Simulation| class also has its own wrappers for these two properties, |sim.quasimc_file| and |sim.quasimc_craters| for convenience.  
+Quasi Monte Carlo mode is a powerful tool that is very flexible. Here we will demonstrate the different ways you can specify craters in either a CSV file via the |production.quasimc_file| property, or a list of |Crater| objects provided to the |production.quasimc_craters| property. The |Simulation| class also has its own wrappers for these two properties, |sim.quasimc_file| and |sim.quasimc_craters| for convenience.
 
 Here we have some demonstrations of the different ways to set Quasi Monte Carlo craters, and how different parameters affect the behavior of the simulation with a simple demonstration using several prominent lunar craters: South Pole-Aitken, Serenitatis, Nectaris, Crisium, Imbrium, Schrödinger, and Orientale. A version of this simulation type with 76 lunar basins and craters is included in the :ref:`gal-simulation`.
 
-First, we will create a CSV file called "qmc_inputs.csv" and populate it with columns indicating which arguments should be passed to the |Crater.maker| function. At a minimum, this requires at least one argument specifying size, such as :py:attr:`~cratermaker.components.crater.CraterFixed.diameter` or :py:attr:`~cratermaker.components.crater.CraterFixed.projectile_diameter`. Usually you would include a location as well, which must be specified with "longitude" and "latitude" as separate columns, rather than the typical :py:attr:`~cratermaker.components.crater.CraterFixed.location` tuple that the method call would use. In addition, you typically would provide some indication of when in the simulation you want the crater to form. There are multiple ways to do this, which we will demonstrate using ancient lunar basins.
+First, we will create a CSV file called "qmc_inputs.csv" and populate it with columns indicating which arguments should be passed to |Crater| (or :py:meth:`Simulation.crater() <cratermaker.core.simulation.Simulation.crater>`). At a minimum, this requires at least one argument specifying size, such as :py:attr:`~cratermaker.components.crater.CraterFixed.diameter` or :py:attr:`~cratermaker.components.crater.CraterFixed.projectile_diameter`. Usually you would include a location as well, which must be specified with "longitude" and "latitude" as separate columns, rather than the typical :py:attr:`~cratermaker.components.crater.CraterFixed.location` tuple that the method call would use. In addition, you typically would provide some indication of when in the simulation you want the crater to form. There are multiple ways to do this, which we will demonstrate using ancient lunar basins.
 
 .. note::
 
-   We used the following sources for constructing our Quasi Monte Carlo constraints. This is an updated set of constraints from those used by Blevins et al. (2025) [#blevins2025b]_.
+   We used the following sources for constructing our Quasi Monte Carlo constraints. This is an updated set of constraints from those used by Blevins et al. (2025b) [#blevins2025b]_.
 
    - The oldest crater in the file is South Pole Aitken basin, which we have given an N(20) of 999.8 per 10⁶ km² and a sequence number of 0. This puts it just after our chosen simulation start time in terms of NPF model years.
    - The 74 largest and oldest crater names, sizes, and impact locations are those determined using GRAIL-derived gravity data from Neumann et al. (2015) [#neumann2015]_
@@ -205,7 +205,7 @@ First, we will create a CSV file called "qmc_inputs.csv" and populate it with co
 Specifying an emplacement time
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Setting |crater.production_time| specifies the time when the crater should form along with an optional 1σ standard deviation value. When passing this to |Crater.maker| this can be specified as either a single value or a pair of values, where the first value represents the time and the second the standard deviation, both in units of My. The actual time value will be drawn from a normal distribution, unless you only pass a single value to |crater.production_time|.  
+Setting |crater.production_time| specifies the time when the crater should form along with an optional 1σ standard deviation value. When passing this to |Crater| or :py:meth:`Simulation.crater() <cratermaker.core.simulation.Simulation.crater>`, this can be specified as either a single value or a pair of values, where the first value represents the time and the second the standard deviation, both in units of My. The actual time value will be drawn from a normal distribution, unless you only pass a single value to |crater.production_time|.
 
 .. ipython:: python
     :okwarning:
@@ -491,6 +491,10 @@ References
 .. [#bogard1994] Bogard, D.D., Garrison, D.H., Shih, C.Y., Nyquist, L.E., 1994. 39Ar-40Ar dating of two lunar granites: The age of Copernicus. Geochimica et Cosmochimica Acta 58, 3093-3100. `doi:10.1016/0016-7037(94)90181-3 <https://doi.org/10.1016/0016-7037(94)90181-3>`_
 .. [#drozd1977] Drozd, R.J., Hohenberg, C.M., Morgan, C.J., Podosek, F.A., Wroge, M.L., 1977. Cosmic-ray exposure history at Taurus-Littrow, in: Proceedings of the 8th Lunar Science Conference. pp. 3027-3043. `ADS <https://ui.adsabs.harvard.edu/abs/1977LPSC....8.3027D/abstract>`__
 .. [#bjonnes2025] Bjonnes, E., Johnson, B.C., Broquet, A., Garrick-Bethell, I., Andrews-Hanna, J.C., Wakita, S., Kiefer, W.S., 2025. Evidence for an Early Formation of Serenitatis Basin at 4.25 Ga Shifts Lunar Chronology. Geophysical Research Letters 52, e2025GL116654. `doi:10.1029/2025GL116654 <https://doi.org/10.1029/2025GL116654>`_
+.. [#lefeuvre2011] Le Feuvre, M., Wieczorek, M.A., 2011. Nonuniform cratering of the Moon and a revised crater chronology of the inner Solar System. Icarus 214, 1-20. `doi:10.1016/j.icarus.2011.03.010 <https://doi.org/10.1016/j.icarus.2011.03.010>`_
+.. [#marchi2012] Marchi, S., McSween, H.Y., O'Brien, D.P., Schenk, P., De Sanctis, M.C., Gaskell, R., Jaumann, R., Mottola, S., Preusker, F., Raymond, C.A., Roatsch, T., Russell, C.T., 2012. The Violent Collisional History of Asteroid 4 Vesta. Science 336, 690-694. `doi:10.1126/science.1218757 <https://doi.org/10.1126/science.1218757>`_
+.. [#marchi2016] Marchi, S., Ermakov, A.I., Raymond, C.A., Fu, R.R., O'Brien, D.P., Bland, M.T., Ammannito, E., De Sanctis, M.C., Bowling, T., Schenk, P., Scully, J.E.C., Buczkowski, D.L., Williams, D.A., Hiesinger, H., Russell, C.T., 2016. The missing large impact craters on Ceres. Nature Communications 7, 12257. `doi:10.1038/ncomms12257 <https://doi.org/10.1038/ncomms12257>`_
+.. [#obrien2014] O'Brien, D.P., Marchi, S., Morbidelli, A., Bottke, W.F., Schenk, P.M., Russell, C.T., Raymond, C.A., 2014. Constraining the cratering chronology of Vesta. Planetary and Space Science 103, 131-142. `doi:10.1016/j.pss.2014.05.013 <https://doi.org/10.1016/j.pss.2014.05.013>`_
 
 
 

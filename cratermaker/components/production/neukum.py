@@ -1,18 +1,13 @@
-from collections.abc import Sequence
 from typing import Any
 
-import numpy as np
-from numpy.random import Generator
-from numpy.typing import ArrayLike
-
-from cratermaker.components.counting import R_to_CSFD
-from cratermaker.components.production import Production
-from cratermaker.constants import FloatLike
+from cratermaker.bindings import production_bindings
+from cratermaker.components.production import ModelProduction, Production
+from cratermaker.core.rng import Rng
 from cratermaker.utils.general_utils import format_large_units, parameter
 
 
 @Production.register("neukum")
-class NeukumProduction(Production):
+class NeukumProduction(ModelProduction):
     """
     An operations class for computing the the Neukum production function for the Moon and Mars.
 
@@ -33,10 +28,13 @@ class NeukumProduction(Production):
 
     """
 
+    _FLUX_RATIOS: dict[str, float] = production_bindings.neukum_projectile_flux_ratios()
+
     def __init__(
         self,
         version: str | None = None,
-        rng: Generator | None = None,
+        flux_multiplier: float | None = None,
+        rng: Rng | None = None,
         rng_seed: int | None = None,
         rng_state: dict | None = None,
         **kwargs: Any,
@@ -49,20 +47,25 @@ class NeukumProduction(Production):
         version : {"Moon", "Mars", "Projectile"}, optional
             The specific model to use for the production function. "Moon" and "Mars" are both crater production functions, and
             "Projectile" is a projectile function. Default is "Moon".
-        rng : numpy.random.Generator | None
+        flux_multiplier : float, optional
+            Dimensionless projectile flux multiplier relative to the lunar asteroid impact flux. When ``None`` and
+            ``version="Projectile"``, defaults to the target body's flux ratio from Le Feuvre & Wieczorek (2011) (inner
+            planets/satellites) or Marchi et al. (2012, 2016) and O'Brien et al. (2014) (Vesta and Ceres), or ``1.0``
+            otherwise.
+        rng : cratermaker.Rng | None
             |rng|
-        rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+        rng_seed : int, optional
             |rng_seed|
         rng_state : dict, optional
             |rng_state|
         **kwargs : Any
             |kwargs|
         """
-        object.__setattr__(self, "_Cexp", None)
-        object.__setattr__(self, "_Clin", None)
-        object.__setattr__(self, "_tau", None)
-
+        object.__setattr__(self, "_version", None)
+        object.__setattr__(self, "_flux_multiplier", None)
         self.version = version or "Moon"
+        if flux_multiplier is not None:
+            self.flux_multiplier = flux_multiplier
         super().__init__(rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
 
     def __str__(self) -> str:
@@ -72,60 +75,11 @@ class NeukumProduction(Production):
         dlo = format_large_units(self.sfd_range[0], quantity="length")
         dhi = format_large_units(self.sfd_range[1], quantity="length")
         str_repr += f"Version: {self.version}\n"
+        if self.flux_multiplier != 1.0:
+            str_repr += f"Flux Multiplier: {self.flux_multiplier:.3g}\n"
         str_repr += f"Valid Time Range: {timelo} - {timehi}\n"
         str_repr += f"Valid Diameter Range: {dlo} - {dhi}"
         return str_repr
-
-    def _chronology(
-        self,
-        time_start: FloatLike | ArrayLike,
-        time_end: FloatLike | ArrayLike,
-        **kwargs: Any,
-    ) -> FloatLike | ArrayLike:
-        """
-        Returns the relative number of craters produced over a given age range.
-
-        This implements the chronology function given in Eq. 5 of Ivanov, Neukum, and Hartmann (2001) SSR v. 96 pp. 55-86, but takes in the age argument in the Cratermaker unit system of My instead of Gy. The result is scaled to the Cratermaker default unit system to give the cumulative number of craters per m² relative to the number in 1 My.
-
-        Parameters
-        ----------
-        time_start : FloatLike or ArrayLike
-            Age in the past relative to the present day to compute cumulative SFD in units of My.
-        time_end : FloatLike or ArrayLike
-            The ending age in the past relative to the present day to compute cumulative SFD in units of My.
-        **kwargs : Any
-            |kwargs|
-
-        Returns
-        -------
-        FloatLike or ArrayLike
-            The number of craters relative to the amount produced in the last 1 My between time_start and time_end.
-        """
-
-        def _N1km(
-            age: Sequence[FloatLike] | ArrayLike,
-        ) -> FloatLike | ArrayLike:
-            """
-            Return the cumulative number of 1 km craters per km² as a function of age in Gy.
-
-            This is a direct implementation of Eq. 5 in Ivanov, Neukum, and Hartmann (2001) SSR v. 96 pp. 55-86 (with corrected coefficient for the linear term).
-
-            Parameters
-            ----------
-            age : FloatLike or numpy array
-                Time ago in units of My
-
-            Returns
-            -------
-            FloatLike or numpy array
-                The number of craters per square kilometer greater than 1 km in diameter
-            """
-            N1 = self.Cexp * (np.exp(age * 1e-3 / self.tau) - 1.0) + self.Clin * age * 1e-3
-            return N1
-
-        _N1km_norm = _N1km(1.0)
-
-        return (_N1km(age=time_start) - _N1km(age=time_end)) / _N1km_norm
 
     @property
     def valid_versions(self) -> list[str]:
@@ -189,295 +143,56 @@ class NeukumProduction(Production):
         else:
             self._generator_type = "crater"
 
+    @parameter
+    def flux_multiplier(self) -> float:
+        """Dimensionless impact flux multiplier relative to the lunar reference system."""
+        if self._flux_multiplier is not None:
+            return self._flux_multiplier
+        if self.version == "Projectile" and self.target is not None:
+            return float(self._FLUX_RATIOS.get(self.target.name, 1.0))
+        return 1.0
+
+    @flux_multiplier.setter
+    def flux_multiplier(self, value: float | None) -> None:
+        if value is None:
+            self._flux_multiplier = None
+            return
+        val = float(value)
+        if val <= 0.0:
+            raise ValueError("flux_multiplier must be positive")
+        self._flux_multiplier = val
+
+    @property
+    def _model(self) -> production_bindings.ProductionModel:
+        """The Rust model of this version of the Neukum production function."""
+        return production_bindings.ProductionModel.neukum(self.version, self.flux_multiplier)
+
     @property
     def sfd_tables(self) -> dict[str, list[float]]:
-        """
-        Get the table of coefficients for the production function.
-
-        Returns
-        -------
-        dict
-            The table of coefficients for the production function.
-        """
-        return {
-            "Moon": [
-                -3.0768,  # Typo corrected
-                -3.557528,
-                +0.781027,
-                +1.021521,
-                -0.156012,
-                -0.444058,
-                +0.019977,
-                +0.086850,
-                -0.005874,
-                -0.006809,
-                +8.25e-4,
-                +5.54e-5,
-            ],
-            "Mars": [
-                -3.384,
-                -3.197,
-                +1.257,
-                +0.7915,
-                -0.4861,
-                -0.3630,
-                +0.1016,
-                +6.756e-2,
-                -1.181e-2,
-                -4.753e-3,
-                +6.233e-4,
-                +5.805e-5,
-            ],
-            "Projectile": [
-                0,
-                +1.375458,
-                +1.272521e-1,
-                -1.282166,
-                -3.074558e-1,
-                +4.149280e-1,
-                +1.910668e-1,
-                -4.260980e-2,
-                -3.976305e-2,
-                -3.180179e-3,
-                +2.799369e-3,
-                +6.892223e-4,
-                +2.614385e-6,
-                -1.416178e-5,
-                -1.191124e-6,
-            ],
-        }
+        """The polynomial coefficients of log10 N(>D) in log10 D (D in km) of each version, at 1 Gy."""
+        return production_bindings.neukum_sfd_tables()
 
     @property
     def sfd_coef(self) -> list[float]:
-        """
-        Get the table of coefficients for the production function.
-
-        Returns
-        -------
-        list
-            The table of SFD coefficients for the production function.
-        """
+        """The polynomial coefficients of the size distribution of this version."""
         return self.sfd_tables[self.version]
 
     @property
     def Clin(self) -> float:
-        """
-        Get the linear coefficient for the production function.
-
-        Returns
-        -------
-        float
-            The linear coefficient for the production function.
-        """
-        if self._Clin is None:
-            self._Clin = 10 ** (self.sfd_coef[0])
-        return self._Clin
+        """The linear coefficient of the chronology function (N(1 km) per km² per Gy)."""
+        return self._model.parameters["Clin"]
 
     @property
     def Cexp(self) -> float:
-        """
-        Get the exponential coefficient for the production function.
-
-        Returns
-        -------
-        float
-            The exponential coefficient for the production function.
-        """
-        if self._Cexp is None:
-            Cexp_moon = 5.44e-14
-            if self.version == "Moon":
-                self._Cexp = Cexp_moon
-            else:
-                Clin_moon = 10 ** (self.sfd_tables["Moon"][0])
-                self._Cexp = Cexp_moon * self.Clin / Clin_moon
-        return self._Cexp
+        """The exponential coefficient of the chronology function (N(1 km) per km²)."""
+        return self._model.parameters["Cexp"]
 
     @property
     def tau(self) -> float:
-        """
-        Get the time constant for the production function.
-
-        Returns
-        -------
-        float
-            The time constant for the production function.
-        """
-        if self._tau is None:
-            self._tau = 1.0 / 6.93
-        return self._tau
+        """The time constant of the exponential term of the chronology function (Gy)."""
+        return self._model.parameters["tau"]
 
     @property
     def sfd_range(self) -> tuple[float, float]:
-        """
-        The range of diameters over which the SFD is valid. The range is given in m.
-
-        Returns
-        -------
-        tuple
-            The lower and upper bounds of the SFD range in m.
-        """
-        sfd_range = {
-            "Moon": (10.0, 1000.0e3),
-            "Mars": (15.0, 362.0e3),
-            "Projectile": (
-                0.1,
-                200.0e3,
-            ),  # Estimated based on Fig. 16 of Ivanov et al. (2001)
-        }
-
-        return sfd_range[self.version]
-
-    @property
-    def valid_time(self) -> tuple[float, float]:
-        """
-        The range of ages over which the production function is valid. The range is given in My.
-
-        Returns
-        -------
-        tuple
-            The lower and upper bounds of the valid time range in My.
-        """
-        return (0, 4500)
-
-    def _csfd(
-        self,
-        diameter: FloatLike | ArrayLike,
-        **kwargs: Any,
-    ) -> FloatLike | ArrayLike:
-        """
-        Return the cumulative size frequency distribution of craters or projectiles (depending on version) larger than diameter in m relative to age = 1 My ago per m².
-
-        Parameters
-        ----------
-        diameter : FloatLike or ArrayLike
-            units of meter
-        **kwargs : Any
-            |kwargs|
-
-        Returns
-        -------
-        FloatLike or numpy array
-           Cumulative number density of per square meter greater than the input diameter.
-        """
-        # Convert m to km for internal functions
-        Dkm_lo = self.sfd_range[0] * 1e-3
-        Dkm_hi = self.sfd_range[1] * 1e-3
-
-        def _extrapolate_sfd(side: str = "lo") -> FloatLike | ArrayLike:
-            """
-            Return the exponent, p, and and proportionality constant, A, for  the extrapolated CSFD in the form N(D) = A * D**-p.
-
-            Parameters
-            ----------
-            side : str
-                The side of the range to extrapolate. Valid values are "lo" and "hi"
-
-            Returns
-            -------
-            A, p
-            """
-            if side == "lo":
-                Dkm = Dkm_lo
-            elif side == "hi":
-                Dkm = Dkm_hi
-            else:
-                raise ValueError("side must be 'lo' or 'hi'")
-            p = _dNdD(Dkm)
-            A = _CSFD(Dkm)
-            return A, p
-
-        def _dNdD(
-            Dkm: FloatLike | Sequence[FloatLike] | ArrayLike,
-        ) -> FloatLike | ArrayLike:
-            """
-            Return the derivative of the cumulative size-frequency distribution as a function of diameter.
-
-            For diameter values outside the range of the NPF, the derivative is extrapolated using a power law.
-
-            Parameters
-            ----------
-            Dkm : FloatLike or numpy array
-                diameter in units of km
-
-            Returns
-            -------
-            FloatLike or numpy array
-                The differential number of craters (dN/dD) per square kilometer greater than Dkm in diameter at age = 1 Gy ago.
-            """
-
-            def _dNdD_scalar(Dkm):
-                dcoef = self.sfd_coef[1:]
-                if Dkm < Dkm_lo:
-                    A, p = _extrapolate_sfd(side="lo")
-                    return A * (p / Dkm) * (Dkm / Dkm_lo) ** p
-                elif Dkm > Dkm_hi:
-                    A, p = _extrapolate_sfd(side="hi")
-                    return A * (p / Dkm) * (Dkm / Dkm_hi) ** p
-                else:
-                    return sum(co * np.log10(Dkm) ** i for i, co in enumerate(dcoef))
-
-            return _dNdD_scalar(Dkm) if np.isscalar(Dkm) else np.vectorize(_dNdD_scalar)(Dkm)
-
-        def _CSFD(
-            Dkm: FloatLike | Sequence[FloatLike] | ArrayLike,
-        ) -> FloatLike | ArrayLike:
-            """
-            Return the cumulative size-frequency distribution at the reference age of 1 Gy ago.
-
-            For diameter values outside the range of the NPF, the CSFD is extrapolated using a power law.
-
-            Parameters
-            ----------
-            Dkm : FloatLike or numpy array
-                diameter in units of km
-
-            Returns
-            -------
-            FloatLike or numpy array
-                The number of craters per square kilometer greater than Dkm in diameter at age=1 Gy ago.
-            """
-
-            def _CSFD_scalar(Dkm):
-                if Dkm < Dkm_lo:
-                    A, p = _extrapolate_sfd(side="lo")
-                    return A * (Dkm / Dkm_lo) ** p
-                elif Dkm > Dkm_hi:
-                    A, p = _extrapolate_sfd(side="hi")
-                    p -= 5.0  # Steepen the upper branch of the SFD to prevent anomolously large craters from forming
-                    return A * (Dkm / Dkm_hi) ** p
-                else:
-                    logCSFD = sum(co * np.log10(Dkm) ** i for i, co in enumerate(self.sfd_coef))
-                    return 10**logCSFD
-
-            if np.isscalar(Dkm):
-                return _CSFD_scalar(Dkm)
-            # Arrays are evaluated piecewise with masks (the extrapolation constants once, the polynomial on the whole array)
-            D = np.asarray(Dkm, dtype=np.float64)
-            out = np.empty_like(D)
-            lo, hi = D < Dkm_lo, D > Dkm_hi
-            mid = ~(lo | hi)
-            if lo.any():
-                A, p = _extrapolate_sfd(side="lo")
-                out[lo] = A * (D[lo] / Dkm_lo) ** p
-            if hi.any():
-                A, p = _extrapolate_sfd(side="hi")
-                p -= 5.0  # Steepen the upper branch of the SFD to prevent anomolously large craters from forming
-                out[hi] = A * (D[hi] / Dkm_hi) ** p
-            if mid.any():
-                log_d = np.log10(D[mid])
-                out[mid] = 10 ** sum(co * log_d**i for i, co in enumerate(self.sfd_coef))
-            return out
-
-        Dkm = diameter * 1e-3  # Convert m to km for internal functions
-
-        # Cratermaker uses 1 My as the reference age instead of 1 Gy, so this conversion factor ensures that the value of the CSFD is exactly the NPF value at 1 Gy
-        age_norm = 1000.0 / self._chronology(time_start=1000.0, time_end=0.0)
-
-        if self.version == "Projectile":
-            # This is a normalization factor that gets the projectile CSFD to approximately match the lunar crater CSFD
-            Rnorm = 2.94e-5
-            Ncumulative = R_to_CSFD(R=_CSFD, D=Dkm) * Rnorm
-        else:
-            Ncumulative = _CSFD(Dkm)
-
-        return Ncumulative * age_norm * 1e-9  # convert from Gy^-1 km^-2 to My^-1 m^-2
+        """The range of diameters (m) over which the polynomial size distribution is valid; it is extrapolated outside it."""
+        return self._model.parameters["sfd_range"]

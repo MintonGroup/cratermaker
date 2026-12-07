@@ -1,14 +1,14 @@
 from typing import Any
 
-from numpy.random import Generator
-from numpy.typing import ArrayLike
-
-from cratermaker.components.production import Production
+from cratermaker.bindings import production_bindings
+from cratermaker.components.production import ModelProduction, Production
 from cratermaker.constants import FloatLike
+from cratermaker.core.rng import Rng
+from cratermaker.utils.general_utils import parameter
 
 
 @Production.register("powerlaw")
-class PowerLawProduction(Production):
+class PowerLawProduction(ModelProduction):
     """
     An operations class for computing the production function for craters and projectiles.
 
@@ -21,7 +21,7 @@ class PowerLawProduction(Production):
         generator_type: str = "crater",
         N1_coef: FloatLike | None = None,
         slope: FloatLike | None = None,
-        rng: Generator | None = None,
+        rng: Rng | None = None,
         rng_seed: int | None = None,
         rng_state: dict | None = None,
         **kwargs: Any,
@@ -35,46 +35,43 @@ class PowerLawProduction(Production):
             The type of generator to use. This can be either "crater" or "projectile". Default is "crater".
         N1_coef : float, optional
             The coefficient for the power law production function (value of N>1 m diameter per 1 My per m²).
-            Default is 7.883e-3 (lunar craters) or 7.989e-7 (lunar projectiles) based on fits to the NPF on the Moon.
+            Default is 5.429e-3 (lunar craters) or 7.989e-7 (lunar projectiles) based on fits to the NPF on the Moon.
         slope : float, optional
             The slope of the power law production function.
-            Default is -3.328 (lunar craters) or -2.634 (lunar projectiles) based on fits to the NPF on the Moon.
-        rng : numpy.random.Generator | None
+            Default is -3.155 (lunar craters) or -2.634 (lunar projectiles) based on fits to the NPF on the Moon.
+        rng : cratermaker.Rng | None
             |rng|
-        rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+        rng_seed : int, optional
             |rng_seed|
         rng_state : dict, optional
             |rng_state|
         **kwargs : Any
             |kwargs|
         """
-        super().__init__(rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
+        object.__setattr__(self, "_valid_generator_types", ["crater", "projectile"])
         self.generator_type = generator_type
 
-        # Default values that are approximately equal to the NPF for the Moon
-        default_N1_coef = {"crater": 7.883e-3, "projectile": 7.989e-7}
+        # Default values from Rust matching fits to the lunar NPF
+        default_N1_coef = {
+            "crater": float(production_bindings.DEFAULT_POWERLAW_CRATER_N1),
+            "projectile": float(production_bindings.DEFAULT_POWERLAW_PROJ_N1),
+        }
+        default_slope = {
+            "crater": float(production_bindings.DEFAULT_POWERLAW_CRATER_SLOPE),
+            "projectile": float(production_bindings.DEFAULT_POWERLAW_PROJ_SLOPE),
+        }
 
-        default_slope = {"crater": -3.328, "projectile": -2.634}
-
-        # Set the power law parameters for the production function along with defaults
         if N1_coef is None:
-            N1_coef = default_N1_coef[self.generator_type]
+            object.__setattr__(self, "_N1_coef", default_N1_coef[self.generator_type])
+        else:
+            self.N1_coef = N1_coef
 
-        if not isinstance(N1_coef, FloatLike):
-            raise TypeError("N1_coef must be a float")
-        if N1_coef < 0.0:
-            raise ValueError("N1_coef must be positive")
-        self.N1_coef = N1_coef
-
-        # Set the power law exponent for the production function along with defaults
         if slope is None:
-            slope = default_slope[self.generator_type]
+            object.__setattr__(self, "_slope", default_slope[self.generator_type])
+        else:
+            self.slope = slope
 
-        if not isinstance(slope, FloatLike):
-            raise TypeError("slope must be a float")
-        elif slope > 0.0:  # Slope must be negative, but convention in the field is mixed. So we flip the sign if it is positive.
-            slope *= -1
-        self.slope = slope
+        super().__init__(rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
 
     def __str__(self) -> str:
         str_repr = super().__str__()
@@ -82,73 +79,36 @@ class PowerLawProduction(Production):
         str_repr += f"Slope: {self.slope:.3f}\n"
         return str_repr
 
-    def _chronology(
-        self,
-        time_start: FloatLike | ArrayLike,
-        time_end: FloatLike | ArrayLike,
-        **kwargs: Any,
-    ) -> FloatLike | ArrayLike:
-        """
-        The chronology function, which returns the number of craters relative to the amount produced in the last 1 My.
-
-        Parameters
-        ----------
-        time_start : FloatLike or ArrayLike
-            Age in the past relative to the present day to compute cumulative SFD in units of My.
-        time_end : FloatLike or ArrayLike
-            The ending age in units of My relative to the present, which is used to compute the cumulative SFD.
-        **kwargs: Any
-            |kwargs|
-
-        Returns
-        -------
-        FloatLike or ArrayLike
-            The number of craters relative to the amount produced in the last 1 My.
-
-        Notes
-        -----
-        For a simple power law production function, the chronology function assumes a constant impact rate and so crater accumulation is linear with time. Therefore, the chronology function is simply the ratio of the cumulative SFD at the given age to the cumulative SFD at 1 My.
-        """
-        return time_start - time_end
-
-    def _csfd(self, diameter: FloatLike | ArrayLike, **kwargs: Any) -> FloatLike | ArrayLike:
-        """
-        The cumulative size frequency distribution of craters at a given age relative to age = 1 My ago per m².
-
-        Parameters
-        ----------
-        diameter : FloatLike or ArrayLike
-            units of meter
-        **kwargs: Any
-            |kwargs|
-
-        Returns
-        -------
-        FloatLike or numpy array
-           Cumulative number density of per square meter greater than the input diameter.
-        """
-        return self.N1_coef * diameter**self.slope
-
     @property
-    def N1_coef(self):
+    def _model(self) -> production_bindings.ProductionModel:
+        """The Rust model: N(>D) = N1_coef * D**slope per m² per My, at a constant impact rate."""
+        return production_bindings.ProductionModel.power_law(
+            float(self.N1_coef), float(self.slope), self.generator_type == "projectile"
+        )
+
+    @parameter
+    def N1_coef(self) -> float:
         """The N1 coefficient of the power law production function (N>1 m per My per m²)."""
         return self._N1_coef
 
     @N1_coef.setter
-    def N1_coef(self, value):
-        if not isinstance(value, FloatLike):
+    def N1_coef(self, value: FloatLike) -> None:
+        if not isinstance(value, FloatLike) or isinstance(value, bool):
             raise TypeError("N1_coef must be a numeric value (float or int)")
         if value < 0:
             raise ValueError("N1_coef must be positive")
-        self._N1_coef = value
+        self._N1_coef = float(value)
 
-    @property
-    def slope(self):
+    @parameter
+    def slope(self) -> float:
         """The slope of the power law production function."""
         return self._slope
 
     @slope.setter
-    def slope(self, value):
-        if not isinstance(value, FloatLike):
+    def slope(self, value: FloatLike) -> None:
+        if not isinstance(value, FloatLike) or isinstance(value, bool):
             raise TypeError("slope must be a numeric value (float or int)")
-        self._slope = value
+        val = float(value)
+        if val > 0.0:
+            val = -val
+        self._slope = val

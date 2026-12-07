@@ -13,8 +13,8 @@ import numpy as np
 
 from cratermaker import Crater, Morphology
 
-crater = Crater.maker(radius=1.0e3)
-# Because we are not explicitly passing a Surface object, the Morphology constructor will generate a default surface. We pass the "simdir" and "gridlevel" arguments to control the Surface generation, even though we don't make use of it directly here.
+crater = Crater(radius=1.0e3, seed=42)
+# Because we are not explicitly passing a Surface object, the Morphology constructor will generate a default surface. We pass the "sim_dir" and "grid_level" arguments to control the Surface generation, even though we don't make use of it directly here.
 morphology = Morphology("basicmoon", sim_dir="simdata-4_2", grid_level=4, reset=True)
 
 rc = crater.radius

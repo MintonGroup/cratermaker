@@ -1,13 +1,57 @@
 //! Shared PyO3 extraction wrappers and JSON conversion helpers for `cratermaker-py`.
 //!
-//! Keeps `cratermaker-components` completely Python-agnostic by defining all `FromPyObject`
+//! Keeps `cratermaker-core` completely Python-agnostic by defining all `FromPyObject`
 //! conversions here in `cratermaker-py`.
 
-use cratermaker_components::crater::Crater;
-use cratermaker_components::morphology::basicmoon::BasicMoonCrater;
-use cratermaker_components::subsurface::{CraterEventInfo, hash_crater_name};
+use cratermaker_core::CratermakerError;
+use cratermaker_core::crater::Crater;
+use cratermaker_core::morphology::basicmoon::BasicMoonCrater;
+use numpy::PyReadonlyArray1;
+use pyo3::exceptions::{
+    PyAttributeError, PyIOError, PyIndexError, PyKeyError, PyKeyboardInterrupt, PyValueError,
+};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString};
+use std::collections::BTreeMap;
+
+/// Extract an optional attribute from a Python object, returning `Ok(None)` when the attribute is `None` or missing.
+pub fn getattr_optional<'py, T>(obj: &Bound<'py, PyAny>, name: &str) -> PyResult<Option<T>>
+where
+    T: for<'a> pyo3::FromPyObject<'a, 'py>,
+    for<'a> <T as pyo3::FromPyObject<'a, 'py>>::Error: Into<pyo3::PyErr>,
+{
+    let py = obj.py();
+    match obj.getattr(name) {
+        Ok(val) => {
+            if val.is_none() {
+                Ok(None)
+            } else {
+                Ok(Some(val.extract::<T>().map_err(Into::into)?))
+            }
+        }
+        Err(err) => {
+            if err.is_instance_of::<PyAttributeError>(py) {
+                Ok(None)
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
+/// Convert a [`CratermakerError`] into the corresponding Python exception.
+pub fn to_py_err(err: CratermakerError) -> PyErr {
+    match err {
+        CratermakerError::InvalidInput(msg)
+        | CratermakerError::DimensionMismatch(msg)
+        | CratermakerError::DataCorruption(msg)
+        | CratermakerError::ConvergenceFailure(msg) => PyValueError::new_err(msg),
+        CratermakerError::IndexOutOfBounds(msg) => PyIndexError::new_err(msg),
+        CratermakerError::NotFound(msg) => PyKeyError::new_err(msg),
+        CratermakerError::Storage(msg) => PyIOError::new_err(msg),
+        CratermakerError::Cancelled(msg) => PyKeyboardInterrupt::new_err(msg),
+    }
+}
 
 /// PyO3 extraction wrapper for [`Crater`].
 #[derive(FromPyObject, Clone, Debug)]
@@ -123,47 +167,6 @@ impl From<PyBasicMoonCrater> for BasicMoonCrater {
     }
 }
 
-/// Build per-crater [`CraterEventInfo`] records for subsurface material/melt/age transport.
-#[allow(clippy::too_many_arguments)]
-pub fn build_crater_event_infos(
-    craters: &[BasicMoonCrater],
-    crater_ages: Option<&[Option<f64>]>,
-    crater_melt_fractions: Option<&[f64]>,
-    crater_projectile_diameters: Option<&[f64]>,
-    crater_impact_velocities: Option<&[f64]>,
-    gravity: Option<f64>,
-    crater_distances_from_local: Option<&[Option<f64>]>,
-    crater_names: Option<&[Option<String>]>,
-) -> Vec<CraterEventInfo> {
-    let g_val = gravity.unwrap_or(1.62);
-    craters
-        .iter()
-        .enumerate()
-        .map(|(k, c)| CraterEventInfo {
-            radius: c.radius,
-            transient_radius: c.transient_radius.unwrap_or(0.0),
-            age_ma: crater_ages.and_then(|v| v.get(k).copied().flatten()),
-            melt_fraction: crater_melt_fractions
-                .and_then(|v| v.get(k).copied())
-                .unwrap_or(0.0),
-            projectile_diameter: crater_projectile_diameters
-                .and_then(|v| v.get(k).copied())
-                .unwrap_or(0.0),
-            impact_velocity: crater_impact_velocities
-                .and_then(|v| v.get(k).copied())
-                .unwrap_or(0.0),
-            gravity: g_val,
-            distance_from_local: crater_distances_from_local
-                .and_then(|v| v.get(k).copied().flatten()),
-            crater_name_hash: crater_names
-                .and_then(|v| v.get(k))
-                .and_then(|opt| opt.as_deref())
-                .filter(|s| !s.trim().is_empty())
-                .map(hash_crater_name),
-        })
-        .collect()
-}
-
 /// Convert an arbitrary Python object to a [`serde_json::Value`].
 pub fn py_to_json(obj: &Bound<'_, PyAny>) -> serde_json::Value {
     if obj.is_none() {
@@ -223,4 +226,84 @@ pub fn json_to_py<'py>(py: Python<'py>, val: &serde_json::Value) -> PyResult<Bou
             Ok(dict.into_any())
         }
     }
+}
+
+/// Validate and convert a slice of `i64` values into non-negative `usize` indices.
+pub fn extract_usize_slice(slice: &[i64]) -> PyResult<Vec<usize>> {
+    slice
+        .iter()
+        .map(|&i| {
+            usize::try_from(i)
+                .map_err(|_| PyValueError::new_err(format!("negative index {i} is not allowed")))
+        })
+        .collect()
+}
+
+/// Validate and convert a 1D `i64` NumPy array into non-negative `usize` indices.
+pub fn extract_usize_indices(arr: &PyReadonlyArray1<'_, i64>) -> PyResult<Vec<usize>> {
+    extract_usize_slice(arr.as_slice()?)
+}
+
+/// Validate and convert an optional 1D `i64` NumPy array into non-negative `usize` indices.
+pub fn extract_opt_usize_indices(
+    arr: &Option<PyReadonlyArray1<'_, i64>>,
+) -> PyResult<Option<Vec<usize>>> {
+    arr.as_ref().map(extract_usize_indices).transpose()
+}
+
+/// Convert an optional Python `dict` of JSON-compatible attributes into a [`serde_json::Map`].
+pub fn attrs_from_py(
+    attrs: Option<&Bound<'_, PyDict>>,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut m = serde_json::Map::new();
+    if let Some(d) = attrs {
+        for (k, v) in d.iter() {
+            if let Ok(ks) = k.extract::<String>() {
+                m.insert(ks, py_to_json(&v));
+            }
+        }
+    }
+    m
+}
+
+/// Convert a [`serde_json::Map`] of attributes into a Python `dict`.
+pub fn attrs_to_py<'py>(
+    py: Python<'py>,
+    attrs: &serde_json::Map<String, serde_json::Value>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    for (k, v) in attrs {
+        d.set_item(k, json_to_py(py, v)?)?;
+    }
+    Ok(d)
+}
+
+/// Extract scalar `f64` time variables from an optional Python `dict`.
+pub fn extract_time_variables(tv: Option<&Bound<'_, PyDict>>) -> PyResult<BTreeMap<String, f64>> {
+    let mut tv_map = BTreeMap::new();
+    if let Some(tvd) = tv {
+        for (k, v) in tvd.iter() {
+            let ks: String = k.extract()?;
+            if let Ok(fv) = v.extract::<f64>() {
+                tv_map.insert(ks, fv);
+            }
+        }
+    }
+    Ok(tv_map)
+}
+
+/// Convert an `interval -> {name -> value}` time-variables map into nested Python dicts.
+pub fn time_variables_to_py<'py>(
+    py: Python<'py>,
+    tv: BTreeMap<i64, BTreeMap<String, f64>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let outer = PyDict::new(py);
+    for (iv, map) in tv {
+        let inner = PyDict::new(py);
+        for (k, v) in map {
+            inner.set_item(k, v)?;
+        }
+        outer.set_item(iv, inner)?;
+    }
+    Ok(outer)
 }

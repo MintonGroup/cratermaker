@@ -5,7 +5,7 @@ How it works
 ------------
 1. Examples remain clean user-facing scripts (no environment checks or Sphinx boilerplate).
 2. Any gallery example calling ``show3d()`` or instantiating ``Simulation(...)`` with a real surface
-   (i.e. excluding dummy ``gridlevel=0`` setups) is automatically managed by this extension. This can
+   (i.e. excluding dummy ``grid_level=0`` setups) is automatically managed by this extension. This can
    also be overridden per file with a ``# cratermaker: prerender=true|false`` comment.
 3. Local pre-render build (``make -C docs prerender`` or ``CRATERMAKER_PRERENDER=1``):
    - Unchanged examples with an up-to-date cache in ``docs/_prerendered/`` are restored first so only new or
@@ -72,7 +72,7 @@ def _is_zero_literal(node: ast.AST) -> bool:
 
 
 def _calls_full_simulation(tree: ast.AST) -> bool:
-    """Return True if ``tree`` calls ``Simulation(...)`` without a dummy ``gridlevel=0`` argument."""
+    """Return True if ``tree`` calls ``Simulation(...)`` without a dummy ``grid_level=0`` / ``gridlevel=0`` argument."""
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -82,17 +82,19 @@ def _calls_full_simulation(tree: ast.AST) -> bool:
         )
         if not is_sim:
             continue
-        has_dummy_grid = any(kw.arg == "gridlevel" and _is_zero_literal(kw.value) for kw in node.keywords)
+        has_dummy_grid = any(
+            kw.arg in ("grid_level", "gridlevel") and _is_zero_literal(kw.value) for kw in node.keywords
+        )
         if not has_dummy_grid:
             return True
     return False
 
 
 def compute_text_md5(source: str | bytes) -> str:
-    """
+    r"""
     Compute the text-mode MD5 checksum matching ``sphinx_gallery.gen_rst.get_md5sum(..., mode="t")``.
 
-    Universal newline translation converts ``\\r\\n`` and ``\\r`` to ``\\n`` so hashes match across platforms
+    Universal newline translation converts ``\r\n`` and ``\r`` to ``\n`` so hashes match across platforms
     without requiring ``sphinx_gallery`` to be imported in standalone/hook mode.
     """
     if isinstance(source, bytes):
@@ -100,7 +102,7 @@ def compute_text_md5(source: str | bytes) -> str:
     else:
         raw_text = source
     normalized = io.StringIO(raw_text, newline=None).read()
-    return hashlib.md5(normalized.encode("utf-8", errors="surrogateescape")).hexdigest()
+    return hashlib.md5(normalized.encode("utf-8", errors="surrogateescape"), usedforsecurity=False).hexdigest()
 
 
 def _file_text_md5(src_file: Path) -> str:
@@ -151,9 +153,10 @@ def _is_lfs_pointer(file_path: Path) -> bool:
             return False
         with file_path.open("rb") as f:
             header = f.read(len(_LFS_POINTER_PREFIX))
-        return header == _LFS_POINTER_PREFIX
     except OSError:
         return False
+    else:
+        return header == _LFS_POINTER_PREFIX
 
 
 def _matching_images(images_dir: Path, stem: str) -> list[Path]:
@@ -182,7 +185,7 @@ def _iter_gallery_pairs(app: Sphinx) -> list[tuple[Path, Path]]:
         examples_dirs = [examples_dirs]
     if isinstance(gallery_dirs, (str, Path)):
         gallery_dirs = [gallery_dirs]
-    return [((srcdir / ex).resolve(), (srcdir / gal).resolve()) for ex, gal in zip(examples_dirs, gallery_dirs)]
+    return [((srcdir / ex).resolve(), (srcdir / gal).resolve()) for ex, gal in zip(examples_dirs, gallery_dirs, strict=True)]
 
 
 def _iter_prerender_candidates(examples_root: Path) -> list[tuple[Path, bool]]:
@@ -421,8 +424,13 @@ def save_prerendered_examples(app: Sphinx) -> None:
 
             for img in images:
                 shutil.copy2(img, cache_dir / "images" / img.name)
-            for thumb in _matching_thumbs(target_dir / "images" / "thumb", stem):
-                shutil.copy2(thumb, cache_dir / "images" / "thumb" / thumb.name)
+            # Sphinx-Gallery rewrites the thumbnail on every run but never deletes one with another extension (e.g. a
+            # broken_example .png left behind by a failed run once the fixed example produces a .gif), and it prefers
+            # .png when several exist. Cache only the newest thumbnail so a stale one cannot shadow it.
+            thumbs = _matching_thumbs(target_dir / "images" / "thumb", stem)
+            if thumbs:
+                newest = max(thumbs, key=lambda p: p.stat().st_mtime)
+                shutil.copy2(newest, cache_dir / "images" / "thumb" / newest.name)
 
             saved_count += 1
 

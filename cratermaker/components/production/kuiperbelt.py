@@ -2,21 +2,17 @@
 
 from __future__ import annotations
 
-import math
 from typing import Any
 
-import numpy as np
-from numpy.random import Generator
-from numpy.typing import ArrayLike
-
-from cratermaker.components.production import Production
+from cratermaker.bindings import production_bindings
+from cratermaker.components.production import ModelProduction, Production
 from cratermaker.components.target import Target
-from cratermaker.constants import FloatLike
+from cratermaker.core.rng import Rng
 from cratermaker.utils.general_utils import parameter
 
 
 @Production.register("kuiperbelt")
-class KuiperBeltProduction(Production):
+class KuiperBeltProduction(ModelProduction):
     r"""
     Kuiper Belt knee-and-elbow projectile production model (Singer et al., 2019 [#kb_s19]_; Greenstreet et al., 2019 [#kb_g19]_).
 
@@ -48,25 +44,19 @@ class KuiperBeltProduction(Production):
     .. [#kb_r17] Robbins, S.J., Singer, K.N., Bray, V.J., Schenk, P., Lauer, T.R., Weaver, H.A., et al., 2017. Craters of the Pluto-Charon system. Icarus 287, 187-206. `doi:10.1016/j.icarus.2016.09.027 <https://doi.org/10.1016/j.icarus.2016.09.027>`_
     """
 
-    # Cumulative flux of d >= 2 km projectiles per m^2 per My:
+    # Cumulative flux of d >= 2 km projectiles per m^2 per My, by body (in Rust: production_bindings.kuiper_belt_elbow_fluxes):
     # Arrokoth: 0.017 / Gyr / (4*pi*(10e3)^2 m^2) * 1e-3 Gyr/My = 1.3528e-14 m^-2 My^-1
     # Pluto: ~0.5x Arrokoth flux per unit area (Greenstreet et al., 2019 Section 3.3)
     # Charon: 0.16 * (R_Pluto / R_Charon)^2 * Pluto flux per unit area
-    _ELBOW_FLUX_PER_M2_PER_MY: dict[str, float] = {
-        "Arrokoth": 0.017e-3 / (4.0 * math.pi * (10.0e3) ** 2),
-        "Pluto": 0.5 * (0.017e-3 / (4.0 * math.pi * (10.0e3) ** 2)),
-        "Charon": 0.16 * ((1188.3 / 606.0) ** 2) * 0.5 * (0.017e-3 / (4.0 * math.pi * (10.0e3) ** 2)),
-    }
-
-    _SOLAR_SYSTEM_AGE_MY: float = 4560.0
-    _MIN_TAU_MY: float = 10.0
+    _ELBOW_FLUX_PER_M2_PER_MY: dict[str, float] = production_bindings.kuiper_belt_elbow_fluxes()
 
     def __init__(
         self,
         version: str | None = None,
         chronology: str = "constant",
+        chronology_mode: str | None = None,
         target: Target | str | None = None,
-        rng: Generator | None = None,
+        rng: Rng | None = None,
         rng_seed: int | None = None,
         rng_state: dict | None = None,
         **kwargs: Any,
@@ -83,9 +73,9 @@ class KuiperBeltProduction(Production):
             2019 over the last 4 Gyr) or ``"decay"`` (:math:`t^{-1}` decline from 4.56 Ga).
         target : Target | str | None, optional
             Target body associated with this production model.
-        rng : numpy.random.Generator | None
+        rng : cratermaker.Rng | None
             |rng|
-        rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+        rng_seed : int, optional
             |rng_seed|
         rng_state : dict, optional
             |rng_state|
@@ -101,6 +91,13 @@ class KuiperBeltProduction(Production):
         if version is None:
             version = target_obj.name if target_obj.name in self._ELBOW_FLUX_PER_M2_PER_MY else "Pluto"
 
+        if chronology_mode is not None:
+            chronology = chronology_mode
+
+        object.__setattr__(self, "_generator_type", "projectile")
+        self.version = version
+        self.chronology_mode = chronology
+
         super().__init__(
             target=target_obj,
             rng=rng,
@@ -109,8 +106,6 @@ class KuiperBeltProduction(Production):
             **kwargs,
         )
         self.generator_type = "projectile"
-        self.version = version
-        self.chronology_mode = chronology
 
     def __str__(self) -> str:
         str_repr = super().__str__()
@@ -152,69 +147,7 @@ class KuiperBeltProduction(Production):
             raise ValueError(f"chronology must be 'constant' or 'decay', got {value!r}")
         self._chronology_mode = low
 
-    def _chronology(
-        self,
-        time_start: FloatLike | ArrayLike,
-        time_end: FloatLike | ArrayLike,
-        **kwargs: Any,
-    ) -> FloatLike | ArrayLike:
-        """
-        Compute the time-integrated impact flux factor relative to 1 My at present day.
-
-        Parameters
-        ----------
-        time_start : FloatLike or ArrayLike
-            Starting age in My before present.
-        time_end : FloatLike or ArrayLike
-            Ending age in My before present.
-        **kwargs : Any
-            |kwargs|
-
-        Returns
-        -------
-        FloatLike or ArrayLike
-            Equivalent duration in My at the present-day impact rate.
-        """
-        if self.chronology_mode == "constant":
-            return time_start - time_end
-        tau0 = self._SOLAR_SYSTEM_AGE_MY
-        tau_start = np.maximum(tau0 - np.asarray(time_start, dtype=np.float64), self._MIN_TAU_MY)
-        tau_end = np.maximum(tau0 - np.asarray(time_end, dtype=np.float64), self._MIN_TAU_MY)
-        res = tau0 * np.log(tau_end / tau_start)
-        if np.ndim(time_start) == 0 and np.ndim(time_end) == 0:
-            return float(res)
-        return res
-
-    def _csfd(self, diameter: FloatLike | ArrayLike, **kwargs: Any) -> FloatLike | ArrayLike:
-        """
-        Cumulative projectile size-frequency distribution per m² per My at present day.
-
-        Parameters
-        ----------
-        diameter : FloatLike or ArrayLike
-            Projectile diameter(s) in meters.
-        **kwargs : Any
-            |kwargs|
-
-        Returns
-        -------
-        FloatLike or ArrayLike
-            Cumulative number of projectiles larger than ``diameter`` per m² per My.
-        """
-        is_scalar = np.ndim(diameter) == 0
-        d_km = np.asarray(diameter, dtype=np.float64) * 1.0e-3
-        n_elbow = self._ELBOW_FLUX_PER_M2_PER_MY[self.version]
-        # Continuous piecewise power law: b = 5*alpha -> 0.75 (d <= 2 km), 2.0 (2 < d <= 100 km), 4.0 (d > 100 km)
-        n_knee = n_elbow * (100.0 / 2.0) ** (-2.0)
-        flux = np.where(
-            d_km <= 2.0,
-            n_elbow * (d_km / 2.0) ** (-0.75),
-            np.where(
-                d_km <= 100.0,
-                n_elbow * (d_km / 2.0) ** (-2.0),
-                n_knee * (d_km / 100.0) ** (-4.0),
-            ),
-        )
-        if is_scalar:
-            return float(flux)
-        return flux
+    @property
+    def _model(self) -> production_bindings.ProductionModel:
+        """The Rust model: the knee-and-elbow size distribution of this body, at a constant or decaying impact rate."""
+        return production_bindings.ProductionModel.kuiper_belt(self.version, self.chronology_mode == "decay")

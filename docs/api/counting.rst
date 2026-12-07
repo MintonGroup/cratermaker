@@ -11,15 +11,16 @@ The ``Counting`` class contains methods for counting craters and tracking size-f
 Available Implementations
 *************************
 
-+----------------------------------------------------------------------+---------------+------------------------------------------+
-| Class                                                                | Argument name | Example Usage                            |
-+======================================================================+===============+==========================================+
-| :py:class:`~cratermaker.components.counting.depthcount.DepthCount`   | "depthcount"  | counting = Counting.maker("depthcount")  |
-+----------------------------------------------------------------------+---------------+------------------------------------------+
++----------------------------------------------------------------------+---------------+------------------------------------+
+| Class                                                                | Argument name | Example Usage                      |
++======================================================================+===============+====================================+
+| :py:class:`~cratermaker.components.counting.depthcount.DepthCount`   | "depthcount"  | counting = Counting("depthcount")  |
++----------------------------------------------------------------------+---------------+------------------------------------+
 
 
 .. autoclass:: cratermaker.components.counting.Counting
     :members:
+    :inherited-members: CratermakerBase, ComponentBase, ABC, object
     :undoc-members:
     :no-index-entry:
 

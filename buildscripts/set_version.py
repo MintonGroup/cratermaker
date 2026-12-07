@@ -23,6 +23,7 @@ _version_utils = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_version_utils)
 FALLBACK_VERSION = _version_utils.FALLBACK_VERSION
 git_version = _version_utils.git_version
+to_cargo_semver = _version_utils.to_cargo_semver
 
 
 def write_version_files(
@@ -37,11 +38,12 @@ def write_version_files(
     print(f"Wrote {version_file} with version: {version}")
 
     if update_cargo:
+        cargo_version = to_cargo_semver(version)
         workspace_cargo = repo_root / "Cargo.toml"
         cargo_contents = workspace_cargo.read_text(encoding="utf-8")
         new_cargo_contents, n_subs = re.subn(
             r'(\[workspace\.package\][^\[]*?^\s*version\s*=\s*)".*?"',
-            rf'\1"{version}"',
+            rf'\1"{cargo_version}"',
             cargo_contents,
             count=1,
             flags=re.MULTILINE | re.DOTALL,
@@ -49,7 +51,7 @@ def write_version_files(
         if n_subs == 0:
             raise RuntimeError(f"Could not find [workspace.package] version in {workspace_cargo}")
         workspace_cargo.write_text(new_cargo_contents, encoding="utf-8")
-        print(f"Updated {workspace_cargo} [workspace.package] to version: {version}")
+        print(f"Updated {workspace_cargo} [workspace.package] to version: {cargo_version}")
 
     return version
 

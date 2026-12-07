@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -69,63 +72,43 @@ def _cmd_plot(args: argparse.Namespace) -> int:
     return 0
 
 
+def _find_gui_binary(repo_root: Path | None = None) -> Path | None:
+    """Locate ``cratermaker-gui`` on ``PATH`` or under ``<repo_root>/target/{release,debug}/``."""
+    on_path = shutil.which("cratermaker-gui")
+    if on_path is not None:
+        return Path(on_path)
+
+    root = Path(__file__).resolve().parents[1] if repo_root is None else Path(repo_root)
+    exe_name = "cratermaker-gui.exe" if sys.platform == "win32" else "cratermaker-gui"
+    for profile in ("release", "debug"):
+        candidate = root / "target" / profile / exe_name
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def _cmd_gui(args: argparse.Namespace) -> int:
+    gui_bin = _find_gui_binary()
+    if gui_bin is None:
+        print(
+            "[ERROR] 'cratermaker-gui' executable was not found on PATH or in target/{release,debug}/.\n"
+            "Build and launch it from a Cratermaker source checkout with:\n"
+            "  cargo run --release -p cratermaker-gui",
+            file=sys.stderr,
+        )
+        return 1
+
+    forwarded = list(getattr(args, "gui_args", None) or [])
+    if forwarded[:1] == ["--"]:
+        forwarded = forwarded[1:]
+    proc = subprocess.run([str(gui_bin), *forwarded], check=False)  # noqa: S603
+    return int(proc.returncode)
+
+
 def _cmd_migrate(args: argparse.Namespace) -> int:
-    from cratermaker.utils.migrate_storage import migrate_counting_storage, migrate_surface_storage
+    from cratermaker.utils.migrate_storage import run_migration_cli
 
-    shard_size = None if args.shard_size <= 0 else args.shard_size
-    verify_opt: bool | str = {"sample": True, "all": "all", "none": False}[args.verify]
-
-    exit_code = 0
-    for p in args.paths:
-        if not args.counting_only:
-            try:
-                res = migrate_surface_storage(
-                    p,
-                    shard_size=shard_size,
-                    storage_precision=args.precision,
-                    verify=verify_opt,
-                    remove_legacy=args.remove_legacy,
-                    overwrite=args.overwrite,
-                    show_progress=not args.quiet,
-                )
-                print(
-                    f"[OK surface] {res['zarr_store_path']} | {res['n_intervals']} intervals -> {res['n_shards']} shards | "
-                    f"{res['original_bytes'] / 1e6:.2f} MB -> {res['zarr_bytes'] / 1e6:.2f} MB "
-                    f"({res['compression_ratio']:.2f}x) | {res['elapsed_seconds']:.1f}s | "
-                    f"verified={res['verified']} | removed_legacy={res['removed_legacy_files']}"
-                )
-            except FileNotFoundError:
-                if args.surface_only:
-                    print(f"[ERROR surface] {p}: No legacy surface*.nc files found", file=sys.stderr)
-                    exit_code = 1
-            except Exception as exc:
-                print(f"[ERROR surface] {p}: {exc}", file=sys.stderr)
-                exit_code = 1
-
-        if not args.surface_only:
-            try:
-                res = migrate_counting_storage(
-                    p,
-                    shard_size=shard_size,
-                    verify=verify_opt,
-                    remove_legacy=args.remove_legacy,
-                    overwrite=args.overwrite,
-                    show_progress=not args.quiet,
-                )
-                print(
-                    f"[OK counting] {res['parquet_store_path']} | {res['n_intervals']} intervals -> {res['n_parquet_files']} parquet files | "
-                    f"{res['original_bytes'] / 1e6:.2f} MB -> {res['parquet_bytes'] / 1e6:.2f} MB "
-                    f"({res['compression_ratio']:.2f}x) | {res['elapsed_seconds']:.1f}s | "
-                    f"verified={res['verified']} | removed_legacy={res['removed_legacy_files']}"
-                )
-            except FileNotFoundError:
-                if args.counting_only:
-                    print(f"[ERROR counting] {p}: No legacy counting *.nc files found", file=sys.stderr)
-                    exit_code = 1
-            except Exception as exc:
-                print(f"[ERROR counting] {p}: {exc}", file=sys.stderr)
-                exit_code = 1
-    return exit_code
+    return run_migration_cli(args)
 
 
 def _dir_size_mb(path: Path) -> float:
@@ -149,18 +132,19 @@ def _cmd_info(args: argparse.Namespace) -> int:
     print(f"Simulation: {simdir}")
     cfg_file = simdir / "cratermaker.yaml"
     if cfg_file.exists():
-        with cfg_file.open() as f:
+        with cfg_file.open(encoding="utf-8") as f:
             cfg = yaml.safe_load(f) or {}
         print(f"  Target     : {cfg.get('target', 'unknown')}")
         print(f"  Surface    : {cfg.get('surface', 'unknown')} ({cfg.get('surface_config', {})})")
         print(f"  Morphology : {cfg.get('morphology', 'unknown')}")
         print(f"  Interval   : {cfg.get('interval', 'unknown')} (elapsed={cfg.get('elapsed_time')} My, time={cfg.get('time')} My BP)")
 
-    sdir = simdir / "surface"
+    data_dir = simdir / "data"
+    sdir = data_dir if (data_dir / "surface.zarr").exists() or (data_dir / "grid.zarr").exists() else (simdir / "surface")
     if sdir.is_dir():
         zarr_idx = sdir / "surface.zarr" / "cratermaker_index.json"
         if zarr_idx.exists():
-            m = json.loads(zarr_idx.read_text())
+            m = json.loads(zarr_idx.read_text(encoding="utf-8"))
             n_iv = sum(len(s["intervals"]) for s in m.get("shards", []))
             n_sh = len(m.get("shards", []))
             prec = m.get("storage_precision")
@@ -172,14 +156,16 @@ def _cmd_info(args: argparse.Namespace) -> int:
             legacy = list(sdir.glob("surface[0-9]*.nc"))
             size_mb = sum(f.stat().st_size for f in legacy) / 1e6
             print(f"  Surface db : Legacy NetCDF ({len(legacy)} files, {size_mb:.2f} MB)")
-        if (sdir / "grid.nc").exists():
-            print(f"  Grid file  : grid.nc ({_dir_size_mb(sdir / 'grid.nc'):.2f} MB)")
+        if (sdir / "grid.zarr").exists():
+            print(f"  Grid store : grid.zarr ({_dir_size_mb(sdir / 'grid.zarr'):.2f} MB)")
+        elif (sdir / "grid.nc").exists():
+            print(f"  Grid file  : grid.nc, legacy ({_dir_size_mb(sdir / 'grid.nc'):.2f} MB)")
 
-    cdir = simdir / "counting"
+    cdir = data_dir if (data_dir / "craters.parquet").exists() else (simdir / "counting")
     if cdir.is_dir():
         pq_idx = cdir / "craters.parquet" / "cratermaker_counting_index.json"
         if pq_idx.exists():
-            m = json.loads(pq_idx.read_text())
+            m = json.loads(pq_idx.read_text(encoding="utf-8"))
             print(
                 f"  Counting db: Parquet ({len(m.get('observed_intervals', []))} observed, "
                 f"{len(m.get('emplaced_intervals', []))} emplaced intervals, "
@@ -210,7 +196,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "show3d",
         help="Open an interactive 3D PyVista viewer for a saved simulation.",
     )
-    p_show3d.add_argument("simdir", nargs="?", type=Path, default=Path("."), help="Simulation directory (default: .).")
+    p_show3d.add_argument("simdir", nargs="?", type=Path, default=Path(), help="Simulation directory (default: .).")
     p_show3d.add_argument("-i", "--interval", type=int, default=None, help="Initial interval (default: latest).")
     p_show3d.add_argument("-v", "--variable", dest="variable_name", type=str, default=None, help="Face variable to color the surface.")
     p_show3d.add_argument("--cmap", type=str, default=None, help="Colormap name.")
@@ -225,7 +211,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "plot",
         help="Generate a 2D map or hillshade plot of a saved simulation.",
     )
-    p_plot.add_argument("simdir", nargs="?", type=Path, default=Path("."), help="Simulation directory (default: .).")
+    p_plot.add_argument("simdir", nargs="?", type=Path, default=Path(), help="Simulation directory (default: .).")
     p_plot.add_argument("-i", "--interval", type=int, default=None, help="Interval to plot (default: latest).")
     p_plot.add_argument("--style", dest="plot_style", choices=["hillshade", "map"], default="hillshade", help="Plot style (default: hillshade).")
     p_plot.add_argument("-v", "--variable", dest="variable_name", type=str, default=None, help="Face variable to plot.")
@@ -254,20 +240,53 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p_mig.add_argument("--quiet", action="store_true", help="Disable progress bars.")
     p_mig.set_defaults(func=_cmd_migrate)
 
+    # gui
+    p_gui = subparsers.add_parser(
+        "gui",
+        help="Launch the native Rust 3D desktop workbench (cratermaker-gui).",
+    )
+    p_gui.add_argument(
+        "gui_args",
+        nargs=argparse.REMAINDER,
+        help="Optional arguments forwarded directly to cratermaker-gui.",
+    )
+    p_gui.set_defaults(func=_cmd_gui)
+
     # info
     p_info = subparsers.add_parser(
         "info",
         help="Show summary metadata and storage stats for a saved simulation.",
     )
-    p_info.add_argument("simdir", nargs="?", type=Path, default=Path("."), help="Simulation directory (default: .).")
+    p_info.add_argument("simdir", nargs="?", type=Path, default=Path(), help="Simulation directory (default: .).")
     p_info.set_defaults(func=_cmd_info)
 
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    """
+    Execute the ``cratermaker`` command-line interface.
+
+    Parameters
+    ----------
+    argv : list[str] or None, optional
+        Command-line arguments excluding the program name. When ``None``, ``sys.argv[1:]`` is used.
+
+    Returns
+    -------
+    int
+        Process exit status code (``0`` on success, non-zero on error).
+    """
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
     parser = _build_arg_parser()
-    args = parser.parse_args(argv)
+    if raw_argv[:1] == ["gui"] and raw_argv[1:] not in (["-h"], ["--help"]):
+        args = parser.parse_args(["gui"])
+        extra = raw_argv[1:]
+        if extra[:1] == ["--"]:
+            extra = extra[1:]
+        args.gui_args = extra
+    else:
+        args = parser.parse_args(raw_argv)
     return int(args.func(args))
 
 

@@ -177,6 +177,37 @@ div.bd-header-announcement {
   margin-top: 10px;
 }
 
+/* Landing page cards: small image beside the text instead of a full-width image on top */
+.sd-card.landing-card {
+  flex-direction: row;
+  align-items: center;
+}
+
+.sd-card.landing-card .sd-card-img-top {
+  width: 25% !important;
+  min-width: 80px;
+  flex: none;
+  margin: 0 0 0 1rem;
+}
+
+.sd-card.landing-card .sd-card-body {
+  flex: 1;
+}
+
+/* Funding acknowledgement at the bottom of the landing page */
+.funding {
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+  margin-top: 3rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--pst-color-border);
+}
+
+.funding p {
+  margin: 0;
+}
+
 
 /* Hide ToC on mobile */
 @media (max-width: 1200px) {
@@ -249,4 +280,206 @@ html[data-theme="dark"] .bd-footer .prev-next-area a p.prev-next-title {
 
 [data-theme="dark"] .bd-footer .prev-next-area a {
   color: var(--cm-blue-gray) !important;
+}
+
+/* ==========================================================================
+   Landing-page Platform-Aware Desktop Installer Hero & Split Button
+   ========================================================================== */
+.cm-download-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem 1.5rem;
+  margin: 1.25rem 0 1.75rem 0;
+  padding: 1.15rem 1.4rem;
+  border-radius: 10px;
+  border: 1px solid rgba(74, 90, 106, 0.28);
+  background: linear-gradient(135deg, rgba(64, 102, 141, 0.08), rgba(74, 90, 106, 0.03));
+}
+
+[data-theme="dark"] .cm-download-hero {
+  border-color: rgba(168, 176, 184, 0.22);
+  background: linear-gradient(135deg, rgba(64, 102, 141, 0.2), rgba(27, 33, 44, 0.55));
+}
+
+.cm-download-hero-copy {
+  flex: 1 1 280px;
+}
+
+.cm-download-hero-title {
+  margin: 0 0 0.2rem 0;
+  font-size: 1.08rem;
+  font-weight: 600;
+}
+
+.cm-download-hero-desc {
+  margin: 0;
+  font-size: 0.9rem;
+  opacity: 0.86;
+}
+
+.cm-download-hero-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.4rem;
+}
+
+@media (max-width: 768px) {
+  .cm-download-hero-actions {
+    align-items: stretch;
+    width: 100%;
+  }
+}
+
+.cm-download-split {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+}
+
+.cm-download-btn-main {
+  display: inline-flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0.58rem 1.15rem;
+  background-color: #32485e;
+  color: #f6f8fa !important;
+  text-decoration: none !important;
+  border-radius: 7px 0 0 7px;
+  border: 1px solid #26384a;
+  line-height: 1.2;
+  transition: background-color 0.15s ease;
+}
+
+.cm-download-btn-main:hover,
+.cm-download-btn-main:focus {
+  background-color: #40668d;
+  color: #ffffff !important;
+  text-decoration: none !important;
+}
+
+.cm-download-btn-label {
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.cm-download-btn-sub {
+  font-size: 0.74rem;
+  opacity: 0.84;
+  margin-top: 0.12rem;
+}
+
+.cm-download-btn-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 0.78rem;
+  background-color: #2b3e52;
+  color: #f6f8fa;
+  border: 1px solid #26384a;
+  border-left: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 0 7px 7px 0;
+  cursor: pointer;
+  font-size: 0.85rem;
+  transition: background-color 0.15s ease;
+}
+
+.cm-download-btn-toggle:hover,
+.cm-download-btn-toggle:focus {
+  background-color: #40668d;
+}
+
+.cm-download-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 310px;
+  z-index: 1050;
+  border-radius: 8px;
+  padding: 0.35rem 0;
+  background-color: #ffffff;
+  border: 1px solid rgba(65, 64, 66, 0.22);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18);
+}
+
+[data-theme="dark"] .cm-download-menu {
+  background-color: #1e2430;
+  border-color: rgba(194, 196, 198, 0.24);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+
+.cm-download-menu-header {
+  padding: 0.35rem 0.85rem;
+  font-size: 0.73rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  opacity: 0.68;
+}
+
+.cm-download-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.45rem 0.85rem;
+  font-size: 0.86rem;
+  text-decoration: none !important;
+  color: var(--cm-charcoal-gray) !important;
+}
+
+[data-theme="dark"] .cm-download-menu-item {
+  color: var(--cm-pale-smoke) !important;
+}
+
+.cm-download-menu-item:hover,
+.cm-download-menu-item:focus {
+  background-color: rgba(64, 102, 141, 0.12);
+}
+
+[data-theme="dark"] .cm-download-menu-item:hover,
+[data-theme="dark"] .cm-download-menu-item:focus {
+  background-color: rgba(64, 102, 141, 0.28);
+}
+
+.cm-download-menu-item.is-active {
+  font-weight: 600;
+}
+
+.cm-download-menu-badge {
+  font-family: var(--pst-font-family-monospace, monospace);
+  font-size: 0.74rem;
+  padding: 0.08rem 0.4rem;
+  border-radius: 4px;
+  background-color: rgba(74, 90, 106, 0.14);
+}
+
+[data-theme="dark"] .cm-download-menu-badge {
+  background-color: rgba(194, 196, 198, 0.16);
+}
+
+.cm-download-menu-footer {
+  margin-top: 0.25rem;
+  padding-top: 0.25rem;
+  border-top: 1px solid rgba(128, 128, 128, 0.2);
+}
+
+.cm-download-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+  font-size: 0.8rem;
+}
+
+.cm-download-version {
+  opacity: 0.8;
+}
+
+/* Keep videos inside their column (used on the History page grids) */
+.sphinx-contrib-video-container video {
+  max-width: 100%;
+  height: auto;
 }

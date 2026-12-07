@@ -84,8 +84,27 @@ This example demonstrates how to use the DataSurface to fetch real DEM data for 
 
 
 
+.. rst-class:: sphx-glr-script-out
+
+ .. code-block:: none
+
+    Creating a new grid
+    Center of local region: (-38.008699999999976, 8.121)
+    Radius of local region: 50.00 km
+    Local region pixel size: 236.9 m
+    Reading DEM files:
+      https://pds-geosciences.wustl.edu/lro/lro-l-lola-3-rdr-v1/lrolol_1xxx/data/lola_gdr/cylindrical/float_img/ldem_128_float.xml
+    Generated 140279 points in the local region.
+    Generated 47086 points in the superdomain region.
+    Reading global DEM file:
+      https://pds-geosciences.wustl.edu/lro/lro-l-lola-3-rdr-v1/lrolol_1xxx/data/lola_gdr/cylindrical/float_img/ldem_4_float.xml
 
 
+
+
+
+
+|
 
 .. code-block:: Python
 
@@ -109,7 +128,7 @@ This example demonstrates how to use the DataSurface to fetch real DEM data for 
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 4.646 seconds)
+   **Total running time of the script:** (1 minutes 5.504 seconds)
 
 
 .. _sphx_glr_download_auto_examples_01-simulation_and_visualization_1.5-Kepler_crater_datasurface.py:

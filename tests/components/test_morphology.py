@@ -3,7 +3,7 @@ import unittest
 
 import numpy as np
 
-from cratermaker import Crater, Simulation
+from cratermaker import Crater, Rng, Simulation
 from cratermaker.components.morphology import Morphology
 from cratermaker.components.surface import Surface
 from cratermaker.components.target import Target
@@ -18,22 +18,20 @@ class TestMorphology(unittest.TestCase):
         self.pix = self.target.radius / 10.0
         self.gridlevel = 5
 
-        self.dummy_crater = Crater.maker(
+        self.dummy_crater = Crater(
             location=(0.0, 0.0),
             diameter=100000.0,
         )
 
     def test_rim_floor_correlation(self):
         """The scatter of the rim height and floor depth of simple craters is anticorrelated, and nominal craters have none."""
-        from cratermaker.components.morphology.basicmoon import _RIM_FLOOR_CORRELATION
-
         morphology = Morphology("basicmoon", seed=4)
-        craters = [morphology.Crater.maker(final_diameter=3e3, morphology=morphology, conserve_volume=False) for _ in range(400)]
+        craters = [morphology.Crater(final_diameter=3e3, morphology=morphology, conserve_volume=False) for _ in range(400)]
         rim = np.log([c.rim_height for c in craters])
         floor = np.log([-c.floor_elevation for c in craters])
-        self.assertAlmostEqual(np.corrcoef(rim, floor)[0, 1], _RIM_FLOOR_CORRELATION["simple"], delta=0.1)
+        self.assertAlmostEqual(np.corrcoef(rim, floor)[0, 1], -0.496, delta=0.1)
         nominal = [
-            morphology.Crater.maker(final_diameter=3e3, morphology=morphology, monte_carlo=False, conserve_volume=False)
+            morphology.Crater(final_diameter=3e3, morphology=morphology, monte_carlo=False, conserve_volume=False)
             for _ in range(2)
         ]
         self.assertEqual(nominal[0].rim_height, nominal[1].rim_height)
@@ -43,7 +41,7 @@ class TestMorphology(unittest.TestCase):
         """Nominal simple craters balance near frac_ejrim = 0.3, and taller rims adjust frac_ejrim and ejprofile smoothly."""
         morphology = Morphology("basicmoon", seed=12)
         for diameter in (200.0, 1e3, 2e3, 5e3, 10e3):
-            c = morphology.Crater.maker(final_diameter=diameter, morphology=morphology, monte_carlo=False)
+            c = morphology.Crater(final_diameter=diameter, morphology=morphology, monte_carlo=False)
             excavated = morphology.estimate_volume(c, include_crater=True, include_ejecta=False)
             deposit = c.frac_ejrim * 2 * np.pi * c.rim_height * c.radius**2 / (-c.ejprofile - 2)
             with self.subTest(diameter=diameter):
@@ -52,10 +50,10 @@ class TestMorphology(unittest.TestCase):
                 self.assertLess(c.frac_ejrim, 0.45)
 
         # Varying rim height across a factor of two produces a smooth, continuous change in frac_ejrim without collapsing to ~0
-        base = morphology.Crater.maker(final_diameter=2e3, morphology=morphology, monte_carlo=False, conserve_volume=False)
+        base = morphology.Crater(final_diameter=2e3, morphology=morphology, monte_carlo=False, conserve_volume=False)
         fracs = []
         for scale in np.linspace(0.7, 1.4, 8):
-            c = morphology.Crater.maker(
+            c = morphology.Crater(
                 final_diameter=2e3,
                 morphology=morphology,
                 monte_carlo=False,
@@ -107,12 +105,12 @@ class TestMorphology(unittest.TestCase):
     def test_floor_tilt(self):
         """The floor tilt is drawn unless given, kept on copies, zero for nominal craters, and tilts the floor as given."""
         morphology = Morphology("basicmoon", seed=2)
-        drawn = [morphology.Crater.maker(final_diameter=50e3, morphology=morphology).floor_tilt for _ in range(500)]
+        drawn = [morphology.Crater(final_diameter=50e3, morphology=morphology).floor_tilt for _ in range(500)]
         self.assertAlmostEqual(np.median(drawn), 0.43, delta=0.05)
-        given = morphology.Crater.maker(final_diameter=50e3, morphology=morphology, floor_tilt=2.0, floor_tilt_bearing=90.0)
+        given = morphology.Crater(final_diameter=50e3, morphology=morphology, floor_tilt=2.0, floor_tilt_bearing=90.0)
         copy = type(given)(crater=given)
         self.assertEqual((copy.floor_tilt, copy.floor_tilt_bearing), (2.0, 90.0))
-        self.assertEqual(morphology.Crater.maker(final_diameter=50e3, morphology=morphology, monte_carlo=False).floor_tilt, 0.0)
+        self.assertEqual(morphology.Crater(final_diameter=50e3, morphology=morphology, monte_carlo=False).floor_tilt, 0.0)
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             sim = Simulation(
@@ -178,7 +176,7 @@ class TestMorphology(unittest.TestCase):
                 rvals = np.linspace(0, 10, 1000)
                 bvals = np.zeros_like(rvals)
                 for radius in crater_radius_values:
-                    crater = Crater.maker(radius=radius)
+                    crater = Crater(radius=radius)
                     crater_shape = morphology.crater_profile(crater, rvals * radius, bvals)
                     self.assertTrue(
                         np.all(np.isfinite(crater_shape)),
@@ -196,7 +194,7 @@ class TestMorphology(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             surface = Surface(sim_dir=simdir, target=self.target, reset=True, grid_level=self.gridlevel)
             morphology = Morphology(morphology="realmoon", surface=surface)
-            crater = morphology.Crater.maker(diameter=50e3, location=(0.0, 0.0))
+            crater = morphology.Crater(diameter=50e3, location=(0.0, 0.0))
             rvals = np.full(36, crater.radius)
             bvals = np.linspace(0.0, 350.0, 36)
             ejecta = morphology.ejecta_profile(crater, rvals, bvals)
@@ -209,7 +207,7 @@ class TestMorphology(unittest.TestCase):
             surface = Surface(sim_dir=simdir, target=self.target, reset=True, grid_level=self.gridlevel)
             for model_name in morphology_models:
                 morphology = Morphology(morphology=model_name, surface=surface)
-                crater = morphology.Crater.maker(diameter=50e3, location=(0.0, 0.0))
+                crater = morphology.Crater(diameter=50e3, location=(0.0, 0.0))
                 rvals = np.linspace(0.0, 5.0 * crater.radius, 50)
                 bvals = np.linspace(0.0, 350.0, 50)
                 thickness, intensity = morphology.ejecta_distribution(crater, rvals, bvals)
@@ -227,7 +225,7 @@ class TestMorphology(unittest.TestCase):
                         sim_dir=simdir, target=self.target, reset=True, grid_level=self.gridlevel
                     )
                     morphology = Morphology(morphology=model_name, surface=surface, ejecta_truncation=5.0, seed=4321)
-                    craters = [morphology.Crater.maker(diameter=100e3, location=loc) for loc in locations]
+                    craters = [morphology.Crater(diameter=100e3, location=loc) for loc in locations]
                     face_sets = [set(np.asarray(morphology.overlap_function(c)[1]).tolist()) for c in craters]
                     self.assertTrue(
                         all(not (face_sets[i] & face_sets[j]) for i in range(len(face_sets)) for j in range(i)),
@@ -272,7 +270,7 @@ class TestMorphology(unittest.TestCase):
                     overwrite=True,
                 )
                 # 2 km simple crater has floor depth ~320 m, well shallower than 1000 m initial regolith
-                crater = sim.morphology.Crater.maker(diameter=2e3, location=(0.0, 0.0), monte_carlo=False)
+                crater = sim.morphology.Crater(diameter=2e3, location=(0.0, 0.0), monte_carlo=False)
                 sim.morphology.form_crater(crater)
 
                 region = sim.surface.extract_region(location=(0.0, 0.0), region_radius=2e3)
@@ -316,7 +314,7 @@ class TestMorphology(unittest.TestCase):
                 isfacedata=True,
                 overwrite=True,
             )
-            crater = sim.morphology.Crater.maker(diameter=2e3, location=(0.0, 0.0), monte_carlo=False)
+            crater = sim.morphology.Crater(diameter=2e3, location=(0.0, 0.0), monte_carlo=False)
             sim.morphology.form_crater(crater)
             self.assertTrue(np.all(sim.surface.regolith_thickness >= 0.0))
 
@@ -357,7 +355,7 @@ class TestMorphology(unittest.TestCase):
                     save_observed=False,
                     save_emplaced=False,
                 )
-                crater = sim.morphology.Crater.maker(diameter=50e3, location=(0.0, 0.0), monte_carlo=False)
+                crater = sim.morphology.Crater(diameter=50e3, location=(0.0, 0.0), monte_carlo=False)
                 sim.morphology.form_crater(crater)
                 self.assertTrue(np.all(sim.surface.regolith_thickness >= 0.0))
 
@@ -431,7 +429,7 @@ class TestMorphology(unittest.TestCase):
                     save_observed=False,
                     save_emplaced=False,
                 )
-                crater = sim.morphology.Crater.maker(diameter=50e3, location=(0.0, 0.0), monte_carlo=False)
+                crater = sim.morphology.Crater(diameter=50e3, location=(0.0, 0.0), monte_carlo=False)
                 sim.morphology.form_crater(crater)
                 self.assertGreater(np.max(np.abs(sim.surface.face_elevation)), 100.0)
                 np.testing.assert_array_equal(sim.surface.regolith_thickness, 0.0)
@@ -465,7 +463,7 @@ class TestMorphology(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             surface = Surface(sim_dir=simdir, target=self.target, reset=True, grid_level=self.gridlevel)
             morphology = Morphology(morphology="basicmoon", surface=surface, seed=42)
-            crater = morphology.Crater.maker(diameter=100e3, location=(0.0, 0.0), monte_carlo=False)
+            crater = morphology.Crater(diameter=100e3, location=(0.0, 0.0), monte_carlo=False)
             morphology.form_crater(crater)
 
             self.assertIn("regolith_thickness", surface.uxds.data_vars)
@@ -489,64 +487,71 @@ class TestMorphology(unittest.TestCase):
             surface = Surface(sim_dir=simdir, target=self.target, reset=True, grid_level=self.gridlevel)
             for model_name in morphology_models:
                 morphology = Morphology(morphology=model_name, surface=surface)
-                craters = [morphology.Crater.maker(diameter=150e3, location=(0.0, 0.0)) for _ in range(2)]
+                craters = [morphology.Crater(diameter=150e3, location=(0.0, 0.0)) for _ in range(2)]
                 with self.assertRaises(ValueError):
                     morphology.form_craters(craters)
 
+    _basicmoon = None
+
+    @staticmethod
+    def _morphometry(diameter, morphology_type, seed=0, nominal=True):
+        """The basicmoon morphometry of a crater as a dict, drawn without volume conservation (nominal unless `nominal` is False)."""
+        from cratermaker.bindings import basicmoon_bindings
+
+        if TestMorphology._basicmoon is None:
+            TestMorphology._basicmoon = Morphology("basicmoon")
+        settings = TestMorphology._basicmoon._morphometry_settings(nominal, False)
+        values = basicmoon_bindings.sample_basicmoon_morphometry(float(diameter), morphology_type, *settings, seed)
+        return dict(zip(basicmoon_bindings.morphometry_parameter_names(), values, strict=True))
+
     def test_peak_ring_layout(self):
         # Central peaks open into peak rings from 200 to 300 km, at a nearly constant fraction of the rim radius
-        from cratermaker.components.morphology.basicmoon import (
-            _PEAK_RING_D_REF,
-            _PEAK_RING_EXPONENT,
-            _PEAK_RING_RATIO,
-            peak_ring_layout,
-        )
+        def ring_radius(d):
+            return self._morphometry(d, "complex")["peak_ring_radius"]
 
-        self.assertEqual(peak_ring_layout(150e3), (0.0, 0.0))
-        fraction, ring_radius = peak_ring_layout(_PEAK_RING_D_REF)
-        self.assertEqual(fraction, 1.0)
-        self.assertAlmostEqual(ring_radius / (_PEAK_RING_D_REF / 2), _PEAK_RING_RATIO)
+        self.assertEqual(ring_radius(150e3), 0.0)
+        self.assertAlmostEqual(ring_radius(300e3) / 150e3, 0.460 * (300e3 / 340.2e3) ** 0.107)
         # The ring radius grows monotonically and continuously with diameter
         diameters = np.geomspace(150e3, 1500e3, 400)
-        radii = np.array([peak_ring_layout(d)[1] for d in diameters])
+        radii = np.array([ring_radius(d) for d in diameters])
         self.assertTrue(np.all(np.diff(radii) >= 0.0))
         self.assertLess(np.max(np.diff(radii)), 0.02 * radii[-1])
-        _, ring_radius = peak_ring_layout(900e3)
-        self.assertAlmostEqual(ring_radius / 450e3, _PEAK_RING_RATIO * (900e3 / _PEAK_RING_D_REF) ** _PEAK_RING_EXPONENT)
+        self.assertAlmostEqual(ring_radius(900e3) / 450e3, 0.460 * (900e3 / 340.2e3) ** 0.107)
 
     def test_ring_layout_capped_at_orientale(self):
         # Beyond Orientale, the ring ratios are not extrapolated and the scatter of the ring radii stays fixed in m
-        from cratermaker.components.morphology.basicmoon import _RING_DATA_MAX_DIAMETER, peak_ring_layout, scarp_layout
-
-        D0 = _RING_DATA_MAX_DIAMETER
-        self.assertAlmostEqual(peak_ring_layout(3 * D0)[1] / (1.5 * D0), peak_ring_layout(D0)[1] / (0.5 * D0))
-        for layout in (lambda d, rng: peak_ring_layout(d, rng=rng)[1], lambda d, rng: scarp_layout(d, "multiring", rng=rng)[0]):
+        D0 = 988.6e3
+        ring = self._morphometry(3 * D0, "complex")["peak_ring_radius"] / (1.5 * D0)
+        self.assertAlmostEqual(ring, self._morphometry(D0, "complex")["peak_ring_radius"] / (0.5 * D0))
+        for morphology_type, name in (("complex", "peak_ring_radius"), ("multiring", "scarp_radius")):
             spread = []
             for d in (D0, 3 * D0):
-                rng = np.random.default_rng(1)
-                radii = np.array([layout(d, rng) for _ in range(2000)])
-                spread.append(np.std(radii - np.mean(radii)))
+                radii = np.array([self._morphometry(d, morphology_type, seed=i, nominal=False)[name] for i in range(2000)])
+                spread.append(np.std(radii))
             self.assertLess(abs(spread[1] / spread[0] - 1.0), 0.1)
 
     def test_ring_scarp(self):
         # Only multiring basins have a ring scarp; its height grows in from 0 as they grow from 500 to 650 km in proportion to relief
-        from cratermaker.components.morphology.basicmoon import _SCARP, _nominal_nonsimple_relief, scarp_layout
+        def scarp(d, morphology_type="multiring"):
+            m = self._morphometry(d, morphology_type)
+            return m["scarp_radius"], m["scarp_height"], m["scarp_width"], m["rim_height"] - m["floor_elevation"]
 
-        self.assertEqual(scarp_layout(400e3, "complex"), (0.0, 0.0, 0.0))
-        self.assertEqual(scarp_layout(500e3, "multiring")[1], 0.0)
+        self.assertEqual(scarp(400e3, "complex")[:3], (0.0, 0.0, 0.0))
+        self.assertEqual(scarp(500e3)[1], 0.0)
         diameters = np.geomspace(500e3, 700e3, 50)
-        heights = [scarp_layout(d, "multiring")[1] for d in diameters]
+        heights = [scarp(d)[1] for d in diameters]
         self.assertTrue(np.all(np.diff(heights) >= 0.0))
-        self.assertAlmostEqual(heights[-1] / _nominal_nonsimple_relief(diameters[-1]), _SCARP["height_over_relief"])
+        _, height, _, relief = scarp(diameters[-1])
+        self.assertAlmostEqual(height / relief, 0.30)
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             surface = Surface(sim_dir=simdir, target=self.target, reset=True, grid_level=self.gridlevel)
             morphology = Morphology(morphology="basicmoon", surface=surface, seed=7)
-            crater = morphology.Crater.maker(diameter=1000e3, location=(0.0, 0.0))
+            crater = morphology.Crater(diameter=1000e3, location=(0.0, 0.0))
             self.assertTrue(crater.has_scarp)
             self.assertGreater(crater.peak_ring_radius, 0.0)
             # The scarp is a ridge added to the profile: its crest is at scarp_radius, scarp_height above the profile without it
-            plain = morphology.Crater.maker(crater=crater, scarp_radius=0.0, scarp_height=0.0, scarp_width=0.0)
+            plain = morphology.Crater(crater=crater, scarp_radius=0.0, scarp_height=0.0, scarp_width=0.0)
             self.assertFalse(plain.has_scarp)
             r = np.linspace(0.0, 1.5 * crater.radius, 3001)
             ridge = morphology.crater_profile(crater, r) - morphology.crater_profile(plain, r)
@@ -578,10 +583,10 @@ class TestMorphology(unittest.TestCase):
                 # are variation about the axisymmetric profile
                 expected = {1e3: ("simple", False), 60e3: ("complex", False), 600e3: ("multiring", True)}
                 for diameter, (morphology_type, has_scarp) in expected.items():
-                    crater = morphology.Crater.maker(diameter=diameter, location=(0.0, 0.0))
+                    crater = morphology.Crater(diameter=diameter, location=(0.0, 0.0))
                     self.assertEqual(crater.morphology_type, morphology_type, f"{model_name} D={diameter}")
                     self.assertEqual(crater.has_scarp, has_scarp, f"{model_name} D={diameter}")
-                explicit = morphology.Crater.maker(diameter=15e3, location=(0.0, 0.0), morphology_type="complex")
+                explicit = morphology.Crater(diameter=15e3, location=(0.0, 0.0), morphology_type="complex")
                 self.assertEqual(explicit.morphology_type, "complex")
 
     def test_realmoon_ejecta_never_negative(self):
@@ -591,7 +596,7 @@ class TestMorphology(unittest.TestCase):
             surface = Surface(sim_dir=simdir, target=self.target, reset=True, grid_level=self.gridlevel)
             morphology = Morphology(morphology="realmoon", surface=surface, seed=11, hfield_pix=1e3)
             for diameter in (60e3, 250e3):
-                crater = morphology.Crater.maker(diameter=diameter, location=(0.0, 0.0))
+                crater = morphology.Crater(diameter=diameter, location=(0.0, 0.0))
                 r = np.repeat(np.linspace(0.0, 2.0 * crater.radius, 400), 72)
                 b = np.tile(np.arange(72) * 5.0, 400)
                 total = morphology.crater_profile(crater, r, bearings=b, include_crater=True, include_ejecta=True)
@@ -607,7 +612,7 @@ class TestMorphology(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             surface = Surface(sim_dir=simdir, target=self.target, reset=True, grid_level=self.gridlevel)
             morphology = Morphology(morphology="realmoon", surface=surface, seed=11, hfield_pix=500.0)
-            crater = morphology.Crater.maker(diameter=100e3, location=(0.0, 0.0))
+            crater = morphology.Crater(diameter=100e3, location=(0.0, 0.0))
             self.assertEqual(crater.morphology_type, "complex")
             nominal, levels, params = crater.wall
             self.assertGreaterEqual(len(nominal), 2)
@@ -623,8 +628,32 @@ class TestMorphology(unittest.TestCase):
             self.assertTrue(np.all((levels[1] >= 0) & (levels[1] <= 1)))
             r = np.linspace(0, 2 * crater.radius, 200)
             self.assertTrue(np.all(np.isfinite(morphology.crater_profile(crater, r, bearings=np.full(200, 30.0)))))
-            simple = morphology.Crater.maker(diameter=2e3, location=(0.0, 0.0))
+            simple = morphology.Crater(diameter=2e3, location=(0.0, 0.0))
             self.assertEqual(len(simple.wall[0]), 0)
+
+    def test_make_craters_matches_crater_maker(self):
+        # make_craters (drawn in Rust all at once) makes the same craters, from the same draws, as Crater.maker one at a time
+        sizes = np.array([1e3, 8e3, 20e3, 60e3, 250e3, 700e3])
+        locations = np.column_stack([np.linspace(-170.0, 170.0, sizes.size), np.linspace(-60.0, 60.0, sizes.size)])
+        times = np.linspace(4000.0, 10.0, sizes.size)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            surface = Surface(sim_dir=simdir, target=self.target, reset=True, grid_level=self.gridlevel)
+            for model_name in ("basicmoon", "realmoon"):
+                for kind, kind_sizes in (("diameter", sizes), ("projectile_diameter", sizes / 20.0)):
+                    with self.subTest(morphology=model_name, kind=kind):
+                        batch = Morphology(morphology=model_name, surface=surface, seed=11)
+                        loop = Morphology(morphology=model_name, surface=surface, seed=11)
+                        self.assertIsNotNone(batch._new_crater_model())
+                        fast = batch.make_craters(kind_sizes, locations, times, kind=kind)
+                        slow = [
+                            loop.Crater(location=tuple(location), time=time, **{kind: size})
+                            for size, location, time in zip(kind_sizes, locations, times, strict=True)
+                        ]
+                        for a, b in zip(fast, slow, strict=True):
+                            self.assertIs(type(a), type(b))
+                            self.assertEqual(a.as_dict(skip_complex_data=True), b.as_dict(skip_complex_data=True))
+                            self.assertIs(a.morphology, batch)
+                        self.assertEqual(batch.rng.state, loop.rng.state)
 
     def test_realmoon_copy_keeps_field(self):
         # Copying a crater (with the constructor or with maker) keeps the field it has already drawn, without drawing any random
@@ -632,18 +661,18 @@ class TestMorphology(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             surface = Surface(sim_dir=simdir, target=self.target, reset=True, grid_level=self.gridlevel)
             morphology = Morphology(morphology="realmoon", surface=surface, seed=7)
-            crater = morphology.Crater.maker(diameter=600e3, location=(10.0, 5.0))
+            crater = morphology.Crater(diameter=600e3, location=(10.0, 5.0))
             rim, field, _ = crater.hfield
-            rng_state = morphology.rng.bit_generator.state
-            copies = [type(crater)(crater=crater, morphology=morphology), morphology.Crater.maker(crater=crater)]
+            rng_state = morphology.rng.state
+            copies = [type(crater)(crater=crater, morphology=morphology), morphology.Crater(crater=crater)]
             for c in copies:
                 self.assertEqual(c.id, crater.id)
                 self.assertEqual(c.morphology_type, crater.morphology_type)
                 self.assertEqual(c.rim_height, crater.rim_height)
                 np.testing.assert_array_equal(c.hfield[0], rim)
                 np.testing.assert_array_equal(c.hfield[1], field)
-            self.assertEqual(morphology.rng.bit_generator.state, rng_state, "copying drew random numbers")
-            resized = morphology.Crater.maker(crater=crater, diameter=5e3)
+            self.assertEqual(morphology.rng.state, rng_state, "copying drew random numbers")
+            resized = morphology.Crater(crater=crater, diameter=5e3)
             self.assertEqual(resized.morphology_type, "simple")
             self.assertIsNone(getattr(resized._var, "_hfield", None))
 
@@ -702,7 +731,7 @@ class TestMorphology(unittest.TestCase):
                         msg=f"Failed for {name} with diameter {diameter}",
                     )
 
-                    crater = sim.Crater.maker(diameter=diameter, location=(0, 0), peak_height=0.0)
+                    crater = sim.Crater(diameter=diameter, location=(0, 0), peak_height=0.0)
                     sim.emplace(crater)
 
                     # Verify that the crater depth and rim heights are close to the expected values
@@ -765,15 +794,15 @@ class TestRealMoon(unittest.TestCase):
                 save_emplaced=False,
             )
         else:
-            sim = cls._peak_sim_instance
-            sim.reset()
-            rng = np.random.default_rng(rng_seed)
-            sim.rng = rng
-            sim.morphology.rng = rng
-            sim.scaling.rng = rng
-            sim.projectile.rng = rng
-            sim.production.rng = rng
-        return cls._peak_sim_instance
+            cls._peak_sim_instance.reset()
+        sim = cls._peak_sim_instance
+        rng = Rng(rng_seed)
+        sim.rng = rng
+        sim.morphology.rng = rng
+        sim.scaling.rng = rng
+        sim.projectile.rng = rng
+        sim.production.rng = rng
+        return sim
     """The realistic lunar morphology: the basic crater warped by a rim outline, plus a field of variation (the H-field)."""
 
     def test_ejecta_balances_crater_without_profile_peak(self):
@@ -785,7 +814,7 @@ class TestRealMoon(unittest.TestCase):
         for name in ("basicmoon", "realmoon"):
             morphology = Morphology(name, seed=11)
             for diameter in (12e3, 40e3, 90e3, 200e3):
-                crater = morphology.Crater.maker(final_diameter=diameter, morphology=morphology, monte_carlo=False)
+                crater = morphology.Crater(final_diameter=diameter, morphology=morphology, monte_carlo=False)
                 params = SimpleNamespace(**{k: getattr(crater, k) for k in _PROFILE_PARAMETERS})
                 if name == "realmoon":
                     params.peak_height = 0.0
@@ -812,7 +841,7 @@ class TestRealMoon(unittest.TestCase):
             )
             area = np.asarray(sim.surface.face_area)
             before = np.array(sim.surface.face_elevation)
-            crater = sim.Crater.maker(diameter=25e3, location=(0, 0))
+            crater = sim.Crater(diameter=25e3, location=(0, 0))
             rim, field, rho_max = crater.hfield
             copy = type(crater)(crater=crater)
             np.testing.assert_array_equal(copy.hfield[1], field)
@@ -832,8 +861,8 @@ class TestRealMoon(unittest.TestCase):
 
         fine = Morphology("realmoon", hfield_pix=20.0, seed=1)
         coarse = Morphology("realmoon", hfield_pix=2000.0, seed=1)
-        f = fine.Crater.maker(diameter=20e3, location=(0, 0)).hfield[1]
-        c = coarse.Crater.maker(diameter=20e3, location=(0, 0)).hfield[1]
+        f = fine.Crater(diameter=20e3, location=(0, 0)).hfield[1]
+        c = coarse.Crater(diameter=20e3, location=(0, 0)).hfield[1]
         self.assertGreater(f.shape[0], c.shape[0])
         self.assertGreater(f.shape[1], c.shape[1])
 
@@ -843,18 +872,18 @@ class TestRealMoon(unittest.TestCase):
         changes = {}
         for offset in (True, False):
             sim = self._shared_peak_sim(D, 3)
-            random = sim.Crater.maker(diameter=D, location=(0, 0), morphology_type="complex")
+            random = sim.Crater(diameter=D, location=(0, 0), morphology_type="complex")
             self.assertGreater(random.peak_center_distance, 0.0)
             distance = 0.3 * random.radius
-            crater = sim.Crater.maker(
+            crater = sim.Crater(
                 diameter=D, location=(0, 0), morphology_type="complex", peak_center_distance=distance, peak_center_bearing=90.0
             )
             self.assertEqual(crater.peak_center_distance, distance)
             self.assertEqual(crater.peak_center_bearing, 90.0)
-            copy = sim.Crater.maker(crater=crater)
+            copy = sim.Crater(crater=crater)
             self.assertEqual((copy.peak_center_distance, copy.peak_center_bearing), (distance, 90.0))
             if not offset:
-                crater = sim.Crater.maker(crater=crater, peak_height=0.0)
+                crater = sim.Crater(crater=crater, peak_height=0.0)
             region = sim.surface.extract_region((0, 0), 0.75 * D)
             sim.emplace(crater)
             b = np.radians(np.asarray(region.face_bearing))
@@ -874,31 +903,31 @@ class TestRealMoon(unittest.TestCase):
     def test_peak_elongation(self):
         """A given elongation stretches the peak along the given bearing."""
         D = 60e3
-        fixed = dict(
-            diameter=D,
-            location=(0, 0),
-            morphology_type="complex",
-            rim_height=1000.0,
-            floor_elevation=-3000.0,
-            floor_radius=18e3,
-            rim_width=3e3,
-            wall_curvature=0.2,
-            floor_blend=0.5,
-            peak_width=3240.0,
-            peak_center_distance=0.0,
-            peak_center_bearing=0.0,
-            peak_elongation=3.0,
-            peak_seed=11,
-            hfield_seed=12,
-            ray_seed=13,
-        )
+        fixed = {
+            "diameter": D,
+            "location": (0, 0),
+            "morphology_type": "complex",
+            "rim_height": 1000.0,
+            "floor_elevation": -3000.0,
+            "floor_radius": 18e3,
+            "rim_width": 3e3,
+            "wall_curvature": 0.2,
+            "floor_blend": 0.5,
+            "peak_width": 3240.0,
+            "peak_center_distance": 0.0,
+            "peak_center_bearing": 0.0,
+            "peak_elongation": 3.0,
+            "peak_seed": 11,
+            "hfield_seed": 12,
+            "ray_seed": 13,
+        }
         moments = {}
         for bearing in (0.0, 90.0):
             change = {}
             for height in (1000.0, 0.0):
                 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
                     sim = self._peak_sim(simdir, D, 5)
-                    crater = sim.Crater.maker(peak_height=height, peak_elongation_bearing=bearing, **fixed)
+                    crater = sim.Crater(peak_height=height, peak_elongation_bearing=bearing, **fixed)
                     self.assertEqual((crater.peak_elongation, crater.peak_elongation_bearing), (3.0, bearing))
                     region = sim.surface.extract_region((0, 0), 0.75 * D)
                     before = np.array(region.face_elevation)
@@ -929,9 +958,9 @@ class TestRealMoon(unittest.TestCase):
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
                 sim = self._peak_sim(simdir, D, rng_seed)
                 if given is None:
-                    first = sim.Crater.maker(diameter=D, location=(0, 0), morphology_type="complex", ray_seed=31)
+                    first = sim.Crater(diameter=D, location=(0, 0), morphology_type="complex", ray_seed=31)
                     given = {n: getattr(first, n) for n in names}
-                crater = sim.Crater.maker(diameter=D, location=(0, 0), morphology_type="complex", **given)
+                crater = sim.Crater(diameter=D, location=(0, 0), morphology_type="complex", **given)
                 region = sim.surface.extract_region((0, 0), 0.75 * D)
                 before = np.array(region.face_elevation)
                 sim.emplace(crater)
@@ -942,12 +971,12 @@ class TestRealMoon(unittest.TestCase):
         """A complex crater gets a central peak of its height that changes nothing beyond the floor and conserves volume."""
         D = 60e3
         sim = self._shared_peak_sim(D, 7)
-        base_crater = sim.Crater.maker(diameter=D, location=(0, 0), morphology_type="complex")
+        base_crater = sim.Crater(diameter=D, location=(0, 0), morphology_type="complex")
         self.assertGreater(base_crater.peak_height, 0.0)
-        from cratermaker.components.morphology.realmoon import _PEAK_WIDTH
 
-        self.assertAlmostEqual(base_crater.peak_width, _PEAK_WIDTH * base_crater.radius)
-        no_peak_crater = sim.Crater.maker(crater=base_crater, peak_height=0.0)
+        # The width of an isolated central peak is 0.108 of the rim radius (REALMOON_PEAK_WIDTH, morphometry.rs)
+        self.assertAlmostEqual(base_crater.peak_width, 0.108 * base_crater.radius)
+        no_peak_crater = sim.Crater(crater=base_crater, peak_height=0.0)
         self.assertEqual(no_peak_crater.peak_height, 0.0)
 
         surfaces = {}
@@ -981,13 +1010,13 @@ class TestRealMoon(unittest.TestCase):
         for name in ("basicmoon", "realmoon"):
             morphology = Morphology(name, seed=19)
             diameters = np.geomspace(100e3, 2400e3, 40)
-            rng_state = morphology.rng.bit_generator.state
+            rng_state = morphology.rng.state
             craters = [
-                morphology.Crater.maker(final_diameter=float(d), morphology=morphology, monte_carlo=False) for d in diameters
+                morphology.Crater(final_diameter=float(d), morphology=morphology, monte_carlo=False) for d in diameters
             ]
-            self.assertEqual(morphology.rng.bit_generator.state, rng_state, f"{name} monte_carlo=False touched morphology.rng")
+            self.assertEqual(morphology.rng.state, rng_state, f"{name} monte_carlo=False touched morphology.rng")
             if name == "realmoon":
-                again = morphology.Crater.maker(final_diameter=float(diameters[-1]), morphology=morphology, monte_carlo=False)
+                again = morphology.Crater(final_diameter=float(diameters[-1]), morphology=morphology, monte_carlo=False)
                 self.assertEqual(craters[-1].peak_height, again.peak_height)
                 self.assertEqual(craters[-1].hfield_seed, again.hfield_seed)
                 self.assertEqual(craters[-1].peak_center_distance, 0.0)
@@ -1004,14 +1033,14 @@ class TestRealMoon(unittest.TestCase):
             self.assertLess(rims[-1], 4.0e3)
 
             # Smooth crustal-rebound ejecta transition across 250-500 km (no jump at 500 km)
-            c499 = morphology.Crater.maker(final_diameter=499e3, morphology=morphology, monte_carlo=False)
-            c501 = morphology.Crater.maker(final_diameter=501e3, morphology=morphology, monte_carlo=False)
+            c499 = morphology.Crater(final_diameter=499e3, morphology=morphology, monte_carlo=False)
+            c501 = morphology.Crater(final_diameter=501e3, morphology=morphology, monte_carlo=False)
             self.assertLess(abs(c501.frac_ejrim - c499.frac_ejrim), 2e-3)
             self.assertLess(abs(c501.ejprofile - c499.ejprofile), 2e-3)
 
             # Ring scarp crest stays below the main rim crest up to megabasin sizes
             for d_basin in (650e3, 988.6e3, 2400e3):
-                b = morphology.Crater.maker(final_diameter=d_basin, morphology=morphology, monte_carlo=False)
+                b = morphology.Crater(final_diameter=d_basin, morphology=morphology, monte_carlo=False)
                 r = np.linspace(0.0, 1.2 * b.radius, 600)
                 prof = morphology.crater_profile(b, r, bearings=np.zeros_like(r), include_crater=True, include_ejecta=True)
                 scarp_band = np.abs(r - b.scarp_radius) <= b.scarp_width
@@ -1030,7 +1059,7 @@ class TestRealMoon(unittest.TestCase):
                 save_observed=False,
                 save_emplaced=False,
             )
-            spa = sim.Crater.maker(diameter=2400e3, location=(0.0, 0.0), monte_carlo=False)
+            spa = sim.Crater(diameter=2400e3, location=(0.0, 0.0), monte_carlo=False)
             sim.emplace(spa)
             elev = np.asarray(sim.surface.face_elevation)
             self.assertGreater(elev.min(), 1.35 * spa.floor_elevation)
@@ -1046,22 +1075,22 @@ class TestRealMoon(unittest.TestCase):
             surface = Surface("icosphere", grid_level=4, sim_dir=simdir)
             for name in ("basicmoon", "realmoon"):
                 morphology = Morphology(name, surface=surface, sim_dir=simdir, seed=17)
-                crater = morphology.Crater.maker(diameter=50e3, location=(25.0, 30.0), conserve_volume=False)
+                crater = morphology.Crater(diameter=50e3, location=(25.0, 30.0), conserve_volume=False)
 
                 with patch.object(Surface, "_generate_grid", side_effect=AssertionError("Unexpected grid generation")):
                     # 1. to_geoseries() without surface= reuses crater.morphology.surface
                     gs = crater.to_geoseries(follow_topography=True)
                     self.assertEqual(len(gs), 1)
 
-                    # 2. Copying via crater.maker(...) / cls.maker(crater=...) preserves crater.morphology
-                    copied_kw = crater.maker(crater=crater, measured_radius=crater.radius * 1.1)
+                    # 2. Copying via type(crater)(...) preserves crater.morphology
+                    copied_kw = type(crater)(crater=crater, measured_radius=crater.radius * 1.1)
                     self.assertIs(copied_kw.morphology, morphology)
 
-                    copied_pos = crater.maker(crater, measured_radius=crater.radius * 1.1)
+                    copied_pos = type(crater)(crater, measured_radius=crater.radius * 1.1)
                     self.assertIs(copied_pos.morphology, morphology)
 
-                    # 3. Wrapped morphology.Crater.maker accepts positional crater argument
-                    copied_wrapped = morphology.Crater.maker(crater, measured_radius=crater.radius * 1.1)
+                    # 3. Wrapped morphology.Crater accepts positional crater argument
+                    copied_wrapped = morphology.Crater(crater, measured_radius=crater.radius * 1.1)
                     self.assertIs(copied_wrapped.morphology, morphology)
 
             # 4. RealMoonCrater.maker without morphology= constructs a default morphology only once
@@ -1080,7 +1109,7 @@ class TestRealMoon(unittest.TestCase):
                     return orig_maker(morphology, **kwargs)
 
             with patch.object(Morphology, "maker", side_effect=counting_maker):
-                c = RealMoonCrater.maker(
+                c = RealMoonCrater(
                     diameter=50e3, location=(0.0, 0.0), conserve_volume=True, sim_dir=simdir
                 )
             self.assertEqual(new_morph_calls, 1)
@@ -1132,6 +1161,17 @@ class TestRealMoon(unittest.TestCase):
             m.counting = "depthcount"
             self.assertEqual(m.counting.simdir, m.simdir)
             self.assertIs(m.counting.rng, m.rng)
+
+    def test_target_scaled_transition_diameter_morphometry(self):
+        """BasicMoon and RealMoon morphometry scale simple/complex/peak-ring/multiring regimes with target transition diameter."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            m_moon = Morphology("basicmoon", target="Moon", sim_dir=f"{simdir}/moon", seed=11)
+            m_earth = Morphology("basicmoon", target="Earth", sim_dir=f"{simdir}/earth", seed=11)
+            # A 6 km crater is simple on the Moon (D_tr ~ 14.4 km) but non-simple on Earth (D_tr ~ 3.4 km)
+            c_moon = m_moon.Crater(diameter=6000.0, monte_carlo=False, compute_nominal=True)
+            c_earth = m_earth.Crater(diameter=6000.0, monte_carlo=False, compute_nominal=True)
+            self.assertEqual(c_moon.morphology_type, "simple")
+            self.assertNotEqual(c_earth.morphology_type, "simple")
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@
 # You can set these variables from the command line.
 SPHINXOPTS      =
 SPHINXBUILD     = TQDM_DISABLE=1 sphinx-build
-SPHINXATUOBUILD = sphinx-autobuild
+SPHINXAUTOBUILD = sphinx-autobuild
 PAPER           =
 BUILDDIR        = _build
 
@@ -62,6 +62,8 @@ clean:
 	rm -rf api/generated/
 	rm -rf auto_examples/*
 	rm -rf sg_execution_times.rst
+	rm -rf simdata savefig test
+	rm -f qmc_selected_basins.csv qmc_with_copernicus.csv basins_exact_time.csv
 
 
 .PHONY: html
@@ -101,8 +103,8 @@ rtdfast:
 
 .PHONY: livehtml
 livehtml:
-	# @echo "$(SPHINXATUOBUILD) -b html $(ALLSPHINXOPTS) $(BUILDDIR)/html"
-	$(SPHINXATUOBUILD) -b html $(ALLSPHINXOPTS) $(BUILDDIR)/html
+	# @echo "$(SPHINXAUTOBUILD) -b html $(ALLSPHINXOPTS) $(BUILDDIR)/html"
+	$(SPHINXAUTOBUILD) -b html $(ALLSPHINXOPTS) $(BUILDDIR)/html
 
 .PHONY: dirhtml
 dirhtml: version
@@ -147,9 +149,9 @@ qthelp: version
 	@echo
 	@echo "Build finished; now you can run "qcollectiongenerator" with the" \
 	      ".qhcp project file in $(BUILDDIR)/qthelp, like this:"
-	@echo "# qcollectiongenerator $(BUILDDIR)/qthelp/xarray.qhcp"
+	@echo "# qcollectiongenerator $(BUILDDIR)/qthelp/cratermaker.qhcp"
 	@echo "To view the help file:"
-	@echo "# assistant -collectionFile $(BUILDDIR)/qthelp/xarray.qhc"
+	@echo "# assistant -collectionFile $(BUILDDIR)/qthelp/cratermaker.qhc"
 
 .PHONY: applehelp
 applehelp: version
@@ -166,8 +168,8 @@ devhelp: version
 	@echo
 	@echo "Build finished."
 	@echo "To view the help file:"
-	@echo "# mkdir -p $$HOME/.local/share/devhelp/xarray"
-	@echo "# ln -s $(BUILDDIR)/devhelp $$HOME/.local/share/devhelp/xarray"
+	@echo "# mkdir -p $$HOME/.local/share/devhelp/cratermaker"
+	@echo "# ln -s $(BUILDDIR)/devhelp $$HOME/.local/share/devhelp/cratermaker"
 	@echo "# devhelp"
 
 .PHONY: epub

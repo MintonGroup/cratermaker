@@ -1,9 +1,16 @@
-use cratermaker_components::counting::storage::{ColData, CountingStore, CraterTable};
+//! PyO3 bindings for sharded Apache Parquet persistence of crater counting tables.
+
+use crate::convert::{extract_time_variables, time_variables_to_py, to_py_err};
+use cratermaker_core::DEFAULT_SHARD_SIZE;
+use cratermaker_core::counting::storage::{ColData, CountingStore, CraterTable};
 use numpy::{PyArray1, PyReadonlyArray1};
-use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 use std::collections::BTreeMap;
+
+/// Largest integer magnitude (`2^53`) exactly representable in IEEE-754 `f64`.
+const F64_MAX_EXACT_INT: u64 = 1u64 << f64::MANTISSA_DIGITS;
 
 fn extract_col_data(obj: &Bound<'_, PyAny>, expected_len: usize) -> PyResult<ColData> {
     if let Ok(arr) = obj.extract::<PyReadonlyArray1<'_, f64>>() {
@@ -44,9 +51,9 @@ fn extract_col_data(obj: &Bound<'_, PyAny>, expected_len: usize) -> PyResult<Col
     }
 
     // Fallback: string / object sequence (e.g. numpy <U..., dtype=object, or Python list)
-    let iter = obj.try_iter().map_err(|_| {
-        PyErr::new::<PyTypeError, _>("Column must be a 1D numpy array or iterable")
-    })?;
+    let iter = obj
+        .try_iter()
+        .map_err(|_| PyErr::new::<PyTypeError, _>("Column must be a 1D numpy array or iterable"))?;
     let mut vals: Vec<Option<String>> = Vec::with_capacity(expected_len);
     for item_res in iter {
         let item = item_res?;
@@ -109,12 +116,22 @@ fn col_data_to_py<'py>(py: Python<'py>, col: ColData) -> PyResult<Bound<'py, PyA
             if v.iter().all(|x| x.is_some()) {
                 let out: Vec<i64> = v.into_iter().map(|x| x.unwrap()).collect();
                 Ok(PyArray1::from_vec(py, out).into_any())
-            } else {
+            } else if v
+                .iter()
+                .flatten()
+                .all(|&n| n.unsigned_abs() <= F64_MAX_EXACT_INT)
+            {
                 let out: Vec<f64> = v
                     .into_iter()
                     .map(|x| x.map(|n| n as f64).unwrap_or(f64::NAN))
                     .collect();
                 Ok(PyArray1::from_vec(py, out).into_any())
+            } else {
+                let list = PyList::empty(py);
+                for x in v {
+                    list.append(x)?;
+                }
+                Ok(list.into_any())
             }
         }
         ColData::U64(v) => {
@@ -122,11 +139,12 @@ fn col_data_to_py<'py>(py: Python<'py>, col: ColData) -> PyResult<Bound<'py, PyA
                 let out: Vec<u64> = v.into_iter().map(|x| x.unwrap()).collect();
                 Ok(PyArray1::from_vec(py, out).into_any())
             } else {
-                let out: Vec<f64> = v
-                    .into_iter()
-                    .map(|x| x.map(|n| n as f64).unwrap_or(f64::NAN))
-                    .collect();
-                Ok(PyArray1::from_vec(py, out).into_any())
+                // Preserve exact 64-bit integer precision (values > 2^53 must never be cast to f64)
+                let list = PyList::empty(py);
+                for x in v {
+                    list.append(x)?;
+                }
+                Ok(list.into_any())
             }
         }
         ColData::Bool(v) => {
@@ -151,10 +169,7 @@ fn col_data_to_py<'py>(py: Python<'py>, col: ColData) -> PyResult<Bound<'py, PyA
     }
 }
 
-fn crater_table_to_py<'py>(
-    py: Python<'py>,
-    table: CraterTable,
-) -> PyResult<Bound<'py, PyTuple>> {
+fn crater_table_to_py<'py>(py: Python<'py>, table: CraterTable) -> PyResult<Bound<'py, PyTuple>> {
     let ids = PyArray1::from_vec(py, table.ids);
     let dict = PyDict::new(py);
     for (k, col) in table.columns {
@@ -164,24 +179,31 @@ fn crater_table_to_py<'py>(
 }
 
 /// Pure-Rust Apache Parquet sharded store for Cratermaker `Counting` data.
-#[pyclass(name = "CountingStore")]
+#[pyclass(
+    name = "CountingStore",
+    module = "cratermaker.bindings.counting_bindings"
+)]
 pub struct PyCountingStore {
     inner: CountingStore,
 }
 
 #[pymethods]
 impl PyCountingStore {
+    /// Open or create a sharded Parquet counting store at `store_dir`.
     #[new]
-    #[pyo3(signature = (store_dir, shard_size=Some(50)))]
-    pub fn new(store_dir: String, shard_size: Option<usize>) -> PyResult<Self> {
-        let inner = CountingStore::open_or_create(&store_dir, shard_size)
-            .map_err(|e| PyErr::new::<PyRuntimeError, _>(e))?;
+    #[pyo3(signature = (store_dir, shard_size=Some(DEFAULT_SHARD_SIZE)))]
+    pub fn new(py: Python<'_>, store_dir: String, shard_size: Option<usize>) -> PyResult<Self> {
+        let inner = py
+            .detach(|| CountingStore::open_or_create(&store_dir, shard_size))
+            .map_err(to_py_err)?;
         Ok(Self { inner })
     }
 
+    /// Persist observed and/or emplaced crater tables for `interval`.
     #[pyo3(signature = (interval, observed=None, emplaced=None, time_variables=None, flush=true))]
     pub fn save_interval(
         &mut self,
+        py: Python<'_>,
         interval: i64,
         observed: Option<&Bound<'_, PyAny>>,
         emplaced: Option<&Bound<'_, PyAny>>,
@@ -196,75 +218,65 @@ impl PyCountingStore {
             Some(e) if !e.is_none() => Some(py_to_crater_table(e)?),
             _ => None,
         };
-        let mut tv_map = BTreeMap::new();
-        if let Some(tvd) = time_variables {
-            for (k, v) in tvd.iter() {
-                let ks: String = k.extract()?;
-                if let Ok(fv) = v.extract::<f64>() {
-                    tv_map.insert(ks, fv);
-                }
-            }
-        }
-        self.inner
-            .save_interval(interval, obs_tbl.as_ref(), emp_tbl.as_ref(), &tv_map, flush)
-            .map_err(|e| PyErr::new::<PyRuntimeError, _>(e))
+        let tv_map = extract_time_variables(time_variables)?;
+        let inner = &mut self.inner;
+        py.detach(|| {
+            inner.save_interval(interval, obs_tbl.as_ref(), emp_tbl.as_ref(), &tv_map, flush)
+        })
+        .map_err(to_py_err)
     }
 
-    pub fn flush(&mut self) -> PyResult<()> {
-        self.inner
-            .flush()
-            .map_err(|e| PyErr::new::<PyRuntimeError, _>(e))
+    /// Flush any buffered shard data and manifest updates to disk.
+    pub fn flush(&mut self, py: Python<'_>) -> PyResult<()> {
+        let inner = &mut self.inner;
+        py.detach(|| inner.flush()).map_err(to_py_err)
     }
 
+    /// Load the `(ids, columns)` observed crater table for `interval`.
     pub fn load_observed<'py>(
         &self,
         py: Python<'py>,
         interval: i64,
     ) -> PyResult<Bound<'py, PyTuple>> {
-        let tbl = self
-            .inner
-            .load_observed(interval)
-            .map_err(|e| PyErr::new::<PyRuntimeError, _>(e))?;
+        let inner = &self.inner;
+        let tbl = py
+            .detach(|| inner.load_observed(interval))
+            .map_err(to_py_err)?;
         crater_table_to_py(py, tbl)
     }
 
+    /// Load the `(ids, columns)` emplaced crater table for `interval`.
     pub fn load_emplaced<'py>(
         &self,
         py: Python<'py>,
         interval: i64,
     ) -> PyResult<Bound<'py, PyTuple>> {
-        let tbl = self
-            .inner
-            .load_emplaced(interval)
-            .map_err(|e| PyErr::new::<PyRuntimeError, _>(e))?;
+        let inner = &self.inner;
+        let tbl = py
+            .detach(|| inner.load_emplaced(interval))
+            .map_err(to_py_err)?;
         crater_table_to_py(py, tbl)
     }
 
+    /// Return `(observed_intervals, emplaced_intervals)` currently saved in the store.
     pub fn get_saved_interval_numbers(&self) -> (Vec<i64>, Vec<i64>) {
         self.inner.get_saved_interval_numbers()
     }
 
+    /// Return `interval -> {name -> value}` scalar time variables recorded in the store.
     #[pyo3(signature = (interval=None))]
     pub fn get_time_variables<'py>(
         &self,
         py: Python<'py>,
         interval: Option<i64>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let tv = self.inner.get_time_variables(interval);
-        let outer = PyDict::new(py);
-        for (iv, map) in tv {
-            let inner = PyDict::new(py);
-            for (k, v) in map {
-                inner.set_item(k, v)?;
-            }
-            outer.set_item(iv, inner)?;
-        }
-        Ok(outer)
+        time_variables_to_py(py, self.inner.get_time_variables(interval))
     }
 
-    pub fn truncate_from(&mut self, interval: i64) -> PyResult<()> {
-        self.inner
-            .truncate_from(interval)
-            .map_err(|e| PyErr::new::<PyRuntimeError, _>(e))
+    /// Delete all saved counting records at or after `interval`.
+    pub fn truncate_from(&mut self, py: Python<'_>, interval: i64) -> PyResult<()> {
+        let inner = &mut self.inner;
+        py.detach(|| inner.truncate_from(interval))
+            .map_err(to_py_err)
     }
 }

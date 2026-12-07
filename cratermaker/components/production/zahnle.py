@@ -2,21 +2,18 @@
 
 from __future__ import annotations
 
-import math
 from typing import Any
 
-import numpy as np
-from numpy.random import Generator
-from numpy.typing import ArrayLike
-
-from cratermaker.components.production import Production
+from cratermaker.bindings import production_bindings
+from cratermaker.components.production import ModelProduction, Production
 from cratermaker.components.target import Target
 from cratermaker.constants import FloatLike
+from cratermaker.core.rng import Rng
 from cratermaker.utils.general_utils import parameter
 
 
 @Production.register("zahnle")
-class ZahnleProduction(Production):
+class ZahnleProduction(ModelProduction):
     r"""
     Outer Solar System ecliptic-comet projectile production and chronology model (Zahnle et al., 2003 [#zahnle_z03]_).
 
@@ -66,82 +63,25 @@ class ZahnleProduction(Production):
     .. [#zahnle_h93] Holman, M.J., Wisdom, J., 1993. Dynamical stability in the outer solar system and the delivery of short period comets. Astronomical Journal 105, 1987-1999. `doi:10.1086/116574 <https://doi.org/10.1086/116574>`_
     """
 
-    # Table 1 of Zahnle et al. (2003): ecliptic comet impact probability relative to Jupiter.
-    # Arrokoth is derived from Greenstreet et al. (2019) Table 1 (~2x Pluto's flux per unit area).
-    _PEC_CATALOGUE: dict[str, float] = {
-        # Jovian system
-        "Metis": 2.8e-7,
-        "Amalthea": 7.7e-7,
-        "Thebe": 2.9e-8,
-        "Io": 1.4e-4,
-        "Europa": 6.6e-5,
-        "Ganymede": 1.2e-4,
-        "Callisto": 6.1e-5,
-        "Himalia": 1.4e-8,
-        # Saturnian system
-        "Prometheus": 1.7e-7,
-        "Pandora": 1.0e-7,
-        "Epimetheus": 1.8e-7,
-        "Janus": 4.5e-7,
-        "Mimas": 1.7e-6,
-        "Enceladus": 2.2e-6,
-        "Tethys": 7.9e-6,
-        "Telesto": 3.5e-9,
-        "Calypso": 3.5e-9,
-        "Dione": 7.1e-6,
-        "Helene": 5.8e-9,
-        "Rhea": 9.6e-6,
-        "Titan": 5.4e-5,
-        "Hyperion": 1.0e-7,
-        "Iapetus": 1.4e-6,
-        "Phoebe": 8.7e-9,
-        # Uranian system
-        "Cordelia": 3.3e-8,
-        "Ophelia": 4.2e-8,
-        "Bianca": 8.2e-8,
-        "Cressida": 1.6e-7,
-        "Desdemona": 1.2e-7,
-        "Juliet": 3.0e-7,
-        "Portia": 4.7e-7,
-        "Rosalind": 1.3e-7,
-        "Belinda": 1.4e-7,
-        "Puck": 6.6e-7,
-        "Miranda": 5.2e-6,
-        "Ariel": 2.1e-5,
-        "Umbriel": 1.6e-5,
-        "Titania": 1.8e-5,
-        "Oberon": 1.3e-5,
-        # Neptunian system
-        "Naiad": 2.0e-7,
-        "Thalassa": 3.8e-7,
-        "Despina": 1.2e-6,
-        "Galatea": 1.2e-6,
-        "Larissa": 1.6e-6,
-        "Proteus": 4.8e-6,
-        "Triton": 7.5e-5,
-        "Nereid": 1.2e-7,
-        # Kuiper Belt
-        "Pluto": 2.0e-4,
-        "Charon": 3.2e-5,
-        "Arrokoth": 2.36e-8,
-    }
-
-    _SOLAR_SYSTEM_AGE_MY: float = 4560.0
-    _MIN_TAU_MY: float = 10.0
+    # Table 1 of Zahnle et al. (2003): ecliptic comet impact probability relative to Jupiter, by body (in Rust:
+    # production_bindings.zahnle_pec). Arrokoth is derived from Greenstreet et al. (2019) Table 1 (~2x Pluto's flux per
+    # unit area).
+    _PEC_CATALOGUE: dict[str, float] = production_bindings.zahnle_pec()
 
     def __init__(
         self,
         version: str | None = None,
         case: str = "A",
         chronology: str = "decay",
-        nj_15: FloatLike = 0.005,
+        chronology_mode: str | None = None,
+        nj_15: FloatLike | None = None,
         target: Target | str | None = None,
-        rng: Generator | None = None,
+        rng: Rng | None = None,
         rng_seed: int | None = None,
         rng_state: dict | None = None,
         **kwargs: Any,
     ):
-        """
+        r"""
         **Warning:** This object should not be instantiated directly. Instead, use the ``.maker()`` method.
 
         Parameters
@@ -158,13 +98,13 @@ class ZahnleProduction(Production):
             decline from 4.56 Ga (Holman & Wisdom, 1993; Zahnle et al., 2003 Section 5);
             ``"constant"`` uses a constant present-day impact rate.
         nj_15 : float, optional
-            Present-day annual impact rate on Jupiter of comets with :math:`d > 1.5\\text{ km}`
-            (in :math:`\\text{yr}^{-1}`). Default is ``0.005`` (Zahnle et al., 2003).
+            Present-day annual impact rate on Jupiter of comets with :math:`d > 1.5\text{ km}`
+            (in :math:`\text{yr}^{-1}`). Default is ``0.005`` (Zahnle et al., 2003).
         target : Target | str | None, optional
-            Target body used to resolve the default ``version`` and surface area :math:`4\\pi R_s^2`.
-        rng : numpy.random.Generator | None
+            Target body used to resolve the default ``version`` and surface area :math:`4\pi R_s^2`.
+        rng : cratermaker.Rng | None
             |rng|
-        rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+        rng_seed : int, optional
             |rng_seed|
         rng_state : dict, optional
             |rng_state|
@@ -183,6 +123,17 @@ class ZahnleProduction(Production):
         if version is None:
             version = target_obj.name if target_obj.name in self._PEC_CATALOGUE else "Europa"
 
+        if chronology_mode is not None:
+            chronology = chronology_mode
+        if nj_15 is None:
+            nj_15 = float(production_bindings.ZAHNLE_DEFAULT_NJ15)
+
+        object.__setattr__(self, "_generator_type", "projectile")
+        self.version = version
+        self.case = case
+        self.chronology_mode = chronology
+        self.nj_15 = nj_15
+
         super().__init__(
             target=target_obj,
             rng=rng,
@@ -191,10 +142,6 @@ class ZahnleProduction(Production):
             **kwargs,
         )
         self.generator_type = "projectile"
-        self.version = version
-        self.case = case
-        self.chronology_mode = chronology
-        self.nj_15 = nj_15
 
     def __str__(self) -> str:
         str_repr = super().__str__()
@@ -205,17 +152,17 @@ class ZahnleProduction(Production):
 
     @property
     def valid_versions(self) -> list[str]:
-        """Valid target body names supported by the Zahnle et al. (2003) catalogue."""
+        """Valid target body names supported by the Zahnle et al. (2003) [#zahnle_z03]_ catalogue."""
         return list(self._PEC_CATALOGUE.keys())
 
     @property
     def p_ec(self) -> float:
-        """Relative ecliptic-comet impact probability :math:`P_{\\mathrm{EC}}` with respect to Jupiter."""
+        r"""Relative ecliptic-comet impact probability :math:`P_{\mathrm{EC}}` with respect to Jupiter."""
         return self._PEC_CATALOGUE[self.version]
 
     @parameter
     def version(self) -> str:
-        """Target body name in the Zahnle et al. (2003) Table 1 catalogue."""
+        """Target body name in the Zahnle et al. (2003) [#zahnle_z03]_ Table 1 catalogue."""
         return self._version
 
     @version.setter
@@ -258,7 +205,7 @@ class ZahnleProduction(Production):
 
     @parameter
     def nj_15(self) -> float:
-        """Present-day Jupiter impact rate for :math:`d > 1.5\\text{ km}` comets (:math:`\\text{yr}^{-1}`)."""
+        r"""Present-day Jupiter impact rate for :math:`d > 1.5\text{ km}` comets (:math:`\text{yr}^{-1}`)."""
         return self._nj_15
 
     @nj_15.setter
@@ -267,102 +214,9 @@ class ZahnleProduction(Production):
             raise ValueError("nj_15 must be a positive float")
         self._nj_15 = float(value)
 
-    def _chronology(
-        self,
-        time_start: FloatLike | ArrayLike,
-        time_end: FloatLike | ArrayLike,
-        **kwargs: Any,
-    ) -> FloatLike | ArrayLike:
-        """
-        Compute the time-integrated impact flux factor relative to 1 My at present day.
-
-        Parameters
-        ----------
-        time_start : FloatLike or ArrayLike
-            Starting age in My before present.
-        time_end : FloatLike or ArrayLike
-            Ending age in My before present.
-        **kwargs : Any
-            |kwargs|
-
-        Returns
-        -------
-        FloatLike or ArrayLike
-            Equivalent duration in My at the present-day impact rate.
-        """
-        if self.chronology_mode == "constant":
-            return time_start - time_end
-        tau0 = self._SOLAR_SYSTEM_AGE_MY
-        tau_start = np.maximum(tau0 - np.asarray(time_start, dtype=np.float64), self._MIN_TAU_MY)
-        tau_end = np.maximum(tau0 - np.asarray(time_end, dtype=np.float64), self._MIN_TAU_MY)
-        res = tau0 * np.log(tau_end / tau_start)
-        if np.ndim(time_start) == 0 and np.ndim(time_end) == 0:
-            return float(res)
-        return res
-
-    def _csfd(self, diameter: FloatLike | ArrayLike, **kwargs: Any) -> FloatLike | ArrayLike:
-        """
-        Cumulative projectile size-frequency distribution per m² per My at present day.
-
-        Parameters
-        ----------
-        diameter : FloatLike or ArrayLike
-            Projectile diameter(s) in meters.
-        **kwargs : Any
-            |kwargs|
-
-        Returns
-        -------
-        FloatLike or ArrayLike
-            Cumulative number of projectiles larger than ``diameter`` per m² per My.
-        """
-        is_scalar = np.ndim(diameter) == 0
-        d_km = np.asarray(diameter, dtype=np.float64) * 1.0e-3
-        nj = self.nj_15
-
-        if self.case == "A":
-            # Zahnle et al. (2003) Eq. 14
-            c5 = (1.5 / 5.0) ** 1.7
-            c30 = c5 * (5.0 / 30.0) ** 2.5
-            rate_j = np.where(
-                d_km < 1.5,
-                nj * (d_km / 1.5) ** (-1.0),
-                np.where(
-                    d_km < 5.0,
-                    nj * (d_km / 1.5) ** (-1.7),
-                    np.where(
-                        d_km < 30.0,
-                        nj * c5 * (d_km / 5.0) ** (-2.5),
-                        nj * c30 * (d_km / 30.0) ** (-3.2),
-                    ),
-                ),
-            )
-        elif self.case == "B":
-            # Zahnle et al. (2003) Eq. 15
-            c15 = (5.0 / 1.5) ** 0.8
-            c5 = (1.5 / 5.0) ** 1.7
-            c30 = c5 * (5.0 / 30.0) ** 2.5
-            rate_j = np.where(
-                d_km < 1.5,
-                nj * c15 * (d_km / 1.5) ** (-1.7),
-                np.where(
-                    d_km < 30.0,
-                    nj * c5 * (d_km / 5.0) ** (-2.5),
-                    nj * c30 * (d_km / 30.0) ** (-3.2),
-                ),
-            )
-        else:
-            # Case C: Zahnle et al. (2003) Eq. 16
-            c30 = (1.5 / 5.0) ** 1.7 * (5.0 / 30.0) ** 2.5
-            c63 = c30 * (30.0 / 6.3) ** 3.2
-            rate_j = np.where(
-                d_km < 6.3,
-                nj * c63 * (d_km / 6.3) ** (-2.5),
-                nj * c30 * (d_km / 30.0) ** (-3.2),
-            )
-
-        area_m2 = 4.0 * math.pi * float(self.target.radius) ** 2
-        flux_per_m2_per_my = (self.p_ec * rate_j * 1.0e6) / area_m2
-        if is_scalar:
-            return float(flux_per_m2_per_my)
-        return flux_per_m2_per_my
+    @property
+    def _model(self) -> production_bindings.ProductionModel:
+        """The Rust model: the comet size distribution of this case, scaled to this body, at a decaying or constant impact rate."""
+        return production_bindings.ProductionModel.zahnle(
+            self.version, self.case, self.chronology_mode == "decay", self.nj_15, float(self.target.radius)
+        )

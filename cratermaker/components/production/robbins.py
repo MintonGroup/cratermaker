@@ -1,13 +1,9 @@
-from collections.abc import Sequence
 from typing import Any
 
-import numpy as np
-from numpy.random import Generator
-from numpy.typing import ArrayLike
-
+from cratermaker.bindings import production_bindings
 from cratermaker.components.production import Production
 from cratermaker.components.production.neukum import NeukumProduction
-from cratermaker.constants import FloatLike
+from cratermaker.core.rng import Rng
 from cratermaker.utils.general_utils import parameter
 
 
@@ -19,7 +15,7 @@ class RobbinsProduction(NeukumProduction):
     Uses the lunar Neukum Production Function (NPF) size-frequency distribution shape
     coupled to the Robbins (2014) [#rob_r14]_ lunar chronology function, which exhibits a steeper
     decline in impactor flux during the Late Imbrian (~3.0-3.9 Ga) than Neukum et al. (2001) [#rob_n01]_
-    (see also Blevins et al., 2025 [#rob_b25]_).
+    (see also Blevins et al., 2025a [#rob_b25]_).
 
     Notes
     -----
@@ -49,17 +45,11 @@ class RobbinsProduction(NeukumProduction):
     .. [#rob_b25] Blevins, A.M., Minton, D.A., Huang, Y.H., Du, J., Tremblay, M.M., Fassett, C.I., 2025. Apollo Impact Melts Record a Rapidly Declining Impact Rate in the Late Imbrian. Journal of Geophysical Research: Planets 130, e2024JE008722. `doi:10.1029/2024JE008722 <https://doi.org/10.1029/2024JE008722>`_
     """
 
-    _FIT_COEFFICIENTS: dict[str, tuple[float, float, float, float]] = {
-        # (alpha, beta, gamma, delta) from Robbins (2014) Table 2 ("Original Data")
-        "quadratic": (7.26e-41, 22.6, 9.49e-4, 1.88e-4),
-        "linear": (9.83e-31, 16.7, 1.19e-3, 0.0),
-    }
-
     def __init__(
         self,
         version: str | None = None,
         fit: str = "quadratic",
-        rng: Generator | None = None,
+        rng: Rng | None = None,
         rng_seed: int | None = None,
         rng_state: dict | None = None,
         **kwargs: Any,
@@ -75,9 +65,9 @@ class RobbinsProduction(NeukumProduction):
         fit : {"quadratic", "linear"}, optional
             Chronology fit form from Table 2 of Robbins (2014). ``"quadratic"`` (default)
             is the recommended exponential-quadratic fit; ``"linear"`` is the exponential-linear fit.
-        rng : numpy.random.Generator | None
+        rng : cratermaker.Rng | None
             |rng|
-        rng_seed : Any type allowed by the rng_seed argument of numpy.random.Generator, optional
+        rng_seed : int, optional
             |rng_seed|
         rng_state : dict, optional
             |rng_state|
@@ -106,8 +96,8 @@ class RobbinsProduction(NeukumProduction):
 
     @property
     def valid_fits(self) -> list[str]:
-        """The valid chronology fit forms from Robbins (2014) Table 2."""
-        return list(self._FIT_COEFFICIENTS.keys())
+        """The valid chronology fit forms from Robbins (2014) [#rob_r14]_ Table 2."""
+        return list(production_bindings.robbins_fits())
 
     @parameter
     def fit(self) -> str:
@@ -119,56 +109,31 @@ class RobbinsProduction(NeukumProduction):
         if not isinstance(value, str):
             raise TypeError("fit must be a string")
         fit_norm = value.lower()
-        if fit_norm not in self._FIT_COEFFICIENTS:
+        if fit_norm not in self.valid_fits:
             raise ValueError(f"Invalid fit '{value}'. Valid options are {self.valid_fits}")
         self._fit = fit_norm
 
     @property
+    def _model(self) -> production_bindings.ProductionModel:
+        """The Rust model: the lunar Neukum size distribution with this fit of the Robbins (2014) chronology."""
+        return production_bindings.ProductionModel.robbins(self.fit)
+
+    @property
     def Cexp(self) -> float:
-        """Exponential coefficient (alpha) of the Robbins (2014) chronology function."""
-        return self._FIT_COEFFICIENTS[self._fit][0]
+        """Exponential coefficient (alpha) of the Robbins (2014) [#rob_r14]_ chronology function."""
+        return self._model.parameters["Cexp"]
 
     @property
     def tau(self) -> float:
-        """Exponential decay time constant (1 / beta, in Gyr) of the Robbins (2014) chronology function."""
-        return 1.0 / self._FIT_COEFFICIENTS[self._fit][1]
+        """Exponential decay time constant (1 / beta, in Gyr) of the Robbins (2014) [#rob_r14]_ chronology function."""
+        return self._model.parameters["tau"]
 
     @property
     def Clin(self) -> float:
-        """Linear coefficient (gamma) of the Robbins (2014) chronology function."""
-        return self._FIT_COEFFICIENTS[self._fit][2]
+        """Linear coefficient (gamma) of the Robbins (2014) [#rob_r14]_ chronology function."""
+        return self._model.parameters["Clin"]
 
     @property
     def Cquad(self) -> float:
-        """Quadratic coefficient (delta) of the Robbins (2014) chronology function."""
-        return self._FIT_COEFFICIENTS[self._fit][3]
-
-    def _N1km(self, age: Sequence[FloatLike] | ArrayLike) -> FloatLike | ArrayLike:
-        """
-        Return the cumulative number of ``D >= 1 km`` craters per km² at ``age`` (Ma).
-
-        Implements Table 2 of Robbins (2014):
-        ``N(1) = alpha * (exp(beta * T) - 1) + gamma * T + delta * T^2`` with ``T = age * 1e-3`` Gyr.
-        """
-        t_gyr = np.asarray(age, dtype=np.float64) * 1e-3 if not np.isscalar(age) else float(age) * 1e-3
-        return self.Cexp * (np.exp(t_gyr / self.tau) - 1.0) + self.Clin * t_gyr + self.Cquad * (t_gyr**2)
-
-    def _chronology(
-        self,
-        time_start: FloatLike | ArrayLike,
-        time_end: FloatLike | ArrayLike,
-        **kwargs: Any,
-    ) -> FloatLike | ArrayLike:
-        """Return the relative number of craters produced between ``time_start`` and ``time_end`` (Ma), normalized to the number produced in the last 1 Ma."""
-        n1_norm = self._N1km(1.0)
-        return (self._N1km(time_start) - self._N1km(time_end)) / n1_norm
-
-    def _csfd(
-        self,
-        diameter: FloatLike | ArrayLike,
-        **kwargs: Any,
-    ) -> FloatLike | ArrayLike:
-        """Return the cumulative size-frequency distribution (craters per m² with ``D >= diameter`` in the last 1 Ma), using the lunar NPF shape normalized to Robbins (2014) ``N(1)`` at 1 Ma."""
-        neukum_csfd = super()._csfd(diameter, **kwargs)
-        neukum_n1 = super()._csfd(1000.0, **kwargs)
-        return neukum_csfd * (self._N1km(1.0) * 1e-6 / neukum_n1)
+        """Quadratic coefficient (delta) of the Robbins (2014) [#rob_r14]_ chronology function."""
+        return self._model.parameters["Cquad"]

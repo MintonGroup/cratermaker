@@ -1,10 +1,12 @@
+import os
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import numpy as np
-from numpy.random import Generator
 
+from cratermaker import Rng
 from cratermaker.core.base import (
     CommonArgs,
     CratermakerBase,
@@ -15,7 +17,7 @@ from cratermaker.core.base import (
 
 class TestBase(unittest.TestCase):
     def test_rng_argument_validation(self):
-        # Invalid rng argument (not a Generator)
+        # Invalid rng argument (not an Rng)
         with self.assertRaises(ValueError):
             _rng_init(rng=42)
 
@@ -27,13 +29,21 @@ class TestBase(unittest.TestCase):
         with self.assertRaises(ValueError):
             _rng_init(rng_seed="baz")
 
+        # A numpy generator is not accepted
+        with self.assertRaises(ValueError):
+            _rng_init(rng=np.random.default_rng())
+
+        # Seeds must fit in 64 bits
+        with self.assertRaises(ValueError):
+            _rng_init(rng_seed=2**64)
+
         # Accept random kwargs
-        _rng_init(rng=np.random.default_rng(), foo="bar")
+        _rng_init(rng=Rng(), foo="bar")
 
     def test_rng_consistency(self):
         # Basic initialization
         rng1, state1 = _rng_init()
-        self.assertIsInstance(rng1, Generator)
+        self.assertIsInstance(rng1, Rng)
         self.assertIsInstance(state1, dict)
 
         _ = rng1.uniform(0, 1)
@@ -87,12 +97,34 @@ class TestBase(unittest.TestCase):
             self.assertTrue(base.simdir.is_dir())
             self.assertEqual(base.simdir, target_path)
 
-            # Test with a relative path
-            relative_path = "relative_simdir"
-            base.simdir = relative_path
-            self.assertTrue(base.simdir.is_dir())
-            self.assertEqual(str(base.simdir), relative_path)
-            base.simdir.rmdir()
+            # Test with a relative path inside the temp directory (never polluting CWD),
+            # including when Path.cwd() differs from Path.cwd().resolve() (e.g. Windows 8.3 short paths)
+            orig_cwd = Path.cwd()
+            try:
+                os.chdir(simdir)
+                relative_path = "relative_simdir"
+                base.simdir = relative_path
+                self.assertTrue(base.simdir.is_dir())
+                self.assertEqual(str(base.simdir), relative_path)
+                base.simdir.rmdir()
+
+                # Simulate Windows 8.3 short-path CWD (e.g. C:\Users\RUNNER~1\... vs C:\Users\runneradmin\...)
+                # where Path.cwd() is an unresolved alias of Path.cwd().resolve()
+                real_sub = Path(simdir).resolve() / "real_cwd"
+                real_sub.mkdir()
+                alias_sub = Path(simdir).resolve() / "alias_cwd"
+                try:
+                    alias_sub.symlink_to(real_sub, target_is_directory=True)
+                except OSError:
+                    alias_sub = None
+                if alias_sub is not None:
+                    os.chdir(real_sub)
+                    with unittest.mock.patch.object(Path, "cwd", return_value=alias_sub):
+                        base.simdir = "nested_rel"
+                        self.assertEqual(str(base.simdir), "nested_rel")
+                        base.simdir.rmdir()
+            finally:
+                os.chdir(orig_cwd)
 
             # Test with an invalid path
             with self.assertRaises(TypeError):
@@ -187,7 +219,7 @@ class TestBase(unittest.TestCase):
             self.assertEqual(base._rng_seed, 123)
             self.assertEqual(base._rng, rng)  # direct access
             self.assertEqual(base._rng_state, rng_state)
-            self.assertIsInstance(base.rng, Generator)
+            self.assertIsInstance(base.rng, Rng)
             self.assertEqual(base.rng_state, rng_state)
 
             # Test RNG reproducibility

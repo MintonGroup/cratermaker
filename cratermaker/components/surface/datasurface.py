@@ -5,7 +5,6 @@ from typing import Any
 from warnings import warn
 
 import numpy as np
-import rasterio
 import xarray as xr
 from numpy.typing import ArrayLike, NDArray
 
@@ -43,13 +42,13 @@ class DataSurface(HiResLocalSurface):
         Flag to indicate whether to reset the surface. Default is True.
     regrid : bool, optional
         Flag to indicate whether to regrid the surface. Default is False.
-    simdir : str | Path
-        |simdir|
-    pix : FloatLike | None, optional
-        The approximate face size inside the local region in meters. This will be used to determine the target resolution of the DEM data to be used. The actual resolution may be different based on the available DEM data. Note that if you provide a list of DEM files using the `dem_file_list` parameter, this value will be ignored. If None, is set, and no file(s) are provided, a default resolution that creates approximately 1e6 faces in the local region will be used.
+    sim_dir : str | Path, optional
+        |sim_dir|
+    resolution : FloatLike | None, optional
+        The approximate face size inside the local region in meters. This will be used to determine the target resolution of the DEM data to be used. The actual resolution may be different based on the available DEM data. Note that if you provide a list of DEM files using the `dem_file_list` parameter, this value will be ignored. If None is set and no file(s) are provided, a default resolution that creates approximately 1e6 faces in the local region will be used.
     dem_file_list : list of str | Path, optional
         A list of one or more DEM files or urls links to files to be used for the local region. If not provided, a set of files will be determined based on the location and radius of the region. It will chose a set of files that fully covers the local region with approximately 1e6 faces.
-    superdomain_dem_file :  str | Path, optional
+    superdomain_dem_file : str | Path, optional
         A global DEM file or url link to a file to be used for the superdomain region. If not provided, a default global DEM file will be used based on the target body.
     **kwargs : Any
         |kwargs|
@@ -73,11 +72,13 @@ class DataSurface(HiResLocalSurface):
         target: Target | str | None = None,
         reset: bool = True,
         regrid: bool = False,
-        simdir: str | Path | None = None,
-        pix: FloatLike | None = None,
+        sim_dir: str | Path | None = None,
         resolution: FloatLike | None = None,
         dem_file_list: list[str] | list[Path] | None = None,
         superdomain_dem_file: str | Path | None = None,
+        *,
+        pix: FloatLike | None = None,
+        simdir: str | Path | None = None,
         **kwargs: Any,
     ):
         from cratermaker.utils.general_utils import _warn_deprecated, coerce_length
@@ -103,7 +104,23 @@ class DataSurface(HiResLocalSurface):
         object.__setattr__(self, "_superdomain_dem_file", None)
         object.__setattr__(self, "_superdomain_scale_factor", None)
 
-        super(HiResLocalSurface, self).__init__(target=target, simdir=simdir, **kwargs)
+        if local_location is None:
+            raise ValueError("local_location must be provided.")
+
+        # Initialize HiResLocalSurface once with superdomain construction deferred until DEM configuration is validated.
+        init_pix = 1.0 if pix is None else pix
+        super().__init__(
+            resolution=init_pix,
+            local_radius=local_radius,
+            local_location=local_location,
+            superdomain_scale_factor=None,
+            target=target,
+            reset=reset,
+            regrid=regrid,
+            sim_dir=sim_dir,
+            simdir=simdir,
+            **kwargs,
+        )
         if local_radius > 1.49 * self.target.radius:
             raise ValueError(
                 "The value of local_radius is too large. Consider using DataComposer on a global surface type, such as Icosphere."
@@ -112,74 +129,31 @@ class DataSurface(HiResLocalSurface):
             raise ValueError("DataSurface currently only supports the Moon as a target if 'dem_file_list' is not provided.")
         if superdomain_dem_file is None and self.target.name != "Moon":
             raise ValueError("DataSurface currently only supports the Moon as a target if 'superdomain_dem_file' is not provided.")
-        if local_location is None:
-            raise ValueError("local_location must be provided.")
+
         self._output_file_pattern += [f"local_{self._output_file_prefix}*.{self._output_file_extension}"]
         self._dem_output_file = f"dem_data.{self._output_file_extension}"
-
-        # Set the attributes directly to avoid triggering checks before the pix value is set
-        self._local_radius = local_radius
-        self._local_location = local_location
-        self._pix = pix
+        if pix is None:
+            self._pix = None
+            self._user_defined.discard("pix")
+            self._user_defined.discard("resolution")
         self.dem_file_list = dem_file_list
         self.superdomain_dem_file = superdomain_dem_file
-        # Temporarily disable ask_overwrite to avoid prompts during initialization
-        ask_overwrite = self.ask_overwrite
-        self.ask_overwrite = False
-        super_kwargs = {
-            **kwargs,
-            "resolution": self.pix,
-            "local_radius": local_radius,
-            "local_location": local_location,
-            "superdomain_scale_factor": superdomain_scale_factor,
-            "target": self.target,
-            "reset": reset,
-            "regrid": regrid,
-            "sim_dir": self.simdir,
-            "ask_overwrite": self.ask_overwrite,
-        }
-        super().__init__(**super_kwargs)
-        # This following is necessary because the _user_defined list gets overridden by the call to super()
         self._user_defined.add("dem_file_list")
         self._user_defined.add("superdomain_dem_file")
 
-        self.ask_overwrite = ask_overwrite
-
-    def _get_location_extents(self):
-        """
-        Computes the longitude and latitude extents of the local region.
-
-        This is used to determine which DEM files are needed to cover the region.
-
-        Returns
-        -------
-        lon_min : float
-            Minimum longitude in degrees.
-        lon_max : float
-            Maximum longitude in degrees.
-        lat_min : float
-            Minimum latitude in degrees.
-        lat_max : float
-            Maximum latitude in degrees.
-
-        """
-        R = self.target.radius
-        lon0, lat0 = self.local_location
-        alpha_deg = np.degrees(self.local_radius / R)
-
-        lat_min = max(-90.0, lat0 - alpha_deg)
-        lat_max = min(90.0, lat0 + alpha_deg)
-
-        # If we hit a pole, longitudes span everything
-        if abs(lat0) + alpha_deg >= 90.0:
-            lon_min, lon_max = -180.0, 180.0
-        else:
-            half_lon_span = alpha_deg / np.cos(np.radians(lat0))
-            half_lon_span = min(half_lon_span, 180.0)
-
-            lon_min = lon0 - half_lon_span
-            lon_max = lon0 + half_lon_span
-        return float(lon_min), float(lon_max), float(lat_min), float(lat_max)
+        ask_overwrite = self.ask_overwrite
+        self.ask_overwrite = False
+        try:
+            if superdomain_scale_factor is not None:
+                if superdomain_scale_factor < 0:
+                    self.set_superdomain(reset=reset, regrid=regrid, **kwargs)
+                else:
+                    self.superdomain_scale_factor = superdomain_scale_factor
+                if self._superdomain_dem_file is None:
+                    self.superdomain_dem_file = None
+                self._load_from_files(reset=reset, regrid=regrid, **kwargs)
+        finally:
+            self.ask_overwrite = ask_overwrite
 
     def _get_local_dem_data(
         self,
@@ -205,7 +179,7 @@ class DataSurface(HiResLocalSurface):
         from rasterio.merge import merge
         from rasterio.vrt import WarpedVRT
         from rasterio.warp import Resampling
-        from rasterio.windows import Window, from_bounds
+        from rasterio.windows import Window
 
         if self.dem_file_list is None:
             raise ValueError("No DEM files provided to extract data from.")
@@ -221,57 +195,65 @@ class DataSurface(HiResLocalSurface):
         )
 
         src_list = []
+        vrt_list = []
         print("Reading DEM files:")
         try:
-            for f in self.dem_file_list:
-                print(f"  {f}")
-                src_list.append(rasterio.open(f))
-        except Exception as e:
-            raise RuntimeError(f"Error reading DEM file(s): {e}") from e
-        dtype = src_list[0].dtypes[0]
+            try:
+                for f in self.dem_file_list:
+                    print(f"  {f}")
+                    src_list.append(rasterio.open(f))
+            except Exception as e:
+                raise RuntimeError(f"Error reading DEM file(s): {e}") from e
+            dtype = src_list[0].dtypes[0]
 
-        if "float" in dtype:
-            nodata_val = np.finfo(dtype).min
-        elif "int" in dtype:
-            nodata_val = np.iinfo(dtype).min
+            if "float" in dtype:
+                nodata_val = np.finfo(dtype).min
+            elif "int" in dtype:
+                nodata_val = np.iinfo(dtype).min
 
-        target_res = min(s.res[0] for s in src_list)
-        self._pix = target_res
-        dst_width = int(np.ceil(2 * half_box_size / target_res))
-        dst_height = dst_width
-        dst_transform = Affine(target_res, 0.0, -half_box_size, 0.0, -target_res, half_box_size)
-        vrt_list = [
-            WarpedVRT(
-                src,
-                crs=dst_crs,
-                transform=dst_transform,
-                width=dst_width,
-                height=dst_height,
-                resampling=Resampling.bilinear,
-                nodata=nodata_val,
-                src_nodata=src.nodata if src.nodata is not None else nodata_val,
-                init_dest_nodata=True,
+            target_res = min(s.res[0] for s in src_list)
+            self._pix = target_res
+            dst_width = int(np.ceil(2 * half_box_size / target_res))
+            dst_height = dst_width
+            dst_transform = Affine(target_res, 0.0, -half_box_size, 0.0, -target_res, half_box_size)
+            for src in src_list:
+                vrt_list.append(
+                    WarpedVRT(
+                        src,
+                        crs=dst_crs,
+                        transform=dst_transform,
+                        width=dst_width,
+                        height=dst_height,
+                        resampling=Resampling.bilinear,
+                        nodata=nodata_val,
+                        src_nodata=src.nodata if src.nodata is not None else nodata_val,
+                        init_dest_nodata=True,
+                    )
+                )
+            # Ensure nodata is respected; if missing, use NaN and float32
+            mosaic, transform = merge(vrt_list, nodata=nodata_val, dtype="float32" if np.isnan(nodata_val) else None, masked=True)
+
+            out_meta = src_list[0].meta.copy()
+            out_meta.update(
+                {
+                    "driver": "GTiff",
+                    "height": mosaic.shape[1],
+                    "width": mosaic.shape[2],
+                    "transform": transform,
+                    "crs": dst_crs,
+                    "nodata": nodata_val,
+                }
             )
-            for src in src_list
-        ]
-        # Ensure nodata is respected; if missing, use NaN and float32
-        mosaic, transform = merge(vrt_list, nodata=nodata_val, dtype="float32" if np.isnan(nodata_val) else None, masked=True)
-
-        out_meta = src_list[0].meta.copy()
-        out_meta.update(
-            {
-                "driver": "GTiff",
-                "height": mosaic.shape[1],
-                "width": mosaic.shape[2],
-                "transform": transform,
-                "crs": dst_crs,
-                "nodata": nodata_val,
-            }
-        )
+            src_units = src_list[0].units
+            scale = src_list[0].scales[0]
+        finally:
+            for vrt in vrt_list:
+                vrt.close()
+            for src in src_list:
+                src.close()
 
         with MemoryFile() as memfile, memfile.open(**out_meta) as src:
-            src.units = src_list[0].units
-            scale = src_list[0].scales[0]
+            src.units = src_units
             src.write(mosaic)
 
             window = Window(0, 0, src.width, src.height)
@@ -350,28 +332,6 @@ class DataSurface(HiResLocalSurface):
 
             return points
 
-        def _exterior_distribution(theta):
-            r = self.radius
-            arc_distance = r * theta
-            pix_local = self.superdomain_function(arc_distance)
-            if (np.pi * r - arc_distance) < pix_local:
-                return [], np.pi
-
-            theta_next = theta + pix_local / r
-
-            sin_theta = np.sin(theta)
-            cos_theta = np.cos(theta)
-
-            n_phi = max(1, int(round(2 * np.pi * r * sin_theta / pix_local)))
-            phi = np.linspace(0, 2 * np.pi, n_phi, endpoint=False)
-
-            x = sin_theta * np.cos(phi)
-            y = sin_theta * np.sin(phi)
-            z = np.full_like(phi, cos_theta)
-
-            points = np.column_stack((x, y, z))
-            return points.tolist(), theta_next
-
         print(f"Center of local region: {self.local_location}")
         print(f"Radius of local region: {format_large_units(self.local_radius, quantity='length')}")
         print(f"Local region pixel size: {format_large_units(self.pix, quantity='length')}")
@@ -380,10 +340,7 @@ class DataSurface(HiResLocalSurface):
         print(f"Generated {len(interior_points)} points in the local region.")
 
         theta = (self.local_radius + 0.5 * self.pix) / self.radius
-        exterior_points = []
-        while theta < np.pi:
-            new_points, theta = _exterior_distribution(theta)
-            exterior_points.extend(new_points)
+        exterior_points = self._build_superdomain_rings(theta)
 
         print(f"Generated {len(exterior_points)} points in the superdomain region.")
         exterior_points = self._rotate_point_cloud(exterior_points)
@@ -412,7 +369,9 @@ class DataSurface(HiResLocalSurface):
             self._add_local_dem_elevation()
             self._add_global_dem_elevation()
         elif (self.output_dir / self._dem_output_file).exists():
-            with xr.open_dataset(self.output_dir / self._dem_output_file, engine="h5netcdf") as ds:
+            from cratermaker.utils.general_utils import default_netcdf_engine
+
+            with xr.open_dataset(self.output_dir / self._dem_output_file, engine=default_netcdf_engine()) as ds:
                 elevation = np.concatenate([ds.isel(interval=0).face_elevation, ds.isel(interval=0).node_elevation])
                 self.update_elevation(elevation)
 
@@ -440,7 +399,9 @@ class DataSurface(HiResLocalSurface):
             if not (self.output_dir / self._dem_output_file).exists():
                 regrid = True
             elif self.uxgrid is not None:
-                with xr.open_dataset(self.output_dir / self._dem_output_file, engine="h5netcdf") as ds:
+                from cratermaker.utils.general_utils import default_netcdf_engine
+
+                with xr.open_dataset(self.output_dir / self._dem_output_file, engine=default_netcdf_engine()) as ds:
                     if (
                         "face_elevation" not in ds
                         or "node_elevation" not in ds
@@ -477,7 +438,6 @@ class DataSurface(HiResLocalSurface):
         """
         import rasterio
         from pyproj import Transformer
-        from scipy.interpolate import LinearNDInterpolator
 
         ask_overwrite = self.ask_overwrite
         # If we haven't cached global DEM samples yet, build the exterior lon/lat lists
@@ -564,6 +524,8 @@ class DataSurface(HiResLocalSurface):
     @parameter
     def pix(self) -> float:
         if self._pix is None and self._dem_file_list is not None:
+            import rasterio
+
             # Set the pixel size based on the provided files. We take the highest resolution (smallest pixel size) among the files.
             pixvals = []
             for f in self._dem_file_list:
@@ -599,7 +561,9 @@ class DataSurface(HiResLocalSurface):
         elif isinstance(value, list):
             if not all(isinstance(f, (str, Path)) for f in value):
                 raise ValueError("All items in 'dem_file_list' must be strings or Path objects.")
-        elif not isinstance(value, (str, Path)):
+        elif isinstance(value, (str, Path)):
+            value = [value]
+        else:
             raise TypeError("'dem_file_list' must be a list of strings or Path objects, or None.")
 
         self._dem_file_list = value

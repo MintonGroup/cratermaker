@@ -1,4 +1,7 @@
+import functools
+import importlib.util
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 from warnings import warn
@@ -6,6 +9,7 @@ from warnings import warn
 import numpy as np
 import yaml
 
+from cratermaker.bindings import surface_bindings
 from cratermaker.constants import FloatLike
 
 
@@ -136,12 +140,23 @@ def _set_properties(
 
     def _set_properties_from_file(obj, config_file, key=None, **kwargs):
         try:
-            with Path.open(config_file) as f:
-                properties = yaml.safe_load(f)
+            with Path.open(config_file, encoding="utf-8") as f:
+                properties = yaml.safe_load(f) or {}
         except Exception as e:
             warn(f"Could not read the file {config_file}.\n{e}", RuntimeWarning, stacklevel=2)
             return {}, {}
-        merged = {**properties, **{k: v for k, v in kwargs.items() if v is not None}}
+        explicit = {k: v for k, v in kwargs.items() if v is not None}
+        for canonical, legacy in (
+            ("sim_dir", "simdir"),
+            ("seed", "rng_seed"),
+            ("grid_level", "gridlevel"),
+            ("resolution", "pix"),
+            ("do_rays", "dorays"),
+        ):
+            if canonical in explicit or legacy in explicit:
+                properties.pop(canonical, None)
+                properties.pop(legacy, None)
+        merged = {**properties, **explicit}
         if key is None:
             matched, unmatched = _set_properties_from_arguments(obj, **merged)
         else:
@@ -174,37 +189,49 @@ def _set_properties(
     return matched, unmatched
 
 
-def _create_catalogue(header, values):
-    """
-    Create and return a catalogue of properties or items based on the given inputs.
+_SHP_ALT_NAMES: dict[str, str] = {
+    "face_elevation": "faceelev",
+    "face_distance": "facedis",
+    "face_bearing": "facebearng",
+    "face_indices": "faceindx",
+    "projectile_": "proj",
+    "morphology_": "morph",
+    "diameter": "diam",
+    "longitude": "lon",
+    "latitude": "lat",
+    "density": "dens",
+    "velocity": "vel",
+    "direction": "dir",
+    "location": "loc",
+    "angle": "ang",
+    "transient_": "tr",
+    "semimajor_axis": "a",
+    "semiminor_axis": "b",
+    "orientation": "orient",
+    "measured_": "meas",
+    "degradation_state": "kdeg",
+}
 
-    This function generates a catalogue, which could be a collection of properties, configurations,
-    or any other set of items, based on the provided arguments.
 
-    Parameters
-    ----------
-    args : various
-        The arguments that determine the contents of the catalogue. The type and number of arguments
-        can vary based on the intended use of the catalogue.
-
-    Returns
-    -------
-    catalogue_type
-        A catalogue of items or properties. The exact type of this catalogue (e.g., dict, list, custom object)
-        depends on the implementation.
-
-    Notes
-    -----
-    The catalogues built by this function are the built-in catalogues for material properties and target bodie
-    """
-    # Create the catalogue dictionary using the class variables
-    catalogue = {tab[0]: dict(zip(header, tab, strict=False)) for tab in values}
-
-    # Remove the first key from each dictionary in the catalogue
-    for k in list(catalogue):
-        del catalogue[k][header[0]]
-
-    return catalogue
+def shp_key_fix(columns: Sequence[str]) -> dict[str, str]:
+    """Map column names to unique <=10-character uppercase ESRI Shapefile field names."""
+    used: set[str] = set()
+    mapping: dict[str, str] = {}
+    for col in columns:
+        key = col
+        for long, short in _SHP_ALT_NAMES.items():
+            if long in key:
+                key = key.replace(long, short)
+        base = key[:10].upper()
+        cand = base
+        suffix = 1
+        while cand in used:
+            s = str(suffix)
+            cand = f"{base[: 10 - len(s)]}{s}"
+            suffix += 1
+        used.add(cand)
+        mapping[col] = cand
+    return mapping
 
 
 def normalize_coords(location: tuple[FloatLike, FloatLike]) -> tuple[float, float]:
@@ -240,24 +267,7 @@ def normalize_coords(location: tuple[FloatLike, FloatLike]) -> tuple[float, floa
     (-5.0, 80.0)
     """
     lon, lat = location
-
-    # Normalize longitude to be within [-180, 180)
-    normalized_lon = ((lon + 180) % 360) - 180
-
-    # Normalize latitude
-    if lat > 90:
-        normalized_lat = 180 - lat
-        normalized_lon = ((lon - 180 + 180) % 360) - 180  # Flip the longitude, and keep it within [-180, 180)
-    elif lat < -90:
-        normalized_lat = -180 - lat
-        normalized_lon = ((lon - 180 + 180) % 360) - 180  # Flip the longitude, and keep it within [-180, 180)
-    else:
-        normalized_lat = lat
-
-    # Ensure latitude is within the range [-90, 90] after adjustments
-    normalized_lat = np.clip(normalized_lat, -90, 90)
-
-    return float(normalized_lon), float(normalized_lat)
+    return surface_bindings.normalize_coords(float(lon), float(lat))
 
 
 # How far from a pole a user-given latitude is kept (degrees; see validate_and_normalize_location)
@@ -343,11 +353,13 @@ def validate_and_normalize_location(location):
     """
     # Check if it's already a tuple
 
-    if isinstance(location, np.ndarray) and location.dtype.names == ("lon", "lat"):
-        return _normalize_input_location((location[0], location[1]))
-
-    if isinstance(location, np.ndarray) and location.dtype.names == ("lat", "lon"):
-        return _normalize_input_location((location[1], location[0]))
+    if isinstance(location, np.ndarray) and location.dtype.names in (("lon", "lat"), ("lat", "lon")):
+        flat = location.ravel()
+        if flat.size == 1:
+            return _normalize_input_location((float(flat[0]["lon"]), float(flat[0]["lat"])))
+        if flat.size > 1:
+            return [_normalize_input_location((float(item["lon"]), float(item["lat"]))) for item in flat]
+        raise ValueError("structured location array must not be empty")
 
     if isinstance(location, np.ndarray) and len(location.shape) == 2 and location.shape[1] == 2:
         if location.shape[0] == 1:
@@ -432,6 +444,10 @@ def format_large_units(value: float, quantity) -> str:
     elif quantity == "pressure":
         units = ["Pa", "kPa", "MPa", "GPa"]
         threshold = 1.0e3
+    else:
+        raise ValueError(
+            f"Unknown quantity {quantity!r}; expected one of 'length', 'area', 'volume', 'velocity', 'time', 'pressure'."
+        )
 
     if value is None:
         return "N/A"
@@ -452,38 +468,37 @@ def format_large_units(value: float, quantity) -> str:
     return fmt.format(value, units[unit_index])
 
 
-def cleanup(simdir: str | Path | None = None):
+def cleanup(simdir: str | Path | None = None, *, sim_dir: str | Path | None = None) -> None:
     """
     Remove output files and directories for a clean environment.
 
-    This function deletes the output files and directories generated by the simulation, including surface data, crater data, and exported files. It also removes any existing configuration file to ensure a clean environment for new simulations.
+    This function deletes the output files and directories generated by the simulation, including surface data, crater data, plots, and exported files. It also removes any existing configuration file to ensure a clean environment for new simulations.
 
     Parameters
     ----------
     simdir : str or Path, optional
-        The directory where the simulation output is stored. If None, it defaults to the current working directory.
-
-    Notes
-    -----
-    This function is useful for cleaning up after tests or before starting new simulations to avoid conflicts with existing files.
+        The directory where the simulation output is stored (legacy alias for ``sim_dir``). If None, defaults to ``sim_dir`` or the current working directory.
+    sim_dir : str or Path, optional
+        The directory where the simulation output is stored.
     """
     import shutil
 
     from cratermaker.constants import _COMPONENT_NAMES, _CONFIG_FILE_NAME
 
-    if simdir is None:
-        simdir = Path.cwd()
-    else:
-        simdir = Path(simdir)
+    target_dir = sim_dir if sim_dir is not None else simdir
+    root = Path.cwd() if target_dir is None else Path(target_dir)
 
-    config = simdir / _CONFIG_FILE_NAME
+    config = root / _CONFIG_FILE_NAME
     if config.exists():
         config.unlink()
+    dirs_to_remove = {"data", "plots", "exports"}
     for component in _COMPONENT_NAMES:
-        for d in [component, component + "_images"]:
-            dir_path = simdir / d
-            if dir_path.exists():
-                shutil.rmtree(dir_path)
+        dirs_to_remove.add(component)
+        dirs_to_remove.add(f"{component}_images")
+    for d in dirs_to_remove:
+        dir_path = root / d
+        if dir_path.exists():
+            shutil.rmtree(dir_path)
     return
 
 
@@ -578,8 +593,9 @@ def _warn_deprecated(old: str, new: str, *, stacklevel: int = 3, external_only: 
     )
 
 
-def _warn_deprecated_maker(cls: type, *, stacklevel: int = 3) -> None:
+def _warn_deprecated_maker(cls: type, *, stacklevel: int = 2) -> None:
     """Emit a ``DeprecationWarning`` for ``Component.maker(...)`` only when called externally."""
+    depth = 2
     frame = sys._getframe(1).f_back
     while (
         frame is not None
@@ -588,10 +604,26 @@ def _warn_deprecated_maker(cls: type, *, stacklevel: int = 3) -> None:
         and frame.f_locals.get("cls") is cls
     ):
         frame = frame.f_back
+        depth += 1
     if frame is not None and frame.f_globals.get("__name__", "").startswith("cratermaker."):
         return
     warn(
         f"'{cls.__name__}.maker(...)' is deprecated and will be removed in a future release; use '{cls.__name__}(...)' instead.",
         DeprecationWarning,
-        stacklevel=stacklevel,
+        stacklevel=max(stacklevel, depth),
     )
+
+
+@functools.cache
+def default_netcdf_engine() -> str:
+    """
+    Return the preferred xarray NetCDF4 engine available in the active Python environment.
+
+    Uses ``"h5netcdf"`` when both ``h5netcdf`` and ``h5py`` are installed, falling back to ``"netcdf4"``
+    (e.g. on Python 3.15 when ``h5py`` binary wheels are not yet published).
+    """
+    if importlib.util.find_spec("h5netcdf") is not None and importlib.util.find_spec("h5py") is not None:
+        return "h5netcdf"
+    if importlib.util.find_spec("netCDF4") is not None:
+        return "netcdf4"
+    return "h5netcdf"

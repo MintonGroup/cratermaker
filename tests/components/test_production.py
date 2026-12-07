@@ -92,6 +92,108 @@ class TestProduction(unittest.TestCase):
         self.assertEqual(diameter.size, 0)
         self.assertEqual(age.size, 0)
 
+    def test_compute_time_follows_the_chronology(self):
+        # The ages of the craters formed over an interval follow the production rate within it: uniform for a constant
+        # rate (power law), and the share of each part of the interval given by the chronology (Neukum)
+        n = 200_000
+        for production, (t_start, t_end) in (("powerlaw", (100.0, 0.0)), ("neukum", (4300.0, 4200.0))):
+            p = Production(production=production, seed=11)
+            ages = p.compute_time(np.full(n, 100.0), time_start=t_start, time_end=t_end)
+            self.assertEqual(ages.size, n)
+            self.assertTrue(np.all((ages >= t_end) & (ages <= t_start)))
+            edges = np.linspace(t_end, t_start, 6)
+            counts, _ = np.histogram(ages, bins=edges)
+            expected = p.chronology(time_start=edges[1:], time_end=edges[:-1])
+            np.testing.assert_allclose(counts / n, expected / expected.sum(), atol=0.005, err_msg=production)
+
+    def test_subclass_of_a_built_in_uses_its_own_chronology(self):
+        # A subclass of a built-in production function that replaces the chronology in Python is sampled and inverted with
+        # it, not with the built-in's Rust model
+        from cratermaker.components.production.neukum import NeukumProduction
+
+        class Constant(NeukumProduction):
+            def _chronology(self, time_start, time_end, **kwargs):
+                return np.asarray(time_start, dtype=float) - np.asarray(time_end, dtype=float)
+
+        p = Constant(seed=5)
+        n = p.function(diameter=1000.0, time_start=4000.0)
+        self.assertAlmostEqual(float(n), 4000.0 * float(p.csfd(1000.0)), delta=1e-9 * float(n))
+        self.assertAlmostEqual(p.age_from_D_N(1000.0, n), 4000.0, places=4)
+        self.assertAlmostEqual(float(p.D_from_N_age(n, 4000.0)), 1000.0, places=3)
+        # The ages are uniform at a constant rate (the Neukum chronology would put most of them in the oldest fifth)
+        ages = p.compute_time(np.full(100_000, 100.0), time_start=4000.0, time_end=0.0)
+        self.assertAlmostEqual(np.mean(ages > 3200.0), 0.2, delta=0.005)
+        _, ages = p.sample(time_start=4000.0, diameter_range=(1e3, 1e5), area=1e13)
+        self.assertAlmostEqual(np.mean(ages > 3200.0), 0.2, delta=0.02)
+
+    def test_time_varying_size_distribution(self):
+        # A production function defined by _function alone, whose size distribution changes with time: an old population
+        # with a steep power law (slope -3) that decays with a time constant of 100 My, and a constant-rate population with
+        # a shallow one (slope -2). Large craters are then younger, on average, than small ones.
+        class TwoPopulations(Production):
+            def _function(self, diameter, time_start, time_end, **kwargs):
+                def n(age):
+                    old = 1e-6 * np.exp(-(4000.0 - age) / 100.0)
+                    return old * (diameter / 1000.0) ** -3.0 + 1e-11 * age * (diameter / 1000.0) ** -2.0
+
+                return n(np.asarray(time_start)) - n(np.asarray(time_end))
+
+            @property
+            def valid_time(self):
+                return (0.0, 4000.0)
+
+        p = TwoPopulations(seed=3)
+        # The derived size distribution, chronology, and table layout of function()
+        np.testing.assert_allclose(p.csfd([1e3, 1e4]), p._function(np.array([1e3, 1e4]), 1.0, 0.0))
+        self.assertAlmostEqual(float(p.chronology(1.0)), 1.0, places=12)
+        self.assertEqual(p.function(diameter=[1e3, 2e3, 4e3], time_start=[10.0, 20.0]).shape, (3, 2))
+        # Ages and diameters invert the function
+        n = float(p.function(diameter=2e3, time_start=3900.0))
+        self.assertAlmostEqual(p.age_from_D_N(2e3, n), 3900.0, places=4)
+        self.assertAlmostEqual(float(p.D_from_N_age(n, 3900.0)), 2e3, delta=1e-4)
+        # The sampled population: its number is the expected one, and large craters are younger than small ones
+        area = 3e12
+        d, t = p.sample(time_start=4000.0, diameter_range=(1e3, 1e5), area=area)
+        expected = float(p.function(1e3, 4000.0) - p.function(1e5, 4000.0)) * area
+        self.assertLess(abs(d.size - expected), 5.0 * np.sqrt(expected))
+        self.assertTrue(np.all(np.diff(t) <= 0.0), "sorted from oldest to youngest")
+        self.assertLess(np.mean(t[d > 1e4]), np.mean(t[d < 2e3]) - 150.0)
+        # The fraction of craters larger than 10 km formed in the last 3500 My follows the function
+        young = np.mean(t[d > 1e4] < 3500.0)
+        n_young = float(p.function(1e4, 3500.0) - p.function(1e5, 3500.0))
+        n_all = float(p.function(1e4, 4000.0) - p.function(1e5, 4000.0))
+        self.assertAlmostEqual(young, n_young / n_all, delta=0.025)
+        # The ages drawn for given diameters depend on the diameters in the same way
+        ages = p.compute_time(np.r_[np.full(5000, 1.1e3), np.full(5000, 5e4)], time_start=4000.0, time_end=0.0)
+        self.assertLess(np.mean(ages[5000:]), np.mean(ages[:5000]) - 150.0)
+
+    def test_python_and_rust_models_draw_alike(self):
+        # A power law written in Python is sampled like the built-in one from the same seed (the tables differ in rounding)
+        from cratermaker.components.production.powerlaw import PowerLawProduction
+
+        class PythonPowerLaw(PowerLawProduction):
+            def _function(self, diameter, time_start, time_end, **kwargs):
+                return self.N1_coef * diameter**self.slope * (time_start - time_end)
+
+        built_in, python = Production(production="powerlaw", seed=21), PythonPowerLaw(seed=21)
+        args = {"time_start": 10.0, "diameter_range": (100.0, 1e4), "area": 1e8}
+        (d0, t0), (d1, t1) = built_in.sample(**args), python.sample(**args)
+        self.assertEqual(d0.size, d1.size)
+        np.testing.assert_allclose(d0, d1, rtol=1e-9)
+        np.testing.assert_allclose(t0, t1, rtol=1e-9)
+
+    def test_a_production_function_must_be_defined(self):
+        class Nothing(Production):
+            pass
+
+        class OnlyCsfd(Production):
+            def _csfd(self, diameter, **kwargs):
+                return diameter**-2.0
+
+        for cls in (Nothing, OnlyCsfd):
+            with self.assertRaises(TypeError):
+                cls()
+
     def test_make_production(self):
         # Test that Production.maker returns a valid production model
         for model_name in production_models:
@@ -100,7 +202,9 @@ class TestProduction(unittest.TestCase):
             self.assertIsInstance(production, Production)
 
     def test_default_production_uses_target(self):
-        """Production(None, target=...) selects the target-appropriate production model and version."""
+        """Production(None, target=...) selects the target-appropriate production model, version, and flux multiplier."""
+        from cratermaker.components.target import Target
+
         mars_prod = Production(target="Mars")
         self.assertEqual(mars_prod.component_name, "neukum")
         self.assertEqual(mars_prod.version, "Mars")
@@ -108,26 +212,68 @@ class TestProduction(unittest.TestCase):
         mercury_prod = Production(target="Mercury")
         self.assertEqual(mercury_prod.component_name, "neukum")
         self.assertEqual(mercury_prod.version, "Projectile")
+        self.assertAlmostEqual(mercury_prod.flux_multiplier, 1.82)
 
         europa_prod = Production(target="Europa")
         self.assertEqual(europa_prod.component_name, "zahnle")
 
+        # Triton remains on Zahnle Case A, whereas KBOs (Pluto, Charon, Arrokoth) default to kuiperbelt
+        triton_prod = Production(target="Triton")
+        self.assertEqual(triton_prod.component_name, "zahnle")
+        self.assertEqual(triton_prod.version, "Triton")
+        self.assertEqual(triton_prod.case, "A")
+
+        for kbo in ("Pluto", "Charon", "Arrokoth"):
+            kbo_prod = Production(target=kbo)
+            self.assertEqual(kbo_prod.component_name, "kuiperbelt")
+            self.assertEqual(kbo_prod.version, kbo)
+
+        # Planetary & main-belt asteroid projectile flux multipliers relative to the Moon
+        moon_proj = Production("neukum", version="Projectile", target="Moon")
+        base_n = float(moon_proj.function(diameter=1000.0, age=1000.0))
+        expected_multipliers = {
+            "Moon": 1.0,
+            "Mercury": 1.82,
+            "Venus": 1.75,
+            "Earth": 1.58,
+            "Mars": 2.76,
+            "Phobos": 2.50,
+            "Deimos": 2.41,
+            "Vesta": 42.0,
+            "Ceres": 34.0,
+        }
+        for body, mult in expected_multipliers.items():
+            p_body = Production("neukum", version="Projectile", target=body)
+            self.assertAlmostEqual(p_body.flux_multiplier, mult, msg=body)
+            self.assertAlmostEqual(
+                float(p_body.function(diameter=1000.0, age=1000.0)) / base_n,
+                mult,
+                places=6,
+                msg=body,
+            )
+
+        # Unknown custom targets require an explicit production model
+        custom = Target(name="Arrakis", radius=3000e3, mass=5e23, material="Hard Rock")
+        with self.assertRaises(ValueError):
+            Production(target=custom)
+
     def test_quasimc_sequence_epoch_windows(self):
         """Verify production_sequence acts as a partial-order epoch window without distorting boundary anchors."""
         from pathlib import Path
+
         from cratermaker.components.crater import Crater
 
         prod = Production(production="neukum", version="Moon", seed=42)
         craters = [
-            Crater.maker(name="Imb_Erat_Border", diameter=20e3, location=(0.0, 0.0), production_time=(3200.0, 0.0), production_sequence=100),
-            Crater.maker(name="Erat_Cop_Border", diameter=20e3, location=(5.0, 0.0), production_time=(800.0, 15.0), production_sequence=200),
+            Crater(name="Imb_Erat_Border", diameter=20e3, location=(0.0, 0.0), production_time=(3200.0, 0.0), production_sequence=100),
+            Crater(name="Erat_Cop_Border", diameter=20e3, location=(5.0, 0.0), production_time=(800.0, 15.0), production_sequence=200),
         ]
         for k in range(40):
             craters.append(
-                Crater.maker(name=f"Erat_{k}", diameter=5e3, location=(1.0, 1.0), production_sequence=150)
+                Crater(name=f"Erat_{k}", diameter=5e3, location=(1.0, 1.0), production_sequence=150)
             )
             craters.append(
-                Crater.maker(name=f"Cop_{k}", diameter=5e3, location=(2.0, 2.0), production_sequence=250)
+                Crater(name=f"Cop_{k}", diameter=5e3, location=(2.0, 2.0), production_sequence=250)
             )
 
         prod.quasimc_craters = craters
@@ -161,6 +307,7 @@ class TestProduction(unittest.TestCase):
     def test_protected_zone_and_quasimc_coexistence(self):
         """Verify add_protected_zone excludes large stochastic impacts (with standoff) while preserving quasimc craters."""
         import tempfile
+
         from cratermaker import Crater, Simulation
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
@@ -177,7 +324,7 @@ class TestProduction(unittest.TestCase):
             )
             # Place a deterministic 31 km crater (like Schubert C) right at the center of the protected zone
             sim.quasimc_craters = [
-                Crater.maker(
+                Crater(
                     name="Schubert C",
                     diameter=31e3,
                     location=(0.0, 0.0),
@@ -313,6 +460,66 @@ class TestProduction(unittest.TestCase):
             Production("zahnle", target="Europa", chronology="invalid")
         with self.assertRaises(ValueError):
             Production("kuiperbelt", version="invalid_body")
+
+    def test_production_to_config_and_broadcast_d_from_n_age(self):
+        # PowerLawProduction round-trip preserves custom N1_coef and slope
+        pl = Production("powerlaw", N1_coef=1.2e-3, slope=-2.8)
+        pl_cfg = pl.to_config(remove_common_args=True)
+        self.assertAlmostEqual(pl_cfg["N1_coef"], 1.2e-3)
+        self.assertAlmostEqual(pl_cfg["slope"], -2.8)
+        pl_reloaded = Production("powerlaw", **pl_cfg)
+        self.assertAlmostEqual(pl_reloaded.N1_coef, 1.2e-3)
+        self.assertAlmostEqual(pl_reloaded.slope, -2.8)
+
+        # ZahnleProduction and KuiperBeltProduction round-trip preserve chronology_mode
+        z_const = Production("zahnle", target="Europa", chronology="constant")
+        z_reloaded = Production("zahnle", target="Europa", **z_const.to_config(remove_common_args=True))
+        self.assertEqual(z_reloaded.chronology_mode, "constant")
+
+        kb_decay = Production("kuiperbelt", target="Pluto", chronology="decay")
+        kb_reloaded = Production("kuiperbelt", target="Pluto", **kb_decay.to_config(remove_common_args=True))
+        self.assertEqual(kb_reloaded.chronology_mode, "decay")
+
+        # D_from_N_age supports array-valued time_start and time_end
+        npf = Production("neukum")
+        ages = np.array([1000.0, 2000.0, 3000.0])
+        n_vals = npf.function(diameter=1000.0, time_start=ages, time_end=0.0)
+        d_recovered = npf.D_from_N_age(cumulative_number_density=n_vals, time_start=ages, time_end=np.zeros(3))
+        np.testing.assert_allclose(d_recovered, 1000.0, rtol=1e-6)
+
+        self.assertIsInstance(npf.N_unit, str)
+        self.assertIsInstance(npf.N_D_units, str)
+
+    def test_custom_python_subclass_root_finding(self):
+        from unittest.mock import patch
+
+        from scipy.optimize import brentq as scipy_brentq
+
+        from cratermaker.bindings import production_bindings
+
+        class CustomSeparable(Production):
+            def _csfd(self, diameter, **kwargs):
+                return 1e-3 * (np.asarray(diameter, dtype=np.float64) ** -2.0)
+
+            def _chronology(self, time_start, time_end, **kwargs):
+                return np.asarray(time_start, dtype=np.float64) - np.asarray(time_end, dtype=np.float64)
+
+        custom = CustomSeparable(target="Moon")
+        n_ref = float(custom.function(diameter=500.0, time_start=1250.0, time_end=0.0))
+        self.assertAlmostEqual(float(custom.age_from_D_N(500.0, n_ref)), 1250.0, places=5)
+        self.assertAlmostEqual(float(custom.D_from_N_age(n_ref, 1250.0)), 500.0, places=5)
+
+        calls = 0
+
+        def fake_rust_brentq(f, a, b, xtol=2e-12):
+            nonlocal calls
+            calls += 1
+            return float(scipy_brentq(f, a, b, xtol=xtol))
+
+        with patch.object(production_bindings, "brentq", fake_rust_brentq, create=True):
+            self.assertAlmostEqual(float(custom.age_from_D_N(500.0, n_ref)), 1250.0, places=5)
+            self.assertAlmostEqual(float(custom.D_from_N_age(n_ref, 1250.0)), 500.0, places=5)
+        self.assertEqual(calls, 2)
 
 
 if __name__ == "__main__":
