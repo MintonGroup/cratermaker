@@ -170,17 +170,49 @@ def vcpkg_install(vcpkg_exe: Path, plat: Platform, install_root: Path) -> Path:
 
 
 def fix_gdal_pkgconfig(pc_file: Path) -> None:
-    """Rewrite the macOS framework entries GDAL's CMake export writes into gdal.pc.
+    """Rewrite the link flags GDAL's CMake build writes into gdal.pc into the form pkg-config consumers expect.
 
-    GDAL lists frameworks as ``"-l-framework SystemConfiguration"``. Linkers read that as a library literally named
-    ``-framework``; pkg-config consumers (here gdal-sys, through the ``pkg-config`` crate) expect
-    ``-framework SystemConfiguration``.
+    GDAL generates them from CMake's own link-flag syntax, which pkg-config consumers (here gdal-sys, through the
+    ``pkg-config`` crate) do not understand on two platforms:
+
+    * macOS: frameworks are written as ``"-l-framework SystemConfiguration"``, a library literally named
+      ``-framework``. They become ``-framework SystemConfiguration``.
+    * Windows (MSVC): the search path is written as ``-LIBPATH:<dir>`` and libraries found by name, GDAL itself and
+      system libraries such as ws2_32, as bare names (``gdal``), because CMake's MSVC link-library flag is empty. The
+      ``pkg-config`` crate ignores both, so gdal.lib would never be linked. They become ``-L<dir>`` and ``-lgdal``.
+
+    Every other entry, such as ``-lproj`` or the full path of a dependency's .lib file, is kept as it is. Rewriting an
+    already rewritten file changes nothing.
     """
     text = pc_file.read_text(encoding="utf-8")
-    fixed = re.sub(r'"-l-framework ([A-Za-z0-9_]+)"', r"-framework \1", text)
+    lines = [
+        _normalize_pkgconfig_libs(line) if line.startswith(("CONFIG_INST_LIBS=", "Libs:", "Libs.private:")) else line
+        for line in text.splitlines(keepends=True)
+    ]
+    fixed = "".join(lines)
     if fixed != text:
         pc_file.write_text(fixed, encoding="utf-8")
-        print(f"Rewrote framework entries in {pc_file}")
+        print(f"Rewrote the link flags in {pc_file}")
+
+
+def _normalize_pkgconfig_libs(line: str) -> str:
+    body = line.rstrip("\r\n")
+    ending = line[len(body) :]
+    key, sep, value = body.partition("=") if body.startswith("CONFIG_INST_LIBS=") else body.partition(":")
+    tokens: list[str] = []
+    for raw in re.findall(r'"[^"]*"|\S+', value):
+        token = raw.strip('"')
+        if token.startswith("-l-framework "):
+            token = "-framework " + token.removeprefix("-l-framework ").strip()
+        elif token.upper().startswith(("-LIBPATH:", "/LIBPATH:")):
+            token = "-L" + token[len("-LIBPATH:") :]
+        elif tokens and tokens[-1] == "-framework":
+            pass  # the framework's name
+        elif not token.startswith("-") and not any(c in token for c in "/\\$"):
+            # A library given by name only: the MSVC form of -l<name>.
+            token = "-l" + token.removesuffix(".lib")
+        tokens.append(f'"{token}"' if " " in token and not token.startswith("-framework ") else token)
+    return f"{key}{sep}{' ' if tokens and sep == ':' else ''}{' '.join(tokens)}{ending}"
 
 
 def pkgconf_executable(installed: Path) -> Path:
@@ -221,6 +253,8 @@ def cargo_build(plat: Platform, installed: Path, target_dir: Path) -> Path:
     # gdal-sys reads its link flags from gdal.pc in its build script, and Cargo does not rerun that script when the
     # file's contents change. Rebuilding it every time guarantees the flags match the libraries just installed.
     run(["cargo", "clean", "--release", "-p", "gdal-sys", "--target-dir", target_dir], cwd=ROOT, env=env)
+    # The flags gdal-sys will read, in the log for when linking fails.
+    run([env["PKG_CONFIG"], "--static", "--libs", "gdal"], env=env)
     run(
         ["cargo", "build", "--release", "--locked", "-p", "cratermaker-gui", "--target-dir", target_dir],
         cwd=ROOT,

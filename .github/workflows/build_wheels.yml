@@ -289,8 +289,11 @@ jobs:
           if [[ "$RUNNER_OS" == "Windows" ]]; then dir=$(cygpath -w "$dir"); fi
           echo "VCPKG_BINARY_SOURCES=clear;files,$dir,readwrite" >> "$GITHUB_ENV"
 
+      # Restored and saved as separate steps so the cache is saved even when a later step fails: vcpkg writes only
+      # packages that built successfully, and a failed link or self-test should not cost an hour of rebuilding GDAL.
       - name: Restore the vcpkg binary cache
-        uses: actions/cache@v6
+        id: vcpkg-cache
+        uses: actions/cache/restore@v6
         with:
           path: target/vcpkg-cache
           key: vcpkg-${{ matrix.artifact }}-${{ hashFiles('packaging/vcpkg/**') }}-${{ github.run_id }}
@@ -303,6 +306,13 @@ jobs:
         run: >
           python packaging/gui_wheel/build_gui_wheel.py --out-dir dist
           --test-url https://planetarymaps.usgs.gov/mosaic/Phobos_ME_HRSC_DEM_Global_2ppd.tif
+
+      - name: Save the vcpkg binary cache
+        if: always() && steps.vcpkg-cache.outcome == 'success'
+        uses: actions/cache/save@v6
+        with:
+          path: target/vcpkg-cache
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
 
       - name: Upload vcpkg build logs
         if: failure()
