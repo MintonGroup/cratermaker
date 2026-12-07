@@ -147,7 +147,9 @@ class _CraterIOMixin:
             raise FileNotFoundError(f"File {filename} does not exist.")
         extension = filename.suffix.lower().lstrip(".")
         if extension == "nc":
-            with xr.open_dataset(filename, engine="h5netcdf") as ds:
+            from cratermaker.utils.general_utils import default_netcdf_engine
+
+            with xr.open_dataset(filename, engine=default_netcdf_engine()) as ds:
                 ds.load()
             craters = cls.from_xarray(ds, conserve_volume=conserve_volume, **kwargs)
         elif extension == "csv":

@@ -18,6 +18,7 @@ from cratermaker.bindings import counting_bindings, surface_bindings
 from cratermaker.components.counting import Counting
 from cratermaker.components.surface import _STATIC_VAR_NAMES
 from cratermaker.components.surface._grid import convert_legacy_grid_file
+from cratermaker.utils.general_utils import default_netcdf_engine
 
 _INTERVAL_FILE_RE = re.compile(r"^surface(\d+)\.nc$")
 _OBSERVED_FILE_RE = re.compile(r"^observed_craters(\d+)\.nc$")
@@ -52,7 +53,7 @@ def _read_legacy_nc(
     fallback_interval: int,
 ) -> tuple[int, dict[str, tuple[list[str], np.ndarray, dict[str, Any]]], dict[str, tuple[list[str], np.ndarray, dict[str, Any]]], dict[str, float]]:
     """Read a single legacy `surfaceXXXXXX.nc` file into `(interval, dynamic_vars, static_vars, time_vars)`."""
-    with xr.open_dataset(path, engine="h5netcdf") as ds:
+    with xr.open_dataset(path, engine=default_netcdf_engine()) as ds:
         if "interval" in ds.coords and ds["interval"].size > 0:
             iv = int(np.asarray(ds["interval"].values).ravel()[0])
         else:
@@ -293,7 +294,7 @@ def _find_legacy_counting_files(counting_dir: Path) -> tuple[dict[int, Path], di
 
 
 def _read_legacy_counting_nc(path: Path) -> tuple[tuple[np.ndarray, dict[str, Any]] | None, dict[str, float]]:
-    with xr.open_dataset(path, engine="h5netcdf") as ds:
+    with xr.open_dataset(path, engine=default_netcdf_engine()) as ds:
         ds.load()
         tvars: dict[str, float] = {}
         for name in ds.data_vars:

@@ -48,7 +48,7 @@ In this example, we register custom ``save_action`` functions that run at every 
     sim = Simulation(
         surface="hireslocal",
         local_location=(0, 0),
-        resolution=1000.0,
+        resolution=500.0,
         local_radius=250.0e3,
         sim_dir=simdir,
         overwrite=True,
@@ -93,9 +93,9 @@ In this example, we register custom ``save_action`` functions that run at every 
     Creating a new grid
     Center of local region: (0.0, 0.0)
     Radius of local region: 250.0 km
-    Local region pixel size: 1.000 km
-    Generated 196321 points in the local region.
-    Generated 52314 points in the superdomain region.
+    Local region pixel size: 500.0 m
+    Generated 785349 points in the local region.
+    Generated 82697 points in the superdomain region.
 
 
 
@@ -279,106 +279,106 @@ curves grow from left to right as the animation plays.
  .. code-block:: none
 
     [iv   0] elapsed=     0 My | RMS elev=   0.0 m | mean regolith=  0.0 m
-    [iv   1] elapsed=     1 My | RMS elev=1805.0 m | mean regolith=1121.6 m
-    [iv   2] elapsed=     3 My | RMS elev=1839.3 m | mean regolith=1168.8 m
-    [iv   3] elapsed=     4 My | RMS elev=1836.8 m | mean regolith=1171.3 m
-    [iv   4] elapsed=     6 My | RMS elev=1835.3 m | mean regolith=1176.7 m
-    [iv   5] elapsed=     8 My | RMS elev=1841.3 m | mean regolith=1194.1 m
-    [iv   6] elapsed=     9 My | RMS elev=1841.1 m | mean regolith=1194.7 m
-    [iv   7] elapsed=    11 My | RMS elev=1840.9 m | mean regolith=1200.8 m
-    [iv   8] elapsed=    12 My | RMS elev=1841.4 m | mean regolith=1202.0 m
-    [iv   9] elapsed=    14 My | RMS elev=1842.7 m | mean regolith=1216.1 m
-    [iv  10] elapsed=    15 My | RMS elev=1848.9 m | mean regolith=1231.0 m
-    [iv  11] elapsed=    17 My | RMS elev=1848.5 m | mean regolith=1231.6 m
-    [iv  12] elapsed=    19 My | RMS elev=1851.1 m | mean regolith=1236.3 m
-    [iv  13] elapsed=    20 My | RMS elev=1865.7 m | mean regolith=1237.8 m
-    [iv  14] elapsed=    22 My | RMS elev=1865.5 m | mean regolith=1242.7 m
-    [iv  15] elapsed=    24 My | RMS elev=1867.1 m | mean regolith=1256.3 m
-    [iv  16] elapsed=    26 My | RMS elev=1867.3 m | mean regolith=1259.8 m
-    [iv  17] elapsed=    27 My | RMS elev=1868.6 m | mean regolith=1264.2 m
-    [iv  18] elapsed=    29 My | RMS elev=1874.8 m | mean regolith=1263.7 m
-    [iv  19] elapsed=    31 My | RMS elev=1862.2 m | mean regolith=1278.3 m
-    [iv  20] elapsed=    33 My | RMS elev=1862.2 m | mean regolith=1279.7 m
-    [iv  21] elapsed=    35 My | RMS elev=1860.6 m | mean regolith=1282.0 m
-    [iv  22] elapsed=    36 My | RMS elev=1862.4 m | mean regolith=1285.6 m
-    [iv  23] elapsed=    38 My | RMS elev=1869.3 m | mean regolith=1287.6 m
-    [iv  24] elapsed=    40 My | RMS elev=1871.2 m | mean regolith=1294.6 m
-    [iv  25] elapsed=    42 My | RMS elev=1893.7 m | mean regolith=1315.6 m
-    [iv  26] elapsed=    44 My | RMS elev=1891.9 m | mean regolith=1336.2 m
-    [iv  27] elapsed=    46 My | RMS elev=1882.8 m | mean regolith=1388.9 m
-    [iv  28] elapsed=    48 My | RMS elev=3429.3 m | mean regolith=1661.0 m
-    [iv  29] elapsed=    50 My | RMS elev=3430.7 m | mean regolith=1665.7 m
-    [iv  30] elapsed=    52 My | RMS elev=3443.6 m | mean regolith=1668.2 m
-    [iv  31] elapsed=    54 My | RMS elev=3411.3 m | mean regolith=1740.2 m
-    [iv  32] elapsed=    57 My | RMS elev=3443.3 m | mean regolith=1732.4 m
-    [iv  33] elapsed=    59 My | RMS elev=3446.0 m | mean regolith=1730.8 m
-    [iv  34] elapsed=    61 My | RMS elev=3447.4 m | mean regolith=1731.8 m
-    [iv  35] elapsed=    63 My | RMS elev=3489.3 m | mean regolith=1777.4 m
-    [iv  36] elapsed=    66 My | RMS elev=3490.9 m | mean regolith=1782.9 m
-    [iv  37] elapsed=    68 My | RMS elev=3494.4 m | mean regolith=1790.4 m
-    [iv  38] elapsed=    70 My | RMS elev=3494.4 m | mean regolith=1792.5 m
-    [iv  39] elapsed=    73 My | RMS elev=3488.0 m | mean regolith=1799.8 m
-    [iv  40] elapsed=    75 My | RMS elev=3489.2 m | mean regolith=1802.7 m
-    [iv  41] elapsed=    78 My | RMS elev=3488.1 m | mean regolith=1803.1 m
-    [iv  42] elapsed=    80 My | RMS elev=3489.0 m | mean regolith=1806.1 m
-    [iv  43] elapsed=    83 My | RMS elev=3487.0 m | mean regolith=1807.6 m
-    [iv  44] elapsed=    85 My | RMS elev=3405.5 m | mean regolith=2369.7 m
-    [iv  45] elapsed=    88 My | RMS elev=3406.5 m | mean regolith=2376.7 m
-    [iv  46] elapsed=    91 My | RMS elev=3404.6 m | mean regolith=2377.2 m
-    [iv  47] elapsed=    93 My | RMS elev=3402.0 m | mean regolith=2378.6 m
-    [iv  48] elapsed=    96 My | RMS elev=3403.2 m | mean regolith=2382.9 m
-    [iv  49] elapsed=    99 My | RMS elev=3404.3 m | mean regolith=2387.7 m
-    [iv  50] elapsed=   102 My | RMS elev=3402.9 m | mean regolith=2397.3 m
-    [iv  51] elapsed=   105 My | RMS elev=3404.1 m | mean regolith=2413.3 m
-    [iv  52] elapsed=   108 My | RMS elev=3401.6 m | mean regolith=2431.1 m
-    [iv  53] elapsed=   111 My | RMS elev=3404.7 m | mean regolith=2429.6 m
-    [iv  54] elapsed=   114 My | RMS elev=3404.4 m | mean regolith=2429.5 m
-    [iv  55] elapsed=   118 My | RMS elev=3406.5 m | mean regolith=2437.0 m
-    [iv  56] elapsed=   121 My | RMS elev=3406.8 m | mean regolith=2448.4 m
-    [iv  57] elapsed=   124 My | RMS elev=3407.3 m | mean regolith=2453.9 m
-    [iv  58] elapsed=   128 My | RMS elev=3426.8 m | mean regolith=2446.6 m
-    [iv  59] elapsed=   132 My | RMS elev=3427.8 m | mean regolith=2447.1 m
-    [iv  60] elapsed=   135 My | RMS elev=3650.4 m | mean regolith=2425.1 m
-    [iv  61] elapsed=   139 My | RMS elev=3650.2 m | mean regolith=2428.1 m
-    [iv  62] elapsed=   143 My | RMS elev=3650.8 m | mean regolith=2429.9 m
-    [iv  63] elapsed=   147 My | RMS elev=3673.3 m | mean regolith=2596.5 m
-    [iv  64] elapsed=   151 My | RMS elev=3673.8 m | mean regolith=2601.3 m
-    [iv  65] elapsed=   155 My | RMS elev=3670.4 m | mean regolith=2603.4 m
-    [iv  66] elapsed=   160 My | RMS elev=3669.6 m | mean regolith=2603.4 m
-    [iv  67] elapsed=   164 My | RMS elev=3669.3 m | mean regolith=2603.3 m
-    [iv  68] elapsed=   169 My | RMS elev=3660.2 m | mean regolith=2609.8 m
-    [iv  69] elapsed=   174 My | RMS elev=3665.5 m | mean regolith=2617.6 m
-    [iv  70] elapsed=   178 My | RMS elev=3668.4 m | mean regolith=2619.0 m
-    [iv  71] elapsed=   184 My | RMS elev=3692.0 m | mean regolith=2751.3 m
-    [iv  72] elapsed=   189 My | RMS elev=3691.6 m | mean regolith=2751.0 m
-    [iv  73] elapsed=   194 My | RMS elev=3691.3 m | mean regolith=2751.5 m
-    [iv  74] elapsed=   200 My | RMS elev=3690.9 m | mean regolith=2751.4 m
-    [iv  75] elapsed=   206 My | RMS elev=3691.0 m | mean regolith=2752.0 m
-    [iv  76] elapsed=   212 My | RMS elev=3680.2 m | mean regolith=2755.2 m
-    [iv  77] elapsed=   219 My | RMS elev=3681.0 m | mean regolith=2761.3 m
-    [iv  78] elapsed=   226 My | RMS elev=3681.7 m | mean regolith=2763.9 m
-    [iv  79] elapsed=   233 My | RMS elev=3683.8 m | mean regolith=2773.7 m
-    [iv  80] elapsed=   240 My | RMS elev=3717.9 m | mean regolith=2795.8 m
-    [iv  81] elapsed=   248 My | RMS elev=3718.3 m | mean regolith=2794.2 m
-    [iv  82] elapsed=   257 My | RMS elev=3717.2 m | mean regolith=2793.4 m
-    [iv  83] elapsed=   266 My | RMS elev=3721.0 m | mean regolith=2795.0 m
-    [iv  84] elapsed=   275 My | RMS elev=3720.0 m | mean regolith=2795.0 m
-    [iv  85] elapsed=   285 My | RMS elev=3696.7 m | mean regolith=2831.1 m
-    [iv  86] elapsed=   296 My | RMS elev=3695.1 m | mean regolith=2836.7 m
-    [iv  87] elapsed=   308 My | RMS elev=3698.2 m | mean regolith=2884.1 m
-    [iv  88] elapsed=   321 My | RMS elev=3710.7 m | mean regolith=2902.2 m
-    [iv  89] elapsed=   335 My | RMS elev=3712.3 m | mean regolith=2916.4 m
-    [iv  90] elapsed=   351 My | RMS elev=3712.5 m | mean regolith=2915.4 m
-    [iv  91] elapsed=   368 My | RMS elev=3718.1 m | mean regolith=2928.6 m
-    [iv  92] elapsed=   388 My | RMS elev=3701.6 m | mean regolith=2951.3 m
-    [iv  93] elapsed=   412 My | RMS elev=3700.2 m | mean regolith=2952.5 m
-    [iv  94] elapsed=   439 My | RMS elev=3700.7 m | mean regolith=2955.3 m
-    [iv  95] elapsed=   473 My | RMS elev=3700.0 m | mean regolith=2955.3 m
-    [iv  96] elapsed=   518 My | RMS elev=3701.0 m | mean regolith=2954.0 m
-    [iv  97] elapsed=   582 My | RMS elev=3700.1 m | mean regolith=2954.3 m
-    [iv  98] elapsed=   698 My | RMS elev=3698.5 m | mean regolith=2953.2 m
-    [iv  99] elapsed=  1346 My | RMS elev=3698.3 m | mean regolith=2953.8 m
-    [iv 100] elapsed=  4200 My | RMS elev=3698.3 m | mean regolith=2957.9 m
+    [iv   1] elapsed=     1 My | RMS elev=  62.8 m | mean regolith=  4.0 m
+    [iv   2] elapsed=     3 My | RMS elev=  79.8 m | mean regolith= 17.3 m
+    [iv   3] elapsed=     4 My | RMS elev= 262.9 m | mean regolith= 54.6 m
+    [iv   4] elapsed=     6 My | RMS elev= 277.8 m | mean regolith= 61.6 m
+    [iv   5] elapsed=     8 My | RMS elev= 298.8 m | mean regolith= 71.0 m
+    [iv   6] elapsed=     9 My | RMS elev= 298.3 m | mean regolith= 72.6 m
+    [iv   7] elapsed=    11 My | RMS elev= 574.2 m | mean regolith=172.7 m
+    [iv   8] elapsed=    12 My | RMS elev= 584.3 m | mean regolith=182.2 m
+    [iv   9] elapsed=    14 My | RMS elev= 593.1 m | mean regolith=261.9 m
+    [iv  10] elapsed=    15 My | RMS elev= 598.1 m | mean regolith=329.1 m
+    [iv  11] elapsed=    17 My | RMS elev= 601.0 m | mean regolith=338.4 m
+    [iv  12] elapsed=    19 My | RMS elev= 601.8 m | mean regolith=341.0 m
+    [iv  13] elapsed=    20 My | RMS elev= 602.6 m | mean regolith=344.8 m
+    [iv  14] elapsed=    22 My | RMS elev= 602.1 m | mean regolith=345.6 m
+    [iv  15] elapsed=    24 My | RMS elev= 598.4 m | mean regolith=387.2 m
+    [iv  16] elapsed=    26 My | RMS elev= 598.4 m | mean regolith=387.5 m
+    [iv  17] elapsed=    27 My | RMS elev= 598.5 m | mean regolith=391.4 m
+    [iv  18] elapsed=    29 My | RMS elev= 605.8 m | mean regolith=416.3 m
+    [iv  19] elapsed=    31 My | RMS elev= 639.9 m | mean regolith=437.8 m
+    [iv  20] elapsed=    33 My | RMS elev= 669.1 m | mean regolith=451.1 m
+    [iv  21] elapsed=    35 My | RMS elev= 675.6 m | mean regolith=457.1 m
+    [iv  22] elapsed=    36 My | RMS elev= 680.1 m | mean regolith=465.6 m
+    [iv  23] elapsed=    38 My | RMS elev= 678.7 m | mean regolith=467.2 m
+    [iv  24] elapsed=    40 My | RMS elev= 692.4 m | mean regolith=479.6 m
+    [iv  25] elapsed=    42 My | RMS elev= 704.8 m | mean regolith=487.9 m
+    [iv  26] elapsed=    44 My | RMS elev= 734.6 m | mean regolith=506.7 m
+    [iv  27] elapsed=    46 My | RMS elev= 738.5 m | mean regolith=513.3 m
+    [iv  28] elapsed=    48 My | RMS elev= 801.9 m | mean regolith=554.5 m
+    [iv  29] elapsed=    50 My | RMS elev= 801.6 m | mean regolith=555.0 m
+    [iv  30] elapsed=    52 My | RMS elev= 802.5 m | mean regolith=560.9 m
+    [iv  31] elapsed=    54 My | RMS elev= 804.7 m | mean regolith=568.3 m
+    [iv  32] elapsed=    57 My | RMS elev= 804.4 m | mean regolith=570.7 m
+    [iv  33] elapsed=    59 My | RMS elev= 832.5 m | mean regolith=598.3 m
+    [iv  34] elapsed=    61 My | RMS elev= 833.5 m | mean regolith=602.9 m
+    [iv  35] elapsed=    63 My | RMS elev= 836.1 m | mean regolith=612.2 m
+    [iv  36] elapsed=    66 My | RMS elev= 894.3 m | mean regolith=654.1 m
+    [iv  37] elapsed=    68 My | RMS elev= 901.3 m | mean regolith=664.6 m
+    [iv  38] elapsed=    70 My | RMS elev= 914.0 m | mean regolith=684.3 m
+    [iv  39] elapsed=    73 My | RMS elev= 921.7 m | mean regolith=695.2 m
+    [iv  40] elapsed=    75 My | RMS elev= 980.3 m | mean regolith=759.6 m
+    [iv  41] elapsed=    78 My | RMS elev= 979.1 m | mean regolith=760.8 m
+    [iv  42] elapsed=    80 My | RMS elev=1002.7 m | mean regolith=782.1 m
+    [iv  43] elapsed=    83 My | RMS elev=1005.8 m | mean regolith=791.1 m
+    [iv  44] elapsed=    85 My | RMS elev=1013.6 m | mean regolith=804.6 m
+    [iv  45] elapsed=    88 My | RMS elev=1024.0 m | mean regolith=830.2 m
+    [iv  46] elapsed=    91 My | RMS elev=1025.5 m | mean regolith=834.3 m
+    [iv  47] elapsed=    93 My | RMS elev=1024.4 m | mean regolith=835.6 m
+    [iv  48] elapsed=    96 My | RMS elev=1023.1 m | mean regolith=836.7 m
+    [iv  49] elapsed=    99 My | RMS elev=1018.6 m | mean regolith=838.9 m
+    [iv  50] elapsed=   102 My | RMS elev=1019.2 m | mean regolith=844.5 m
+    [iv  51] elapsed=   105 My | RMS elev=1175.6 m | mean regolith=1232.6 m
+    [iv  52] elapsed=   108 My | RMS elev=1172.3 m | mean regolith=1237.8 m
+    [iv  53] elapsed=   111 My | RMS elev=1174.4 m | mean regolith=1239.8 m
+    [iv  54] elapsed=   114 My | RMS elev=1175.4 m | mean regolith=1259.1 m
+    [iv  55] elapsed=   118 My | RMS elev=1173.3 m | mean regolith=1266.2 m
+    [iv  56] elapsed=   121 My | RMS elev=1174.1 m | mean regolith=1269.8 m
+    [iv  57] elapsed=   124 My | RMS elev=1175.4 m | mean regolith=1274.8 m
+    [iv  58] elapsed=   128 My | RMS elev=1342.5 m | mean regolith=1353.2 m
+    [iv  59] elapsed=   132 My | RMS elev=1345.8 m | mean regolith=1352.6 m
+    [iv  60] elapsed=   135 My | RMS elev=1341.5 m | mean regolith=1358.2 m
+    [iv  61] elapsed=   139 My | RMS elev=1341.7 m | mean regolith=1360.1 m
+    [iv  62] elapsed=   143 My | RMS elev=1351.9 m | mean regolith=1584.0 m
+    [iv  63] elapsed=   147 My | RMS elev=1348.2 m | mean regolith=1584.4 m
+    [iv  64] elapsed=   151 My | RMS elev=1365.4 m | mean regolith=1602.7 m
+    [iv  65] elapsed=   155 My | RMS elev=1369.7 m | mean regolith=1608.2 m
+    [iv  66] elapsed=   160 My | RMS elev=1371.4 m | mean regolith=1616.8 m
+    [iv  67] elapsed=   164 My | RMS elev=1371.1 m | mean regolith=1618.4 m
+    [iv  68] elapsed=   169 My | RMS elev=1365.2 m | mean regolith=1619.8 m
+    [iv  69] elapsed=   174 My | RMS elev=1369.0 m | mean regolith=1629.9 m
+    [iv  70] elapsed=   178 My | RMS elev=1367.9 m | mean regolith=1630.5 m
+    [iv  71] elapsed=   184 My | RMS elev=1418.4 m | mean regolith=1635.9 m
+    [iv  72] elapsed=   189 My | RMS elev=1416.8 m | mean regolith=1639.7 m
+    [iv  73] elapsed=   194 My | RMS elev=1416.7 m | mean regolith=1641.1 m
+    [iv  74] elapsed=   200 My | RMS elev=1415.2 m | mean regolith=1641.7 m
+    [iv  75] elapsed=   206 My | RMS elev=1429.6 m | mean regolith=1660.5 m
+    [iv  76] elapsed=   212 My | RMS elev=1430.1 m | mean regolith=1661.0 m
+    [iv  77] elapsed=   219 My | RMS elev=1428.5 m | mean regolith=1663.4 m
+    [iv  78] elapsed=   226 My | RMS elev=1437.2 m | mean regolith=1668.3 m
+    [iv  79] elapsed=   233 My | RMS elev=1468.3 m | mean regolith=1712.1 m
+    [iv  80] elapsed=   240 My | RMS elev=1468.7 m | mean regolith=1714.2 m
+    [iv  81] elapsed=   248 My | RMS elev=1511.9 m | mean regolith=1747.1 m
+    [iv  82] elapsed=   257 My | RMS elev=3084.3 m | mean regolith=2311.3 m
+    [iv  83] elapsed=   266 My | RMS elev=3069.8 m | mean regolith=2331.7 m
+    [iv  84] elapsed=   275 My | RMS elev=3093.8 m | mean regolith=2344.2 m
+    [iv  85] elapsed=   285 My | RMS elev=3092.7 m | mean regolith=2345.9 m
+    [iv  86] elapsed=   296 My | RMS elev=3087.4 m | mean regolith=2360.8 m
+    [iv  87] elapsed=   308 My | RMS elev=3095.0 m | mean regolith=2374.3 m
+    [iv  88] elapsed=   321 My | RMS elev=3098.0 m | mean regolith=2374.8 m
+    [iv  89] elapsed=   335 My | RMS elev=3101.1 m | mean regolith=2379.4 m
+    [iv  90] elapsed=   351 My | RMS elev=3099.6 m | mean regolith=2385.7 m
+    [iv  91] elapsed=   368 My | RMS elev=3107.0 m | mean regolith=2395.6 m
+    [iv  92] elapsed=   388 My | RMS elev=3104.5 m | mean regolith=2403.4 m
+    [iv  93] elapsed=   412 My | RMS elev=3104.4 m | mean regolith=2403.0 m
+    [iv  94] elapsed=   439 My | RMS elev=3106.6 m | mean regolith=2405.4 m
+    [iv  95] elapsed=   473 My | RMS elev=3105.2 m | mean regolith=2414.3 m
+    [iv  96] elapsed=   518 My | RMS elev=3106.2 m | mean regolith=2417.0 m
+    [iv  97] elapsed=   582 My | RMS elev=3108.9 m | mean regolith=2418.5 m
+    [iv  98] elapsed=   698 My | RMS elev=3108.5 m | mean regolith=2418.6 m
+    [iv  99] elapsed=  1346 My | RMS elev=3103.8 m | mean regolith=2416.5 m
+    [iv 100] elapsed=  4200 My | RMS elev=3101.5 m | mean regolith=2419.4 m
 
 
 
@@ -404,8 +404,8 @@ Each animation is also saved as an MP4 file in the simulation's plot directory (
 
 .. video:: /auto_examples/01-simulation_and_visualization/images/sphx_glr_1.10-save_actions_001.mp4
    :class: sphx-glr-single-img
-   :height: 800
-   :width: 800
+   :height: 1008
+   :width: 1008
    :autoplay:
    :loop:
 
@@ -441,7 +441,7 @@ Each animation is also saved as an MP4 file in the simulation's plot directory (
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (4 minutes 51.256 seconds)
+   **Total running time of the script:** (23 minutes 39.054 seconds)
 
 
 .. _sphx_glr_download_auto_examples_01-simulation_and_visualization_1.10-save_actions.py:

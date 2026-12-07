@@ -92,8 +92,10 @@ def convert_legacy_grid_file(nc_file: Path | str, grid_file: Path | str) -> None
 
     The NetCDF file is left in place.
     """
+    from cratermaker.utils.general_utils import default_netcdf_engine
+
     nc_file = Path(nc_file)
-    with xr.open_dataset(nc_file, engine="h5netcdf") as ds:
+    with xr.open_dataset(nc_file, engine=default_netcdf_engine()) as ds:
         ds.load()
     grid_id = ds.attrs.get("_id")
     if grid_id is None and "grid_topology" in ds:

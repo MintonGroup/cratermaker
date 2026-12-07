@@ -138,7 +138,7 @@ class _CountingExportMixin:
         except ModuleNotFoundError as exc:
             raise ImportError(
                 "craterstats is required for Counting.to_craterstats(). "
-                "On Linux ARM64 (aarch64), spherely does not currently publish PyPI wheels; "
+                "On Linux ARM64 (aarch64) or Python 3.15+, spherely does not currently publish PyPI wheels; "
                 "install craterstats via conda-forge (`conda install -c conda-forge craterstats`)."
             ) from exc
 

@@ -122,10 +122,12 @@ class TestCounting(unittest.TestCase):
 
         # NetCDF round-trip with interval coordinate and 0-D interval-scoped time variables (as written by Counting.save)
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            from cratermaker.utils.general_utils import default_netcdf_engine
+
             nc_path = f"{simdir}/craters.nc"
             ds_interval = ds.expand_dims(dim="interval").assign_coords({"interval": [0]})
             ds_interval["elapsed_time"] = xr.DataArray(data=[44.13], dims=["interval"], coords={"interval": [0]})
-            ds_interval.to_netcdf(nc_path, engine="h5netcdf")
+            ds_interval.to_netcdf(nc_path, engine=default_netcdf_engine())
             loaded = morphology.Crater.from_file(nc_path, morphology=morphology)
 
         by_id = {c.id: c for c in loaded}
@@ -367,18 +369,21 @@ class TestCountingParquetStore(unittest.TestCase):
             shutil.rmtree(sim.counting.parquet_store_path)
             sim.counting._counting_store = None
 
+            from cratermaker.utils.general_utils import default_netcdf_engine
+
+            nc_engine = default_netcdf_engine()
             if isinstance(obs_all, dict):
                 for iv, ds in obs_all.items():
-                    ds.to_netcdf(cdir / f"observed_craters{iv:06d}.nc")
+                    ds.to_netcdf(cdir / f"observed_craters{iv:06d}.nc", engine=nc_engine)
             elif obs_all is not None and len(obs_all) > 0:
                 iv = int(obs_all.interval.values[0])
-                obs_all.to_netcdf(cdir / f"observed_craters{iv:06d}.nc")
+                obs_all.to_netcdf(cdir / f"observed_craters{iv:06d}.nc", engine=nc_engine)
             if isinstance(emp_all, dict):
                 for iv, ds in emp_all.items():
-                    ds.to_netcdf(cdir / f"emplaced_craters{iv:06d}.nc")
+                    ds.to_netcdf(cdir / f"emplaced_craters{iv:06d}.nc", engine=nc_engine)
             elif emp_all is not None and len(emp_all) > 0:
                 iv = int(emp_all.interval.values[0])
-                emp_all.to_netcdf(cdir / f"emplaced_craters{iv:06d}.nc")
+                emp_all.to_netcdf(cdir / f"emplaced_craters{iv:06d}.nc", engine=nc_engine)
 
             self.assertFalse(sim.counting._has_parquet_store())
             res = migrate_counting_storage(simdir, shard_size=2, verify="all", remove_legacy=True, show_progress=False)

@@ -205,7 +205,9 @@ class RealMoonMorphology(BasicMoonMorphology):
         hfield_model_file = Path(hfield_model_file)
         if not hfield_model_file.exists():
             raise FileNotFoundError(f"H-field model file {hfield_model_file} not found")
-        with xr.open_dataset(hfield_model_file) as ds:
+        from cratermaker.utils.general_utils import default_netcdf_engine
+
+        with xr.open_dataset(hfield_model_file, engine=default_netcdf_engine()) as ds:
             morphology_types = [str(v) for v in ds["morphology_type"].values.astype(str)]
             diameters_m = np.ascontiguousarray(ds["diameter_km"].values.astype(np.float64) * 1e3, dtype=np.float64)
             k_nodes = np.ascontiguousarray(ds["k_node"].values, dtype=np.int64)

@@ -647,6 +647,18 @@ pub fn export_cartesian_positions_m(
 
 /// Parse a VTK.js `.vtksz` ZIP archive into a [`VtkszPolyData`] scene.
 pub fn load_vtksz_scene(path: &Path) -> Result<VtkszPolyData> {
+    let mut file = File::open(path).map_err(|e| {
+        CratermakerError::Storage(format!("Failed to open {}: {e}", path.display()))
+    })?;
+    let mut header = [0u8; 40];
+    if let Ok(n) = file.read(&mut header)
+        && header[..n].starts_with(b"version https://git-lfs.github.com/spec/")
+    {
+        return Err(CratermakerError::Storage(format!(
+            "File {} is an unhydrated Git LFS pointer; run 'git lfs pull' to fetch binary assets.",
+            path.display()
+        )));
+    }
     let file = File::open(path).map_err(|e| {
         CratermakerError::Storage(format!("Failed to open {}: {e}", path.display()))
     })?;

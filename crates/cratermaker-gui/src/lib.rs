@@ -2297,6 +2297,25 @@ mod tests {
 
     #[test]
     fn prerendered_vtksz_global_and_local_detection() {
+        // Always verify global vs local `.vtksz` detection on synthesized archives (even when Git LFS is unhydrated in CI)
+        let tmp_dir =
+            std::env::temp_dir().join(format!("cm_gui_vtksz_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+
+        let (global_vtksz, local_vtksz) = write_test_global_and_local_vtksz(&tmp_dir);
+        let sc_g = LoadedScene::load_vtksz(&global_vtksz).unwrap();
+        assert!(sc_g.is_global_coverage);
+        assert_eq!(sc_g.default_view_mode(), ViewMode::Global);
+
+        let sc_l = LoadedScene::load_vtksz(&local_vtksz).unwrap();
+        assert!(!sc_l.is_global_coverage);
+        assert_eq!(sc_l.default_view_mode(), ViewMode::Local);
+        let gmesh = sc_l.build_render_mesh(ViewMode::Global, None, 1.5);
+        let lmesh = sc_l.build_render_mesh(ViewMode::Local, None, 1.5);
+        assert!(gmesh.vertices.len() > lmesh.vertices.len());
+        let _ = fs::remove_dir_all(&tmp_dir);
+
         let presets = discover_presets();
         assert!(!presets.is_empty());
 
@@ -2326,10 +2345,78 @@ mod tests {
         }
     }
 
+    fn write_test_global_and_local_vtksz(dir: &Path) -> (PathBuf, PathBuf) {
+        use cratermaker_core::surface::vtksz::{
+            BoundingCap, build_dual_mesh_from_grid, build_icosphere_grid, compute_tri_unit_centers,
+            export_cartesian_positions_m, extract_local_enu_mesh, write_vtksz_scene,
+        };
+        use cratermaker_core::target::LUNAR_RADIUS_M;
+
+        let grid = build_icosphere_grid(4).expect("icosphere");
+        let (unit_dirs, tris) = build_dual_mesh_from_grid(&grid);
+        let tri_centers = compute_tri_unit_centers(&unit_dirs, &tris);
+        let elev = vec![0.0_f64; unit_dirs.len()];
+        let scalars = vec![0.0_f32; unit_dirs.len()];
+        let global_pos = export_cartesian_positions_m(&unit_dirs, &elev, LUNAR_RADIUS_M);
+
+        let global_path = dir.join("global_test.vtksz");
+        write_vtksz_scene(
+            &global_path,
+            "Moon",
+            LUNAR_RADIUS_M,
+            &global_pos,
+            &tris,
+            &[("face_elevation", &scalars)],
+        )
+        .expect("write global vtksz");
+
+        // Extract a regional spherical cap patch (`280 km` radius on the Moon) so `is_global_coverage == false`
+        let cap = BoundingCap {
+            lon_deg: -38.0,
+            lat_deg: 8.1,
+            radius_m: 280_000.0,
+        };
+        let local_extract = extract_local_enu_mesh(
+            &unit_dirs,
+            &elev,
+            &scalars,
+            &tris,
+            &tri_centers,
+            cap,
+            LUNAR_RADIUS_M,
+            1.0,
+            false,
+        );
+        let local_unit_f64: Vec<[f64; 3]> = local_extract
+            .unit_dirs
+            .iter()
+            .map(|&[x, y, z]| [x as f64, y as f64, z as f64])
+            .collect();
+        let local_elev = vec![0.0_f64; local_unit_f64.len()];
+        let local_pos = export_cartesian_positions_m(&local_unit_f64, &local_elev, LUNAR_RADIUS_M);
+        let local_tris = local_extract.indices.as_chunks::<3>().0;
+
+        let local_path = dir.join("local_kepler_test.vtksz");
+        write_vtksz_scene(
+            &local_path,
+            "Moon",
+            LUNAR_RADIUS_M,
+            &local_pos,
+            local_tris,
+            &[("face_elevation", &local_extract.scalars)],
+        )
+        .expect("write local vtksz");
+
+        (global_path, local_path)
+    }
+
     #[test]
     fn all_discovered_vtksz_and_simdir_presets_load_cleanly() {
         let presets = discover_presets();
-        assert!(presets.len() >= 10, "expected gallery .vtksz presets");
+        assert!(
+            !presets.is_empty(),
+            "expected at least built-in demo preset"
+        );
         for preset in &presets {
             let mut scene = LoadedScene::load_preset(preset)
                 .unwrap_or_else(|e| panic!("Failed loading preset '{}': {e}", preset.label));
@@ -2369,13 +2456,31 @@ mod tests {
 
     #[test]
     fn draw_cap_preserves_kepler_local_view_and_supports_undo_and_delete() {
-        let opts = CliOptions {
-            preset_query: Some("1.5a".to_string()),
-            width: 1280,
-            height: 800,
-            ..CliOptions::default()
+        let tmp_dir =
+            std::env::temp_dir().join(format!("cm_gui_kepler_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+
+        let has_hydrated_kepler = discover_presets()
+            .iter()
+            .any(|p| p.label.to_ascii_lowercase().contains("1.5a"));
+        let opts = if has_hydrated_kepler {
+            CliOptions {
+                preset_query: Some("1.5a".to_string()),
+                width: 1280,
+                height: 800,
+                ..CliOptions::default()
+            }
+        } else {
+            fs::create_dir_all(&tmp_dir).unwrap();
+            let (_, local_vtksz) = write_test_global_and_local_vtksz(&tmp_dir);
+            CliOptions {
+                open_path: Some(local_vtksz),
+                width: 1280,
+                height: 800,
+                ..CliOptions::default()
+            }
         };
-        let mut state = ViewerState::from_cli(&opts).expect("load 1.5a Kepler");
+        let mut state = ViewerState::from_cli(&opts).expect("load local vtksz");
         let native_cap = state.scene.native_local_cap.expect("Kepler native cap");
         let native_faces = state.mesh().active_faces;
         assert_eq!(state.camera.mode, ViewMode::Local);
@@ -2412,5 +2517,6 @@ mod tests {
         assert!(state.user_caps.is_empty());
         assert!(state.undo_last_action());
         assert_eq!(state.user_caps.len(), 1);
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

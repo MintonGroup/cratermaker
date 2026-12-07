@@ -84,6 +84,19 @@ impl std::fmt::Display for PresetEntry {
     }
 }
 
+fn is_hydrated_zip_archive(path: &Path) -> bool {
+    use std::io::Read;
+
+    let Ok(mut f) = fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 4];
+    if f.read_exact(&mut magic).is_err() {
+        return false;
+    }
+    magic == *b"PK\x03\x04" || magic == *b"PK\x05\x06"
+}
+
 /// Discover pre-rendered `.vtksz` gallery scenes, local benchmark `sim_dir`s, and the built-in Rust demo.
 pub fn discover_presets() -> Vec<PresetEntry> {
     let mut presets = Vec::new();
@@ -98,7 +111,10 @@ pub fn discover_presets() -> Vec<PresetEntry> {
             let mut vtksz_paths: Vec<PathBuf> = entries
                 .flatten()
                 .map(|e| e.path())
-                .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("vtksz"))
+                .filter(|p| {
+                    p.extension().and_then(|s| s.to_str()) == Some("vtksz")
+                        && is_hydrated_zip_archive(p)
+                })
                 .collect();
             vtksz_paths.sort();
             for p in vtksz_paths {

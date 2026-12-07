@@ -1114,9 +1114,11 @@ class TestIsSameGridRobustness(unittest.TestCase):
             surf.save(interval=0)
             grid_id = surf._id
             # Write the grid the way older versions did (UGRID NetCDF with the hash in its attributes) and drop grid.zarr
+            from cratermaker.utils.general_utils import default_netcdf_engine
+
             ds = surf.uxgrid.to_xarray()
             ds.attrs["_id"] = grid_id
-            ds.to_netcdf(surf.legacy_grid_file)
+            ds.to_netcdf(surf.legacy_grid_file, engine=default_netcdf_engine())
             shutil.rmtree(surf.grid_file)
 
             reopened = Surface("icosphere", grid_level=3, sim_dir=simdir, reset=False)

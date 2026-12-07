@@ -62,14 +62,17 @@ def test_cli_migrate_on_temporary_directory(tmp_path, capsys):
     sim.run(age=4100.0, n_intervals=2)
 
     # Export legacy NetCDF surface and counting interval files, then remove Zarr/Parquet stores
+    from cratermaker.utils.general_utils import default_netcdf_engine
+
+    nc_engine = default_netcdf_engine()
     data_dir = sim.data_dir
     uxds = sim.surface.read_saved_output(interval=-1)
     iv_last = int(uxds.interval.values[-1]) if "interval" in uxds.coords and uxds.interval.ndim > 0 else int(sim.interval)
-    uxds.to_netcdf(data_dir / f"surface{iv_last:06d}.nc", engine="h5netcdf")
+    uxds.to_netcdf(data_dir / f"surface{iv_last:06d}.nc", engine=nc_engine)
     obs_ds, emp_ds = sim.counting.read_saved_output(interval=-1)
     assert obs_ds is not None and emp_ds is not None
-    obs_ds.to_netcdf(data_dir / f"observed_craters{iv_last:06d}.nc", engine="h5netcdf")
-    emp_ds.to_netcdf(data_dir / f"emplaced_craters{iv_last:06d}.nc", engine="h5netcdf")
+    obs_ds.to_netcdf(data_dir / f"observed_craters{iv_last:06d}.nc", engine=nc_engine)
+    emp_ds.to_netcdf(data_dir / f"emplaced_craters{iv_last:06d}.nc", engine=nc_engine)
 
     shutil.rmtree(sim.surface.zarr_store_path)
     shutil.rmtree(sim.counting.parquet_store_path)

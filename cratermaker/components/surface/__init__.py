@@ -1812,12 +1812,15 @@ class Surface(ComponentBase):
             ds = ds.assign_coords({"interval": [interval]})
 
         ds.load()
+        from cratermaker.utils.general_utils import default_netcdf_engine
+
+        nc_engine = kwargs.pop("engine", None) or default_netcdf_engine()
         filename = Path(filename)
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True, **kwargs) as temp_dir:
             data_file = self.output_dir / filename
             if data_file.exists():
                 try:
-                    with xr.open_mfdataset(data_file) as ds_old:
+                    with xr.open_mfdataset(data_file, engine=nc_engine) as ds_old:
                         ds_old = ds_old.load()
                     ds_file = ds.merge(ds_old, compat="override")
                 except Exception:
@@ -1829,7 +1832,7 @@ class Surface(ComponentBase):
 
             comp = {"zlib": True, "complevel": 1, "shuffle": True}
             encoding = dict.fromkeys(ds_file.data_vars, comp)
-            ds_file.to_netcdf(temp_file, encoding=encoding, **kwargs)
+            ds_file.to_netcdf(temp_file, engine=nc_engine, encoding=encoding)
             ds_file.close()
             ds.close()
             shutil.move(temp_file, data_file)

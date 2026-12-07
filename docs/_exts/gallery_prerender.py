@@ -424,8 +424,13 @@ def save_prerendered_examples(app: Sphinx) -> None:
 
             for img in images:
                 shutil.copy2(img, cache_dir / "images" / img.name)
-            for thumb in _matching_thumbs(target_dir / "images" / "thumb", stem):
-                shutil.copy2(thumb, cache_dir / "images" / "thumb" / thumb.name)
+            # Sphinx-Gallery rewrites the thumbnail on every run but never deletes one with another extension (e.g. a
+            # broken_example .png left behind by a failed run once the fixed example produces a .gif), and it prefers
+            # .png when several exist. Cache only the newest thumbnail so a stale one cannot shadow it.
+            thumbs = _matching_thumbs(target_dir / "images" / "thumb", stem)
+            if thumbs:
+                newest = max(thumbs, key=lambda p: p.stat().st_mtime)
+                shutil.copy2(newest, cache_dir / "images" / "thumb" / newest.name)
 
             saved_count += 1
 

@@ -1,3 +1,5 @@
+import functools
+import importlib.util
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -610,3 +612,18 @@ def _warn_deprecated_maker(cls: type, *, stacklevel: int = 2) -> None:
         DeprecationWarning,
         stacklevel=max(stacklevel, depth),
     )
+
+
+@functools.cache
+def default_netcdf_engine() -> str:
+    """
+    Return the preferred xarray NetCDF4 engine available in the active Python environment.
+
+    Uses ``"h5netcdf"`` when both ``h5netcdf`` and ``h5py`` are installed, falling back to ``"netcdf4"``
+    (e.g. on Python 3.15 when ``h5py`` binary wheels are not yet published).
+    """
+    if importlib.util.find_spec("h5netcdf") is not None and importlib.util.find_spec("h5py") is not None:
+        return "h5netcdf"
+    if importlib.util.find_spec("netCDF4") is not None:
+        return "netcdf4"
+    return "h5netcdf"
