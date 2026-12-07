@@ -242,7 +242,7 @@ Cratermaker's first commit was made on 23 October 2023. It was a clean-sheet red
 2025: A Rust core
 =================
 
-To make Cratermaker fast without Fortran, Leo Minton ported its compiled core to Rust, and CTEM's topographic diffusion model was carried over into it. A local high-resolution mesh, with fine cells in a region of interest inside a coarse global sphere, replaced CTEM's superdomain. The two roadmap panels below, from posters 15 months apart, show Cratermaker catching up with CTEM.
+To make Cratermaker fast without Fortran, the core computation code was re-written to Rust, and CTEM's topographic diffusion model was carried over into it. A local high-resolution mesh, with fine cells in a region of interest inside a coarse global sphere, replaced CTEM's superdomain. The two roadmap panels below, from posters 15 months apart, show Cratermaker catching up with CTEM.
 
 .. figure:: _images/history/2024-03_lpsc2024-ctem-vs-cratermaker-roadmap.png
    :alt: A table comparing the features of CTEM and Cratermaker in March 2024
