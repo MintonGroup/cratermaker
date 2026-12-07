@@ -1,0 +1,36 @@
+name: Pull Git LFS files
+description: >
+  Check out the real contents of Git LFS files (by default, the data files the
+  Python package needs, such as hfield_model.nc), restoring the LFS objects from
+  the Actions cache when possible so repeated CI runs do not use LFS bandwidth.
+  Run it after actions/checkout.
+
+inputs:
+  include:
+    description: Paths to pull, in git lfs --include syntax.
+    required: false
+    default: "cratermaker/**"
+
+runs:
+  using: composite
+  steps:
+    # The cache key is a hash of the LFS object IDs to pull, so it changes only
+    # when one of those files changes. git hash-object works on every runner OS.
+    - name: Identify LFS objects to pull
+      id: lfs-ids
+      shell: bash
+      run: |
+        ids=$(git lfs ls-files --long --include="${{ inputs.include }}" | cut -d' ' -f1 | sort)
+        echo "hash=$(printf '%s\n' "$ids" | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
+
+    - name: Restore cached LFS objects
+      uses: actions/cache@v6
+      with:
+        path: .git/lfs/objects
+        key: lfs-${{ runner.os }}-${{ steps.lfs-ids.outputs.hash }}
+
+    # Downloads only objects missing from the cache, then writes the real files
+    # into the working tree.
+    - name: Pull LFS files
+      shell: bash
+      run: git lfs pull --include="${{ inputs.include }}"

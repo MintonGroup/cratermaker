@@ -46,6 +46,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Fetch packaged data files from Git LFS
+        uses: ./.github/actions/lfs-pull
+
       - name: Configure Windows short Cargo home and Git longpaths
         if: runner.os == 'Windows'
         shell: pwsh
@@ -105,6 +108,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Fetch packaged data files from Git LFS
+        uses: ./.github/actions/lfs-pull
+
       - name: Fetch git history and tags for CalVer resolution
         run: |
           git fetch --prune --unshallow || true
@@ -152,6 +158,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+
+      - name: Fetch packaged data files from Git LFS
+        uses: ./.github/actions/lfs-pull
 
       - name: Install Linux C compiler and headless OpenGL/X11 libraries for VTK
         if: runner.os == 'Linux'

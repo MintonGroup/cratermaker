@@ -30,6 +30,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Fetch packaged data files from Git LFS
+        uses: ./.github/actions/lfs-pull
+
       - name: Fetch git history and tags for CalVer resolution
         run: |
           git fetch --prune --unshallow || true
@@ -132,6 +135,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+
+      - name: Fetch packaged data files from Git LFS
+        uses: ./.github/actions/lfs-pull
 
       - name: Configure Windows short Cargo home and Git longpaths
         shell: pwsh
@@ -274,7 +280,7 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential cmake pkg-config curl bzip2 ca-certificates git dpkg-dev file
+            build-essential cmake pkg-config curl bzip2 ca-certificates git git-lfs dpkg-dev file
 
       - uses: actions/checkout@v7
 
@@ -284,6 +290,9 @@ jobs:
           git config --global --add safe.directory "${GITHUB_WORKSPACE}"
           git fetch --prune --unshallow || true
           git fetch --force --tags origin
+
+      - name: Fetch packaged data files from Git LFS
+        uses: ./.github/actions/lfs-pull
 
       - name: Provision Python 3.13 + GDAL prefix via micromamba
         shell: bash
@@ -353,7 +362,7 @@ jobs:
       - name: Install container build tools
         shell: bash
         run: |
-          dnf install -y gcc gcc-c++ make cmake pkgconf-pkg-config bzip2 tar ca-certificates git rpm-build file findutils
+          dnf install -y gcc gcc-c++ make cmake pkgconf-pkg-config bzip2 tar ca-certificates git git-lfs rpm-build file findutils
 
       - uses: actions/checkout@v7
 
@@ -363,6 +372,9 @@ jobs:
           git config --global --add safe.directory "${GITHUB_WORKSPACE}"
           git fetch --prune --unshallow || true
           git fetch --force --tags origin
+
+      - name: Fetch packaged data files from Git LFS
+        uses: ./.github/actions/lfs-pull
 
       - name: Provision Python 3.13 + GDAL prefix via micromamba
         shell: bash

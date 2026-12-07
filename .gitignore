@@ -1,117 +1,112 @@
-*
-!.gitignore
-!README.md
-!pyproject.toml
-!LICENSE
-!COPYING
-!THIRD_PARTY_NOTICES.md
-!.readthedocs.yaml
-!Cargo.toml
-!rust-toolchain.toml
-!rustfmt.toml
-!cratermaker/
-!cratermaker/**/
-!cratermaker/py.typed
-!cratermaker/**/*.py
-!cratermaker/**/*.pyi
-!cratermaker/**/*.npz
-!cratermaker/components/morphology/hfield_model.nc
-cratermaker/_version.py
-!crates/
-!crates/**/
-!crates/**/*.rs
-!crates/**/*.wgsl
-!crates/**/*.png
-!crates/**/Cargo.toml
-!pytest.ini
-!tests/
-!tests/core/
-!tests/components/
-!tests/utils/
-!tests/**/*.py
-!environments/
-!environments/*.yml
-!environments/*.txt
-!docs/
-!docs/Makefile
-!docs/conf.py
-!docs/_static/
-!docs/_static/history/
-!docs/_images/
-!docs/_images/logos/
-!docs/_images/cards/
-!docs/_images/history/
-!docs/_images/cards/card_stamps.json
-!docs/_templates/
-!docs/_templates/autosummary/
-!docs/_exts/
-!docs/_prerendered/
-!docs/_prerendered/**/
-!docs/_prerendered/**/*.vtksz
-!docs/_prerendered/**/*.png
-!docs/_prerendered/**/*.mp4
-!docs/_prerendered/**/*.json
-!docs/_prerendered/**/*.md5
-!docs/_prerendered/**/*.rst
-!docs/_prerendered/**/*.ipynb
+# Whitelist .gitignore
+#
+# Everything is ignored by default, so simulation output, scratch files and build
+# products stay out of the repository unless they are explicitly allowed below.
+#
+#   1. Ignore everything, then re-include every directory so git can look inside.
+#   2. Allow the files that belong in the repo, by folder and file type.
+#   3. Re-ignore generated and volatile folders (last match wins).
+#
+# To track a new kind of file, add a "!" pattern in section 2.
+# To check why a file is ignored:  git check-ignore -v <path>
 
-!docs/user-guide/
-!docs/qmc_selected_basins.csv
-!docs/qmc_with_copernicus.csv
-!docs/api/
-!docs/contributing/
-!docs/**/*.rst
-!docs/**/*.css
-!docs/**/*.js
-!docs/**/*.png
-!docs/**/*.svg
-!docs/**/*.py
-!docs/**/*.gif
-!docs/**/*.mp4
-!docs/_static/qmc_input.csv
-!docs/_static/Hoover2024Table2.csv
-!docs/_static/Pike1974-Highlands.csv
-!docs/_static/Pike1974-Mare.csv
-!docs/_static/S2-Stopar_et_al._Simple_craters.csv
-docs/sg_execution_times.rst
-docs/_images/local_surface_hillshade_ejecta_thickness000000.png
-!examples/
-!examples/01-simulation_and_visualization/
-!examples/01-simulation_and_visualization/qmc_input.csv
-!examples/02-production/
-!examples/03-projectiles_and_scaling/
-!examples/04-morphology/
-!examples/04-morphology/Hoover2024Table2.csv
-!examples/04-morphology/S2-Stopar_et_al._Simple_Craters.csv
-!examples/04-morphology/Pike1974-Mare.csv
-!examples/04-morphology/Pike1974-Highlands.csv
-!examples/05-counting/
-!examples/06-subsurface/
-!examples/**/*.rst 
-!examples/**/*.py
-!.gitattributes
-!buildscripts/
-!buildscripts/*.py
-!buildscripts/*.sh
-!benchmarks/
-!benchmarks/README.md
-!benchmarks/*.py
-!.githooks/
-!.githooks/*
-!.github/
-!.github/workflows/
-!.github/workflows/*.yml
-!packaging/
-!packaging/**/
-!packaging/**/*.py
-!packaging/**/*.sh
-!packaging/**/*.ps1
-!packaging/**/*.wxs
-!packaging/**/*.in
-!packaging/**/*.desktop
-!packaging/**/*.xml
-!packaging/**/*.icns
-!packaging/**/*.ico
-!packaging/**/*.png
-!packaging/**/*.svg
+# ---------------------------------------------------------------------------
+# 1. Default: ignore everything
+# ---------------------------------------------------------------------------
+*
+!*/
+
+# ---------------------------------------------------------------------------
+# 2. Files that belong in the repository
+# ---------------------------------------------------------------------------
+
+# Top-level project files
+!/.gitignore
+!/.gitattributes
+!/.readthedocs.yaml
+!/README.md
+!/LICENSE
+!/COPYING
+!/THIRD_PARTY_NOTICES.md
+!/pyproject.toml
+!/pytest.ini
+!/Cargo.toml
+!/Cargo.lock
+!/rust-toolchain.toml
+!/rustfmt.toml
+
+# Folders that contain only source: track everything in them
+!/.github/**
+!/.githooks/**
+!/buildscripts/**
+!/environments/**
+!/packaging/**
+
+# Python package
+!/cratermaker/py.typed
+!/cratermaker/**/*.py
+!/cratermaker/**/*.pyi
+!/cratermaker/**/*.npz
+!/cratermaker/**/*.nc
+
+# Rust crates
+!/crates/**/Cargo.toml
+!/crates/**/*.rs
+!/crates/**/*.wgsl
+!/crates/**/*.png
+
+# Tests, examples and benchmarks
+!/tests/**/*.py
+!/examples/**/*.py
+!/examples/**/*.rst
+!/examples/**/*.csv
+!/benchmarks/README.md
+!/benchmarks/*.py
+
+# Documentation sources, images, movies, data and pre-rendered gallery output
+!/docs/Makefile
+!/docs/**/*.py
+!/docs/**/*.rst
+!/docs/**/*.css
+!/docs/**/*.js
+!/docs/**/*.csv
+!/docs/**/*.png
+!/docs/**/*.svg
+!/docs/**/*.gif
+!/docs/**/*.mp4
+!/docs/_images/cards/card_stamps.json
+!/docs/_prerendered/**/*.json
+!/docs/_prerendered/**/*.md5
+!/docs/_prerendered/**/*.ipynb
+!/docs/_prerendered/**/*.vtksz
+
+# ---------------------------------------------------------------------------
+# 3. Generated and volatile files, even where a pattern above would match
+# ---------------------------------------------------------------------------
+
+# Build products, environments and caches
+/target/
+/build/
+/dist/
+/.venv/
+/.benchmarks/
+/benchmarks/results/
 **/__pycache__/
+**/.pytest_cache/
+**/.ruff_cache/
+**/.mypy_cache/
+.DS_Store
+/cratermaker/_version.py
+
+# Simulation output and scratch areas
+**/simdata*/
+/sandbox/
+
+# Documentation build output
+/docs/_build/
+/docs/auto_examples/
+/docs/api/generated/
+/docs/savefig/
+/docs/sg_execution_times.rst
+/docs/_images/full_simulation/
+/docs/_images/local_surface_hillshade_ejecta_thickness000000.png
