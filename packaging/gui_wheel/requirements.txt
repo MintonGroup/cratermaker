@@ -1,0 +1,7 @@
+# Tools used by build_gui_wheel.py, pinned so wheel builds are repeatable. (The wheel's own build backend,
+# hatchling, is pinned in pyproject.toml.)
+pip>=25.1
+certifi==2026.11.20 ; sys_platform != "win32"
+auditwheel==6.8.2 ; sys_platform == "linux"
+delocate==0.13.0 ; sys_platform == "darwin"
+pefile==2024.8.26 ; sys_platform == "win32"

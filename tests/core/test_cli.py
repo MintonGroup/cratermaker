@@ -104,6 +104,7 @@ def test_cli_gui_help_forwarding_and_missing_binary(tmp_path, capsys):
     assert rc_missing != 0
     err_out = capsys.readouterr().err
     assert "cargo run --release -p cratermaker-gui" in err_out
+    assert 'pip install "cratermaker[gui]"' in err_out
 
     # Present binary under `<repo_root>/target/release/cratermaker-gui` launches and forwards extra flags
     if sys.platform != "win32":
@@ -113,7 +114,8 @@ def test_cli_gui_help_forwarding_and_missing_binary(tmp_path, capsys):
         args_log = tmp_path / "forwarded_args.txt"
         fake_bin.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > '{args_log}'\nexit 0\n")
         fake_bin.chmod(0o755)
-        with patch("cratermaker.cli.shutil.which", return_value=None):
+        # `None` in sys.modules makes `import cratermaker_gui` fail even where the GUI wheel is installed
+        with patch("cratermaker.cli.shutil.which", return_value=None), patch.dict(sys.modules, {"cratermaker_gui": None}):
             from cratermaker.cli import _find_gui_binary
 
             found = _find_gui_binary(repo_root=tmp_path / "repo")
@@ -122,3 +124,48 @@ def test_cli_gui_help_forwarding_and_missing_binary(tmp_path, capsys):
             rc_ok = cli_main(["gui", "--open", str(tmp_path), "--mode", "local"])
         assert rc_ok == 0
         assert args_log.read_text().splitlines() == ["--open", str(tmp_path), "--mode", "local"]
+
+
+def test_cli_gui_prefers_installed_gui_wheel(tmp_path):
+    """The executable from an installed `cratermaker-gui` wheel wins over PATH and a source checkout's target/."""
+    import types
+
+    from cratermaker.cli import _find_gui_binary
+
+    bundled = tmp_path / "cratermaker_gui" / "bin" / "cratermaker-gui"
+    bundled.parent.mkdir(parents=True)
+    bundled.write_text("")
+    fake_module = types.ModuleType("cratermaker_gui")
+    fake_module.executable = lambda: bundled
+    with (
+        patch.dict(sys.modules, {"cratermaker_gui": fake_module}),
+        patch("cratermaker.cli.shutil.which", return_value=str(tmp_path / "elsewhere" / "cratermaker-gui")),
+    ):
+        assert _find_gui_binary(repo_root=tmp_path / "repo") == bundled
+
+    # A package whose executable is missing (e.g. a broken install) falls through to the other locations
+    bundled.unlink()
+    with (
+        patch.dict(sys.modules, {"cratermaker_gui": fake_module}),
+        patch("cratermaker.cli.shutil.which", return_value=None),
+    ):
+        assert _find_gui_binary(repo_root=tmp_path / "repo") is None
+
+
+def test_cli_without_command_launches_gui(tmp_path, capsys):
+    """A bare `cratermaker` is `cratermaker gui`; without the GUI it explains how to install it."""
+    with patch("cratermaker.cli._find_gui_binary", return_value=None):
+        rc = cli_main([])
+    assert rc != 0
+    err_out = capsys.readouterr().err
+    assert 'pip install "cratermaker[gui]"' in err_out
+    assert "cratermaker --help" in err_out
+
+    if sys.platform != "win32":
+        args_log = tmp_path / "forwarded_args.txt"
+        fake_bin = tmp_path / "cratermaker-gui"
+        fake_bin.write_text(f"#!/bin/sh\nprintf 'called %s\\n' \"$#\" > '{args_log}'\nexit 0\n")
+        fake_bin.chmod(0o755)
+        with patch("cratermaker.cli._find_gui_binary", return_value=fake_bin):
+            assert cli_main([]) == 0
+        assert args_log.read_text().splitlines() == ["called 0"]

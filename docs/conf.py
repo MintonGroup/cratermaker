@@ -90,6 +90,14 @@ autodoc_default_options = {
 }
 autoapi_generate_api_docs = False
 
+# Run before every ipython block. DOCS_DIR lets blocks write into the source tree no matter which directory the build was
+# launched from (sphinx-build runs from docs/, but Esbonio runs from the repository root).
+ipython_execlines = [
+    "import numpy as np",
+    "import matplotlib.pyplot as plt",
+    f"from pathlib import Path; DOCS_DIR = Path({str(Path(__file__).resolve().parent)!r})",
+]
+
 intersphinx_mapping = {
     "python": ("https://docs.python.org/3/", None),
     "numpy": ("https://numpy.org/doc/stable", None),

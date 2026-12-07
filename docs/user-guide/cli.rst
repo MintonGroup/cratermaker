@@ -13,12 +13,14 @@ Installing Cratermaker provides a unified ``cratermaker`` command-line tool for 
     cratermaker --help
     cratermaker --version
 
+Running ``cratermaker`` with no command launches the desktop GUI, exactly like ``cratermaker gui`` (see :ref:`ug-cli-gui`).
+
 Available subcommands:
 
 - ``info`` — print summary metadata and storage statistics for a simulation directory.
 - ``show3d`` — launch the interactive 3D PyVista viewer for a saved simulation.
 - ``plot`` — generate or save a 2D hillshade or map plot of a saved simulation.
-- ``gui`` — launch the native Rust 3D desktop workbench (``cratermaker-gui``).
+- ``gui`` — launch the native Rust 3D desktop workbench (``cratermaker-gui``); also what a bare ``cratermaker`` does.
 - ``migrate`` — convert legacy NetCDF surface and counting outputs to Zarr v3 and Apache Parquet.
 
 .. _ug-cli-info:
@@ -97,15 +99,45 @@ Options:
 ``cratermaker gui``
 ===================
 
-Launches ``cratermaker-gui``, the standalone native 3D desktop simulation and visualization workbench built in Rust (``iced`` + ``wgpu``). When working from a source checkout (requires system GDAL >= 3.8), you can also build and run it directly with Cargo:
+Launches ``cratermaker-gui``, the native 3D desktop workbench for setting up, running and inspecting simulations, built in Rust (``iced`` + ``wgpu``). Running ``cratermaker`` with no command does the same. Any further arguments are passed on to ``cratermaker-gui``:
 
 .. code-block:: console
 
-    # Launch via the cratermaker CLI (forwards optional arguments to cratermaker-gui)
     cratermaker gui
     cratermaker gui --open /path/to/sim_dir
+    cratermaker gui --help
 
-    # Or run directly from the repository root with Cargo
+The GUI is a separate, optional package. Install the version that matches your Cratermaker with:
+
+.. code-block:: console
+
+    pip install "cratermaker[gui]"
+
+The ``cratermaker-gui`` package is self-contained: GDAL, PROJ and their dependencies are built into the executable, and the data files they need ship with it, so it neither needs nor uses any other GDAL installed on your system. It also provides a ``cratermaker-gui`` command of its own.
+
+If the GUI is not installed, ``cratermaker gui`` prints these installation instructions instead. It looks for the GUI in this order:
+
+1. the ``cratermaker-gui`` package installed in the same Python environment;
+2. a ``cratermaker-gui`` executable on your ``PATH``;
+3. the ``target/release/`` and ``target/debug/`` folders of a Cratermaker source checkout.
+
+To check that an installed GUI is complete without opening a window, run its self-test. With ``--url``, it also reads a remote raster over HTTPS, the way the GUI fetches online data:
+
+.. code-block:: console
+
+    cratermaker gui --self-test
+    cratermaker gui --self-test --url https://planetarymaps.usgs.gov/mosaic/Phobos_ME_HRSC_DEM_Global_2ppd.tif
+
+Building the GUI from source
+----------------------------
+
+``pip install -e .`` builds only the Python package, not the GUI. In a source checkout with a system GDAL (>= 3.8) installed, build the GUI once from the repository root, and ``cratermaker gui`` will find it under ``target/release/``:
+
+.. code-block:: console
+
+    cargo build --release -p cratermaker-gui
+
+    # Or build and launch it in one step
     cargo run --release -p cratermaker-gui -- --open /path/to/sim_dir
 
 .. _ug-cli-migrate:

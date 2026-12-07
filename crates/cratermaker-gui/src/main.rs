@@ -19,6 +19,9 @@ fn main() -> Result<(), String> {
         println!("cratermaker-gui {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    if cli.self_test {
+        return cratermaker_gui::selftest::run(cli.self_test_url.as_deref());
+    }
     if cli.list_presets {
         for p in cratermaker_gui::scene::discover_presets() {
             println!("{}", p.label);

@@ -3,7 +3,9 @@
 //! Locates bundled data directories (`share/cratermaker`, `share/proj`, `share/gdal`, and
 //! `share/certs/cacert.pem`) relative to `std::env::current_exe()` across macOS `.app` bundles,
 //! Windows `.msi` directories, and Linux `.deb` / `.rpm` FHS installations, populating
-//! `CRATERMAKER_DATA_DIR`, `PROJ_DATA`, `GDAL_DATA`, and `SSL_CERT_FILE` when unset.
+//! `CRATERMAKER_DATA_DIR`, `PROJ_DATA`, `GDAL_DATA`, and `SSL_CERT_FILE` (see [`init_bundle_environment`]).
+//! The wheel layout (`cratermaker_gui/bin/cratermaker-gui` + `cratermaker_gui/share`) is the same
+//! shape as the Linux one: `<exe_dir>/../share`.
 
 use std::path::{Path, PathBuf};
 
@@ -78,8 +80,14 @@ pub fn discover_bundle_paths(exe_path: &Path) -> BundlePaths {
     out
 }
 
-/// Initialize `CRATERMAKER_DATA_DIR`, `PROJ_DATA`, `GDAL_DATA`, and `SSL_CERT_FILE` from adjacent
-/// bundle directories when not already set in the user's environment.
+/// Point GDAL, PROJ and the hfield model loader at the bundled resource directories.
+///
+/// `GDAL_DATA` and `PROJ_DATA` are always overridden when bundled copies exist: those files must
+/// match the GDAL and PROJ versions linked into this executable, and a value inherited from the
+/// user's environment usually belongs to another installation (conda, Homebrew, a system GDAL).
+/// `CRATERMAKER_DATA_DIR` and `SSL_CERT_FILE` are only filled in when unset, so a developer
+/// override or an organisation's own certificate bundle (e.g. behind a TLS-inspecting proxy) keeps
+/// working.
 ///
 /// Must be called once at process startup in `main()` before spawning worker threads or opening
 /// GDAL datasets.
@@ -90,18 +98,21 @@ pub fn init_bundle_environment() {
     let resolved = exe.canonicalize().unwrap_or(exe);
     let paths = discover_bundle_paths(&resolved);
 
-    set_env_if_unset(
+    set_env(
         "CRATERMAKER_DATA_DIR",
         paths.cratermaker_data_dir.as_deref(),
+        false,
     );
-    set_env_if_unset("PROJ_DATA", paths.proj_data_dir.as_deref());
-    set_env_if_unset("GDAL_DATA", paths.gdal_data_dir.as_deref());
-    set_env_if_unset("SSL_CERT_FILE", paths.ssl_cert_file.as_deref());
+    set_env("PROJ_DATA", paths.proj_data_dir.as_deref(), true);
+    set_env("GDAL_DATA", paths.gdal_data_dir.as_deref(), true);
+    // GDAL consults GDAL_CURL_CA_BUNDLE and CURL_CA_BUNDLE before SSL_CERT_FILE, so a user's own
+    // setting of any of the three still wins.
+    set_env("SSL_CERT_FILE", paths.ssl_cert_file.as_deref(), false);
 }
 
-fn set_env_if_unset(key: &str, value: Option<&Path>) {
+fn set_env(key: &str, value: Option<&Path>, overwrite: bool) {
     if let Some(path) = value
-        && std::env::var_os(key).is_none()
+        && (overwrite || std::env::var_os(key).is_none())
     {
         // SAFETY: Called once on the main thread at startup before any background threads or C
         // libraries (`libgdal`, `libproj`, `wgpu`, `rayon`) are initialized.

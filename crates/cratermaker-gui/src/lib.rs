@@ -9,6 +9,7 @@ pub mod datasource;
 pub mod exporters;
 pub mod overlays;
 pub mod scene;
+pub mod selftest;
 pub mod ui_bottom;
 pub mod ui_header;
 pub mod ui_left;
@@ -113,6 +114,10 @@ pub struct CliOptions {
     pub scalar_name: Option<String>,
     /// Optional initial 2D UI theme name.
     pub ui_theme: Option<String>,
+    /// Check the bundled GDAL / PROJ runtime and resources, print a report, and exit.
+    pub self_test: bool,
+    /// Remote raster URL to open through GDAL's `/vsicurl/` reader during `--self-test`.
+    pub self_test_url: Option<String>,
 }
 
 impl CliOptions {
@@ -134,6 +139,7 @@ impl CliOptions {
          \x20 --screenshot <OUT.PNG>         Render 3D viewport headlessly to PNG and exit\n\
          \x20 --ui-screenshot <OUT.PNG>      Open full GUI window, snapshot UI + 3D view, and exit\n\
          \x20 --size <WxH>                   Screenshot/window dimensions (default: 1440x900)\n\
+         \x20 --self-test [--url <URL>]      Check the GDAL/PROJ runtime and bundled data, then exit\n\
          \x20 -V, --version                  Print version information and exit"
     }
 
@@ -242,6 +248,14 @@ impl CliOptions {
                         .get(i)
                         .ok_or("--theme requires a theme name (e.g. System, Dark, Light)")?;
                     opts.ui_theme = Some(th.clone());
+                }
+                "--self-test" => {
+                    opts.self_test = true;
+                }
+                "--url" => {
+                    i += 1;
+                    let u = args.get(i).ok_or("--url requires a remote raster URL")?;
+                    opts.self_test_url = Some(u.clone());
                 }
                 "--help" | "-h" => {
                     opts.show_help = true;

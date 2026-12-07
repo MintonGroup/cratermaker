@@ -53,6 +53,8 @@ awkward = ["awkward>=2.6"]
 craterstats = ["craterstats>=3.6.3"]
 units = ["astropy>=7.0"]
 tests = ["pytest>=8.0", "astropy>=7.0"]
+# Prebuilt desktop GUI. Release builds pin it to this package's exact version (buildscripts/set_version.py --cargo).
+gui = ["cratermaker-gui"]
 docs = [
     'sphinx',
     'sphinx-book-theme>=0.3.0',
