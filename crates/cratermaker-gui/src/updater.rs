@@ -94,6 +94,8 @@ pub enum PackageChannel {
     LinuxDeb,
     /// RHEL / Rocky / Fedora `.rpm` system package.
     LinuxRpm,
+    /// `cratermaker-gui` wheel installed with pip (usually through `cratermaker[gui]`).
+    PythonWheel,
     /// Local developer / `cargo build` source build.
     SourceBuild,
 }
@@ -106,6 +108,7 @@ impl PackageChannel {
             Some(fmt) if fmt.eq_ignore_ascii_case("msi") => Self::WindowsMsi,
             Some(fmt) if fmt.eq_ignore_ascii_case("deb") => Self::LinuxDeb,
             Some(fmt) if fmt.eq_ignore_ascii_case("rpm") => Self::LinuxRpm,
+            Some(fmt) if fmt.eq_ignore_ascii_case("wheel") => Self::PythonWheel,
             Some(fmt) if fmt.eq_ignore_ascii_case("source") => Self::SourceBuild,
             _ => {
                 if env!("CARGO_PKG_VERSION") == "0.0.0" {
@@ -147,6 +150,7 @@ impl PackageChannel {
         match self {
             Self::LinuxDeb => format!("sudo apt install ./{fname}"),
             Self::LinuxRpm => format!("sudo dnf upgrade ./{fname}"),
+            Self::PythonWheel => "python -m pip install --upgrade \"cratermaker[gui]\"".to_string(),
             Self::SourceBuild => "git pull && cargo build --release -p cratermaker-gui".to_string(),
             Self::MacPkg | Self::WindowsMsi => String::new(),
         }
@@ -401,7 +405,7 @@ pub enum DownloadState {
 pub struct UpdaterController {
     /// Compiled version of this `cratermaker-gui` binary.
     pub current_version: String,
-    /// Detected packaging channel (`MacPkg`, `WindowsMsi`, `LinuxDeb`, `LinuxRpm`, `SourceBuild`).
+    /// Detected packaging channel (`MacPkg`, `WindowsMsi`, `LinuxDeb`, `LinuxRpm`, `PythonWheel`, `SourceBuild`).
     pub channel: PackageChannel,
     /// User update preferences.
     pub prefs: UpdaterPrefs,
@@ -846,6 +850,17 @@ mod tests {
         );
         assert!(PackageChannel::MacPkg.supports_direct_installer());
         assert!(!PackageChannel::LinuxDeb.supports_direct_installer());
+        // A pip-installed GUI is upgraded with pip, never by downloading an OS installer.
+        assert_eq!(
+            PackageChannel::PythonWheel.asset_key_for("macos", "aarch64"),
+            None
+        );
+        assert!(!PackageChannel::PythonWheel.supports_direct_installer());
+        assert!(
+            PackageChannel::PythonWheel
+                .upgrade_hint(None)
+                .contains("pip install --upgrade")
+        );
     }
 
     #[test]

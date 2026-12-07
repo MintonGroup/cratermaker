@@ -123,11 +123,13 @@ jobs:
       - name: Stamp package and workspace version
         env:
           VERSION_OVERRIDE: ${{ inputs.version_override }}
+        # --no-project: set_version.py needs only the standard library, and resolving the project would lock
+        # every extra, including cratermaker-gui==<this version>, which is not on PyPI until this release is.
         run: |
           if [[ -n "${VERSION_OVERRIDE}" ]]; then
-            uv run python buildscripts/set_version.py --cargo --version "${VERSION_OVERRIDE}"
+            uv run --no-project python buildscripts/set_version.py --cargo --version "${VERSION_OVERRIDE}"
           else
-            uv run python buildscripts/set_version.py --cargo
+            uv run --no-project python buildscripts/set_version.py --cargo
           fi
 
       - name: Build sdist
@@ -194,3 +196,195 @@ jobs:
           else
             .venv/bin/pytest -m "not network" tests
           fi
+
+  # The cratermaker-gui wheel: the GUI executable with GDAL statically linked (see packaging/README.md).
+  # Artifact names start with cibw- so deploy_wheels.yml publishes these wheels together with cratermaker's.
+  build_gui_wheels:
+    name: Build GUI wheel (${{ matrix.artifact }})
+    runs-on: ${{ matrix.os }}
+    # Linux builds run inside the pinned manylinux image, so the executable targets glibc 2.28 and auditwheel can
+    # check it against the manylinux_2_28 policy. An empty container value runs the job directly on the runner.
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: linux-x86_64
+            container: quay.io/pypa/manylinux_2_28_x86_64:2026.11.14-1
+          - os: ubuntu-24.04-arm
+            artifact: linux-aarch64
+            container: quay.io/pypa/manylinux_2_28_aarch64:2026.11.14-1
+          - os: macos-latest
+            artifact: macos-arm64
+            container: ""
+          - os: windows-latest
+            artifact: windows-x86_64
+            container: ""
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Prepare manylinux container (system tools, Rust, Python build requirements)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          packaging/gui_wheel/manylinux_setup.sh
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "/opt/python/cp313-cp313/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/setup-python@v7
+        if: runner.os != 'Linux'
+        with:
+          python-version: "3.13"
+
+      - name: Install Python build requirements
+        if: runner.os != 'Linux'
+        shell: bash
+        run: python -m pip install -r packaging/gui_wheel/requirements.txt
+
+      - name: Configure Windows short paths and Git longpaths
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          git config --system core.longpaths true
+          git config --global core.longpaths true
+          $ShortCargo = "D:\c"
+          New-Item -ItemType Directory -Path "$ShortCargo\bin" -Force | Out-Null
+          if (Test-Path "$env:USERPROFILE\.cargo\bin") {
+            Copy-Item "$env:USERPROFILE\.cargo\bin\*" "$ShortCargo\bin\" -Force
+          }
+          "CARGO_HOME=$ShortCargo" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$ShortCargo\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          # vcpkg's build trees live under its root; a short root keeps GDAL's deep source paths under MAX_PATH.
+          "CRATERMAKER_VCPKG_ROOT=D:\v" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Fetch packaged data files from Git LFS
+        uses: ./.github/actions/lfs-pull
+
+      - name: Fetch git history and tags for CalVer resolution
+        shell: bash
+        run: |
+          git fetch --prune --unshallow || true
+          git fetch --force --tags origin
+
+      - name: Stamp package and workspace version
+        shell: bash
+        env:
+          VERSION_OVERRIDE: ${{ inputs.version_override }}
+        run: |
+          if [[ -n "${VERSION_OVERRIDE}" ]]; then
+            python buildscripts/set_version.py --cargo --version "${VERSION_OVERRIDE}"
+          else
+            python buildscripts/set_version.py --cargo
+          fi
+
+      # vcpkg reuses a cached build of a library only when its exact inputs (version, triplet, compiler, ...)
+      # match, so restoring an older snapshot is always safe. A new snapshot is saved on every run.
+      - name: Locate the vcpkg binary cache
+        shell: bash
+        run: |
+          mkdir -p target/vcpkg-cache
+          dir="$PWD/target/vcpkg-cache"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then dir=$(cygpath -w "$dir"); fi
+          echo "VCPKG_BINARY_SOURCES=clear;files,$dir,readwrite" >> "$GITHUB_ENV"
+
+      # Restored and saved as separate steps so the cache is saved even when a later step fails: vcpkg writes only
+      # packages that built successfully, and a failed link or self-test should not cost an hour of rebuilding GDAL.
+      - name: Restore the vcpkg binary cache
+        id: vcpkg-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: target/vcpkg-cache
+          key: vcpkg-${{ matrix.artifact }}-${{ hashFiles('packaging/vcpkg/**') }}-${{ github.run_id }}
+          restore-keys: |
+            vcpkg-${{ matrix.artifact }}-${{ hashFiles('packaging/vcpkg/**') }}-
+            vcpkg-${{ matrix.artifact }}-
+
+      - name: Build, check and self-test the GUI wheel
+        shell: bash
+        run: >
+          python packaging/gui_wheel/build_gui_wheel.py --out-dir dist
+          --test-url https://planetarymaps.usgs.gov/mosaic/Phobos_ME_HRSC_DEM_Global_2ppd.tif
+
+      - name: Save the vcpkg binary cache
+        if: always() && steps.vcpkg-cache.outcome == 'success'
+        uses: actions/cache/save@v6
+        with:
+          path: target/vcpkg-cache
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+
+      - name: Upload vcpkg build logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: vcpkg-logs-${{ matrix.artifact }}
+          path: |
+            target/vcpkg/buildtrees/**/*.log
+            D:/v/buildtrees/**/*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cibw-gui-wheel-${{ matrix.artifact }}
+          path: dist/cratermaker_gui-*.whl
+          retention-days: 7
+
+  # Install both wheels on clean machines (including the oldest supported OS versions) and run the GUI's self-test
+  # through the `cratermaker gui` launcher, the way users will.
+  test_gui_wheels:
+    name: Test GUI wheel (${{ matrix.os }})
+    needs: [build_wheels, build_gui_wheels]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            artifact: linux-x86_64
+          - os: ubuntu-latest
+            artifact: linux-x86_64
+          - os: ubuntu-24.04-arm
+            artifact: linux-aarch64
+          # The oldest Apple Silicon image GitHub still offers. The wheel itself targets macOS 14.0
+          # (MACOSX_DEPLOYMENT_TARGET in build_gui_wheel.py), which can no longer be tested here.
+          - os: macos-15
+            artifact: macos-arm64
+          - os: macos-latest
+            artifact: macos-arm64
+          - os: windows-2022
+            artifact: windows-x86_64
+          - os: windows-latest
+            artifact: windows-x86_64
+
+    steps:
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: cibw-*wheel*-${{ matrix.artifact }}
+          path: dist/
+          merge-multiple: true
+
+      - name: Install cratermaker[gui] from the built wheels
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv .venv
+          if [[ "$RUNNER_OS" == "Windows" ]]; then bin=.venv/Scripts; else bin=.venv/bin; fi
+          echo "VENV_BIN=$bin" >> "$GITHUB_ENV"
+          WHL=$(ls dist/cratermaker-*-cp313-cp313-*.whl | head -n 1)
+          # --find-links lets pip resolve the gui extra's exact cratermaker-gui pin to the wheel built in this run.
+          "$bin/python" -m pip install --find-links dist "${WHL}[gui]"
+          "$bin/python" -m pip show cratermaker-gui
+
+      - name: Self-test through `cratermaker gui`
+        shell: bash
+        run: |
+          "$VENV_BIN/cratermaker" gui --self-test \
+            --url https://planetarymaps.usgs.gov/mosaic/Phobos_ME_HRSC_DEM_Global_2ppd.tif > self-test.txt 2>&1 \
+            || { cat self-test.txt; exit 1; }
+          cat self-test.txt

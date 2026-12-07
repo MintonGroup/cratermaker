@@ -30,7 +30,13 @@ runs:
         key: lfs-${{ runner.os }}-${{ steps.lfs-ids.outputs.hash }}
 
     # Downloads only objects missing from the cache, then writes the real files
-    # into the working tree.
+    # into the working tree. git lfs install --local sets up the LFS filters in
+    # this repository's own config: without them git lfs pull downloads the
+    # objects but skips the checkout, leaving pointer files. A runner's global
+    # config cannot be relied on: in a container job HOME is /github/home, not
+    # the home directory the git-lfs package configured when it was installed.
     - name: Pull LFS files
       shell: bash
-      run: git lfs pull --include="${{ inputs.include }}"
+      run: |
+        git lfs install --local
+        git lfs pull --include="${{ inputs.include }}"

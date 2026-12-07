@@ -1,0 +1,52 @@
+# Metadata for the `cratermaker-gui` wheel: the prebuilt cratermaker-gui executable plus the data it needs.
+#
+# Do not build this directory directly. packaging/gui_wheel/build_gui_wheel.py copies it into a staging
+# directory, adds the executable (bin/), GDAL data, the hfield model, certificates and licence files,
+# writes the version, and builds the wheel there. See packaging/README.md.
+
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cratermaker-gui"
+dynamic = ["version"]
+description = "Native 3D desktop workbench for Cratermaker (prebuilt cratermaker-gui executable)."
+authors = [{ name = 'David A. Minton', email = 'daminton@purdue.edu' }]
+maintainers = [{ name = 'David A. Minton', email = 'daminton@purdue.edu' }]
+readme = "README.md"
+requires-python = ">=3.12"
+license = "GPL-3.0-or-later"
+# licenses/<library>/<file>: one folder per bundled native library (hatchling globs are not recursive).
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/*/*"]
+classifiers = [
+    'Development Status :: 3 - Alpha',
+    'Intended Audience :: Science/Research',
+    'Topic :: Scientific/Engineering :: Astronomy',
+    'Programming Language :: Python :: 3',
+    'Programming Language :: Rust',
+    'Operating System :: MacOS',
+    'Operating System :: POSIX :: Linux',
+    'Operating System :: Microsoft :: Windows',
+]
+dependencies = []
+
+[project.scripts]
+cratermaker-gui = "cratermaker_gui:main"
+
+[project.urls]
+Repository = 'https://github.com/MintonGroup/cratermaker'
+Documentation = 'https://cratermaker.readthedocs.io/'
+
+[tool.hatch.version]
+path = "src/cratermaker_gui/_version.py"
+
+[tool.hatch.build]
+# The staging directory sits inside the repository, whose .gitignore would otherwise hide build outputs from hatchling.
+ignore-vcs = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cratermaker_gui"]
+
+[tool.hatch.build.targets.wheel.hooks.custom]
+path = "hatch_build.py"

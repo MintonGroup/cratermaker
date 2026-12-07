@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """
-Write ``cratermaker/_version.py`` (and optionally stamp ``Cargo.toml`` for release/CI wheel builds).
+Write ``cratermaker/_version.py`` (and optionally stamp ``Cargo.toml`` and the ``gui`` extra for release/CI wheel builds).
 
 By default, tracked ``Cargo.toml`` files are NOT modified so local documentation builds and branch work never
 dirty the Git working tree or create merge conflicts. Pass ``--cargo`` in CI release/wheel workflows to stamp
-the workspace ``Cargo.toml`` before ``maturin`` builds wheels or source distributions.
+the workspace ``Cargo.toml`` before ``maturin`` builds wheels or source distributions, and to pin the ``gui`` extra in
+``pyproject.toml`` to ``cratermaker-gui`` of the same version.
 """
 
 from __future__ import annotations
@@ -53,6 +54,22 @@ def write_version_files(
         workspace_cargo.write_text(new_cargo_contents, encoding="utf-8")
         print(f"Updated {workspace_cargo} [workspace.package] to version: {cargo_version}")
 
+        # The `gui` extra must install the cratermaker-gui wheel built from the same commit: the GUI reads and writes
+        # the same simulation files as the Python package.
+        pyproject = repo_root / "pyproject.toml"
+        pyproject_contents = pyproject.read_text(encoding="utf-8")
+        new_pyproject_contents, n_subs = re.subn(
+            r'^(gui\s*=\s*\[\s*")cratermaker-gui(?:==[^"]*)?("\s*\])',
+            rf"\g<1>cratermaker-gui=={version}\g<2>",
+            pyproject_contents,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        if n_subs == 0:
+            raise RuntimeError(f'Could not find the gui = ["cratermaker-gui"] extra in {pyproject}')
+        pyproject.write_text(new_pyproject_contents, encoding="utf-8")
+        print(f"Pinned the gui extra in {pyproject} to cratermaker-gui=={version}")
+
     return version
 
 
@@ -61,7 +78,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--cargo",
         action="store_true",
-        help="Also stamp [workspace.package] version in Cargo.toml (intended for CI wheel/sdist builds).",
+        help="Also stamp [workspace.package] version in Cargo.toml and pin the gui extra in pyproject.toml "
+        "(intended for CI wheel/sdist builds).",
     )
     parser.add_argument("--version", default=None, help="Override version string instead of querying git describe.")
     args = parser.parse_args(argv)

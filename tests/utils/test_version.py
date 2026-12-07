@@ -29,6 +29,7 @@ class TestVersioning(unittest.TestCase):
             root = Path(tmp)
             (root / "cratermaker").mkdir()
             (root / "Cargo.toml").write_text('[workspace]\n[workspace.package]\nversion = "0.0.0"\n', encoding="utf-8")
+            (root / "pyproject.toml").write_text('[project.optional-dependencies]\ngui = ["cratermaker-gui"]\n', encoding="utf-8")
             self.assertIsNone(git_version(root))
             self.assertEqual(get_version(repo_root=root), FALLBACK_VERSION)
 
@@ -47,6 +48,10 @@ class TestVersioning(unittest.TestCase):
             )
             self.assertEqual(stamped, "2026.11.1-a0")
             self.assertIn('version = "2026.11.1-a0"', (root / "Cargo.toml").read_text(encoding="utf-8"))
+            # ...and pins the gui extra to the cratermaker-gui wheel of the same version, also when already pinned
+            self.assertIn('gui = ["cratermaker-gui==2026.11.1-a0"]', (root / "pyproject.toml").read_text(encoding="utf-8"))
+            set_version_mod.write_version_files(repo_root=root, update_cargo=True, explicit_version="2026.11.2")
+            self.assertIn('gui = ["cratermaker-gui==2026.11.2"]', (root / "pyproject.toml").read_text(encoding="utf-8"))
 
     def test_git_repo_without_version_file_and_shallow_tagless_clone(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -76,6 +81,7 @@ class TestVersioning(unittest.TestCase):
             (root / "cratermaker").mkdir()
             (root / "buildscripts").mkdir()
             (root / "Cargo.toml").write_text('[workspace]\n[workspace.package]\nversion = "0.0.0"\n', encoding="utf-8")
+            (root / "pyproject.toml").write_text('[project.optional-dependencies]\ngui = ["cratermaker-gui"]\n', encoding="utf-8")
             (root / "cratermaker" / "_version_utils.py").write_text(
                 (_REPO_ROOT / "cratermaker" / "_version_utils.py").read_text(encoding="utf-8"),
                 encoding="utf-8",
@@ -94,6 +100,7 @@ class TestVersioning(unittest.TestCase):
             )
             self.assertIn('version = "2026.11.1-a0"', (root / "Cargo.toml").read_text(encoding="utf-8"))
             self.assertIn('"2026.11.1-a0"', (root / "cratermaker" / "_version.py").read_text(encoding="utf-8"))
+            self.assertIn('gui = ["cratermaker-gui==2026.11.1-a0"]', (root / "pyproject.toml").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

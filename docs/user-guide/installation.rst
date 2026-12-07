@@ -26,6 +26,14 @@ You can install Cratermaker using ``pip`` into a Python 3.12+ environment:
 
 Installing Cratermaker also provides the ``cratermaker`` command-line tool (see :ref:`ug-cli`).
 
+To also install the native 3D desktop GUI, add the ``gui`` extra. This installs the ``cratermaker-gui`` package of the same version, which is self-contained and needs no system GDAL:
+
+.. code-block:: console
+
+    pip install "cratermaker[gui]"
+
+Then start the GUI by running ``cratermaker`` (or ``cratermaker gui``). See :ref:`ug-cli-gui`.
+
 .. note::
 
     Cratermaker is undergoing active development. You may want to update your installation periodically to get the latest features and bug fixes:
@@ -33,6 +41,13 @@ Installing Cratermaker also provides the ``cratermaker`` command-line tool (see 
     .. code-block:: console
 
         pip install --upgrade cratermaker
+
+    With the GUI, upgrade both packages together:
+
+    .. code-block:: console
+
+        pip install --upgrade "cratermaker[gui]"
+
 
 .. _ug-installation-from-source:
 
@@ -129,6 +144,12 @@ To include optional test or documentation dependencies:
 
     pip install -e ".[tests]"
     pip install -e ".[docs]"
+
+The editable install builds only the Python package. To also use the native desktop GUI with ``cratermaker gui``, build it separately from the repository root (requires a system GDAL >= 3.8; see :ref:`ug-cli-gui`):
+
+.. code-block:: console
+
+    cargo build --release -p cratermaker-gui
 
 If you plan to edit or add documentation gallery examples, install the repository's Git ``pre-commit`` hook so pre-rendered gallery caches are checked automatically before commits:
 

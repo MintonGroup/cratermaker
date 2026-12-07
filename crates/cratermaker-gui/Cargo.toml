@@ -7,6 +7,9 @@ publish = false
 [dependencies]
 cratermaker-core = { path = "../cratermaker-core", features = ["gdal"] }
 bytemuck.workspace = true
+dunce = "1.0"
+gdal.workspace = true
+gdal-sys.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 png = "0.17"

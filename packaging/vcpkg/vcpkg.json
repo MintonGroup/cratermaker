@@ -1,0 +1,48 @@
+{
+    "name": "cratermaker-gui-deps",
+    "version-string": "0",
+    "description": "Native libraries statically linked into the cratermaker-gui executable shipped in the cratermaker-gui wheel. The vcpkg commit in builtin-baseline pins the exact version of every library below; see packaging/README.md before changing it.",
+    "builtin-baseline": "89dac9685f8d0ebd0a07d8b93ed51215c3a2fb2c",
+    "dependencies": [
+        {
+            "name": "gdal",
+            "default-features": false,
+            "features": [
+                "curl",
+                "hdf5",
+                "jpeg",
+                "lerc",
+                "netcdf",
+                "openjpeg",
+                "png",
+                "sqlite3",
+                "webp",
+                "zstd"
+            ]
+        },
+        {
+            "name": "curl",
+            "default-features": false,
+            "features": ["ssl"]
+        },
+        {
+            "name": "netcdf-c",
+            "default-features": false,
+            "features": ["netcdf-4"]
+        },
+        {
+            "name": "hdf5",
+            "default-features": false,
+            "features": ["zlib"]
+        },
+        {
+            "name": "proj",
+            "default-features": false
+        },
+        {
+            "name": "tiff",
+            "default-features": false,
+            "features": ["jpeg", "lerc", "lzma", "webp", "zip", "zstd"]
+        }
+    ]
+}

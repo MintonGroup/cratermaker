@@ -73,7 +73,20 @@ def _cmd_plot(args: argparse.Namespace) -> int:
 
 
 def _find_gui_binary(repo_root: Path | None = None) -> Path | None:
-    """Locate ``cratermaker-gui`` on ``PATH`` or under ``<repo_root>/target/{release,debug}/``."""
+    """Locate the ``cratermaker-gui`` executable.
+
+    Checked in order: the ``cratermaker-gui`` wheel installed in this Python environment (``pip install
+    "cratermaker[gui]"``), ``PATH``, and a source checkout's ``<repo_root>/target/{release,debug}/``.
+    """
+    try:
+        from cratermaker_gui import executable
+    except ImportError:
+        pass
+    else:
+        bundled = executable()
+        if bundled.is_file():
+            return bundled
+
     on_path = shutil.which("cratermaker-gui")
     if on_path is not None:
         return Path(on_path)
@@ -91,9 +104,14 @@ def _cmd_gui(args: argparse.Namespace) -> int:
     gui_bin = _find_gui_binary()
     if gui_bin is None:
         print(
-            "[ERROR] 'cratermaker-gui' executable was not found on PATH or in target/{release,debug}/.\n"
-            "Build and launch it from a Cratermaker source checkout with:\n"
-            "  cargo run --release -p cratermaker-gui",
+            "[ERROR] The 'cratermaker-gui' executable was not found.\n"
+            "Install the prebuilt GUI for this Cratermaker version with:\n"
+            '  pip install "cratermaker[gui]"\n'
+            "From a Cratermaker source checkout (requires system GDAL >= 3.8) you can instead build it once with\n"
+            "  cargo build --release -p cratermaker-gui\n"
+            "or build and launch it in one step with:\n"
+            "  cargo run --release -p cratermaker-gui\n"
+            "Run `cratermaker --help` for the other cratermaker commands.",
             file=sys.stderr,
         )
         return 1
@@ -101,8 +119,22 @@ def _cmd_gui(args: argparse.Namespace) -> int:
     forwarded = list(getattr(args, "gui_args", None) or [])
     if forwarded[:1] == ["--"]:
         forwarded = forwarded[1:]
-    proc = subprocess.run([str(gui_bin), *forwarded], check=False)  # noqa: S603
+    proc = subprocess.run([str(gui_bin), *forwarded], check=False, **_windows_std_handles())  # noqa: S603
     return int(proc.returncode)
+
+
+def _windows_std_handles() -> dict:
+    """On Windows, hand this process's stdout/stderr to the GUI explicitly.
+
+    The release GUI is a windowed (not console) program, which receives no standard handles unless they are passed
+    to it, so ``--help``, ``--version`` and ``--self-test`` output would otherwise be lost.
+    """
+    if sys.platform != "win32":
+        return {}
+    try:
+        return {"stdout": sys.stdout.fileno(), "stderr": sys.stderr.fileno()}
+    except (AttributeError, OSError, ValueError):  # e.g. streams replaced by a notebook or IDE
+        return {}
 
 
 def _cmd_migrate(args: argparse.Namespace) -> int:
@@ -187,6 +219,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cratermaker",
         description="Cratermaker command-line tools for inspecting, visualizing, and migrating simulations.",
+        epilog="Run `cratermaker` with no command to launch the desktop GUI (the same as `cratermaker gui`).",
     )
     parser.add_argument("--version", action="version", version=f"cratermaker {get_version()}")
     subparsers = parser.add_subparsers(dest="command", required=True, metavar="<command>")
@@ -270,7 +303,8 @@ def main(argv: list[str] | None = None) -> int:
     Parameters
     ----------
     argv : list[str] or None, optional
-        Command-line arguments excluding the program name. When ``None``, ``sys.argv[1:]`` is used.
+        Command-line arguments excluding the program name. When ``None``, ``sys.argv[1:]`` is used. No arguments at
+        all is the same as ``["gui"]``: launch the desktop GUI.
 
     Returns
     -------
@@ -278,6 +312,9 @@ def main(argv: list[str] | None = None) -> int:
         Process exit status code (``0`` on success, non-zero on error).
     """
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if not raw_argv:
+        # A bare `cratermaker` launches the desktop GUI.
+        raw_argv = ["gui"]
     parser = _build_arg_parser()
     if raw_argv[:1] == ["gui"] and raw_argv[1:] not in (["-h"], ["--help"]):
         args = parser.parse_args(["gui"])

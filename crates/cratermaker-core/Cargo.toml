@@ -23,9 +23,9 @@ rustc-hash = "2.1"
 base64 = "0.22"
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 zarrs = { version = "0.23", default-features = false, features = ["filesystem", "zstd", "gzip", "crc32c"] }
-arrow-array = "54"
-arrow-schema = "54"
-parquet = { version = "54", default-features = false, features = ["arrow", "zstd"] }
+arrow-array = "60"
+arrow-schema = "60"
+parquet = { version = "60", default-features = false, features = ["arrow", "zstd"] }
 # Optional system GDAL (>= 3.8) enabling raster/vector GIS I/O and full simulation driver
-gdal = { git = "https://github.com/georust/gdal", rev = "c0a6266b987a2c2d44aea9956c2cae1ed71445cf", features = ["array"], optional = true }
+gdal = { workspace = true, optional = true }
 yaml-rust2 = "0.13"
