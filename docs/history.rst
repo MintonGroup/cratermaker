@@ -307,6 +307,16 @@ In December 2026 the last of CTEM's features were reimplemented in Cratermaker, 
          :align: center
          :preload: none
 
+Twenty years on from a crater-ID map of Eros, this is what a Cratermaker simulation looks like: 4.2 billion years of bombardment on a 500 km wide patch of the Moon, producing a highlands-like terrain of degraded basins, complex craters and smooth regolith-covered plains. It comes from the gallery example :ref:`sphx_glr_auto_examples_01-simulation_and_visualization_1.10-save_actions.py`, which you can run yourself.
+
+.. video:: _prerendered/01-simulation_and_visualization/images/sphx_glr_1.10-save_actions_001.mp4
+   :poster: _static/history/1.10-save_actions_hillshade_poster.png
+   :alt: A hillshade of a 500 km wide lunar region evolving over 4.2 billion years into a highlands-like cratered terrain
+   :caption: A highlands-like lunar terrain built up over 4.2 billion years (gallery example 1.10).
+   :align: center
+   :width: 640
+   :preload: none
+
 
 Further reading
 ===============
