@@ -477,3 +477,9 @@ html[data-theme="dark"] .bd-footer .prev-next-area a p.prev-next-title {
 .cm-download-version {
   opacity: 0.8;
 }
+
+/* Keep videos inside their column (used on the History page grids) */
+.sphinx-contrib-video-container video {
+  max-width: 100%;
+  height: auto;
+}

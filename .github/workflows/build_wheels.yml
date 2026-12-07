@@ -50,7 +50,7 @@ jobs:
         shell: bash
         run: |
           git fetch --prune --unshallow || true
-          git fetch --depth=1 origin +refs/tags/*:refs/tags/*
+          git fetch --force --tags origin
 
       - uses: actions/setup-python@v7
         with:
@@ -83,7 +83,7 @@ jobs:
         with:
           name: cibw-wheels-${{ matrix.artifact }}
           path: dist/*.whl
-          retention-days: 5
+          retention-days: 14
 
   build_sdist:
     name: Build source distribution
@@ -94,7 +94,7 @@ jobs:
       - name: Fetch git history and tags for CalVer resolution
         run: |
           git fetch --prune --unshallow || true
-          git fetch --depth=1 origin +refs/tags/*:refs/tags/*
+          git fetch --force --tags origin
 
       - uses: astral-sh/setup-uv@v10.4.2
         with:
@@ -117,7 +117,7 @@ jobs:
         with:
           name: cibw-sdist
           path: dist/*.tar.gz
-          retention-days: 5
+          retention-days: 14
 
   test_wheels:
     name: Test wheels (${{ matrix.artifact }})

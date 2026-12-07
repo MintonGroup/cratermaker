@@ -127,6 +127,7 @@ Simulate the evolution of a landscape dominated by impact bombardment.
    Gallery <auto_examples/index>
    API Reference <api/index>
    Publications <publications>
+   History <history>
 
 .. toctree::
    :maxdepth: 2

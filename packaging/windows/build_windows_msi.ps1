@@ -74,9 +74,9 @@ if (-not $env:GDAL_VERSION) {
   $GdalHeader = Join-Path $GdalIncDir "gdal_version.h"
   if (Test-Path $GdalHeader) {
     $HdrText = Get-Content $GdalHeader -Raw
-    $Maj = if ($HdrText -match "GDAL_VERSION_MAJOR\s+(\d+)") { $Matches[1] } else { "3" }
-    $Min = if ($HdrText -match "GDAL_VERSION_MINOR\s+(\d+)") { $Matches[1] } else { "10" }
-    $Rev = if ($HdrText -match "GDAL_VERSION_REV\s+(\d+)")   { $Matches[1] } else { "0" }
+    $Maj = if ($HdrText -match "#\s*define\s+GDAL_VERSION_MAJOR\s+(\d+)") { $Matches[1] } else { "3" }
+    $Min = if ($HdrText -match "#\s*define\s+GDAL_VERSION_MINOR\s+(\d+)") { $Matches[1] } else { "10" }
+    $Rev = if ($HdrText -match "#\s*define\s+GDAL_VERSION_REV\s+(\d+)")   { $Matches[1] } else { "0" }
     $env:GDAL_VERSION = "$Maj.$Min.$Rev"
   }
 }
@@ -87,6 +87,7 @@ if (-not $SkipCargoBuild) {
   $env:GDAL_HOME = $GdalRoot
   $env:GDAL_LIB_DIR = $GdalLibDir
   $env:GDAL_INCLUDE_DIR = $GdalIncDir
+  $env:PKG_CONFIG = "nonexistent-pkg-config"
   $env:CRATERMAKER_PACKAGE_FORMAT = "msi"
   & cargo build --release -p cratermaker-gui
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
@@ -119,35 +120,11 @@ try {
   $StagedExe = Join-Path $StageDir "cratermaker-gui.exe"
   Copy-Item $ExeSource $StagedExe -Force
 
-  # Bundle runtime DLLs from `$GdalBinDir` (resolve transitive imports via `dumpbin` if available, else copy all prefix DLLs)
-  $DumpBin = Get-Command "dumpbin.exe" -ErrorAction SilentlyContinue
-  if ($DumpBin) {
-    $Queue = New-Object System.Collections.Generic.Queue[string]
-    $Visited = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
-    $Queue.Enqueue($StagedExe)
-    while ($Queue.Count -gt 0) {
-      $Current = $Queue.Dequeue()
-      $Lines = & $DumpBin.Source /dependents $Current
-      foreach ($Line in $Lines) {
-        if ($Line -match "^\s+([A-Za-z0-9._+-]+\.dll)\s*$") {
-          $DllName = $Matches[1]
-          if ($DllName -match "^(api-ms-win-|ext-ms-win-)") { continue }
-          $Cand = Join-Path $GdalBinDir $DllName
-          if ((Test-Path $Cand) -and $Visited.Add($DllName)) {
-            $DestDll = Join-Path $StageDir $DllName
-            Copy-Item $Cand $DestDll -Force
-            $Queue.Enqueue($DestDll)
-          }
-        }
-      }
-    }
-    Write-Host "Bundled $($Visited.Count) transitive DLLs via dumpbin."
-  } else {
-    Get-ChildItem -Path $GdalBinDir -Filter "*.dll" | ForEach-Object {
-      Copy-Item $_.FullName (Join-Path $StageDir $_.Name) -Force
-    }
-    Write-Host "Bundled all DLLs from $GdalBinDir."
+  # Bundle runtime DLLs from minimal `$GdalBinDir` (`libgdal-core` prefix, including VC++ runtime & TLS/PROJ DLLs)
+  Get-ChildItem -Path $GdalBinDir -Filter "*.dll" | ForEach-Object {
+    Copy-Item $_.FullName (Join-Path $StageDir $_.Name) -Force
   }
+  Write-Host "Bundled $((Get-ChildItem -Path $StageDir -Filter '*.dll').Count) runtime DLLs from $GdalBinDir."
 
   # Stage `share/{cratermaker,proj,gdal,certs}`
   $ShareRoot = Join-Path $StageDir "share"
@@ -176,11 +153,24 @@ try {
 
   Invoke-OptionalCodeSign $StagedExe
 
-  # Smoke test staged self-contained executable before packaging
-  $SmokeVer = (& $StagedExe --version | Out-String).Trim()
+  # Smoke test staged self-contained executable with isolated PATH (no Conda/Mamba DLL leakage)
+  $SavedPath = $env:PATH
+  try {
+    $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+    $SmokeVer = (& $StagedExe --version | Out-String).Trim()
+    if (-not $SmokeVer.StartsWith("cratermaker-gui")) {
+      throw "Unexpected staged --version output: '$SmokeVer'"
+    }
+    $null = (& $StagedExe --list | Out-String)
+    if ($LASTEXITCODE -ne 0) {
+      throw "Staged --list smoke test failed with exit code $LASTEXITCODE"
+    }
+  } finally {
+    $env:PATH = $SavedPath
+  }
   Write-Host "Staged binary smoke test: $SmokeVer"
 
-  # Generate deterministic WiX `<ComponentGroup Id="StagedAppFiles">` XML for the staged directory tree
+  # Generate deterministic per-user WiX v5 `<ComponentGroup Id="StagedAppFiles">` XML (ICE38 & ICE64 compliant)
   $HarvestWxs = Join-Path $TempRoot "harvested.wxs"
   $XmlSettings = New-Object System.Xml.XmlWriterSettings
   $XmlSettings.Indent = $true
@@ -188,29 +178,48 @@ try {
   $Writer = [System.Xml.XmlWriter]::Create($HarvestWxs, $XmlSettings)
 
   $Ns = "http://wixtoolset.org/schemas/v4/wxs"
+  $Md5 = [System.Security.Cryptography.MD5]::Create()
+  function New-DeterministicGuid([string]$Seed) {
+    $Bytes = $Md5.ComputeHash([System.Text.Encoding]::UTF8.GetBytes("org.mintongroup.cratermaker:" + $Seed))
+    $Bytes[7] = ($Bytes[7] -band 0x0F) -bor 0x30
+    $Bytes[8] = ($Bytes[8] -band 0x3F) -bor 0x80
+    return ([Guid]::new($Bytes)).ToString("D").ToUpperInvariant()
+  }
+
   $Writer.WriteStartDocument()
   $Writer.WriteStartElement("Wix", $Ns)
   $Writer.WriteStartElement("Fragment", $Ns)
 
   $DirCounter = 0
   $CompIds = New-Object System.Collections.Generic.List[string]
+  $SubDirIds = New-Object System.Collections.Generic.List[string]
 
   function Write-DirTree([string]$PhysDir, [string]$ParentDirId) {
     foreach ($File in (Get-ChildItem -Path $PhysDir -File | Sort-Object Name)) {
       $Idx = $CompIds.Count + 1
       $CompId = "Cmp_$Idx"
       $FileId = "Fil_$Idx"
+      $RelPath = [System.IO.Path]::GetRelativePath($StageDir, $File.FullName).Replace("\", "/").ToLowerInvariant()
+      $CompGuid = New-DeterministicGuid $RelPath
       $CompIds.Add($CompId)
 
       $Writer.WriteStartElement("Component", $Ns)
       $Writer.WriteAttributeString("Id", $CompId)
       $Writer.WriteAttributeString("Directory", $ParentDirId)
-      $Writer.WriteAttributeString("Guid", "*")
+      $Writer.WriteAttributeString("Guid", $CompGuid)
+
+      $Writer.WriteStartElement("RegistryValue", $Ns)
+      $Writer.WriteAttributeString("Root", "HKCU")
+      $Writer.WriteAttributeString("Key", "Software\MintonGroup\Cratermaker\Components")
+      $Writer.WriteAttributeString("Name", $CompId)
+      $Writer.WriteAttributeString("Type", "integer")
+      $Writer.WriteAttributeString("Value", "1")
+      $Writer.WriteAttributeString("KeyPath", "yes")
+      $Writer.WriteEndElement() # RegistryValue
 
       $Writer.WriteStartElement("File", $Ns)
       $Writer.WriteAttributeString("Id", $FileId)
       $Writer.WriteAttributeString("Source", $File.FullName)
-      $Writer.WriteAttributeString("KeyPath", "yes")
       $Writer.WriteEndElement() # File
 
       $Writer.WriteEndElement() # Component
@@ -219,6 +228,7 @@ try {
     foreach ($Sub in (Get-ChildItem -Path $PhysDir -Directory | Sort-Object Name)) {
       $script:DirCounter++
       $SubId = "SubDir_$($script:DirCounter)"
+      $SubDirIds.Add($SubId)
       $Writer.WriteStartElement("DirectoryRef", $Ns)
       $Writer.WriteAttributeString("Id", $ParentDirId)
       $Writer.WriteStartElement("Directory", $Ns)
@@ -232,6 +242,34 @@ try {
   }
 
   Write-DirTree -PhysDir $StageDir -ParentDirId "INSTALLFOLDER"
+
+  if ($SubDirIds.Count -gt 0) {
+    $CleanupCompId = "Cmp_SubDirCleanup"
+    $CompIds.Add($CleanupCompId)
+    $Writer.WriteStartElement("Component", $Ns)
+    $Writer.WriteAttributeString("Id", $CleanupCompId)
+    $Writer.WriteAttributeString("Directory", "INSTALLFOLDER")
+    $Writer.WriteAttributeString("Guid", (New-DeterministicGuid "subdir-cleanup"))
+
+    $Writer.WriteStartElement("RegistryValue", $Ns)
+    $Writer.WriteAttributeString("Root", "HKCU")
+    $Writer.WriteAttributeString("Key", "Software\MintonGroup\Cratermaker\Components")
+    $Writer.WriteAttributeString("Name", "SubDirCleanup")
+    $Writer.WriteAttributeString("Type", "integer")
+    $Writer.WriteAttributeString("Value", "1")
+    $Writer.WriteAttributeString("KeyPath", "yes")
+    $Writer.WriteEndElement() # RegistryValue
+
+    foreach ($Sid in $SubDirIds) {
+      $Writer.WriteStartElement("RemoveFolder", $Ns)
+      $Writer.WriteAttributeString("Id", "CleanUp_$Sid")
+      $Writer.WriteAttributeString("Directory", $Sid)
+      $Writer.WriteAttributeString("On", "uninstall")
+      $Writer.WriteEndElement() # RemoveFolder
+    }
+
+    $Writer.WriteEndElement() # Component
+  }
 
   $Writer.WriteStartElement("ComponentGroup", $Ns)
   $Writer.WriteAttributeString("Id", "StagedAppFiles")

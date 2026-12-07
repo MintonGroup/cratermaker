@@ -164,9 +164,10 @@ cp "${REPO_ROOT}/packaging/icons/cratermaker.svg" \
 cp "${SCRIPT_DIR}/org.mintongroup.cratermaker.xml" \
   "${ROOT_DIR}/usr/share/mime/packages/org.mintongroup.cratermaker.xml"
 
-# Smoke-test the staged ELF binary with clean LD_LIBRARY_PATH to prove `$ORIGIN/lib` resolution works
-SMOKE_OUT="$(env -u LD_LIBRARY_PATH "${ROOT_DIR}/usr/bin/cratermaker-gui" --version)"
-echo "Staged ELF smoke test: ${SMOKE_OUT}"
+# Smoke-test the staged ELF binary with clean environment to prove `$ORIGIN/lib` and bundle share resolution work
+SMOKE_OUT="$(env -u LD_LIBRARY_PATH -u PROJ_DATA -u GDAL_DATA -u CRATERMAKER_DATA_DIR "${ROOT_DIR}/usr/bin/cratermaker-gui" --version)"
+echo "Staged ELF smoke test (--version): ${SMOKE_OUT}"
+env -u LD_LIBRARY_PATH -u PROJ_DATA -u GDAL_DATA -u CRATERMAKER_DATA_DIR "${ROOT_DIR}/usr/bin/cratermaker-gui" --list >/dev/null
 
 mkdir -p "${OUT_DIR}"
 
@@ -199,12 +200,8 @@ else
   cat > "${SPEC_FILE}" <<EOF
 %global debug_package %{nil}
 %global _build_id_links none
-%global __Strip /bin/true
-%global __brp_strip %{nil}
-%global __brp_strip_comment_note %{nil}
-%global __brp_strip_static_archive %{nil}
-%global __provides_exclude_from ^/usr/lib/cratermaker/.*$
-%global __requires_exclude_from ^/usr/lib/cratermaker/.*$
+%global __os_install_post %{nil}
+AutoReqProv:    no
 
 Name:           cratermaker
 Version:        ${RPM_VERSION}

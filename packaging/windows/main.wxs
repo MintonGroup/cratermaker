@@ -22,8 +22,10 @@
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/MintonGroup/cratermaker" />
     <Property Id="ARPCOMMENTS" Value="Cratermaker v$(var.DisplayVersion)" />
 
-    <StandardDirectory Id="ProgramFiles6432Folder">
-      <Directory Id="INSTALLFOLDER" Name="Cratermaker" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="PerUserProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Cratermaker" />
+      </Directory>
     </StandardDirectory>
 
     <StandardDirectory Id="ProgramMenuFolder">
@@ -71,6 +73,8 @@
           Key="Software\Classes\Cratermaker.vtksz\shell\open\command"
           Type="string"
           Value="&quot;[INSTALLFOLDER]cratermaker-gui.exe&quot; &quot;%1&quot;" />
+        <RemoveFolder Id="CleanUpInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+        <RemoveFolder Id="CleanUpPerUserProgramsFolder" Directory="PerUserProgramsFolder" On="uninstall" />
       </Component>
     </ComponentGroup>
 

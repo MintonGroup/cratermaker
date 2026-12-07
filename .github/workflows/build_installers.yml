@@ -17,16 +17,6 @@ on:
   pull_request:
     branches:
       - main
-    paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "crates/**"
-      - "packaging/**"
-      - "buildscripts/set_version.py"
-      - "cratermaker/_version_utils.py"
-      - "cratermaker/components/morphology/hfield_model.nc"
-      - ".github/workflows/build_installers.yml"
-      - ".github/workflows/deploy_installers.yml"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -42,7 +32,7 @@ jobs:
       - name: Fetch git history and tags for CalVer resolution
         run: |
           git fetch --prune --unshallow || true
-          git fetch --depth=1 origin +refs/tags/*:refs/tags/*
+          git fetch --force --tags origin
 
       - uses: actions/setup-python@v7
         with:
@@ -55,7 +45,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Provision minimal GDAL prefix via micromamba
-        uses: mamba-org/setup-micromamba@v2
+        uses: mamba-org/setup-micromamba@v3
         with:
           environment-name: gdal-pkg
           create-args: >-
@@ -112,8 +102,14 @@ jobs:
           export PKG_CONFIG_PATH="${CONDA_PREFIX}/lib/pkgconfig"
           export GDAL_HOME="${CONDA_PREFIX}"
           packaging/macos/build_macos_pkg.sh
-          dist/Cratermaker.app/Contents/MacOS/cratermaker-gui --version
-          dist/Cratermaker.app/Contents/MacOS/cratermaker-gui --list
+
+      - name: Install .pkg and smoke-test installed Cratermaker.app in clean environment
+        shell: bash
+        run: |
+          sudo installer -dumplog -pkg dist/Cratermaker-macos-arm64.pkg -target /
+          codesign --verify --deep --strict /Applications/Cratermaker.app
+          env -i HOME="${HOME}" PATH="/usr/bin:/bin" /Applications/Cratermaker.app/Contents/MacOS/cratermaker-gui --version
+          env -i HOME="${HOME}" PATH="/usr/bin:/bin" /Applications/Cratermaker.app/Contents/MacOS/cratermaker-gui --list
 
       - name: Clean up temporary signing keychain
         if: always()
@@ -128,7 +124,7 @@ jobs:
         with:
           name: installer-macos-arm64
           path: dist/Cratermaker-macos-arm64.pkg
-          retention-days: 5
+          retention-days: 14
 
   windows_msi:
     name: Build Windows x64 (.msi)
@@ -137,9 +133,10 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Fetch git history and tags for CalVer resolution
+        shell: pwsh
         run: |
           git fetch --prune --unshallow ; if ($LASTEXITCODE -ne 0) { $global:LASTEXITCODE = 0 }
-          git fetch --depth=1 origin +refs/tags/*:refs/tags/*
+          git fetch --force --tags origin
 
       - uses: actions/setup-python@v7
         with:
@@ -151,10 +148,12 @@ jobs:
 
       - name: Install WiX Toolset v5
         shell: pwsh
-        run: dotnet tool install --global wix --version 5.*
+        run: |
+          dotnet tool install --global wix --version 5.*
+          Join-Path $HOME ".dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Append
 
       - name: Provision minimal GDAL prefix via micromamba
-        uses: mamba-org/setup-micromamba@v2
+        uses: mamba-org/setup-micromamba@v3
         with:
           environment-name: gdal-msi
           create-args: >-
@@ -200,6 +199,31 @@ jobs:
             ./packaging/windows/build_windows_msi.ps1 -GdalRoot $GdalRoot
           }
 
+      - name: Install .msi and smoke-test installed application
+        shell: pwsh
+        run: |
+          $MsiPath = (Resolve-Path "dist\Cratermaker-windows-x64.msi").Path
+          $LogPath = Join-Path $env:RUNNER_TEMP "cratermaker-msi-install.log"
+          $Proc = Start-Process -FilePath "msiexec.exe" -ArgumentList @("/i", "`"$MsiPath`"", "/qn", "/norestart", "/l*v", "`"$LogPath`"") -Wait -PassThru
+          if ($Proc.ExitCode -ne 0) {
+            if (Test-Path $LogPath) { Get-Content $LogPath -Tail 80 }
+            throw "msiexec install failed with exit code $($Proc.ExitCode)"
+          }
+          $InstalledExe = Join-Path $env:LOCALAPPDATA "Programs\Cratermaker\cratermaker-gui.exe"
+          if (-not (Test-Path $InstalledExe)) {
+            throw "Installed executable not found at $InstalledExe"
+          }
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $VerOut = (& $InstalledExe --version | Out-String).Trim()
+          Write-Host "Installed MSI smoke test: $VerOut"
+          if (-not $VerOut.StartsWith("cratermaker-gui")) {
+            throw "Unexpected --version output from installed MSI: '$VerOut'"
+          }
+          $null = (& $InstalledExe --list | Out-String)
+          if ($LASTEXITCODE -ne 0) {
+            throw "Installed MSI --list failed with exit code $LASTEXITCODE"
+          }
+
       - name: Clean up temporary Windows PFX
         if: always()
         shell: pwsh
@@ -211,7 +235,7 @@ jobs:
         with:
           name: installer-windows-x64
           path: dist/Cratermaker-windows-x64.msi
-          retention-days: 5
+          retention-days: 14
 
   linux_deb:
     name: Build Debian/Ubuntu .deb (${{ matrix.deb_arch }})
@@ -241,7 +265,7 @@ jobs:
         run: |
           git config --global --add safe.directory "${GITHUB_WORKSPACE}"
           git fetch --prune --unshallow || true
-          git fetch --depth=1 origin +refs/tags/*:refs/tags/*
+          git fetch --force --tags origin
 
       - name: Provision Python 3.13 + GDAL prefix via micromamba
         run: |
@@ -275,11 +299,17 @@ jobs:
             packaging/linux/build_linux_packages.sh --format deb
           fi
 
+      - name: Install .deb and smoke-test installed package
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get install -y "./dist/cratermaker_${{ matrix.deb_arch }}.deb"
+          env -i HOME=/root PATH=/usr/bin:/bin /usr/bin/cratermaker-gui --version
+          env -i HOME=/root PATH=/usr/bin:/bin /usr/bin/cratermaker-gui --list
+
       - uses: actions/upload-artifact@v7
         with:
           name: installer-linux-deb-${{ matrix.deb_arch }}
           path: dist/cratermaker_${{ matrix.deb_arch }}.deb
-          retention-days: 5
+          retention-days: 14
 
   linux_rpm:
     name: Build RHEL/Rocky/Fedora .rpm (${{ matrix.rpm_arch }})
@@ -307,7 +337,7 @@ jobs:
         run: |
           git config --global --add safe.directory "${GITHUB_WORKSPACE}"
           git fetch --prune --unshallow || true
-          git fetch --depth=1 origin +refs/tags/*:refs/tags/*
+          git fetch --force --tags origin
 
       - name: Provision Python 3.13 + GDAL prefix via micromamba
         run: |
@@ -341,11 +371,17 @@ jobs:
             packaging/linux/build_linux_packages.sh --format rpm
           fi
 
+      - name: Install .rpm and smoke-test installed package
+        run: |
+          dnf install -y "./dist/cratermaker.${{ matrix.rpm_arch }}.rpm"
+          env -i HOME=/root PATH=/usr/bin:/bin /usr/bin/cratermaker-gui --version
+          env -i HOME=/root PATH=/usr/bin:/bin /usr/bin/cratermaker-gui --list
+
       - uses: actions/upload-artifact@v7
         with:
           name: installer-linux-rpm-${{ matrix.rpm_arch }}
           path: dist/cratermaker.${{ matrix.rpm_arch }}.rpm
-          retention-days: 5
+          retention-days: 14
 
   release_manifest:
     name: Assemble installers, release-manifest.json & SHA256SUMS.txt
@@ -357,7 +393,7 @@ jobs:
       - name: Fetch git history and tags for CalVer resolution
         run: |
           git fetch --prune --unshallow || true
-          git fetch --depth=1 origin +refs/tags/*:refs/tags/*
+          git fetch --force --tags origin
 
       - uses: actions/setup-python@v7
         with:
@@ -369,7 +405,7 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Generate release-manifest.json and SHA256SUMS.txt
+      - name: Generate release-manifest.json, SHA256SUMS.txt, and reviewer summary
         env:
           VERSION_OVERRIDE: ${{ inputs.version_override }}
         run: |
@@ -388,8 +424,30 @@ jobs:
           cat dist/SHA256SUMS.txt
           cat dist/release-manifest.json
 
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          {
+            echo "## Cratermaker Desktop Installers (\`${DISPLAY_VER}\`)"
+            echo ""
+            echo "Download any platform installer directly from the [**Workflow Run Artifacts**](${RUN_URL}#artifacts) section below (unzip the downloaded artifact archive first):"
+            echo ""
+            echo "| Platform | Installer File | Artifact Name | Reviewer Install & First-Launch Notes |"
+            echo "| :--- | :--- | :--- | :--- |"
+            echo "| **macOS 14+ (Apple Silicon)** | \`Cratermaker-macos-arm64.pkg\` | \`installer-macos-arm64\` | Double-click \`.pkg\` (or \`sudo installer -pkg Cratermaker-macos-arm64.pkg -target /\`). If unsigned, approve in *System Settings → Privacy & Security → Open Anyway* or run \`xattr -dr com.apple.quarantine /Applications/Cratermaker.app\`. |"
+            echo "| **Windows 10/11 (x64)** | \`Cratermaker-windows-x64.msi\` | \`installer-windows-x64\` | Double-click \`.msi\` (installs per-user to \`%LOCALAPPDATA%\\Programs\\Cratermaker\`, no admin required). If unsigned, click *More info → Run anyway* in SmartScreen. |"
+            echo "| **Ubuntu 22.04+ / Debian 12+ (x86_64)** | \`cratermaker_amd64.deb\` | \`installer-linux-deb-amd64\` | \`sudo apt install ./cratermaker_amd64.deb\` |"
+            echo "| **Ubuntu 22.04+ / Debian 12+ (ARM64)** | \`cratermaker_arm64.deb\` | \`installer-linux-deb-arm64\` | \`sudo apt install ./cratermaker_arm64.deb\` |"
+            echo "| **RHEL / Rocky / Fedora (x86_64)** | \`cratermaker.x86_64.rpm\` | \`installer-linux-rpm-x86_64\` | \`sudo dnf install ./cratermaker.x86_64.rpm\` |"
+            echo "| **RHEL / Rocky / Fedora (ARM64)** | \`cratermaker.aarch64.rpm\` | \`installer-linux-rpm-aarch64\` | \`sudo dnf install ./cratermaker.aarch64.rpm\` |"
+            echo "| **All Platforms + Manifest** | All 6 installers + \`SHA256SUMS.txt\` | \`cratermaker-installers-bundle\` | Complete release bundle matching GitHub Releases |"
+            echo ""
+            echo "### SHA-256 Checksums"
+            echo '```text'
+            cat dist/SHA256SUMS.txt
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
       - uses: actions/upload-artifact@v7
         with:
           name: cratermaker-installers-bundle
           path: dist/*
-          retention-days: 7
+          retention-days: 14
