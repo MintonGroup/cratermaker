@@ -123,11 +123,13 @@ jobs:
       - name: Stamp package and workspace version
         env:
           VERSION_OVERRIDE: ${{ inputs.version_override }}
+        # --no-project: set_version.py needs only the standard library, and resolving the project would lock
+        # every extra, including cratermaker-gui==<this version>, which is not on PyPI until this release is.
         run: |
           if [[ -n "${VERSION_OVERRIDE}" ]]; then
-            uv run python buildscripts/set_version.py --cargo --version "${VERSION_OVERRIDE}"
+            uv run --no-project python buildscripts/set_version.py --cargo --version "${VERSION_OVERRIDE}"
           else
-            uv run python buildscripts/set_version.py --cargo
+            uv run --no-project python buildscripts/set_version.py --cargo
           fi
 
       - name: Build sdist
