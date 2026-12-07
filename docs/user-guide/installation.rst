@@ -70,6 +70,50 @@ macOS (Homebrew)
 
     brew install pkg-config openssl@3
 
+Git LFS
+^^^^^^^
+
+Some files in the repository are stored with `Git Large File Storage (Git LFS) <https://git-lfs.com/>`__ instead of in Git itself. This includes ``hfield_model.nc``, the crater shape model that the ``realmoon`` morphology needs at runtime, as well as the movies and 3D scenes used in the documentation. Install Git LFS **before** you clone the repository, and enable it once for your user account:
+
+.. code-block:: console
+
+    # Debian / Ubuntu
+    sudo apt-get install git-lfs
+    # Fedora / Red Hat
+    sudo dnf install git-lfs
+    # macOS (Homebrew)
+    brew install git-lfs
+
+    git lfs install
+
+On Windows, Git LFS is included with `Git for Windows <https://gitforwindows.org/>`__.
+
+Getting the source code
+-----------------------
+
+Clone the repository, then make sure the Git LFS files have been downloaded:
+
+.. code-block:: console
+
+    git clone https://github.com/MintonGroup/cratermaker.git
+    cd cratermaker
+    git lfs pull
+
+The documentation media add a few hundred megabytes to the download. If you only need the Python package, you can skip them and download just the files the package needs:
+
+.. code-block:: console
+
+    GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/MintonGroup/cratermaker.git
+    cd cratermaker
+    git lfs pull --include="cratermaker/**"
+
+.. warning::
+
+    If Git LFS is missing when you clone, Git still succeeds, but each LFS file is replaced by a small text "pointer" file. Cratermaker then builds and installs without complaint and fails only when the missing file is first used. See :ref:`ug-installation-lfs-pointers` below for symptoms and the fix. For the same reason:
+
+    - ``pip install git+https://github.com/MintonGroup/cratermaker.git`` only works if Git LFS is installed on the machine doing the install.
+    - The "Download ZIP" source archives on GitHub may contain pointer files instead of the real files. Use ``git clone`` instead.
+
 Editable install
 ----------------
 
@@ -163,6 +207,31 @@ You can also invoke the migration utilities directly from Python:
 
 Common problems
 ===============
+
+.. _ug-installation-lfs-pointers:
+
+Files are Git LFS pointers instead of real data
+-----------------------------------------------
+
+If a source checkout was made without Git LFS, the ``realmoon`` morphology fails when it loads its crater shape model with an error like:
+
+.. code-block:: text
+
+    OSError: Unable to synchronously open file (file signature not found)
+
+Gallery movies and 3D scenes in a local documentation build may also fail to load. To check, list the LFS files: a ``*`` after the ID means the real file is present, and a ``-`` means it is still a pointer:
+
+.. code-block:: console
+
+    git lfs ls-files
+
+To fix it, install Git LFS (see `Git LFS`_ above), then download the files from the repository root and reinstall:
+
+.. code-block:: console
+
+    git lfs install
+    git lfs pull
+    pip install -e .
 
 Make sure Rust is up to date
 ----------------------------

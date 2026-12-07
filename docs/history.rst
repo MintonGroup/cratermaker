@@ -92,7 +92,7 @@ In 2012, at Purdue University, Minton rewrote CTEM in Fortran 90/2003, paralleli
 
 CTEM grew new physics with each project. Ya-Huei Huang added tracking of where surface material comes from, and a model of distal ejecta rays (`Huang et al. 2017 <https://doi.org/10.1002/2016JE005160>`__; `Huang et al. 2018 <https://doi.org/10.1029/2018GL077254>`__). A "superdomain" let craters outside the simulated region throw ejecta into it. New models of how craters are worn down let CTEM reproduce the crater counts observed on the lunar maria (`Minton et al. 2019 <https://doi.org/10.1016/j.icarus.2019.02.021>`__).
 
-The pair of movies below shows the difference the degradation model made. Without it, small craters pile up far beyond what is seen on the Moon. With it, their numbers level off at the observed equilibrium.
+The pair of movies below shows the difference the degradation model made. Without it, small craters accumulate on the surface far beyond what is seen on the Moon. With it, the size-frequency distribution of the modeled craters comes closer to matching what is observed on lunar surfaces.
 
 .. grid:: 1 1 2 2
    :gutter: 2
@@ -132,7 +132,7 @@ The pair of movies below shows the difference the degradation model made. Withou
 
    CTEM as described in 2017, and the superdomain idea.
 
-The user interface changed as well. In 2016 Matt Route wrote a Python driver to run alongside the IDL one, and in 2019 it was updated to Python 3. The code moved into version control (SVN in 2015, GitHub in 2017).
+The user interface changed as well. In 2016 Matt Route from the Purdue Physics and Astronomy Department wrote a Python driver to run alongside the IDL one, and in 2019 it was updated to Python 3. The code moved into version control (SVN in 2015, GitHub in 2017).
 
 
 2019: The limits of the flat square grid
@@ -151,7 +151,7 @@ By 2019 the original design was showing its age. A simulation was a flat square 
 2020–2022: Realistic craters and quasi-Monte Carlo
 ==================================================
 
-CTEM's craters had smooth, idealized shapes. In 2020 a module based on Perlin noise gave them realistic, rough rims, walls and floors, and Jun Du's spectral analysis of fresh lunar craters put that roughness on a measured footing. Austin Blevins added a "quasi-Monte Carlo" mode in which the largest basins are placed where they really are on the Moon, while smaller craters remain random (`Blevins et al. 2025 <https://doi.org/10.1029/2024JE008722>`__). Meanwhile, Richardson continued developing his own fork of the code for small bodies.
+CTEM's craters had smooth, idealized shapes. In 2020 a module based on Perlin noise gave them realistic, rough rims, walls and floors. Later, Dr. Jun Du joined the group as a postdoctoral researcher, and developed a technique to use spectral analysis of fresh lunar craters to quantify the topographic complexity of large lunar craters. Graduate student Austin Blevins added a "quasi-Monte Carlo" mode in which the largest basins are placed where they really are on the Moon, while smaller craters remain random (`Blevins et al. 2025 <https://doi.org/10.1029/2024JE008722>`__). Meanwhile, Richardson continued developing his own fork of the code for small bodies called SBCTEM.
 
 .. video:: _images/history/2020-04_perlin-octave-buildup.mp4
    :poster: _static/history/2020-04_perlin-octave-buildup_poster.png

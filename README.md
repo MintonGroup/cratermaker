@@ -48,6 +48,14 @@ pip install --upgrade cratermaker
 
 If you plan to contribute to Cratermaker or want to try unreleased features, clone the [GitHub repository](https://github.com/MintonGroup/cratermaker).
 
+Install [Git LFS](https://git-lfs.com/) before cloning (and run `git lfs install` once). The `realmoon` crater shape model (`hfield_model.nc`) and the documentation media are stored in Git LFS. Without it, the clone contains small pointer files in their place, and `realmoon` fails with `OSError: Unable to synchronously open file (file signature not found)`. Run `git lfs pull` in the repository to fix an existing clone. For the same reason, `pip install git+https://...` needs Git LFS on the installing machine.
+
+```sh
+git clone https://github.com/MintonGroup/cratermaker.git
+cd cratermaker
+git lfs pull
+```
+
 Building from source requires a **stable Rust toolchain** (Rust 2024 edition; automatically selected via `rust-toolchain.toml` when using `rustup`). Installation instructions for your operating system are in [the Rust documentation](https://www.rust-lang.org/tools/install).
 
 For development, install the package in editable mode from the repository root:

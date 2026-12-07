@@ -45,7 +45,7 @@ Developer Guides
 Quickstart Development Setup
 ============================
 
-1. **Prerequisites**: Install **Python 3.12+**, the **stable Rust toolchain** (Rust 2024 edition via `rustup <https://rustup.rs/>`__), and `Git LFS <https://git-lfs.com/>`__ (used for pre-rendered 3D ``.vtksz`` documentation scenes). See :ref:`ug-installation-from-source` for platform-specific system libraries.
+1. **Prerequisites**: Install **Python 3.12+**, the **stable Rust toolchain** (Rust 2024 edition via `rustup <https://rustup.rs/>`__), and `Git LFS <https://git-lfs.com/>`__, which stores the ``realmoon`` crater shape model (``hfield_model.nc``) and the documentation movies and pre-rendered 3D scenes. Install it before cloning and run ``git lfs install`` once; see :ref:`ug-installation-lfs-pointers` if files turn up as LFS pointers. See :ref:`ug-installation-from-source` for platform-specific system libraries.
 
 2. **Clone and create a virtual environment**:
 
