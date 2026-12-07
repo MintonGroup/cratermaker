@@ -56,8 +56,9 @@ executable:
 - **Every wheel is checked before it is uploaded:** all staged files must be in the wheel; auditwheel (Linux),
   delocate (macOS) or a DLL import check (Windows) must pass; and the wheel is installed into a fresh environment where
   `cratermaker-gui --self-test` must pass with `GDAL_DATA` and `PROJ_DATA` pointing at nonexistent folders. The
-  workflow then repeats the self-test through `cratermaker gui` on clean runners, including the oldest supported
-  OS versions (Ubuntu 22.04, macOS 14, Windows Server 2022).
+  workflow then repeats the self-test through `cratermaker gui` on clean runners, including the oldest OS versions
+  GitHub offers (Ubuntu 22.04, macOS 15, Windows Server 2022). The macOS wheel targets macOS 14, which GitHub no
+  longer provides runners for.
 
 ### Building it locally
 

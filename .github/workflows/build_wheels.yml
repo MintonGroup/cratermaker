@@ -347,7 +347,9 @@ jobs:
             artifact: linux-x86_64
           - os: ubuntu-24.04-arm
             artifact: linux-aarch64
-          - os: macos-14
+          # The oldest Apple Silicon image GitHub still offers. The wheel itself targets macOS 14.0
+          # (MACOSX_DEPLOYMENT_TARGET in build_gui_wheel.py), which can no longer be tested here.
+          - os: macos-15
             artifact: macos-arm64
           - os: macos-latest
             artifact: macos-arm64
