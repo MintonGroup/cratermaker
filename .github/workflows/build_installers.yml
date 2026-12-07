@@ -187,16 +187,17 @@ jobs:
           }
 
       - name: Build Cratermaker-windows-x64.msi
-        shell: pwsh -el {0}
+        shell: pwsh
         env:
           VERSION_OVERRIDE: ${{ inputs.version_override }}
           WINDOWS_SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
           WINDOWS_SIGN_THUMBPRINT: ${{ secrets.WINDOWS_SIGN_THUMBPRINT }}
         run: |
+          $GdalRoot = Join-Path $env:MAMBA_ROOT_PREFIX "envs\gdal-msi\Library"
           if ($env:VERSION_OVERRIDE) {
-            ./packaging/windows/build_windows_msi.ps1 -Version "$env:VERSION_OVERRIDE"
+            ./packaging/windows/build_windows_msi.ps1 -GdalRoot $GdalRoot -Version "$env:VERSION_OVERRIDE"
           } else {
-            ./packaging/windows/build_windows_msi.ps1
+            ./packaging/windows/build_windows_msi.ps1 -GdalRoot $GdalRoot
           }
 
       - name: Clean up temporary Windows PFX
