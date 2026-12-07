@@ -36,9 +36,11 @@ cratermaker/_version.py
 !docs/Makefile
 !docs/conf.py
 !docs/_static/
+!docs/_static/history/
 !docs/_images/
 !docs/_images/logos/
 !docs/_images/cards/
+!docs/_images/history/
 !docs/_images/cards/card_stamps.json
 !docs/_templates/
 !docs/_templates/autosummary/
