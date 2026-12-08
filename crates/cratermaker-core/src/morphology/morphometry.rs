@@ -40,8 +40,8 @@ const FRAC_EJRIM_LOGIT_SIGMA: f64 = 0.35;
 const EJPROFILE_LOG_SIGMA: f64 = 0.50;
 const VOLUME_SOLVE_TOLERANCE: f64 = 1e-6;
 const VOLUME_SOLVE_ITERATIONS: usize = 10;
-const MULTIRING_FRAC_EJRIM: f64 = 0.4047612450358902;
-const MULTIRING_EJPROFILE: f64 = -2.8211551267661767;
+const MULTIRING_FRAC_EJRIM: f64 = 0.39742395162500277;
+const MULTIRING_EJPROFILE: f64 = -2.8973886576960663;
 
 /// The subinterval edges of the composite Gauss-Legendre integral of the volume of a crater's profile out to `rmax` (see
 /// [`estimate_volume`]), or None if the crater's parameters do not give a valid set.
@@ -163,18 +163,18 @@ pub fn estimate_volume(
 // The scatter of the rim height and that of the floor depth are correlated: the intrinsic correlation of the fresh craters, with
 // their measurement errors (including the reference plane, which moves the rim and floor together, and the local terrain
 // roughness under the rim) removed (Lunar_Morphometry_Revisited, rim_floor_correlation.py, data/rim_floor_correlation.json).
-// Simple craters are restricted to smooth surroundings (terrain rms < 0.018 D), giving -0.496 (16-84% range -0.82 to -0.05);
+// Simple craters are restricted to smooth surroundings (terrain rms < 0.018 D), giving -0.501 (16-84% range -0.82 to -0.05);
 // in transitional and complex craters, downweighting rough highland rims reduces the intrinsic rim scatter to ~6-7% and gives
-// +0.821 (-0.11 to +1.00, poorly constrained because rim scatter is small).
+// +0.734 (-0.09 to +1.00, poorly constrained because rim scatter is small).
 //
-// Post-relaxation vertical scaling of large basins (> 136.6 km, above Langrenus, the largest fresh complex crater in the size
+// Post-relaxation vertical scaling of large basins (> 138.2 km, above Langrenus, the largest fresh complex crater in the size
 // relations). Lunar peak-ring and multiring basins emerge from impact collapse in a subisostatic state and undergo viscoelastic
 // mantle inflow and isostatic adjustment over ~30-150 Myr (Freed et al. 2014; Johnson et al. 2016; Trowbridge et al. 2020),
 // while the two observed lunar basins with ring measurements (Schrodinger, 340 km, and Orientale, 989 km) are heavily degraded
 // (class D) and partially filled by mare volcanism. Until time-dependent viscoelastic relaxation is modeled explicitly, the
 // baseline "fresh" basin morphology represents the post-relaxation, pre-mare equilibrium state: horizontal dimensionless shape
 // ratios (floor_radius / R, rim_width / R, wall_curvature, floor_blend) stay anchored at the upper end of the fresh
-// complex-crater relations (x_max = 136.6 km), while both floor depth and rim height continue smoothly with the C^1 tangent
+// complex-crater relations (x_max = 138.2 km), while both floor depth and rim height continue smoothly with the C^1 tangent
 // power-law slope of the non-simple floor depth relation at x_max (D^0.258, preserving rim / relief = 0.343). Without
 // hand-tuned anchors, this reproduces the modeled mare-free post-relaxation depths and rims of Freundlich-Sharonov (~582 km:
 // floor -4.4 km, rim +2.3 km; Freed et al. 2014), Orientale (~989 km: floor -5.0 km, rim +2.6 km; Johnson et al. 2016) and
@@ -216,21 +216,28 @@ pub fn estimate_volume(
 // Other craters start from an ejecta thickness at the rim of 0.3 of the rim height with a -3 power-law fall-off (the volume
 // budget of fresh craters), which volume conservation then adjusts.
 /// Lower lunar-equivalent diameter bound (m) of the simple-crater baseline morphometry fits; extrapolated by geometric similarity below.
-pub const SIMPLE_X_MIN: f64 = 114.29288745466218;
+pub const SIMPLE_X_MIN: f64 = 114.29399665688304;
 /// Upper lunar-equivalent diameter bound (m) of the simple-crater baseline morphometry fits at the onset of complex craters.
-pub const COMPLEX_X_MAX: f64 = 15869.094334407944;
-const SIMPLE_RIM_X_MAX: f64 = 12863.21277570362;
-const SIMPLE_FLOOR_COEFFS: [f64; 3] = [-3.979752385199293, 1.54381759221194, -0.03334186751664677];
-const SIMPLE_RIM_COEFFS: [f64; 3] = [-3.5542617608388096, 1.0093247782469095, 0.00444650891791272];
-const NON_SIMPLE_X_MIN: f64 = 12060.776126394443;
-const NON_SIMPLE_X_MAX: f64 = 136569.08247240804;
-const NON_SIMPLE_FLOOR_COEFFS: [f64; 3] = [
-    6.228704419081566,
-    0.043398512731655174,
-    0.009068374449593998,
+pub const COMPLEX_X_MAX: f64 = 16022.720293941828;
+const SIMPLE_RIM_X_MAX: f64 = 12975.633678293045;
+const SIMPLE_FLOOR_COEFFS: [f64; 3] = [-4.115784500237577, 1.574138959675555, -0.03504264052700198];
+const SIMPLE_RIM_COEFFS: [f64; 3] = [
+    -3.6739930990795138,
+    1.0253812009777203,
+    0.004408136234207021,
 ];
-const NON_SIMPLE_RIM_COEFFS: [f64; 3] =
-    [5.20361715198334, -0.11453436847617142, 0.025105808138771373];
+const NON_SIMPLE_X_MIN: f64 = 12066.088790632175;
+const NON_SIMPLE_X_MAX: f64 = 138223.21058184473;
+const NON_SIMPLE_FLOOR_COEFFS: [f64; 3] = [
+    6.3487768408049705,
+    0.02171375483277475,
+    0.009979028115964062,
+];
+const NON_SIMPLE_RIM_COEFFS: [f64; 3] = [
+    2.112857776214976,
+    0.4775540510757312,
+    -0.0025583244353674824,
+];
 const RING_DATA_MAX_D: f64 = 988.6e3;
 
 /// The power-law slope of the non-simple floor depth relation at its largest diameter, with which the floor depth and rim height
@@ -772,33 +779,33 @@ pub fn sample_basicmoon_morphometry(
     let floor_fit = if non_simple {
         MorphFit {
             coeffs: NON_SIMPLE_FLOOR_COEFFS,
-            c: -3.896394812514182,
-            alpha: -0.5546987550121527,
+            c: -3.903011957102923,
+            alpha: -0.6348887683921897,
             fit_scale: FitScale::LogLog,
             scatter: ScatterModel::LogNormal,
             x_min: NON_SIMPLE_X_MIN,
             x_max: NON_SIMPLE_X_MAX,
-            x_ref: 10.30162133305592,
+            x_ref: 10.307779387257977,
             upper_slope: non_simple_vslope,
         }
     } else {
         MorphFit {
             coeffs: SIMPLE_FLOOR_COEFFS,
-            c: -3.9931109902489275,
-            alpha: -0.26071155480588115,
+            c: -4.003551710543034,
+            alpha: -0.24092565829051385,
             fit_scale: FitScale::LogLog,
             scatter: ScatterModel::LogNormal,
             x_min: SIMPLE_X_MIN,
             x_max: COMPLEX_X_MAX,
-            x_ref: 8.389456184881865,
+            x_ref: 8.335113280327867,
             upper_slope: 1.0,
         }
     };
     let rim_h_fit = if non_simple {
         MorphFit {
             coeffs: NON_SIMPLE_RIM_COEFFS,
-            c: -3.0876568483154343,
-            alpha: 1.6511977607612571,
+            c: -9.007638038608743,
+            alpha: 2.550484535104239,
             fit_scale: FitScale::LogLog,
             scatter: ScatterModel::Normal,
             x_min: NON_SIMPLE_X_MIN,
@@ -809,21 +816,21 @@ pub fn sample_basicmoon_morphometry(
     } else {
         MorphFit {
             coeffs: SIMPLE_RIM_COEFFS,
-            c: -5.699394633460731,
-            alpha: -0.19890505427968827,
+            c: -5.709420265801277,
+            alpha: -0.18159490492927,
             fit_scale: FitScale::LogLog,
             scatter: ScatterModel::LogNormal,
             x_min: SIMPLE_X_MIN,
             x_max: SIMPLE_RIM_X_MAX,
-            x_ref: 7.950114248785894,
+            x_ref: 7.852668632491859,
             upper_slope: 1.0,
         }
     };
     let rim_w_fit = if non_simple {
         MorphFit {
-            coeffs: [19.09819682376756, -3.0444968967088917, 0.18658559498130467],
-            c: -4.019524610605341,
-            alpha: 2.1406629022085246,
+            coeffs: [9.044883395521492, -1.1108949472398315, 0.0936912582497234],
+            c: -2.545416982743333,
+            alpha: 1.9388175297901658,
             fit_scale: FitScale::LogLog,
             scatter: ScatterModel::Normal,
             x_min: NON_SIMPLE_X_MIN,
@@ -833,13 +840,9 @@ pub fn sample_basicmoon_morphometry(
         }
     } else {
         MorphFit {
-            coeffs: [
-                -3.1580381994811417,
-                1.4800170697740265,
-                -0.03936837662995788,
-            ],
-            c: -3.1229375645622865,
-            alpha: 1.9553060602140493,
+            coeffs: [-3.289495432318836, 1.5383435600298945, -0.0438595965781261],
+            c: -3.155826360848702,
+            alpha: 1.9751685362100662,
             fit_scale: FitScale::LogLog,
             scatter: ScatterModel::Normal,
             x_min: SIMPLE_X_MIN,
@@ -850,33 +853,41 @@ pub fn sample_basicmoon_morphometry(
     };
     let floor_r_fit = if non_simple {
         MorphFit {
-            coeffs: [-15.93569252908765, 3.5759345794649127, -0.11275862232298753],
-            c: -4.112698583745451,
-            alpha: -1.1089376740320276,
+            coeffs: [
+                -16.882799641356897,
+                3.7690919447264286,
+                -0.12242576069963146,
+            ],
+            c: 3.7250189109947103,
+            alpha: 1.1260927639415834,
             fit_scale: FitScale::LogLog,
-            scatter: ScatterModel::LogNormal,
+            scatter: ScatterModel::Normal,
             x_min: NON_SIMPLE_X_MIN,
             x_max: NON_SIMPLE_X_MAX,
-            x_ref: 10.30162133305592,
+            x_ref: 0.0,
             upper_slope: 1.0,
         }
     } else {
         MorphFit {
-            coeffs: [-1.977448632884101, 0.7739798351891516, 0.023992241532671363],
-            c: -2.917365314699089,
-            alpha: -0.46252594459213675,
+            coeffs: [
+                -2.4631738717426557,
+                0.8951676297297934,
+                0.016548688629494743,
+            ],
+            c: -2.819582800594232,
+            alpha: -0.4840456236602716,
             fit_scale: FitScale::LogLog,
             scatter: ScatterModel::LogNormal,
             x_min: SIMPLE_X_MIN,
             x_max: COMPLEX_X_MAX,
-            x_ref: 8.389456184881865,
+            x_ref: 8.335113280327867,
             upper_slope: 1.0,
         }
     };
     let wall_c_fit = if non_simple {
         MorphFit {
-            coeffs: [8.487150118544074, -1.6751371267568027, 0.08324044638098378],
-            c: -5.749831239704206,
+            coeffs: [8.031197445263338, -1.5810202913854494, 0.07853711337384718],
+            c: -5.233560848805641,
             alpha: 0.0,
             fit_scale: FitScale::LogX,
             scatter: ScatterModel::Normal,
@@ -888,11 +899,11 @@ pub fn sample_basicmoon_morphometry(
     } else {
         MorphFit {
             coeffs: [
-                0.04276154426076039,
-                0.08274120819561653,
-                -0.008220292162235484,
+                -0.055205712724975625,
+                0.11362728833214836,
+                -0.010411912613283177,
             ],
-            c: -4.9704008369860535,
+            c: -4.965340640933487,
             alpha: 0.0,
             fit_scale: FitScale::LogX,
             scatter: ScatterModel::Normal,
@@ -904,8 +915,8 @@ pub fn sample_basicmoon_morphometry(
     };
     let floor_b_fit = if non_simple {
         MorphFit {
-            coeffs: [-8.446081548018446, 1.791107986657214, -0.08645564637214528],
-            c: -3.7768924080345405,
+            coeffs: [-8.478517898186873, 1.7810165797883137, -0.0851558979964427],
+            c: -3.8139671425551325,
             alpha: 0.0,
             fit_scale: FitScale::LogX,
             scatter: ScatterModel::Normal,
@@ -917,11 +928,11 @@ pub fn sample_basicmoon_morphometry(
     } else {
         MorphFit {
             coeffs: [
-                1.0970431931049336,
-                -0.12376285402087304,
-                0.007579980711761793,
+                0.9162582900425503,
+                -0.07001413686340441,
+                0.0037633544718585358,
             ],
-            c: -3.3198599210894835,
+            c: -3.287714221673526,
             alpha: 0.0,
             fit_scale: FitScale::LogX,
             scatter: ScatterModel::Normal,
@@ -962,7 +973,7 @@ pub fn sample_basicmoon_morphometry(
     let d_eq_m = diameter_m / dtr_scale;
 
     let (rim_dev, floor_dev) = if !compute_nominal {
-        let rho = if non_simple { 0.821 } else { -0.496 };
+        let rho = if non_simple { 0.734 } else { -0.501 };
         let z0 = standard_normal(&mut rng);
         let z1 = standard_normal(&mut rng);
         (Some(z0), Some(rho * z0 + (1.0 - rho * rho).sqrt() * z1))
