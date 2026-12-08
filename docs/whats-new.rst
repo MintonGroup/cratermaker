@@ -3,6 +3,14 @@
 What's New
 ==========
 
+:release:`v2026.12.2-alpha`
+---------------------------
+
+.. _whats-new.2026.12.2-alpha:
+
+- Added Rust-backed 1D cross-section slicing (``surface_bindings.extract_slice``, wrapped by ``LocalSurface.extract_slice`` and ``HiResLocalSurface.extract_slice``) and 2D topographic, regolith, and stratigraphic cross-section plotting (:py:class:`~cratermaker.utils.plotting_utils.CrossSectionPlot`, ``LocalSurface.plot_cross_section``, ``HiResLocalSurface.plot_cross_section``, and ``CompositionModel.plot_cross_section``). Added subsurface gallery example 6.3 recreating the overlapping simple-crater breccia lens cross-section of Hirabayashi et al. (2018), embedded its figure in the History page, and documented cross-section slicing and plotting in the Subsurface user guide and API reference. :issue:`192`, :pull:`193` `David Minton`_
+- Updated the History documentation page (:ref:`history`) to use auto-numbered footnote citations and a ``References`` section matching the rest of the documentation (adding citations for Gault 1970, Hirabayashi et al. 2017/2018, Du et al. 2024/2025, and Minton 2024). :issue:`192`, :pull:`193` `David Minton`_
+
 :release:`v2026.12.1-alpha`
 ---------------------------
 
@@ -33,7 +41,7 @@ What's New
 - The surface mesh is now stored in a Zarr v3 grid store (``surface/grid.zarr``: node coordinates, face-node connectivity, and the grid hash) written and read in Rust, replacing the UGRID NetCDF ``grid.nc``. Face centers, face areas, and the edge, face, and node connectivity are derived from it in Rust (``surface_bindings.build_surface_grid``) with UXarray's numbering, and the UXarray grid of a surface wraps these arrays without recomputing them. Face areas are now exact spherical areas (they were a quadrature approximation, differing by up to about one part in 10⁸ for the largest faces of coarse meshes and about one part in 10¹² on fine ones). The local region of a ``hireslocal`` surface is stored in the grid store, replacing ``local_grid_indices.npz``, and the redundant ``local_grid.nc`` is no longer written. Simulations with a legacy ``grid.nc`` are converted when loaded or migrated. `David Minton`_
 
 :release:`v2026.12.0`
----------------------------
+---------------------
 
 .. _whats-new.2026.12.0:
 
@@ -93,8 +101,8 @@ What's New
    - Phobos and Deimos now default to ``"asteroids"`` projectiles, with impact speeds that include the gravitational focusing of Mars, and Arrokoth to ``"comets"`` (Greenstreet et al., 2019); they previously fell back to ``"generic"``.
    - ``"asteroids"`` and ``"comets"`` projectiles can be made with ``monte_carlo=False`` without giving every parameter, and ``"comets"`` now uses a given ``projectile_velocity`` instead of replacing it with the mean.
 
-- RealMoonMorphology is now the default morphology model for Cratermaker. 
- 
+- RealMoonMorphology is now the default morphology model for Cratermaker.
+
    - A realmoon crater is now the "basicmoon" crater with an irregular rim outline and a random field of terraces, slumps and texture drawn from an empirical model of fresh lunar craters (``hfield_model.nc``). Transitional and complex craters get rugged, randomly offset and elongated central peaks with slopes near the angle of repose, which open into peak rings in craters larger than about 200 km. Elongated peaks are loose, slightly curved chains of massifs rather than straight ridges. The irregularities of the wall levels are limited to the broad structure of the wall (the field supplies the finer texture), so the walls and rims of complex craters are no longer two to four times rougher than real ones at short wavelengths. The floors of complex craters keep the field's broad structure (hummocks and undulations) and a texture with the spectrum of real crater floors, which had been two to three times too smooth. Every crater floor gets fine roughness in islands, calibrated by type on the floors of fresh craters: evenly speckled on simple floors, rough patches in smooth floor on complex ones, growing with crater size and varying from crater to crater. The texture steps run in Rust (``realmoon_bindings.finish_texture``). The walls of complex craters and basins are stacks of lobate, terraced levels that merge into each other, under a nearly round rim. The random properties of a realmoon crater are drawn when it is made unless given, so a crater can be reproduced exactly: the offset of its peak's center (``peak_center_distance``, ``peak_center_bearing``), the elongation of its peak (``peak_elongation``, ``peak_elongation_bearing``), the seed of the peak's texture (``peak_seed``), the seed of its rim outline, field and wall (``hfield_seed``), and the seed of its rays (``ray_seed``, also for basicmoon). The fine texture of the field is drawn as an isotropic random field in the plane of the crater and made patchy by a turbulence envelope, matching the intermittency and heavy tails of the texture of fresh craters, and the profile is warped by the smooth rim outline only (the finer irregularities of the crest and of the lowest terrace fade within a tenth of the rim radius of them), so that neither leaves radial spikes across the floor and ejecta. The texture of the proximal ejecta is calibrated on fresh craters formed on the maria, where the texture of the ejecta itself is not masked by older terrain. Beyond two rim radii it fades out with the thickness of the ejecta, so it leaves no ring around the crater. The earlier model based on profile power spectra is removed, along with the ``psd1d_coef_file``, ``psd2d_coef_file``, ``psd_pix`` and ``add_noise`` arguments of ``RealMoonMorphology``, its ``psd1d_coef``, ``psd2d_coef`` and ``get_control_points`` members, the ``PSD1D`` class, the ``<feature>_psd``, ``_control`` and ``_profile`` crater attributes, and the ``psd1d_coeffs.nc`` and ``psd2d_coeffs.nc`` files. `David Minton`_
 
 - Updated the "basicmoon" and "realmoon" crater morphologies from the morphometry of fresh lunar craters and post-relaxation basin models. `David Minton`_
@@ -251,7 +259,7 @@ What's New
 
 - First draft of the RealisticMoonMorphology (accessible via morphology="realmoon" argument) is now available for preview and testing. :issue:`18` :pull:`134` `David Minton`_
 
-   - Implemented all 1D PSD-based parameters: `radius`, `rim_height`, `rim_width`, and `floor_radius`. 
+   - Implemented all 1D PSD-based parameters: `radius`, `rim_height`, `rim_width`, and `floor_radius`.
    - Made improvements to stability of crater profile function to avoid NaN values.
    - Improved aesthetics of the pyvista_plotter defaults, including adding a new PyVista theme called "cratermaker".
    - Increased the size of the region used to compute the reference surface for emplacing craters, but only use the portion inside the rim radius in order to prevent issues of small region producing anomolously large slopes.
@@ -307,7 +315,7 @@ What's New
 
 - Overhauled much of the morphology code in preparation for a set of much improved morphology models in the works. :issue:`130` :pull:`132` `David Minton`_
    - Built new profile function with controllable morphology inputs, and nesting for basins/complex craters/concentric craters.
-   - Improved the models for crater morphometry initial conditions. 
+   - Improved the models for crater morphometry initial conditions.
    - Removed the `fit_rim` function. This is being re-written as part of the development of the improved morphology models. Removing this allows the code to be compiled without requiring an OpenBLAS library install.
    - Fixed a number of edge case bugs when fetching default datasets using the DataSurface.
    - Fixed problem that arose due to selecting both faces and nodes in a LocalSurface with newer versions of UxArray. Now only faces are selected.
@@ -390,9 +398,9 @@ What's New
 
 - Gave the documentation pages a thorough makeover. :pull:`99` `David Minton`_
 
-   - Updated the icons for the documentation pages to be more visually appealing and to better represent the content of each page. 
-   - Improved the formatting of the documentation pages to make them more readable and easier to navigate. 
-   - Added new sections to the user guide, including a new section on visualizing and exporting data. 
+   - Updated the icons for the documentation pages to be more visually appealing and to better represent the content of each page.
+   - Improved the formatting of the documentation pages to make them more readable and easier to navigate.
+   - Added new sections to the user guide, including a new section on visualizing and exporting data.
 
 .. _whats-new.2026.3.4-alpha:
 
@@ -416,7 +424,7 @@ What's New
 - Major refactoring, fixes to plotting tools, and improved installation documentation. :pull:`91` `David Minton`_
 
    - Refactored the names of components to remove the word "simple" when not referring to simple crater morphology to avoid terminology confusion. This is a major API-breaking change, so be forewarned. `SimpleMoon` is now `BasicMoonMorphology`. `SimpleCount`is now `DepthCount`. `Du2025` is now `RealisticMoonMorphology`.
-   - Global surface labels now have no line break by default and are placed above the main plot. 
+   - Global surface labels now have no line break by default and are placed above the main plot.
    - Turned off scalebar by default in the default Simulation save_action.
    - Placed the plt.close() call after both show and save have been called so that the plot is active until the end.
    - Restructured installation guide page to put dependency install instructions at the beginning.
@@ -433,7 +441,7 @@ What's New
    - Improved the way that components are imported in the top level of the project.
    - Improved the consistency of docstrings for class properties.
    - Added the missing earget API page.
-   - Improved the organization of the API pages. 
+   - Improved the organization of the API pages.
 
 .. _whats-new.2026.3.0-alpha:
 
@@ -442,10 +450,10 @@ What's New
 
 - Major improvements to documentation and recalibration of the degradation function. :pull:`87` `David Minton`_
 
-   - Recalibrated the visibility and degradation functions based on how Cratermaker computes depth-to-diameter ratios, which is slightly different than how CTEM did it. 
-   - Added a new example showing how to use the degradation state function to estimate the degradation state of a crater based on its depth-to-diameter ratio and how it compares with applied diffusion. 
-   - Fixed issue causing cross references to not render as links in the documentation. 
-   - Fixed bug in :py:func:`~cratermaker.utils.general_utils.format_large_units` that would cause it to give the wrong units for volume. Also added an area formatting option. 
+   - Recalibrated the visibility and degradation functions based on how Cratermaker computes depth-to-diameter ratios, which is slightly different than how CTEM did it.
+   - Added a new example showing how to use the degradation state function to estimate the degradation state of a crater based on its depth-to-diameter ratio and how it compares with applied diffusion.
+   - Fixed issue causing cross references to not render as links in the documentation.
+   - Fixed bug in :py:func:`~cratermaker.utils.general_utils.format_large_units` that would cause it to give the wrong units for volume. Also added an area formatting option.
 
 .. _whats-new.2026.2.10-alpha:
 
@@ -466,7 +474,7 @@ What's New
 
 - Improved a number of issues with tallying and configuration file saving. :pull:`83` `David Minton`_
 
-   - Improved counting stability by increasing the number of faces required for a crater to be countable to 100. 
+   - Improved counting stability by increasing the number of faces required for a crater to be countable to 100.
    - the `.tally()` method in `Counting` now takes a `measure_rim` argument, which calls `fit_rim()`. Because of how expensive and unreliable rim fitting is currently, by default it is set to False.
    - Improved handling of config file saving and initializing simulations from config.
    - Fixed fixed problem that was causing neukum production functions to select the wrong version when the target body changed on a reload from config files.
@@ -511,7 +519,7 @@ What's New
 :release:`v2026.2.3-alpha`
 --------------------------
 
-- Increased performance by reducing the number of computations when forming craters and to hold off on sorting the tag layers on save and tally. This also improved memory usage by explicitly removing complex data from the crater lists after tallying is finished. :pull:`77` `David Minton`_ 
+- Increased performance by reducing the number of computations when forming craters and to hold off on sorting the tag layers on save and tally. This also improved memory usage by explicitly removing complex data from the crater lists after tallying is finished. :pull:`77` `David Minton`_
 
 .. _whats-new.2026.2.2-alpha:
 
@@ -579,7 +587,6 @@ What's New
 - Minor fix that allows example scripts to show interactive output in the Sphinx Gallery.
 
 
-
 .. _whats-new.2025.11.0-alpha:
 
 :release:`v2025.11.0-alpha`
@@ -587,7 +594,6 @@ What's New
 
 
 - Major updates to documentation and GIS exporting tools. :pull:`66` `David Minton`_
-
 
 
 .. _whats-new.2025.10.1-alpha:
@@ -608,7 +614,6 @@ What's New
 - Added crater user guide by :pull:`55` `Dennise Valadez`_
 
 
-
 .. _whats-new.2025.4.1-alpha:
 
 :release:`v2025.4.1-alpha`
@@ -621,6 +626,7 @@ Bug Fixes
 
 Contributors
 ~~~~~~~~~~~~
+
 - `David Minton`_
 
 
@@ -638,6 +644,7 @@ What’s Changed
 
 Contributors
 ~~~~~~~~~~~~
+
 - `David Minton`_
 
 
@@ -646,11 +653,12 @@ Contributors
 :release:`v2024.11.0-alpha`
 ---------------------------
 
-- Updated the requirements to use newer versions of xarray and uxarray. It should be compatible with Numpy 2 now. 
+- Updated the requirements to use newer versions of xarray and uxarray. It should be compatible with Numpy 2 now.
 - UxArray changed the `face_area` calculation to use the true dimensions rather than assuming a unit sphere. Changed it so that the area of faces is correct and added a new test.`
 
 Contributors
 ~~~~~~~~~~~~
+
 - `David Minton`_
 
 .. _whats-new.2024.8.0-alpha:
@@ -662,6 +670,7 @@ Contributors
 
 Contributors
 ~~~~~~~~~~~~
+
 - `David Minton`_
 - `Austin Blevins`_
 - `Jun Du`_

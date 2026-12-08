@@ -862,29 +862,22 @@ class LocalSurface(_LocalSurfaceExportMixin, _LocalSurfaceRasterMixin, _LocalSur
             (parent surface face indices in sorted order), and a copy of each sampled variable array.
         """
         self.set_face_proj()
-        px = np.asarray(self.face_proj_x, dtype=np.float64)
-        py = np.asarray(self.face_proj_y, dtype=np.float64)
-
-        theta = np.deg2rad(float(bearing))
-        along = px * np.sin(theta) + py * np.cos(theta)
-        perp = -px * np.cos(theta) + py * np.sin(theta)
-
+        px = np.ascontiguousarray(self.face_proj_x, dtype=np.float64)
+        py = np.ascontiguousarray(self.face_proj_y, dtype=np.float64)
         hw = 0.6 * float(self.pix) if half_width is None else float(half_width)
-        mask = np.abs(perp) <= hw
-        if max_distance is not None:
-            mask &= np.abs(along) <= float(max_distance)
+        fi = None if isinstance(self.face_indices, slice) else np.ascontiguousarray(self.face_indices, dtype=np.int64)
 
-        local_idx = np.flatnonzero(mask)
-        order = np.argsort(along[local_idx])
-        sorted_local_idx = local_idx[order]
-
-        if isinstance(self.face_indices, slice):
-            global_idx = np.arange(self.n_face)[self.face_indices][sorted_local_idx]
-        else:
-            global_idx = np.asarray(self.face_indices, dtype=np.int64)[sorted_local_idx]
+        distance, sorted_local_idx, global_idx = surface_bindings.extract_slice(
+            px,
+            py,
+            bearing_deg=float(bearing),
+            half_width=hw,
+            max_distance=None if max_distance is None else float(max_distance),
+            face_indices=fi,
+        )
 
         result: dict[str, NDArray] = {
-            "distance": along[sorted_local_idx].copy(),
+            "distance": distance,
             "face_indices": sorted_local_idx,
             "global_face_indices": global_idx,
         }
