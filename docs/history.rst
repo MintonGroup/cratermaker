@@ -145,8 +145,8 @@ The pair of movies below shows the difference the degradation model made. Withou
 The user interface changed as well. In 2016 Matt Route from the Purdue Physics and Astronomy Department wrote a Python driver to run alongside the IDL one, and in 2019 it was updated to Python 3. The code moved into version control (SVN in 2015, GitHub in 2017).
 
 
-2019: The limits of the flat square grid
-========================================
+2019: Fighting against the tyranny of the flat square grid
+==========================================================
 
 By 2019 the original design was showing its age. A simulation was a flat square that wrapped around at its edges, which made large craters and long-range ejecta awkward to handle. A 2019 talk on the future of CTEM listed the problems and proposed the fixes that eventually led to Cratermaker: a Python-first code and a mesh that covers a sphere.
 
