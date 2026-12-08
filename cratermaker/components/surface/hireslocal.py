@@ -535,6 +535,22 @@ class HiResLocalSurface(Surface):
             self.local.set_node_proj()
         return
 
+    def extract_slice(self, **kwargs: Any):
+        """
+        Extract a 1D cross-section slice through the center of the high-resolution local region.
+
+        Delegates to :py:meth:`LocalSurface.extract_slice`.
+        """
+        return self.local.extract_slice(**kwargs)
+
+    def plot_cross_section(self, **kwargs: Any):
+        """
+        Plot a 2D topographic and regolith cross-section through the center of the local region.
+
+        Delegates to :py:meth:`LocalSurface.plot_cross_section`.
+        """
+        return self.local.plot_cross_section(**kwargs)
+
     def _rotate_point_cloud(self, points):
         """Rotate an `(N, 3)` point cloud from `[0, 0, 1]` to `self.local_location` in Rust."""
         pts = np.ascontiguousarray(np.asarray(points, dtype=np.float64).reshape(-1, 3))

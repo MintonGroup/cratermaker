@@ -1046,6 +1046,75 @@ class CompositionModel:
             p.close()
         return p if return_plot else p.ax
 
+    def plot_cross_section(
+        self,
+        *,
+        bearing: float = 90.0,
+        half_width: float | None = None,
+        max_distance: float | None = None,
+        max_depth: float = 50.0,
+        region: LocalSurface | None = None,
+        materials: list[str] | None = None,
+        colors: dict[str, str] | None = None,
+        x_units: str = "m",
+        z_units: str = "m",
+        xlim: tuple[float, float] | None = None,
+        ylim: tuple[float, float] | None = None,
+        title: str | None = None,
+        filename: str | Path | None = None,
+        show: bool = False,
+        save: bool = False,
+        ax: Any | None = None,
+        close_when_done: bool | None = None,
+        figsize: tuple[float, float] = (9.5, 4.2),
+        dpi: int = 150,
+        return_plot: bool = False,
+    ):
+        """
+        Plot a 2D stratigraphic cross-section sampled along a transect through a local surface.
+
+        Samples virtual drill cores along :py:meth:`~cratermaker.components.surface.local.LocalSurface.extract_slice`
+        and renders each face's vertical compositional column using
+        :py:class:`~cratermaker.utils.plotting_utils.CrossSectionPlot`.
+        """
+        from cratermaker.utils.plotting_utils import CrossSectionPlot
+
+        if close_when_done is None:
+            close_when_done = save and not show and not return_plot and ax is None
+
+        target_reg = region if region is not None else getattr(self._surface, "local", None)
+        if target_reg is None:
+            raise ValueError("A LocalSurface (via region=... or a HiResLocalSurface) is required for plot_cross_section()")
+
+        sl = target_reg.extract_slice(
+            bearing=bearing,
+            half_width=half_width,
+            max_distance=max_distance,
+            variables=("face_elevation",),
+        )
+        cores = [
+            self.sample_core(face_index=int(gidx), max_depth=max_depth)
+            for gidx in sl["global_face_indices"]
+        ]
+
+        p = CrossSectionPlot(x_units=x_units, z_units=z_units, ax=ax, figsize=figsize, dpi=dpi)
+        p.add_stratigraphy(
+            sl["distance"],
+            sl["face_elevation"],
+            cores,
+            materials=materials,
+            colors=colors,
+            max_depth_m=max_depth,
+        )
+        p.finalize(xlim=xlim, ylim=ylim, title=title)
+        if save and filename is not None:
+            p.save(filename, dpi=dpi)
+        if show:
+            p.show()
+        if close_when_done:
+            p.close()
+        return p if return_plot else p.ax
+
     def sync_regolith_to_surface(self, *, threshold: float = 0.5) -> None:
         """Mirror contiguous fragmented regolith thickness onto ``surface.uxds['regolith_thickness']``."""
         if self.n_materials > 0:

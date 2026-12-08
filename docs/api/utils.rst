@@ -55,6 +55,7 @@ Visualization & plotting utilities
     plotting_utils.CorePlot
     plotting_utils.AgeDistributionPlot
     plotting_utils.TransectPlot
+    plotting_utils.CrossSectionPlot
     plotting_utils.plot_isochrons
     plotting_utils.resolve_isochron_ages
     plotting_utils.format_natural_length
