@@ -18,6 +18,7 @@ pub mod rootfind;
 pub mod scaling;
 #[cfg(feature = "gdal")]
 pub mod simulation;
+pub mod spline;
 pub(crate) mod storage_common;
 pub mod subsurface;
 pub mod surface;

@@ -3,8 +3,8 @@
 
 use crate::scene::LoadedScene;
 use cratermaker_core::simulation::{
-    IntervalSummary, ManualCraterSpec, PausedRunState, RunScheduleSpec, Simulation,
-    SimulationConfig, SimulationProgress, SubsurfaceDepositSpec,
+    IntervalSummary, ManualCraterSpec, PausedRunState, RasterApplySpec, RasterTarget,
+    RunScheduleSpec, Simulation, SimulationConfig, SimulationProgress, SubsurfaceDepositSpec,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -79,6 +79,16 @@ pub enum WorkerJob {
         config: Box<SimulationConfig>,
         /// Stratigraphic deposit specification.
         deposit: SubsurfaceDepositSpec,
+    },
+    /// Sample rasters (files or URLs) onto elevation or a data layer (building the grid first if
+    /// `sim` is `None`).
+    ApplyRaster {
+        /// Existing simulation instance, or `None` to build from `config` first.
+        sim: Option<Box<Simulation>>,
+        /// Active configuration snapshot.
+        config: Box<SimulationConfig>,
+        /// Rasters, target, region and resampling.
+        spec: RasterApplySpec,
     },
 }
 
@@ -209,6 +219,9 @@ impl ActiveWorkerHandle {
             WorkerJob::SampleOneCrater { .. } => "Sampling +1 crater...".to_string(),
             WorkerJob::ApplyDeposit { deposit, .. } => {
                 format!("Applying '{}' deposit...", deposit.material_name)
+            }
+            WorkerJob::ApplyRaster { spec, .. } => {
+                format!("Reading {}...", raster_target_label(&spec.target))
             }
         };
 
@@ -490,6 +503,37 @@ impl ActiveWorkerHandle {
                         },
                     };
                     let _ = tx.send(WorkerUpdate::Finished(outcome));
+                }
+
+                WorkerJob::ApplyRaster { sim, config, spec } => {
+                    let (mut sim, built_fresh) = match ensure_sim(sim, config) {
+                        Ok(pair) => pair,
+                        Err(aborted) => {
+                            let _ = tx.send(WorkerUpdate::Finished(aborted));
+                            return;
+                        }
+                    };
+                    let what = raster_target_label(&spec.target);
+                    emit_stage(&format!("Reading raster data for {what}..."), 0.6);
+                    let status = match sim.apply_raster_with_cancel(&spec, true, Some(&cancel_bg)) {
+                        Ok(0) => {
+                            format!("No raster data covers the selected region; {what} unchanged.")
+                        }
+                        Ok(n) => format!(
+                            "Applied raster data to {what} at {n} mesh points (saved Interval {}).",
+                            sim.config.interval
+                        ),
+                        Err(e) if e.is_cancelled() => {
+                            format!("Raster cancelled — {what} unchanged.")
+                        }
+                        Err(e) => format!("Raster error: {e}"),
+                    };
+                    let _ = tx.send(WorkerUpdate::Finished(WorkerOutcome::SimulationReady {
+                        sim,
+                        status,
+                        close_setup: built_fresh,
+                        inspect_lonlat: None,
+                    }));
                 }
 
                 WorkerJob::RunIntervals {
@@ -830,5 +874,13 @@ fn build_worker_completion_status(sim: &Simulation, cancel_bg: &AtomicBool) -> S
             sim.config.time_ma,
             sim.observed_craters.len()
         )
+    }
+}
+
+/// How a raster target is named in status messages.
+fn raster_target_label(target: &RasterTarget) -> String {
+    match target {
+        RasterTarget::Elevation => "elevation".to_string(),
+        RasterTarget::DataLayer { name, .. } => format!("data layer '{name}'"),
     }
 }

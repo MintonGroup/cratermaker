@@ -6,7 +6,7 @@ use crate::counting::depthcount::{CountedCrater, CountedType, DepthCountModel};
 use crate::counting::storage::{ColData, CountingStore, CraterTable};
 use crate::counting::{TAG_EXTENT, TallyCraterInput, tally_craters_cancellable};
 use crate::crater::crater_id;
-use crate::gis::{ExportCraterRecord, extract_local_dem_patch, sample_raster_onto_lonlat};
+use crate::gis::{ExportCraterRecord, RasterQuantity, extract_local_dem_patch, sample_raster};
 use crate::impact::{Given, ImpactModel, SizeKind};
 use crate::montecarlo::{ProductionTable, population_grids, random_locations_on_faces};
 use crate::morphology::basicmoon::{
@@ -28,24 +28,26 @@ use crate::rng::{SimRng, from_state, get_state, integer as rng_integer, new_rng}
 use crate::scaling::{FinalScaling, LUNAR_TRANSITION_DIAMETER, MorphologyType};
 use crate::simulation::config::{
     DEFAULT_MATERIAL_ALBEDO, DEFAULT_MATERIAL_CONDUCTIVITY, DEFAULT_MATERIAL_DENSITY,
-    MAX_SAFE_GRID_FACES, ManualCraterSpec, MorphologyModelKind, QuasiMcEntry, RunScheduleSpec,
-    SHOWCASE_DEMO_FOCUS_LONLAT, ScalingModelKind, SimulationConfig, SubsurfaceDepositSpec,
-    SurfaceModelKind,
+    MAX_SAFE_GRID_FACES, ManualCraterSpec, MorphologyModelKind, QuasiMcEntry, RasterApplySpec,
+    RasterTarget, RunScheduleSpec, SHOWCASE_DEMO_FOCUS_LONLAT, ScalingModelKind, SimulationConfig,
+    SubsurfaceDepositSpec, SurfaceModelKind,
 };
 use crate::simulation::polygon::{RegionShape, select_faces_and_area};
 use crate::subsurface::composition::{
     CompositionStack, CraterTransportConfig, FaceColumn, MaterialSpec,
 };
+use crate::surface::geodesy::location_extents_deg;
 use crate::surface::grid::{
     GridRegion, INT_FILL_VALUE, SurfaceGrid, read_grid_region, read_grid_store, write_grid_region,
     write_grid_store,
 };
 use crate::surface::hull::build_spherical_voronoi_cancellable;
 use crate::surface::kdtree::{SphericalKDTree, lonlat_deg_to_unit_xyz};
+use crate::surface::lola::{default_superdomain_dem_url, lola_dem_file_list};
 use crate::surface::meshgen::{
     build_hireslocal_face_distribution_cancellable, build_icosphere_voronoi_cancellable,
     build_superdomain_rings_cancellable, distribute_points_deserno_cancellable,
-    fit_superdomain_parameters, rotate_point_cloud_from_north_pole,
+    fit_superdomain_parameters, rotate_point_cloud_from_north_pole, superdomain_pix,
 };
 use crate::surface::ragged::{RaggedCol, RaggedDtype, RaggedFaceData};
 use crate::surface::storage::{SurfaceStore, VarData, VarPayload};
@@ -67,6 +69,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Canonical Zarr ragged dataset key used by Cratermaker for subsurface stratigraphy (`surface.ragged["subsurface_composition"]`).
 pub const SUBSURFACE_COMPOSITION_KEY: &str = "subsurface_composition";
+
+/// Surface variables the engine keeps in dedicated fields; every other one is a data layer.
+const CORE_SURFACE_VARS: [&str; 3] = ["face_elevation", "node_elevation", "regolith_thickness"];
+
+/// Names a data layer cannot take: the core variables and the static masks.
+const RESERVED_LAYER_NAMES: [&str; 5] = [
+    "face_elevation",
+    "node_elevation",
+    "regolith_thickness",
+    "is_local_face",
+    "is_local_node",
+];
 
 /// Legacy ragged dataset key recognized as a read fallback for older stores.
 const LEGACY_COMPOSITION_KEY: &str = "composition";
@@ -233,6 +247,9 @@ pub struct Simulation {
     pub emplaced_craters: Vec<SimCraterRecord>,
     /// Optional in-memory checkpoint when a simulation or population draw is paused mid-run.
     pub paused_run: Option<PausedRunState>,
+    /// Per-face or per-node variables other than elevation and regolith thickness (data painted
+    /// from rasters, or written by the Python package), carried into every saved interval.
+    pub data_layers: BTreeMap<String, VarPayload>,
 }
 
 struct DerivedGridMetrics {
@@ -397,6 +414,9 @@ impl Simulation {
         mut on_stage: Option<BuildStageCallback<'_>>,
     ) -> Result<Self> {
         check_cancelled(cancel)?;
+        if config.surface.model == SurfaceModelKind::DataSurface {
+            select_datasurface_dem_files(&mut config)?;
+        }
         let est = config.estimate_grid_resources();
         if est.pix_below_precision_limit {
             return Err(CratermakerError::InvalidInput(
@@ -419,6 +439,9 @@ impl Simulation {
             None => new_rng(config.seed, 0),
         };
         let final_scaling = build_final_scaling(&config)?;
+        if config.surface.model == SurfaceModelKind::DataSurface {
+            select_datasurface_superdomain_dem(&mut config, &final_scaling)?;
+        }
         let (grid, local_region, initial_face_elev) = if let Some(cb) = on_stage.as_deref_mut() {
             let mut stage_fn = |msg: &str, frac: f32| cb(msg, frac);
             build_surface_mesh_cancellable(&config, &final_scaling, cancel, Some(&mut stage_fn))?
@@ -589,6 +612,7 @@ impl Simulation {
             observed_craters: Vec::new(),
             emplaced_craters: Vec::new(),
             paused_run: None,
+            data_layers: BTreeMap::new(),
         };
 
         sim.save_static_masks()?;
@@ -678,6 +702,7 @@ impl Simulation {
             observed_craters: Vec::new(),
             emplaced_craters: Vec::new(),
             paused_run: None,
+            data_layers: BTreeMap::new(),
         };
 
         check_cancelled(cancel)?;
@@ -731,6 +756,14 @@ impl Simulation {
         } else {
             self.regolith_thickness = Array1::zeros(self.grid.n_face);
         }
+        let (n_face, n_node) = (self.grid.n_face, self.grid.n_node);
+        self.data_layers = vars
+            .into_iter()
+            .filter(|(name, p)| {
+                !CORE_SURFACE_VARS.contains(&name.as_str())
+                    && (p.shape == [n_face] || p.shape == [n_node])
+            })
+            .collect();
 
         let ragged = self.surface_store.load_ragged_interval(interval, None)?;
         if let Some(cid) = ragged.get("crater_id") {
@@ -861,6 +894,146 @@ impl Simulation {
             self.persist_current_interval(next_iv)?;
         }
         Ok(faces.len())
+    }
+
+    /// Sample the rasters of `spec` onto the faces (and, for elevation, the nodes) in its region and
+    /// write them to elevation or a data layer, optionally saving the result as a new interval.
+    /// Returns the number of mesh points that received data; when none did, nothing changes and
+    /// no interval is saved.
+    pub fn apply_raster(&mut self, spec: &RasterApplySpec, save_interval: bool) -> Result<usize> {
+        self.apply_raster_with_cancel(spec, save_interval, None)
+    }
+
+    /// Cancellable variant of [`Self::apply_raster`]: nothing changes unless every raster is read.
+    pub fn apply_raster_with_cancel(
+        &mut self,
+        spec: &RasterApplySpec,
+        save_interval: bool,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<usize> {
+        check_cancelled(cancel)?;
+        let sources: Vec<&str> = spec
+            .sources
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if sources.is_empty() {
+            return Err(CratermakerError::InvalidInput(
+                "No raster file or URL was given.".into(),
+            ));
+        }
+        if let RasterTarget::DataLayer { name, .. } = &spec.target {
+            validate_layer_name(name)?;
+        }
+        let local_faces = self
+            .local_region
+            .as_ref()
+            .and_then(|r| r.face_indices.as_slice());
+        let (faces, _) = select_faces_and_area(
+            &spec.region,
+            self.grid.face_lon.as_slice().unwrap_or(&[]),
+            self.grid.face_lat.as_slice().unwrap_or(&[]),
+            self.face_area_m2.as_slice().unwrap_or(&[]),
+            local_faces,
+            self.config.target.radius_m,
+        );
+        if faces.is_empty() {
+            return Ok(0);
+        }
+
+        let sample = |lons: &[f64], lats: &[f64], quantity: RasterQuantity| -> Result<Vec<f64>> {
+            let mut out = vec![f64::NAN; lons.len()];
+            for src in &sources {
+                let vals = sample_raster(
+                    src,
+                    lons,
+                    lats,
+                    &self.config.target.name,
+                    self.config.target.radius_m,
+                    quantity,
+                    spec.resampling_order,
+                    cancel,
+                )?;
+                for (o, v) in out.iter_mut().zip(vals) {
+                    if v.is_finite() {
+                        *o = v;
+                    }
+                }
+            }
+            Ok(out)
+        };
+        let coords = |ids: &[usize], lon: &Array1<f64>, lat: &Array1<f64>| {
+            let lons: Vec<f64> = ids.iter().map(|&i| lon[i]).collect();
+            let lats: Vec<f64> = ids.iter().map(|&i| lat[i]).collect();
+            (lons, lats)
+        };
+
+        let mut n_updated = 0;
+        match &spec.target {
+            RasterTarget::Elevation => {
+                let nodes = nodes_of_faces(&self.grid, &faces);
+                let (lons, lats) = coords(&faces, &self.grid.face_lon, &self.grid.face_lat);
+                let face_vals = sample(&lons, &lats, RasterQuantity::Elevation)?;
+                let (lons, lats) = coords(&nodes, &self.grid.node_lon, &self.grid.node_lat);
+                let node_vals = sample(&lons, &lats, RasterQuantity::Elevation)?;
+                if !face_vals.iter().chain(&node_vals).any(|v| v.is_finite()) {
+                    return Ok(0);
+                }
+                n_updated +=
+                    merge_values(&mut self.face_elevation, &faces, &face_vals, spec.overwrite);
+                n_updated +=
+                    merge_values(&mut self.node_elevation, &nodes, &node_vals, spec.overwrite);
+            }
+            RasterTarget::DataLayer {
+                name,
+                long_name,
+                units,
+            } => {
+                let on_nodes = self.data_layers.get(name).is_some_and(|l| {
+                    l.shape == [self.grid.n_node] && self.grid.n_node != self.grid.n_face
+                });
+                let (ids, lons, lats) = if on_nodes {
+                    let nodes = nodes_of_faces(&self.grid, &faces);
+                    let (lons, lats) = coords(&nodes, &self.grid.node_lon, &self.grid.node_lat);
+                    (nodes, lons, lats)
+                } else {
+                    let (lons, lats) = coords(&faces, &self.grid.face_lon, &self.grid.face_lat);
+                    (faces.clone(), lons, lats)
+                };
+                let vals = sample(&lons, &lats, RasterQuantity::Data)?;
+                if !vals.iter().any(|v| v.is_finite()) {
+                    return Ok(0);
+                }
+                let layer = self.data_layers.entry(name.clone()).or_insert_with(|| {
+                    let mut attrs = serde_json::Map::new();
+                    if let Some(ln) = long_name.as_deref().filter(|s| !s.trim().is_empty()) {
+                        attrs.insert("long_name".into(), ln.trim().into());
+                    }
+                    if let Some(u) = units.as_deref().filter(|s| !s.trim().is_empty()) {
+                        attrs.insert("units".into(), u.trim().into());
+                    }
+                    VarPayload {
+                        dims: vec!["n_face".to_string()],
+                        shape: vec![self.grid.n_face],
+                        attrs,
+                        data: VarData::F64(vec![0.0; self.grid.n_face]),
+                    }
+                });
+                let mut current = Array1::from_vec(var_to_f64(&layer.data).unwrap_or_default());
+                n_updated += merge_values(&mut current, &ids, &vals, spec.overwrite);
+                layer.data = VarData::F64(current.to_vec());
+            }
+        }
+
+        if save_interval {
+            let next_iv = self.max_saved_interval() + 1;
+            self.config.interval = next_iv;
+            self.emplaced_craters.clear();
+            self.retally_observed()?;
+            self.persist_current_interval(next_iv)?;
+        }
+        Ok(n_updated)
     }
 
     /// Manually emplace a single crater on the mesh, update subsurface & crater counting,
@@ -2292,6 +2465,10 @@ impl Simulation {
             },
         );
 
+        for (name, layer) in &self.data_layers {
+            vars.insert(name.clone(), layer.clone());
+        }
+
         let mut tv = BTreeMap::new();
         tv.insert("time".to_string(), self.config.time_ma);
         tv.insert("elapsed_time".to_string(), self.config.elapsed_time_ma);
@@ -2573,47 +2750,15 @@ fn build_surface_mesh_cancellable(
             let (slope, exponent) =
                 resolve_superdomain_params(config, final_scaling, pix, loc_r, &deg_params);
 
-            if config.surface.dem_files.is_empty() {
-                let (_, _, pts) = build_hireslocal_face_distribution_cancellable(
-                    pix, loc_r, body_r, llon, llat, slope, exponent, cancel,
-                )?;
-                let vor = if let Some(cb) = on_stage.as_deref_mut() {
-                    let mut vor_cb =
-                        |f: f32| cb("Building spherical Voronoi dual...", 0.18 + 0.42 * f);
-                    build_spherical_voronoi_cancellable(
-                        &pts,
-                        1e-8,
-                        INT_FILL_VALUE,
-                        cancel,
-                        Some(&mut vor_cb),
-                    )?
-                } else {
-                    build_spherical_voronoi_cancellable(&pts, 1e-8, INT_FILL_VALUE, cancel, None)?
-                };
-                if let Some(cb) = on_stage.as_deref_mut() {
-                    cb("Deriving UGRID mesh connectivity...", 0.62);
-                }
-                let fnc = Array2::from_shape_vec(
-                    (vor.n_face, vor.n_max_corners),
-                    vor.face_node_connectivity,
-                )
-                .map_err(|e| CratermakerError::DimensionMismatch(e.to_string()))?;
-                let grid = SurfaceGrid::from_topology_cancellable(
-                    Array1::from_vec(vor.node_lon),
-                    Array1::from_vec(vor.node_lat),
-                    fnc,
-                    cancel,
-                )?;
-                let local_reg = build_local_cap_region(&grid, llon, llat, loc_r, body_r, pix)?;
-                return Ok((grid, Some(local_reg), None));
-            }
-
             if let Some(cb) = on_stage.as_deref_mut() {
                 cb("Extracting local DEM raster patch...", 0.12);
             }
-            let dem_pathbufs: Vec<PathBuf> =
-                config.surface.dem_files.iter().map(PathBuf::from).collect();
-            let dem_refs: Vec<&Path> = dem_pathbufs.iter().map(PathBuf::as_path).collect();
+            let dem_refs: Vec<&str> = config
+                .surface
+                .dem_files
+                .iter()
+                .map(String::as_str)
+                .collect();
             let patch = extract_local_dem_patch(
                 &dem_refs,
                 llon,
@@ -2689,47 +2834,110 @@ fn build_surface_mesh_cancellable(
             check_cancelled(cancel)?;
             let flons = grid.face_lon.as_slice().unwrap_or(&[]);
             let flats = grid.face_lat.as_slice().unwrap_or(&[]);
-            let sampled_local = patch.sample_lonlat(flons, flats);
+            // Local faces take the DEM patch; the rest take the superdomain DEM, if there is one.
+            let mut is_local = vec![false; grid.n_face];
+            for &f in local_reg.face_indices.iter() {
+                is_local[f as usize] = true;
+            }
+            let (local_ids, exterior_ids): (Vec<usize>, Vec<usize>) =
+                (0..grid.n_face).partition(|&f| is_local[f]);
+            let pick =
+                |ids: &[usize], v: &[f64]| -> Vec<f64> { ids.iter().map(|&f| v[f]).collect() };
+            let mut face_elev = Array1::<f64>::zeros(grid.n_face);
+            let local_elev =
+                patch.sample_lonlat(&pick(&local_ids, flons), &pick(&local_ids, flats));
+            for (&f, &z) in local_ids.iter().zip(&local_elev) {
+                if z.is_finite() {
+                    face_elev[f] = z;
+                }
+            }
             check_cancelled(cancel)?;
-            let super_elev = if let Some(ref sd_file) = config.surface.superdomain_dem_file
+            if let Some(ref sd_file) = config.surface.superdomain_dem_file
                 && !sd_file.trim().is_empty()
+                && !exterior_ids.is_empty()
             {
-                sample_raster_onto_lonlat(
-                    Path::new(sd_file),
-                    flons,
-                    flats,
+                let super_elev = sample_raster(
+                    sd_file,
+                    &pick(&exterior_ids, flons),
+                    &pick(&exterior_ids, flats),
                     &config.target.name,
                     body_r,
-                )
-                .ok()
-            } else {
-                None
-            };
-            let lon0 = llon.to_radians();
-            let lat0 = llat.to_radians();
-            let mut face_elev = Array1::<f64>::zeros(grid.n_face);
-            for f in 0..grid.n_face {
-                if f & 0x7FFF == 0 {
-                    check_cancelled(cancel)?;
-                }
-                let d = compute_one_distance(
-                    lon0,
-                    lat0,
-                    flons[f].to_radians(),
-                    flats[f].to_radians(),
-                    body_r,
-                );
-                if d <= loc_r * 1.15 && sampled_local[f].is_finite() {
-                    face_elev[f] = sampled_local[f];
-                } else if let Some(ref se) = super_elev
-                    && se[f].is_finite()
-                {
-                    face_elev[f] = se[f];
+                    RasterQuantity::Elevation,
+                    1,
+                    cancel,
+                )?;
+                // Points the superdomain DEM does not cover take the mean of those it does.
+                let (sum, n) = super_elev
+                    .iter()
+                    .filter(|z| z.is_finite())
+                    .fold((0.0, 0usize), |(s, n), &z| (s + z, n + 1));
+                let fill = if n > 0 { sum / n as f64 } else { 0.0 };
+                for (&f, &z) in exterior_ids.iter().zip(&super_elev) {
+                    face_elev[f] = if z.is_finite() { z } else { fill };
                 }
             }
             Ok((grid, Some(local_reg), Some(face_elev)))
         }
     }
+}
+
+/// Fill in a DataSurface's local DEM files when none are given: the LOLA/SLDEM2015 products that
+/// cover the local region at the resolution closest to `pix`, whose pixel size then becomes `pix`.
+/// Only the Moon has such a default.
+fn select_datasurface_dem_files(config: &mut SimulationConfig) -> Result<()> {
+    if !config.surface.dem_files.is_empty() {
+        return Ok(());
+    }
+    if !config.target.name.eq_ignore_ascii_case("moon") {
+        return Err(CratermakerError::InvalidInput(format!(
+            "A DataSurface on {} needs DEM files: only the Moon has default (LOLA/SLDEM2015) DEMs.",
+            config.target.name
+        )));
+    }
+    let (lon, lat) = config.surface.local_location;
+    let (lon_min, lon_max, lat_min, lat_max) = location_extents_deg(
+        lon,
+        lat,
+        config.surface.local_radius,
+        config.target.radius_m,
+    );
+    let (files, pix) =
+        lola_dem_file_list(config.surface.pix, (lat_min, lat_max), (lon_min, lon_max))?;
+    config.surface.dem_files = files;
+    config.surface.pix = pix;
+    Ok(())
+}
+
+/// Fill in a lunar DataSurface's superdomain DEM when none is given: the global LOLA DEM matched to
+/// the superdomain's cell size (the scale factor, or the cell size at the antipode when it is fitted).
+fn select_datasurface_superdomain_dem(
+    config: &mut SimulationConfig,
+    final_scaling: &FinalScaling,
+) -> Result<()> {
+    let unset = config
+        .surface
+        .superdomain_dem_file
+        .as_deref()
+        .is_none_or(|f| f.trim().is_empty());
+    if !unset || !config.target.name.eq_ignore_ascii_case("moon") {
+        return Ok(());
+    }
+    let pix = config.surface.pix.max(1.0);
+    let loc_r = config.surface.local_radius.max(2.0 * pix);
+    let scale = if config.surface.superdomain_scale_factor > 0.0 {
+        config.surface.superdomain_scale_factor
+    } else {
+        let deg_params = config.morphology.degradation_params();
+        let (slope, exponent) =
+            resolve_superdomain_params(config, final_scaling, pix, loc_r, &deg_params);
+        superdomain_pix(PI * config.target.radius_m, pix, loc_r, slope, exponent)
+    };
+    config.surface.superdomain_dem_file = Some(default_superdomain_dem_url(
+        scale,
+        pix,
+        config.target.radius_m,
+    )?);
+    Ok(())
 }
 
 fn resolve_superdomain_params(
@@ -3069,6 +3277,53 @@ fn crater_table_to_records(
     out
 }
 
+/// Write `vals` into `field` at `ids`, replacing or adding; non-finite values leave a point as it
+/// was. Returns how many points changed.
+fn merge_values(field: &mut Array1<f64>, ids: &[usize], vals: &[f64], overwrite: bool) -> usize {
+    let mut n = 0;
+    for (&i, &v) in ids.iter().zip(vals) {
+        if v.is_finite() {
+            if overwrite {
+                field[i] = v;
+            } else {
+                field[i] += v;
+            }
+            n += 1;
+        }
+    }
+    n
+}
+
+/// The nodes on the corners of `faces`, sorted and without repeats.
+fn nodes_of_faces(grid: &SurfaceGrid, faces: &[usize]) -> Vec<usize> {
+    let mut nodes: Vec<usize> = faces
+        .iter()
+        .flat_map(|&f| grid.face_node_connectivity.row(f).to_vec())
+        .filter(|&n| n >= 0 && (n as usize) < grid.n_node)
+        .map(|n| n as usize)
+        .collect();
+    nodes.sort_unstable();
+    nodes.dedup();
+    nodes
+}
+
+fn validate_layer_name(name: &str) -> Result<()> {
+    let ok = !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !ok {
+        return Err(CratermakerError::InvalidInput(format!(
+            "'{name}' is not a valid data layer name: use letters, digits and underscores, not starting with a digit."
+        )));
+    }
+    if RESERVED_LAYER_NAMES.contains(&name) {
+        return Err(CratermakerError::InvalidInput(format!(
+            "'{name}' is a built-in surface variable; choose another name for the data layer."
+        )));
+    }
+    Ok(())
+}
+
 fn var_to_f64(data: &VarData) -> Option<Vec<f64>> {
     match data {
         VarData::F64(v) => Some(v.clone()),
@@ -3165,6 +3420,288 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use crate::simulation::polygon::RegionShape;
+
+    /// A global geographic GeoTIFF of the Moon whose value is the latitude, with no data (NaN)
+    /// between 100E and 140E.
+    fn write_latitude_raster(path: &Path, radius_m: f64) {
+        use gdal::DriverManager;
+        use gdal::raster::Buffer;
+        let (w, h, res) = (720usize, 360usize, 0.5);
+        let data: Vec<f32> = (0..h)
+            .flat_map(|r| {
+                (0..w).map(move |c| {
+                    let lon = -180.0 + (c as f64 + 0.5) * res;
+                    let lat = 90.0 - (r as f64 + 0.5) * res;
+                    if (100.0..140.0).contains(&lon) {
+                        f32::NAN
+                    } else {
+                        lat as f32
+                    }
+                })
+            })
+            .collect();
+        let drv = DriverManager::get_driver_by_name("GTiff").unwrap();
+        let mut ds = drv.create_with_band_type::<f32, _>(path, w, h, 1).unwrap();
+        ds.set_projection(&crate::gis::planetary_geographic_wkt("Moon", radius_m))
+            .unwrap();
+        ds.set_geo_transform(&[-180.0, res, 0.0, 90.0, 0.0, -res])
+            .unwrap();
+        let mut band = ds.rasterband(1).unwrap();
+        band.set_no_data_value(Some(f64::NAN)).unwrap();
+        band.write((0, 0), (w, h), &mut Buffer::new((w, h), data))
+            .unwrap();
+    }
+
+    // ---- Network tests: the GUI's equivalents of gallery examples 1.5, 1.7 and 1.9. ----
+    // Run with `cargo test -p cratermaker-core --features gdal -- --ignored network_`. With
+    // `CM_NETWORK_OUT` set, each writes `<name>.csv` (face lon, lat, value) there for comparison
+    // with the Python package.
+
+    fn network_sim_dir(name: &str) -> PathBuf {
+        match std::env::var_os("CM_NETWORK_OUT") {
+            Some(dir) => PathBuf::from(dir).join(name),
+            None => std::env::temp_dir().join(format!("cm_{name}_{}", std::process::id())),
+        }
+    }
+
+    fn write_face_csv(sim: &Simulation, name: &str, values: &[f64]) {
+        let Some(dir) = std::env::var_os("CM_NETWORK_OUT") else {
+            return;
+        };
+        let mut out = String::from("lon,lat,value\n");
+        for ((lon, lat), v) in sim.grid.face_lon.iter().zip(&sim.grid.face_lat).zip(values) {
+            out.push_str(&format!("{lon},{lat},{v}\n"));
+        }
+        fs::write(PathBuf::from(dir).join(format!("{name}.csv")), out).unwrap();
+    }
+
+    fn lunar_datasurface(name: &str, location: (f64, f64), radius_m: f64, pix: f64) -> Simulation {
+        let dir = network_sim_dir(name);
+        let _ = fs::remove_dir_all(&dir);
+        let mut cfg = SimulationConfig {
+            sim_dir: dir,
+            ..SimulationConfig::default()
+        };
+        cfg.surface.model = SurfaceModelKind::DataSurface;
+        cfg.surface.local_location = location;
+        cfg.surface.local_radius = radius_m;
+        cfg.surface.pix = pix;
+        Simulation::create(cfg).expect("build the DataSurface")
+    }
+
+    /// Example 1.5: a DataSurface on Kepler crater from automatically chosen LOLA DEMs.
+    #[test]
+    #[ignore = "network"]
+    fn network_kepler_datasurface() {
+        let sim = lunar_datasurface("kepler", (321.9913, 8.121), 50e3, 200.0);
+        let s = &sim.config.surface;
+        assert_eq!(s.dem_files.len(), 1);
+        assert!(
+            s.dem_files[0].ends_with("/ldem_128_float.xml"),
+            "{:?}",
+            s.dem_files
+        );
+        assert!((s.pix - 236.901_175_188_667_8).abs() < 1e-6, "{}", s.pix);
+        let sd = s.superdomain_dem_file.as_deref().unwrap();
+        assert!(sd.ends_with("/ldem_4_float.xml"), "{sd}");
+        let local = sim.local_region.as_ref().unwrap().face_indices.to_vec();
+        let elev: Vec<f64> = local
+            .iter()
+            .map(|&f| sim.face_elevation[f as usize])
+            .collect();
+        let (lo, hi) = elev
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(l, h), &z| (l.min(z), h.max(z)));
+        // Kepler is ~31 km across and ~2.6 km deep.
+        assert!(hi - lo > 2_000.0 && hi - lo < 6_000.0, "relief {lo}..{hi}");
+        write_face_csv(&sim, "kepler", sim.face_elevation.as_slice().unwrap());
+    }
+
+    /// Example 1.7: Phobos's global DEM (USGS GeoTIFF) on an icosphere.
+    #[test]
+    #[ignore = "network"]
+    fn network_phobos_dem() {
+        let dir = network_sim_dir("phobos");
+        let _ = fs::remove_dir_all(&dir);
+        let mut cfg = SimulationConfig {
+            sim_dir: dir,
+            ..SimulationConfig::default()
+        };
+        cfg.apply_target_defaults("Phobos");
+        cfg.surface.grid_level = 7;
+        let mut sim = Simulation::create(cfg).unwrap();
+        let spec = RasterApplySpec {
+            sources: vec![
+                "https://planetarymaps.usgs.gov/mosaic/Phobos_ME_HRSC_DEM_Global_2ppd.tif".into(),
+            ],
+            target: RasterTarget::Elevation,
+            region: RegionShape::FullDomain,
+            overwrite: true,
+            resampling_order: 1,
+        };
+        let n = sim.apply_raster(&spec, true).unwrap();
+        assert_eq!(n, sim.grid.n_face + sim.grid.n_node);
+        let (lo, hi) = sim
+            .face_elevation
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(l, h), &z| (l.min(z), h.max(z)));
+        assert!(hi - lo > 5_000.0 && hi - lo < 30_000.0, "relief {lo}..{hi}");
+        write_face_csv(&sim, "phobos", sim.face_elevation.as_slice().unwrap());
+    }
+
+    /// Example 1.9: Diviner bolometric temperature anomaly painted on Bandfield crater.
+    #[test]
+    #[ignore = "network"]
+    fn network_bandfield_diviner_layer() {
+        // The Python DataSurface's default pixel size for this radius (about 1e6 local faces).
+        let pix = (PI * 20e3_f64.powi(2) / 1e6).sqrt();
+        let mut sim = lunar_datasurface("bandfield", (90.7652, -5.3949), 20e3, pix);
+        assert!(
+            sim.config.surface.dem_files[0].ends_with("/sldem2015_512_30s_00s_090_135_float.xml")
+        );
+        let spec = RasterApplySpec {
+            sources: vec![
+                "https://pds-geosciences.wustl.edu/lro/urn-nasa-pds-lro_diviner_derived1/data_derived_ghrm/geotiff/dghrm_tbol_anom_70s70n_tif.xml".into(),
+            ],
+            target: RasterTarget::DataLayer {
+                name: "tbol_anom".into(),
+                long_name: Some("Diviner Negative Bolometric Temperature Anomaly".into()),
+                units: Some("K".into()),
+            },
+            region: RegionShape::LocalRegion,
+            overwrite: true,
+            resampling_order: 3,
+        };
+        let n = sim.apply_raster(&spec, true).unwrap();
+        let n_local = sim.local_region.as_ref().unwrap().face_indices.len();
+        assert_eq!(n, n_local);
+        let vals = var_to_f64(&sim.data_layers["tbol_anom"].data).unwrap();
+        let coldest = vals.iter().copied().fold(f64::MAX, f64::min);
+        assert!(coldest < -2.0, "coldest anomaly {coldest}");
+        write_face_csv(&sim, "bandfield", &vals);
+    }
+
+    #[test]
+    fn rasters_paint_elevation_and_data_layers() {
+        let tmp = std::env::temp_dir().join(format!("cm_raster_apply_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let tif = tmp.join("lat.tif");
+        let mut cfg = SimulationConfig {
+            sim_dir: tmp.join("sim"),
+            ..SimulationConfig::default()
+        };
+        cfg.surface.grid_level = 4;
+        write_latitude_raster(&tif, cfg.target.radius_m);
+        let tif = tif.to_str().unwrap().to_string();
+        let mut sim = Simulation::create(cfg).unwrap();
+        // Inside the gap no data; near its edges either; elsewhere the latitude.
+        let in_gap = |lon: f64| (100.5..139.5).contains(&lon.rem_euclid(360.0));
+        let near_gap = |lon: f64| (99.5..140.5).contains(&lon.rem_euclid(360.0));
+
+        // Elevation over the whole surface, replacing the old values; the gap keeps them (0).
+        let spec = RasterApplySpec {
+            sources: vec![tif.clone()],
+            target: RasterTarget::Elevation,
+            region: RegionShape::FullDomain,
+            overwrite: true,
+            resampling_order: 1,
+        };
+        let n_elev = sim.apply_raster(&spec, false).unwrap();
+        assert!(n_elev > sim.grid.n_face / 2);
+        for f in 0..sim.grid.n_face {
+            let (lon, lat) = (sim.grid.face_lon[f], sim.grid.face_lat[f]);
+            if in_gap(lon) {
+                assert_eq!(
+                    sim.face_elevation[f], 0.0,
+                    "gap face {f} lon {lon} lat {lat}"
+                );
+            } else if !near_gap(lon) && lat.abs() < 89.0 {
+                assert!(
+                    (sim.face_elevation[f] - lat).abs() < 1e-4,
+                    "face {f} lon {lon} lat {lat} got {}",
+                    sim.face_elevation[f]
+                );
+            }
+        }
+        for n in 0..sim.grid.n_node {
+            let (lon, lat) = (sim.grid.node_lon[n], sim.grid.node_lat[n]);
+            if !near_gap(lon) && lat.abs() < 89.0 {
+                assert!(
+                    (sim.node_elevation[n] - lat).abs() < 1e-4,
+                    "node {n} lon {lon} lat {lat} got {}",
+                    sim.node_elevation[n]
+                );
+            }
+        }
+
+        // A new data layer in a cap: 0 outside it, the raster inside; then added to itself.
+        let cap = RegionShape::SphericalCap {
+            lon_deg: 0.0,
+            lat_deg: 10.0,
+            radius_m: 400e3,
+        };
+        let mut spec = RasterApplySpec {
+            sources: vec![tif.clone()],
+            target: RasterTarget::DataLayer {
+                name: "lat_copy".into(),
+                long_name: Some("Latitude copy".into()),
+                units: Some("deg".into()),
+            },
+            region: cap.clone(),
+            overwrite: true,
+            resampling_order: 3,
+        };
+        let n_cap = sim.apply_raster(&spec, false).unwrap();
+        assert!(n_cap > 0);
+        spec.overwrite = false;
+        assert_eq!(sim.apply_raster(&spec, true).unwrap(), n_cap);
+        assert_eq!(sim.max_saved_interval(), 1);
+
+        let sim = Simulation::open(&sim.config.sim_dir).unwrap();
+        let layer = &sim.data_layers["lat_copy"];
+        assert_eq!(layer.attrs["long_name"], "Latitude copy");
+        assert_eq!(layer.attrs["units"], "deg");
+        let vals = var_to_f64(&layer.data).unwrap();
+        let (cap_faces, _) = select_faces_and_area(
+            &cap,
+            sim.grid.face_lon.as_slice().unwrap(),
+            sim.grid.face_lat.as_slice().unwrap(),
+            sim.face_area_m2.as_slice().unwrap(),
+            None,
+            sim.config.target.radius_m,
+        );
+        assert_eq!(cap_faces.len(), n_cap);
+        for (f, &val) in vals.iter().enumerate() {
+            let want = if cap_faces.contains(&f) {
+                2.0 * sim.grid.face_lat[f]
+            } else {
+                0.0
+            };
+            assert!((val - want).abs() < 1e-4, "face {f}: {val} vs {want}");
+            assert!(
+                (sim.face_elevation[f] - sim.grid.face_lat[f]).abs() < 1e-4
+                    || near_gap(sim.grid.face_lon[f])
+                    || sim.grid.face_lat[f].abs() >= 89.0
+            );
+        }
+
+        // Bad names and missing files are errors that leave the simulation alone.
+        let mut sim = sim;
+        for bad in ["face_elevation", "2fast", "has space"] {
+            spec.target = RasterTarget::DataLayer {
+                name: bad.into(),
+                long_name: None,
+                units: None,
+            };
+            assert!(sim.apply_raster(&spec, false).is_err(), "{bad}");
+        }
+        spec.sources = vec![tmp.join("missing.tif").to_str().unwrap().to_string()];
+        spec.target = RasterTarget::Elevation;
+        let err = sim.apply_raster(&spec, false).unwrap_err().to_string();
+        assert!(err.contains("Could not open raster"), "{err}");
+        let _ = fs::remove_dir_all(&tmp);
+    }
 
     #[test]
     fn pure_rust_simulation_end_to_end_branch_and_scrub() {

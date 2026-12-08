@@ -34,6 +34,8 @@ pub enum CapTarget {
     ProtectedZone,
     /// `Subsurface` regional deposit cap.
     SubsurfaceDeposit,
+    /// Region a raster is sampled onto.
+    RasterRegion,
 }
 
 impl CapTarget {
@@ -44,6 +46,7 @@ impl CapTarget {
             Self::SurfaceLocal => "Surface Local Cap",
             Self::ProtectedZone => "Protected Zone Cap",
             Self::SubsurfaceDeposit => "Material Deposit Cap",
+            Self::RasterRegion => "Raster Region Cap",
         }
     }
 }
@@ -55,6 +58,8 @@ pub enum PolygonTarget {
     AnalysisRegion,
     /// `Subsurface` regional deposit polygon.
     SubsurfaceDeposit,
+    /// Region a raster is sampled onto.
+    RasterRegion,
 }
 
 impl PolygonTarget {
@@ -63,6 +68,7 @@ impl PolygonTarget {
         match self {
             Self::AnalysisRegion => "Selection Polygon",
             Self::SubsurfaceDeposit => "Material Deposit Polygon",
+            Self::RasterRegion => "Raster Region Polygon",
         }
     }
 }

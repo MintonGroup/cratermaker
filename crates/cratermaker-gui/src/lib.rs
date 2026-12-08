@@ -343,6 +343,30 @@ pub struct InspectedPoint {
     pub scalar_val: f32,
 }
 
+/// Settings for sampling a raster onto the mesh, edited in the left sidebar; the source, layer
+/// name, long name and units are text inputs kept in the form buffers.
+#[derive(Clone, Debug)]
+pub struct PendingRaster {
+    /// Write to a named data layer instead of elevation.
+    pub to_data_layer: bool,
+    pub region: RegionShape,
+    /// Replace the old values instead of adding to them.
+    pub overwrite: bool,
+    /// B-spline order of the resampling, 0 (nearest) to 5.
+    pub resampling_order: u8,
+}
+
+impl Default for PendingRaster {
+    fn default() -> Self {
+        Self {
+            to_data_layer: false,
+            region: RegionShape::FullDomain,
+            overwrite: true,
+            resampling_order: 1,
+        }
+    }
+}
+
 /// Core 3D viewer, configuration, simulation, selection, undo, and inspection state.
 pub struct ViewerState {
     pub presets: Vec<PresetEntry>,
@@ -360,6 +384,11 @@ pub struct ViewerState {
     pub live_intra_interval: bool,
     pub manual_crater: ManualCraterSpec,
     pub pending_deposit: SubsurfaceDepositSpec,
+    pub pending_raster: PendingRaster,
+    /// The DataSurface DEMs (local / superdomain) were left for the engine to choose (the LOLA
+    /// defaults), so they are cleared again when the surface settings they were chosen for change.
+    pub dem_files_auto: bool,
+    pub superdomain_dem_auto: bool,
     pub pending_zone_max_diam_km: f64,
     pub pending_zone_standoff: f64,
 
@@ -463,6 +492,9 @@ impl ViewerState {
                     radius_m: DEFAULT_DEPOSIT_RADIUS_M,
                 },
             },
+            pending_raster: PendingRaster::default(),
+            dem_files_auto: false,
+            superdomain_dem_auto: false,
             pending_zone_max_diam_km: DEFAULT_ZONE_MAX_DIAM_KM,
             pending_zone_standoff: DEFAULT_ZONE_STANDOFF_RADII,
             scene: preview_scene,
@@ -667,12 +699,46 @@ impl ViewerState {
 
     /// Refresh the unlocked preview globe when `Target` or `Surface` parameters change in Setup Mode.
     pub fn refresh_setup_preview(&mut self) {
+        self.clear_auto_dem_sources();
         if !self.grid_locked && self.sim.is_none() {
             self.scene = LoadedScene::from_preview_config(&self.config);
             if let Some(cap) = self.scene.native_local_cap {
                 self.camera.focus_global_on(cap.lon_deg, cap.lat_deg);
             }
             self.rebuild_all();
+        }
+    }
+
+    /// Before a job that builds the grid from `config`: note which DataSurface DEMs are left for
+    /// the engine to choose, so that they can be cleared once the surface settings change.
+    pub fn note_dem_sources_left_to_engine(&mut self) {
+        if self.sim.is_some() || self.config.surface.model != SurfaceModelKind::DataSurface {
+            return;
+        }
+        let s = &self.config.surface;
+        self.dem_files_auto = s.dem_files.is_empty();
+        self.superdomain_dem_auto = s
+            .superdomain_dem_file
+            .as_deref()
+            .is_none_or(|f| f.trim().is_empty());
+    }
+
+    /// The simulation, handed to a worker job (which builds one from `config` if there is none).
+    pub fn take_sim_for_job(&mut self) -> Option<Box<Simulation>> {
+        self.note_dem_sources_left_to_engine();
+        self.sim.take()
+    }
+
+    /// Forget DataSurface DEMs the engine chose for earlier surface settings, so the next build
+    /// chooses them again.
+    pub fn clear_auto_dem_sources(&mut self) {
+        if self.dem_files_auto {
+            self.config.surface.dem_files.clear();
+            self.dem_files_auto = false;
+        }
+        if self.superdomain_dem_auto {
+            self.config.surface.superdomain_dem_file = None;
+            self.superdomain_dem_auto = false;
         }
     }
 
@@ -1912,6 +1978,14 @@ impl ViewerState {
                 };
                 self.rebuild_overlays();
             }
+            CapTarget::RasterRegion => {
+                self.pending_raster.region = RegionShape::SphericalCap {
+                    lon_deg: cap.lon_deg,
+                    lat_deg: cap.lat_deg,
+                    radius_m: cap.radius_m,
+                };
+                self.rebuild_overlays();
+            }
         }
         Some((target, cap))
     }
@@ -1955,6 +2029,10 @@ impl ViewerState {
             }
             PolygonTarget::SubsurfaceDeposit => {
                 self.pending_deposit.shape = shape.clone();
+                self.rebuild_overlays();
+            }
+            PolygonTarget::RasterRegion => {
+                self.pending_raster.region = shape.clone();
                 self.rebuild_overlays();
             }
         }
@@ -2266,6 +2344,7 @@ fn cap_target_color(target: CapTarget) -> [f32; 4] {
         CapTarget::SurfaceLocal => [0.35, 0.85, 1.0, 0.96],
         CapTarget::ProtectedZone => [0.22, 0.94, 0.56, 0.96],
         CapTarget::SubsurfaceDeposit => [0.78, 0.52, 0.98, 0.96],
+        CapTarget::RasterRegion => [0.98, 0.72, 0.30, 0.96],
     }
 }
 

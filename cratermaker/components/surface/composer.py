@@ -15,9 +15,8 @@ if TYPE_CHECKING:
 
     from cratermaker.components.surface import LocalSurface
 
-from cratermaker.components.surface import LOLA_LUNAR_RADIUS
+from cratermaker.bindings import surface_bindings
 from cratermaker.constants import FloatLike, PairOfFloats
-from cratermaker.utils.general_utils import convert_deg2m_res
 
 
 class DataComposer(AbstractContextManager):
@@ -212,8 +211,9 @@ class DataComposer(AbstractContextManager):
             mask2 = (cols_frac >= 0) & (cols_frac < dataset.width) & (rows_frac >= 0) & (rows_frac < dataset.height)
             mask1[mask1] = mask2
 
-            rows_frac = rows_frac[mask2]
-            cols_frac = cols_frac[mask2]
+            # The inverse transform puts pixel centres at i + 0.5; map_coordinates puts them at i.
+            rows_frac = rows_frac[mask2] - 0.5
+            cols_frac = cols_frac[mask2] - 0.5
 
             if self._surface.is_local and len(rows_frac) > 0:
                 # Create a window based on the min/max of the exact bounds
@@ -323,82 +323,14 @@ class DataComposer(AbstractContextManager):
         For resolutions of 128, 256, and 512 pix/deg, this will return the SLDEM2015 datasets.
 
         """
-        lola_cylindrical_url = (
-            "https://pds-geosciences.wustl.edu/lro/lro-l-lola-3-rdr-v1/lrolol_1xxx/data/lola_gdr/cylindrical/float_img/"
+        return surface_bindings.lola_cylindrical_url(
+            int(pds_file_resolution), (float(location[0]), float(location[1])), tuple(boundary_offset), dem_src
         )
-        sldem_global_url = "https://pds-geosciences.wustl.edu/lro/lro-l-lola-3-rdr-v1/lrolol_1xxx/data/sldem2015/global/float_img/"
-        sldem_tile_url = "https://pds-geosciences.wustl.edu/lro/lro-l-lola-3-rdr-v1/lrolol_1xxx/data/sldem2015/tiles/float_img/"
-
-        def _get_dem_file_suffix(pds_file_resolution, location, boundary_offset, dem_src):
-            if location[0] < 0:
-                location = (location[0] + 360, location[1])
-            if dem_src == "sldem":
-                if pds_file_resolution == 512:
-                    dlon = 45
-                    dlat = 30
-                elif pds_file_resolution == 256:
-                    dlon = 120
-                    dlat = 60
-            elif dem_src == "ldem":
-                if pds_file_resolution == 512:
-                    dlon = 90
-                    dlat = 45
-                elif pds_file_resolution == 256:
-                    dlon = 180
-                    dlat = 90
-            else:
-                raise ValueError("invalid dem_src. Must be 'sldem' or 'ldem'")
-
-            latdir = "n" if location[1] + boundary_offset[1] * dlat > 0 else "s"
-            latval = np.abs(location[1] / dlat) + boundary_offset[1]
-            if latdir == "n":
-                latlo = int(np.ceil(latval - 1) * dlat)
-                lathi = int(latlo + dlat)
-            else:
-                lathi = int(np.floor(latval + 1) * dlat)
-                latlo = int(lathi - dlat)
-
-            lonval = np.abs(location[0] / dlon) + boundary_offset[0]
-
-            # Pole crossing, so flip the longitudes by 180 degrees
-            if lathi > 90 or latlo > 90:
-                lathi = 90
-                latlo = lathi - dlat
-                lonval += 180 / dlon
-
-            lonlo = int(np.floor(lonval) * dlon) % 360
-            lonhi = int(lonlo + dlon)
-
-            # Check to make sure the lo and hi values are in the right direction
-            if (latdir.upper() == "N" and latlo > lathi) or (latdir.upper() == "S" and latlo < lathi):
-                tmp = latlo
-                latlo = lathi
-                lathi = tmp
-
-            if pds_file_resolution == 512 or dem_src == "ldem":
-                return f"{latlo:02d}{latdir.lower()}_{lathi:02d}{latdir.lower()}_{lonlo:03d}_{lonhi:03d}"
-            elif pds_file_resolution == 256:
-                return f"{latlo:d}{latdir.lower()}_{lathi:d}{latdir.lower()}_{lonlo:03d}_{lonhi:03d}"
-
-        if dem_src == "sldem":
-            if pds_file_resolution >= 256:
-                url = f"{sldem_tile_url}sldem2015_{pds_file_resolution:d}_{_get_dem_file_suffix(pds_file_resolution=pds_file_resolution, location=location, boundary_offset=boundary_offset, dem_src=dem_src)}_float.xml"
-            elif pds_file_resolution == 128:
-                url = f"{sldem_global_url}sldem2015_{pds_file_resolution:d}_60s_60n_000_360_float.xml"
-        elif dem_src == "ldem":
-            if pds_file_resolution >= 256:
-                url = f"{lola_cylindrical_url}ldem_{pds_file_resolution:d}_{_get_dem_file_suffix(pds_file_resolution=pds_file_resolution, location=location, boundary_offset=boundary_offset, dem_src=dem_src)}_float.xml"
-            else:
-                url = f"{lola_cylindrical_url}ldem_{pds_file_resolution:d}_float.xml"
-        else:
-            raise ValueError("invalid dem_src. Must be 'sldem' or 'ldem'")
-
-        return url
 
     @staticmethod
     def get_lola_cylindrical_files_from_pds(
         resolution: FloatLike, lat_range: PairOfFloats, lon_range: PairOfFloats
-    ) -> tuple[list[str], int]:
+    ) -> tuple[list[str], float]:
         """
         Retrieve the appropriate cylindrically projected LOLA DEM file url or list of urls for a given location and resolution from the PDS.
 
@@ -413,39 +345,12 @@ class DataComposer(AbstractContextManager):
         lon_range : tuple of float, optional
             The (min_lon, max_lon) in degrees of the local region.
         """
-        AVAILABLE_RESOLUTIONS = [4, 16, 64, 128, 256, 512]  #  pix / deg
-        diffs = [abs(resolution - res) for res in AVAILABLE_RESOLUTIONS]
-        pds_file_resolution = AVAILABLE_RESOLUTIONS[np.argmin(diffs)]
-        pix = convert_deg2m_res(pds_file_resolution, radius=LOLA_LUNAR_RADIUS)
-
-        lat_min, lat_max = lat_range
-        lon_min, lon_max = lon_range
-        center = ((lon_min + lon_max) / 2.0, (lat_min + lat_max) / 2.0)
-        if pds_file_resolution >= 256 and abs(lat_min) <= 60.0 and abs(lat_max) <= 60.0:
-            dem_src = "sldem"
-        else:
-            dem_src = "ldem"
-
-        # First, retrive the file for the centerpoint:
-        filelist = [
-            DataComposer._get_lola_cylindrical_url_from_pds(
-                pds_file_resolution=pds_file_resolution, location=center, dem_src=dem_src
-            )
-        ]
-        if pds_file_resolution >= 256:
-            combo = [(lon_min, lat_min), (lon_min, lat_max), (lon_max, lat_min), (lon_max, lat_max)]
-
-            for loc in combo:
-                f = DataComposer._get_lola_cylindrical_url_from_pds(
-                    pds_file_resolution=pds_file_resolution, location=loc, dem_src=dem_src
-                )
-                if f not in filelist:
-                    filelist.append(f)
-
-        return filelist, pix
+        return surface_bindings.lola_cylindrical_files(
+            float(resolution), (float(lat_range[0]), float(lat_range[1])), (float(lon_range[0]), float(lon_range[1]))
+        )
 
     @staticmethod
-    def get_lola_polar_files_from_pds(resolution: FloatLike, lat_range: PairOfFloats) -> tuple[list[str], int]:
+    def get_lola_polar_files_from_pds(resolution: FloatLike, lat_range: PairOfFloats) -> tuple[list[str], float]:
         """
         Retrieve the appropriate polar projected LOLA DEM file url for a given location and resolution from the PDS.
 
@@ -457,43 +362,14 @@ class DataComposer(AbstractContextManager):
             The (min_lat, max_lat) in degrees of the local region.
 
         """
-        src_url = "https://pds-geosciences.wustl.edu/lro/lro-l-lola-3-rdr-v1/lrolol_1xxx/data/lola_gdr/polar/float_img/"
-
-        AVAILABLE_RESOLUTIONS = [400, 240, 200, 120, 100, 80, 60, 40, 30, 20, 10, 5]
-        MIN_LAT = [45, 60, 45, 60, 45, 80, 60, 80, 75, 80, 85, 87.5]
-
-        if lat_range[0] > 0:
-            pole = "n"
-            min_lat_index = 0  # in the northern hemisphere, the minimum latitude defines coverage
-        else:
-            pole = "s"
-            min_lat_index = 1  # in the southern hemisphere, the maximum latitude defines coverage
-        combo = [
-            (res, minlat)
-            for res, minlat in zip(AVAILABLE_RESOLUTIONS, MIN_LAT, strict=True)
-            if abs(lat_range[min_lat_index]) >= minlat
-        ]
-        if len(combo) == 0:
-            raise ValueError("No available LOLA polar DEM files cover the requested latitude range.")
-
-        valid_resolutions, valid_min_lat = zip(*combo, strict=True)
-
-        diffs = [abs(resolution - res) for res in valid_resolutions]
-        pds_file_resolution = valid_resolutions[np.argmin(diffs)]
-        pds_lat_min = valid_min_lat[np.argmin(diffs)]
-        if pds_lat_min == 87.5:
-            pds_lat_min = 875
-        filename = f"ldem_{pds_lat_min:d}{pole}_{pds_file_resolution:d}m"
-        url = f"{src_url}{filename}_float.xml"
-
-        return [url], pds_file_resolution
+        return surface_bindings.lola_polar_files(float(resolution), (float(lat_range[0]), float(lat_range[1])))
 
     @staticmethod
     def get_lola_dem_file_list(
         pix: FloatLike,
         lat_range: PairOfFloats,
         lon_range: PairOfFloats,
-    ) -> tuple[list[str], int]:
+    ) -> tuple[list[str], float]:
         """
         Determine the set of LOLA DEM files needed to cover the local region.
 
@@ -506,15 +382,9 @@ class DataComposer(AbstractContextManager):
         lon_range : PairOfFloats, optional
             The (min_lon, max_lon) in degrees of the local region.
         """
-        target_pds_resolution = convert_deg2m_res(pix, radius=LOLA_LUNAR_RADIUS)
-        if target_pds_resolution > 10 and (
-            (lat_range[0] < -60 and lat_range[1] < -60) or (lat_range[0] > 60 and lat_range[1] > 60)
-        ):  # Use polar files high latitude, high resolution regions.
-            return DataComposer.get_lola_polar_files_from_pds(pix, lat_range=lat_range)
-        else:  # Use cylindrical for all other cases
-            return DataComposer.get_lola_cylindrical_files_from_pds(
-                resolution=target_pds_resolution, lat_range=lat_range, lon_range=lon_range
-            )
+        return surface_bindings.lola_dem_file_list(
+            float(pix), (float(lat_range[0]), float(lat_range[1])), (float(lon_range[0]), float(lon_range[1]))
+        )
 
     def populate_with_lola_data(self, pix: FloatLike | None = None):
         """
@@ -613,5 +483,3 @@ class DataComposer(AbstractContextManager):
         if value < 0 or value > 5:
             raise ValueError("resampling order must be an integer between 0 and 5")
         self._resampling_order = value
-
-

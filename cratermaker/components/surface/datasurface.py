@@ -8,6 +8,7 @@ import numpy as np
 import xarray as xr
 from numpy.typing import ArrayLike, NDArray
 
+from cratermaker.bindings import surface_bindings
 from cratermaker.components.surface import DataComposer, Surface
 from cratermaker.components.surface.hireslocal import HiResLocalSurface
 from cratermaker.components.target import Target
@@ -265,10 +266,6 @@ class DataSurface(HiResLocalSurface):
             # Read the data within the window
             elevation = src.read(1, window=window) * scale_factor
             mask_nodata = (elevation != src.nodata) & (~np.isnan(elevation)) & (~np.isinf(elevation))
-            if np.any(~mask_nodata):
-                # elevation = np.ma.masked_where(~mask_nodata, elevation)
-                # elevation = fillnodata(elevation)
-                elevation = np.where(mask_nodata, elevation, np.nanmean(elevation))
 
             # Preserve the window grid and affine for later interpolation
             window_transform = src.window_transform(window)
@@ -585,13 +582,9 @@ class DataSurface(HiResLocalSurface):
             # If the superdomain has not been set yet, we will defer setting this until later
             if getattr(self, "_superdomain_scale_factor", None) is None:
                 return
-            min_global_pix = np.pi / 180.0 * self.target.radius / 128.0
-            sdpix = self.superdomain_scale_factor * self.pix / 10.0
-            if sdpix < min_global_pix:
-                sdpix = min_global_pix
-            self.superdomain_dem_file = DataComposer.get_lola_dem_file_list(pix=sdpix, lat_range=(-90, 90), lon_range=(-180, 180))[
-                0
-            ][0]
+            self.superdomain_dem_file = surface_bindings.default_superdomain_dem_url(
+                float(self.superdomain_scale_factor), float(self.pix), float(self.target.radius)
+            )
             return
         if not isinstance(value, (str, Path)):
             raise TypeError("'superdomain_dem_file' must be a strings or Path objects, or None.")

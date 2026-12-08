@@ -1034,6 +1034,36 @@ class surface_bindings:
         body_radius_m: float,
     ) -> tuple[float, float, float, float]: ...
     @staticmethod
+    def lola_cylindrical_url(
+        pds_file_resolution: int,
+        location: tuple[float, float],
+        boundary_offset: tuple[int, int] = (0, 0),
+        dem_src: str = "sldem",
+    ) -> str: ...
+    @staticmethod
+    def lola_cylindrical_files(
+        resolution: float,
+        lat_range: tuple[float, float],
+        lon_range: tuple[float, float],
+    ) -> tuple[list[str], float]: ...
+    @staticmethod
+    def lola_polar_files(
+        resolution: float,
+        lat_range: tuple[float, float],
+    ) -> tuple[list[str], float]: ...
+    @staticmethod
+    def lola_dem_file_list(
+        pix: float,
+        lat_range: tuple[float, float],
+        lon_range: tuple[float, float],
+    ) -> tuple[list[str], float]: ...
+    @staticmethod
+    def default_superdomain_dem_url(
+        superdomain_scale_factor: float,
+        pix: float,
+        target_radius: float,
+    ) -> str: ...
+    @staticmethod
     def compute_face_bins(
         face_area: NDArray[np.float64],
     ) -> tuple[list[NDArray[np.int64]], list[float], list[int], list[int]]: ...

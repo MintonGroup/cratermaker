@@ -44,8 +44,12 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var base_rgb: vec3<f32>;
-    if (in.scalar < -1.0e30) {
+    if (in.scalar < -1.0e34) {
+        // Reference globe (`REF_GLOBE_SENTINEL_SCALAR`).
         base_rgb = vec3<f32>(0.18, 0.18, 0.18);
+    } else if (in.scalar < -1.0e30) {
+        // No data (`NO_DATA_SCALAR`): shaded, uncoloured surface.
+        base_rgb = vec3<f32>(0.62, 0.62, 0.62);
     } else {
         let t = clamp((in.scalar - u.scalar_range.x) * u.scalar_range.y, 0.0, 1.0);
         base_rgb = textureSampleLevel(lut_tex, lut_sampler, vec2<f32>(t, 0.5), 0.0).rgb;

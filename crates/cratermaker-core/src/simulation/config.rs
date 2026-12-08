@@ -462,6 +462,35 @@ pub struct SubsurfaceDepositSpec {
     pub shape: RegionShape,
 }
 
+/// What a raster sampled onto the mesh is written to.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum RasterTarget {
+    /// Face and node elevation (`m`; rasters in kilometres are converted).
+    Elevation,
+    /// A named face data layer, created (filled with 0) if it does not exist yet. `long_name` and
+    /// `units` are recorded only when the layer is created.
+    DataLayer {
+        name: String,
+        long_name: Option<String>,
+        units: Option<String>,
+    },
+}
+
+/// Sample one or more georeferenced rasters (local paths or http(s)/ftp URLs, which are read in
+/// ranges through GDAL's `/vsicurl/`) onto the mesh points inside `region`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RasterApplySpec {
+    /// Rasters in order: where they overlap, a later one wins.
+    pub sources: Vec<String>,
+    pub target: RasterTarget,
+    pub region: RegionShape,
+    /// Replace the old values (`true`) or add to them (`false`). Points no raster covers keep
+    /// their old values either way.
+    pub overwrite: bool,
+    /// B-spline order of the resampling, 0 (nearest) to 5, as in `scipy.ndimage.map_coordinates`.
+    pub resampling_order: u8,
+}
+
 /// Subsurface composition tracker configuration (`Subsurface` section).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SubsurfaceConfig {
