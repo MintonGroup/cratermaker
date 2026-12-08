@@ -31,13 +31,34 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: cibw-*
+          pattern: cibw-gui-wheel-*
+          path: dist-gui
+          merge-multiple: true
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: cibw-wheels-*
           path: dist
           merge-multiple: true
 
-      - name: List distribution artifacts
-        run: ls -lh dist/
-
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - uses: actions/download-artifact@v8
         with:
+          name: cibw-sdist
+          path: dist
+
+      - name: List distribution artifacts
+        run: ls -lh dist-gui/ dist/
+
+      # Publish cratermaker-gui first so the exact-pinned `cratermaker[gui]` extra is resolvable as soon as
+      # cratermaker appears on PyPI (and any GUI publisher error aborts before publishing cratermaker).
+      - name: Publish cratermaker-gui wheels to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist-gui/
+          skip-existing: true
+
+      - name: Publish cratermaker wheels & sdist to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
           skip-existing: true

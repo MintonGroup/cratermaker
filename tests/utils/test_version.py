@@ -52,6 +52,16 @@ class TestVersioning(unittest.TestCase):
             self.assertIn('gui = ["cratermaker-gui==2026.11.1-a0"]', (root / "pyproject.toml").read_text(encoding="utf-8"))
             set_version_mod.write_version_files(repo_root=root, update_cargo=True, explicit_version="2026.11.2")
             self.assertIn('gui = ["cratermaker-gui==2026.11.2"]', (root / "pyproject.toml").read_text(encoding="utf-8"))
+            # Raw Git tag overrides (e.g. github.event.release.tag_name) are normalized consistently across all files
+            tagged = set_version_mod.write_version_files(
+                repo_root=root,
+                update_cargo=True,
+                explicit_version="v2026.12.1-alpha",
+            )
+            self.assertEqual(tagged, "2026.12.1-a0")
+            self.assertIn('"2026.12.1-a0"', (root / "cratermaker" / "_version.py").read_text(encoding="utf-8"))
+            self.assertIn('version = "2026.12.1-a0"', (root / "Cargo.toml").read_text(encoding="utf-8"))
+            self.assertIn('gui = ["cratermaker-gui==2026.12.1-a0"]', (root / "pyproject.toml").read_text(encoding="utf-8"))
 
     def test_git_repo_without_version_file_and_shallow_tagless_clone(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:

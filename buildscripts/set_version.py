@@ -24,6 +24,7 @@ _version_utils = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_version_utils)
 FALLBACK_VERSION = _version_utils.FALLBACK_VERSION
 git_version = _version_utils.git_version
+normalize_git_describe = _version_utils.normalize_git_describe
 to_cargo_semver = _version_utils.to_cargo_semver
 
 
@@ -33,7 +34,7 @@ def write_version_files(
     update_cargo: bool = False,
     explicit_version: str | None = None,
 ) -> str:
-    version = explicit_version or git_version(repo_root) or FALLBACK_VERSION
+    version = normalize_git_describe(explicit_version) if explicit_version else (git_version(repo_root) or FALLBACK_VERSION)
     version_file = repo_root / "cratermaker" / "_version.py"
     version_file.write_text(f'__version__ = version = "{version}"\n', encoding="utf-8")
     print(f"Wrote {version_file} with version: {version}")
