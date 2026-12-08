@@ -1173,6 +1173,54 @@ class TestRealMoon(unittest.TestCase):
             self.assertEqual(c_moon.morphology_type, "simple")
             self.assertNotEqual(c_earth.morphology_type, "simple")
 
+    def test_rough_terrain_pre_crater_diffusion_clean_cavity(self):
+        """Pre-crater diffusion degrades pre-impact terrain first without leaving diffusion ghosts on a fresh complex floor."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            for do_rays in (False, True):
+                sim = Simulation(
+                    sim_dir=f"{simdir}/rays_{int(do_rays)}",
+                    surface="hireslocal",
+                    morphology="basicmoon",
+                    local_location=(0.0, 0.0),
+                    local_radius=60e3,
+                    resolution=1000.0,
+                    do_rays=do_rays,
+                    do_slope_collapse=False,
+                    conserve_volume=True,
+                    deg_kd1=500.0,
+                    fe=2.5,
+                    overwrite=True,
+                    seed=7,
+                    save_observed=False,
+                    save_emplaced=False,
+                )
+                # Emplace a small older crater right at the center before the larger complex crater forms over it
+                sim.emplace(diameter=8e3, location=(0.0, 0.0), monte_carlo=False)
+                vol_before = float(np.dot(sim.surface.face_elevation, sim.surface.face_area))
+
+                sim.emplace(
+                    diameter=30e3,
+                    location=(0.0, 0.0),
+                    morphology_type="complex",
+                    floor_radius=8e3,
+                    floor_blend=0.0,
+                    peak_height=0.0,
+                    floor_tilt=0.0,
+                    monte_carlo=False,
+                )
+                vol_after = float(np.dot(sim.surface.face_elevation, sim.surface.face_area))
+                self.assertLess(abs(vol_after - vol_before), 1e3)
+
+                local = sim.surface.local
+                dists = sim.surface.compute_distances(
+                    np.column_stack([local.face_lon, local.face_lat]),
+                    (0.0, 0.0),
+                )
+                floor_elev = np.asarray(local.face_elevation)[dists < 7e3]
+                self.assertGreater(floor_elev.size, 10)
+                self.assertLess(np.ptp(floor_elev), 1e-6)
+                sim.close()
+
 
 if __name__ == "__main__":
     unittest.main()
