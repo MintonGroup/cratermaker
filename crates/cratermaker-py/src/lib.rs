@@ -30,7 +30,8 @@ mod cratermaker {
             PyDepthCountModel, completeness_diameter, compute_count_errors, compute_cumulative,
             compute_differential, compute_hartmann, compute_relative,
             cumulative_stencil_to_presentation, equilibrium_models, geometric_saturation_sfd,
-            make_diameter_bins, measure_crater, normalize_presentation, r_to_csfd_quadrature_nodes,
+            make_diameter_bins, measure_crater, measure_morphometry_batch,
+            measure_morphometry_region, normalize_presentation, r_to_csfd_quadrature_nodes,
             tally_craters, validate_sfd_method,
         };
         #[pymodule_export]

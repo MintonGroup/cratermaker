@@ -13,6 +13,8 @@ __version__ = get_version()
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "Counting": ("cratermaker.components.counting", "Counting"),
+    "MeasuredMorphometry": ("cratermaker.components.counting", "MeasuredMorphometry"),
+    "MeasuredMorphometryBatch": ("cratermaker.components.counting", "MeasuredMorphometryBatch"),
     "Crater": ("cratermaker.components.crater", "Crater"),
     "Morphology": ("cratermaker.components.morphology", "Morphology"),
     "Production": ("cratermaker.components.production", "Production"),
@@ -34,6 +36,8 @@ __all__ = [
     "Simulation",
     "Rng",
     "Crater",
+    "MeasuredMorphometry",
+    "MeasuredMorphometryBatch",
     "LocalSurface",
     "cleanup",
     "CratermakerTheme",

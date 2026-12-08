@@ -52,6 +52,56 @@ const MAX_BEARINGS: usize = 720;
 const OUTLINE_CLIP: f64 = 3.0;
 const OUTLINE_ITERATIONS: usize = 5;
 
+/// Fitted Fourier outline of a crater's rim crest as a dimensionless multiple of `reference_radius`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RimOutline {
+    /// Highest azimuthal wavenumber retained in `coef`.
+    pub kmax: usize,
+    /// Fourier coefficients `[c0, a1, b1, ..., ak, bk]` of `ln(R_crest(theta) / reference_radius)`.
+    pub coef: Vec<f64>,
+    /// Robust scatter (`1.4826 * MAD`) of `ln(R_crest)` residuals across valid bearings.
+    pub azimuthal_ln_rms: f64,
+    /// Number of azimuthal bearing bins with valid rim data.
+    pub n_valid_bearings: usize,
+}
+
+impl RimOutline {
+    /// Dimensionless rim radius `R_crest(bearing_rad) / reference_radius` at `bearing_rad` (radians clockwise from north).
+    #[inline]
+    pub fn eval_scale(&self, bearing_rad: f64) -> f64 {
+        if self.coef.is_empty() {
+            return 1.0;
+        }
+        let mut v = self.coef[0];
+        for k in 1..=self.kmax {
+            if 2 * k < self.coef.len() {
+                v += self.coef[2 * k - 1] * (k as f64 * bearing_rad).cos()
+                    + self.coef[2 * k] * (k as f64 * bearing_rad).sin();
+            }
+        }
+        v.exp()
+    }
+
+    /// Purely azimuthal warp factor `R_geom / R_crest(bearing_rad) = exp(-sum_{k>=1} ...)`.
+    ///
+    /// Multiplying a face's radial distance `d` by `warp_factor(bearing_rad)` straightens lobate or polygonal
+    /// rim outlines onto a circle of radius `R_geom` while remaining identically `1.0` on axisymmetric craters.
+    #[inline]
+    pub fn warp_factor(&self, bearing_rad: f64) -> f64 {
+        if self.coef.len() < 3 || self.kmax == 0 {
+            return 1.0;
+        }
+        let mut v = 0.0;
+        for k in 1..=self.kmax {
+            if 2 * k < self.coef.len() {
+                v += self.coef[2 * k - 1] * (k as f64 * bearing_rad).cos()
+                    + self.coef[2 * k] * (k as f64 * bearing_rad).sin();
+            }
+        }
+        (-v).exp()
+    }
+}
+
 /// A crater measured from the topography around it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RimMeasurement {
@@ -247,7 +297,7 @@ fn max_azimuthal_gap(theta: &[f64], rows: &[usize]) -> f64 {
 
 /// Solve the linear least-squares problem $\min_x \|A x - b\|_2$ ($m \ge p$) via column-pivoted Householder QR,
 /// truncating numerical rank at `rtol * |R_{0,0}|`.
-fn qr_least_squares(mut a: Array2<f64>, mut b: Vec<f64>, rtol: f64) -> Option<Vec<f64>> {
+pub(super) fn qr_least_squares(mut a: Array2<f64>, mut b: Vec<f64>, rtol: f64) -> Option<Vec<f64>> {
     let (m, p) = a.dim();
     if m < p || b.len() != m || p == 0 {
         return None;
@@ -416,6 +466,26 @@ pub fn measure_rim(
     reference_radius: f64,
     multiring: bool,
 ) -> Result<RimMeasurement> {
+    measure_rim_with_outline(
+        elevation,
+        distance,
+        bearing,
+        pix,
+        reference_radius,
+        multiring,
+    )
+    .map(|(m, _)| m)
+}
+
+/// Measure the rim crest, rim height, floor elevation, and Fourier rim outline [`RimOutline`] of a crater.
+pub fn measure_rim_with_outline(
+    elevation: &[f64],
+    distance: &[f64],
+    bearing: &[f64],
+    pix: f64,
+    reference_radius: f64,
+    multiring: bool,
+) -> Result<(RimMeasurement, RimOutline)> {
     if !(reference_radius > 0.0 && reference_radius.is_finite() && pix > 0.0 && pix.is_finite()) {
         return Err(CratermakerError::InvalidInput(
             "the reference radius and face size must be positive and finite".into(),
@@ -527,12 +597,27 @@ pub fn measure_rim(
     .ok_or_else(|| {
         CratermakerError::ConvergenceFailure("the outline of the rim could not be fitted".into())
     })?;
-    let outline = |t: f64| -> f64 {
-        let mut v = coef[0];
-        for k in 1..=kmax {
-            v += coef[2 * k - 1] * (k as f64 * t).cos() + coef[2 * k] * (k as f64 * t).sin();
-        }
-        v.exp()
+    let mut abs_ln_res: Vec<f64> = theta
+        .iter()
+        .zip(&log_crest)
+        .map(|(&t, &lc)| {
+            let mut pred = coef[0];
+            for k in 1..=kmax {
+                pred += coef[2 * k - 1] * (k as f64 * t).cos() + coef[2 * k] * (k as f64 * t).sin();
+            }
+            (lc - pred).abs()
+        })
+        .collect();
+    let azimuthal_ln_rms = if abs_ln_res.is_empty() {
+        0.0
+    } else {
+        1.4826 * median(&mut abs_ln_res)
+    };
+    let rim_outline = RimOutline {
+        kmax,
+        coef,
+        azimuthal_ln_rms,
+        n_valid_bearings: valid.len(),
     };
 
     // The mean profile in fractions of the crest radius, from the unsmoothed grid
@@ -541,7 +626,7 @@ pub fn measure_rim(
     let mut floor_profile = vec![0.0; n_rho];
     let mut rim_height = 0.0;
     for (&i, &t) in valid.iter().zip(&theta) {
-        let crest = outline(t);
+        let crest = rim_outline.eval_scale(t);
         let row = grid.row(i);
         rim_height += interpolate(row, crest / grid.radial_spacing);
         for (m, v) in floor_profile.iter_mut().enumerate() {
@@ -553,7 +638,7 @@ pub fn measure_rim(
         .iter()
         .map(|v| v / n)
         .fold(f64::INFINITY, f64::min);
-    let radius = reference_radius * coef[0].exp();
+    let radius = reference_radius * rim_outline.coef[0].exp();
     let rim_height = rim_height / n;
     if !(radius > 0.0
         && radius.is_finite()
@@ -564,11 +649,14 @@ pub fn measure_rim(
             "non-finite or non-positive rim measurement".into(),
         ));
     }
-    Ok(RimMeasurement {
-        radius,
-        rim_height,
-        floor_elevation,
-    })
+    Ok((
+        RimMeasurement {
+            radius,
+            rim_height,
+            floor_elevation,
+        },
+        rim_outline,
+    ))
 }
 
 #[cfg(test)]

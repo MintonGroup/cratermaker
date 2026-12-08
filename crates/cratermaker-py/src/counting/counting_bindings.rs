@@ -1,6 +1,11 @@
 //! PyO3 bindings for crater rim/floor measurement, recognition thresholds, and SFD statistics.
 
-use crate::convert::{PyCrater, getattr_optional, to_py_err};
+use crate::convert::{PyBasicMoonCrater, PyCrater, getattr_optional, to_py_err};
+use cratermaker_core::counting::morphometry::{
+    MeasuredMorphometry, MorphometryCraterInput, MorphometryMeasureOptions, infer_morphology_type,
+    measure_crater_morphometry_region as measure_crater_morphometry_region_rs,
+    measure_craters_morphometry_global as measure_craters_morphometry_global_rs,
+};
 use cratermaker_core::counting::rim::RimMeasurement;
 use cratermaker_core::counting::sfd::{
     DEFAULT_SASH_BINS_PER_DECADE, DEFAULT_SASH_GROWTH_RATE, DEFAULT_SASH_MIN_COUNT,
@@ -624,4 +629,379 @@ pub fn r_to_csfd_quadrature_nodes<'py>(
 ) -> ArrayPair<'py> {
     let (mids, widths) = py.detach(|| r_to_csfd_quadrature_nodes_rs(d_start, d_lim));
     (PyArray1::from_vec(py, mids), PyArray1::from_vec(py, widths))
+}
+
+fn extract_morphometry_crater_input(
+    obj: &Bound<'_, PyAny>,
+    seed_face: Option<usize>,
+    transition_diameter: f64,
+) -> PyResult<MorphometryCraterInput> {
+    let location: Option<(f64, f64)> = getattr_optional(obj, "location")?;
+    let (lon_deg, lat_deg) = location.ok_or_else(|| {
+        PyValueError::new_err("crater must have a non-None (lon, lat) location to be measured")
+    })?;
+    let id: Option<u64> = getattr_optional(obj, "id")?;
+    let morph_opt: Option<String> = getattr_optional(obj, "morphology_type")?;
+    let face_hint: Option<usize> = match seed_face {
+        Some(f) => Some(f),
+        None => getattr_optional::<i64>(obj, "_face_index")?
+            .or(getattr_optional::<i64>(obj, "face_index")?)
+            .and_then(|f| usize::try_from(f).ok()),
+    };
+
+    if let Ok(py_bmc) = obj.extract::<PyBasicMoonCrater>() {
+        let bmc: cratermaker_core::morphology::basicmoon::BasicMoonCrater = py_bmc.into();
+        let mtype = match morph_opt.as_deref() {
+            Some(s) if !s.is_empty() && s != "unknown" => s.to_string(),
+            _ => infer_morphology_type(bmc.diameter, transition_diameter).to_string(),
+        };
+        return Ok(MorphometryCraterInput {
+            id,
+            lon_deg,
+            lat_deg,
+            seed_face: face_hint,
+            morphology_type: mtype,
+            initial: bmc,
+        });
+    }
+
+    let diameter = getattr_optional::<f64>(obj, "diameter")?
+        .or_else(|| {
+            getattr_optional::<f64>(obj, "radius")
+                .ok()
+                .flatten()
+                .map(|r| 2.0 * r)
+        })
+        .ok_or_else(|| PyValueError::new_err("crater must define diameter or radius"))?;
+    let mut input = MorphometryCraterInput::from_nominal(
+        id,
+        lon_deg,
+        lat_deg,
+        diameter,
+        morph_opt.as_deref(),
+        transition_diameter,
+    );
+    input.seed_face = face_hint;
+    if let Some(v) = getattr_optional::<f64>(obj, "rim_height")? {
+        input.initial.rim_height = v;
+    }
+    if let Some(v) = getattr_optional::<f64>(obj, "rim_width")? {
+        input.initial.rim_width = v;
+    }
+    if let Some(v) = getattr_optional::<f64>(obj, "floor_elevation")? {
+        input.initial.floor_elevation = v;
+    }
+    if let Some(v) = getattr_optional::<f64>(obj, "floor_radius")? {
+        input.initial.floor_radius = v;
+    }
+    if let Some(v) = getattr_optional::<f64>(obj, "wall_curvature")? {
+        input.initial.wall_curvature = v;
+    }
+    if let Some(v) = getattr_optional::<f64>(obj, "floor_blend")? {
+        input.initial.floor_blend = v;
+    }
+    if let Some(v) = getattr_optional::<f64>(obj, "frac_ejrim")? {
+        input.initial.frac_ejrim = v;
+    }
+    if let Some(v) = getattr_optional::<f64>(obj, "ejprofile")? {
+        input.initial.ejprofile = v;
+    }
+    if let Some(v) = getattr_optional::<f64>(obj, "peak_height")? {
+        input.initial.peak_height = v;
+    }
+    if let Some(v) = getattr_optional::<f64>(obj, "peak_width")? {
+        input.initial.peak_width = v;
+    }
+    if let Some(v) = getattr_optional::<f64>(obj, "peak_ring_radius")? {
+        input.initial.peak_ring_radius = v;
+    }
+    if let Some(v) = getattr_optional::<f64>(obj, "floor_tilt")? {
+        input.initial.floor_tilt = v;
+    }
+    if let Some(v) = getattr_optional::<f64>(obj, "floor_tilt_bearing")? {
+        input.initial.floor_tilt_bearing = v;
+    }
+    Ok(input)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_morphometry_options(
+    fit_range: (f64, f64),
+    plane_annulus: (f64, f64),
+    n_radial_bins: usize,
+    warp_to_rim: bool,
+    tare_ejecta_in_plane: bool,
+    use_tags: bool,
+    require_tags: bool,
+    fit_rim: bool,
+    fit_vars: Option<Vec<String>>,
+) -> MorphometryMeasureOptions {
+    MorphometryMeasureOptions {
+        fit_range,
+        plane_annulus,
+        n_radial_bins,
+        warp_to_rim,
+        tare_ejecta_in_plane,
+        use_tags,
+        require_tags,
+        fit_rim,
+        fit_vars,
+    }
+}
+
+fn measured_morphometry_to_dict<'py>(
+    py: Python<'py>,
+    m: MeasuredMorphometry,
+) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    match m.crater_id {
+        Some(id) => d.set_item("crater_id", id)?,
+        None => d.set_item("crater_id", py.None())?,
+    }
+    d.set_item("location", (m.lon_deg, m.lat_deg))?;
+    d.set_item("morphology_type", m.morphology_type)?;
+    d.set_item("diameter", m.diameter)?;
+    d.set_item("diameter_std", m.diameter_std)?;
+    d.set_item("radius", m.radius)?;
+    d.set_item("radius_std", m.radius_std)?;
+    d.set_item("rim_height", m.rim_height)?;
+    d.set_item("rim_height_std", m.rim_height_std)?;
+    d.set_item("rim_width", m.rim_width)?;
+    d.set_item("rim_width_std", m.rim_width_std)?;
+    d.set_item("floor_elevation", m.floor_elevation)?;
+    d.set_item("floor_elevation_std", m.floor_elevation_std)?;
+    d.set_item("floor_radius", m.floor_radius)?;
+    d.set_item("floor_radius_std", m.floor_radius_std)?;
+    d.set_item("wall_curvature", m.wall_curvature)?;
+    d.set_item("wall_curvature_std", m.wall_curvature_std)?;
+    d.set_item("floor_blend", m.floor_blend)?;
+    d.set_item("floor_blend_std", m.floor_blend_std)?;
+    d.set_item("frac_ejrim", m.frac_ejrim)?;
+    d.set_item("frac_ejrim_std", m.frac_ejrim_std)?;
+    d.set_item("ejprofile", m.ejprofile)?;
+    d.set_item("ejprofile_std", m.ejprofile_std)?;
+    d.set_item("depth", m.depth)?;
+    d.set_item("depth_std", m.depth_std)?;
+    d.set_item("depth_to_diameter", m.depth_to_diameter)?;
+    d.set_item("depth_to_diameter_std", m.depth_to_diameter_std)?;
+    d.set_item("peak_height", m.peak_height)?;
+    d.set_item("peak_height_std", m.peak_height_std)?;
+    d.set_item("peak_width", m.peak_width)?;
+    d.set_item("peak_width_std", m.peak_width_std)?;
+    d.set_item("peak_ring_radius", m.peak_ring_radius)?;
+    d.set_item("peak_ring_radius_std", m.peak_ring_radius_std)?;
+    d.set_item("floor_tilt", m.floor_tilt)?;
+    d.set_item("floor_tilt_std", m.floor_tilt_std)?;
+    d.set_item("floor_tilt_bearing", m.floor_tilt_bearing)?;
+    d.set_item("floor_tilt_bearing_std", m.floor_tilt_bearing_std)?;
+    d.set_item("scarp_radius", m.scarp_radius)?;
+    d.set_item("scarp_radius_std", m.scarp_radius_std)?;
+    d.set_item("scarp_height", m.scarp_height)?;
+    d.set_item("scarp_height_std", m.scarp_height_std)?;
+    d.set_item("scarp_width", m.scarp_width)?;
+    d.set_item("scarp_width_std", m.scarp_width_std)?;
+    d.set_item("rms_misfit", m.rms_misfit)?;
+    d.set_item("rms_misfit_rel", m.rms_misfit_rel)?;
+    d.set_item("reference_plane", m.reference_plane)?;
+    d.set_item("plane_rms", m.plane_rms)?;
+    d.set_item("n_faces", m.n_faces)?;
+    d.set_item("n_tagged_faces", m.n_tagged_faces)?;
+    d.set_item("converged", m.converged)?;
+    d.set_item("radial_bins", PyArray1::from_owned_array(py, m.radial_bins))?;
+    d.set_item(
+        "binned_elevation",
+        PyArray1::from_owned_array(py, m.binned_elevation),
+    )?;
+    d.set_item("binned_std", PyArray1::from_owned_array(py, m.binned_std))?;
+    d.set_item(
+        "fitted_profile",
+        PyArray1::from_owned_array(py, m.fitted_profile),
+    )?;
+    Ok(d)
+}
+
+/// Measure all morphometric parameters of a single crater on an extracted region view.
+#[pyfunction]
+#[pyo3(signature = (
+    region,
+    crater,
+    *,
+    fit_range=(0.0, 2.5),
+    plane_annulus=(2.4, 3.0),
+    n_radial_bins=200,
+    warp_to_rim=true,
+    tare_ejecta_in_plane=true,
+    use_tags=true,
+    require_tags=false,
+    fit_rim=true,
+    fit_vars=None,
+    transition_diameter=cratermaker_core::scaling::LUNAR_TRANSITION_DIAMETER,
+))]
+#[allow(clippy::too_many_arguments)]
+pub fn measure_morphometry_region<'py>(
+    py: Python<'py>,
+    region: &Bound<'py, PyAny>,
+    crater: &Bound<'py, PyAny>,
+    fit_range: (f64, f64),
+    plane_annulus: (f64, f64),
+    n_radial_bins: usize,
+    warp_to_rim: bool,
+    tare_ejecta_in_plane: bool,
+    use_tags: bool,
+    require_tags: bool,
+    fit_rim: bool,
+    fit_vars: Option<Vec<String>>,
+    transition_diameter: f64,
+) -> PyResult<Bound<'py, PyDict>> {
+    let region_py = PyCountingRegion::from_py(region)?;
+    let view = region_py.as_view();
+    let input = extract_morphometry_crater_input(crater, None, transition_diameter)?;
+    let opts = build_morphometry_options(
+        fit_range,
+        plane_annulus,
+        n_radial_bins,
+        warp_to_rim,
+        tare_ejecta_in_plane,
+        use_tags,
+        require_tags,
+        fit_rim,
+        fit_vars,
+    );
+    let measured = py
+        .detach(|| measure_crater_morphometry_region_rs(&view, &input, &opts))
+        .map_err(to_py_err)?;
+    measured_morphometry_to_dict(py, measured)
+}
+
+/// Measure all morphometric parameters of a batch of craters in parallel directly from global surface arrays.
+#[pyfunction]
+#[pyo3(signature = (
+    craters,
+    face_elevation,
+    face_area,
+    face_lon,
+    face_lat,
+    face_face_connectivity,
+    surface_radius,
+    *,
+    crater_id_offsets=None,
+    crater_id_values=None,
+    allowed_faces=None,
+    seed_faces=None,
+    fit_range=(0.0, 2.5),
+    plane_annulus=(2.4, 3.0),
+    n_radial_bins=200,
+    warp_to_rim=true,
+    tare_ejecta_in_plane=true,
+    use_tags=true,
+    require_tags=false,
+    fit_rim=true,
+    fit_vars=None,
+    transition_diameter=cratermaker_core::scaling::LUNAR_TRANSITION_DIAMETER,
+))]
+#[allow(clippy::too_many_arguments)]
+pub fn measure_morphometry_batch<'py>(
+    py: Python<'py>,
+    craters: &Bound<'py, pyo3::types::PySequence>,
+    face_elevation: PyReadonlyArray1<'py, f64>,
+    face_area: PyReadonlyArray1<'py, f64>,
+    face_lon: PyReadonlyArray1<'py, f64>,
+    face_lat: PyReadonlyArray1<'py, f64>,
+    face_face_connectivity: PyReadonlyArray2<'py, i64>,
+    surface_radius: f64,
+    crater_id_offsets: Option<PyReadonlyArray1<'py, u64>>,
+    crater_id_values: Option<PyReadonlyArray1<'py, u64>>,
+    allowed_faces: Option<PyReadonlyArray1<'py, i64>>,
+    seed_faces: Option<PyReadonlyArray1<'py, i64>>,
+    fit_range: (f64, f64),
+    plane_annulus: (f64, f64),
+    n_radial_bins: usize,
+    warp_to_rim: bool,
+    tare_ejecta_in_plane: bool,
+    use_tags: bool,
+    require_tags: bool,
+    fit_rim: bool,
+    fit_vars: Option<Vec<String>>,
+    transition_diameter: f64,
+) -> PyResult<Vec<Option<Bound<'py, PyDict>>>> {
+    let n = craters.len()?;
+    let seeds_slice = match &seed_faces {
+        Some(arr) => {
+            let s = arr.as_slice()?;
+            if s.len() != n {
+                return Err(PyValueError::new_err(
+                    "seed_faces length must match craters length",
+                ));
+            }
+            Some(s)
+        }
+        None => None,
+    };
+
+    let mut inputs = Vec::with_capacity(n);
+    for k in 0..n {
+        let item = craters.get_item(k)?;
+        let sf = seeds_slice.and_then(|s| (s[k] >= 0).then_some(s[k] as usize));
+        inputs.push(extract_morphometry_crater_input(
+            &item,
+            sf,
+            transition_diameter,
+        )?);
+    }
+
+    let csr_slices: Option<(&[u64], &[u64])> = match (&crater_id_offsets, &crater_id_values) {
+        (Some(off), Some(val)) => Some((off.as_slice()?, val.as_slice()?)),
+        (None, None) => None,
+        _ => {
+            return Err(PyValueError::new_err(
+                "crater_id_offsets and crater_id_values must be provided together",
+            ));
+        }
+    };
+
+    let (elev, area, lon, lat) = (
+        face_elevation.as_array(),
+        face_area.as_array(),
+        face_lon.as_array(),
+        face_lat.as_array(),
+    );
+    let ff = face_face_connectivity.as_array();
+    let allowed = allowed_faces.as_ref().map(|a| a.as_array());
+    let opts = build_morphometry_options(
+        fit_range,
+        plane_annulus,
+        n_radial_bins,
+        warp_to_rim,
+        tare_ejecta_in_plane,
+        use_tags,
+        require_tags,
+        fit_rim,
+        fit_vars,
+    );
+
+    let batch = py
+        .detach(|| {
+            measure_craters_morphometry_global_rs(
+                &inputs,
+                &opts,
+                elev,
+                area,
+                lon,
+                lat,
+                ff,
+                csr_slices,
+                allowed,
+                surface_radius,
+            )
+        })
+        .map_err(to_py_err)?;
+
+    batch
+        .into_iter()
+        .map(|opt_m| {
+            opt_m
+                .map(|m| measured_morphometry_to_dict(py, m))
+                .transpose()
+        })
+        .collect()
 }

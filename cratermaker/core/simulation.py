@@ -1,6 +1,6 @@
 import difflib
 import inspect
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, Literal
 from warnings import warn
@@ -1348,6 +1348,34 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
         if "time" in kwargs:
             kwargs["time"] = coerce_time(kwargs["time"])
         return self.morphology.emplace(craters=craters, **kwargs)
+
+    def measure_morphometry(
+        self,
+        crater: Crater | Sequence[Crater] | int | None = None,
+        **kwargs: Any,
+    ):
+        """
+        Measure topographic morphometric parameters of emplaced/observed craters or user-supplied crater object(s).
+
+        Parameters
+        ----------
+        crater : Crater, Sequence[Crater], int, or None, optional
+            - ``None`` (default): Measure saved craters in ``self.counting`` (``source="emplaced"`` by default)
+              and return a :py:class:`~cratermaker.components.counting.MeasuredMorphometryBatch`.
+            - ``Crater`` or ``int``: Measure a single crater object or saved ``crater_id`` and return a
+              :py:class:`~cratermaker.components.counting.MeasuredMorphometry`.
+            - ``Sequence[Crater]``: Measure a sequence of craters in parallel and return a
+              :py:class:`~cratermaker.components.counting.MeasuredMorphometryBatch`.
+        **kwargs : Any
+            Keyword arguments forwarded to :py:meth:`~cratermaker.components.counting.Counting.measure_morphometry`
+            (e.g. ``source``, ``fit_range``, ``plane_annulus``, ``n_radial_bins``, ``warp_to_rim``, ``use_tags``,
+            ``fit_vars``, ``update_crater``).
+
+        Returns
+        -------
+        MeasuredMorphometry or MeasuredMorphometryBatch
+        """
+        return self.counting.measure_morphometry(crater=crater, **kwargs)
 
     def save(self, **kwargs: Any) -> None:
         """

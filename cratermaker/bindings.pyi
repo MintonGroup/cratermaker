@@ -69,6 +69,47 @@ class counting_bindings:
     @staticmethod
     def measure_crater(region: Any, crater: Any) -> tuple[float, float, float]: ...
     @staticmethod
+    def measure_morphometry_region(
+        region: Any,
+        crater: Any,
+        *,
+        fit_range: tuple[float, float] = (0.0, 2.5),
+        plane_annulus: tuple[float, float] = (2.4, 3.0),
+        n_radial_bins: int = 200,
+        warp_to_rim: bool = True,
+        tare_ejecta_in_plane: bool = True,
+        use_tags: bool = True,
+        require_tags: bool = False,
+        fit_rim: bool = True,
+        fit_vars: Sequence[str] | None = None,
+        transition_diameter: float = ...,
+    ) -> dict[str, Any]: ...
+    @staticmethod
+    def measure_morphometry_batch(
+        craters: Sequence[Any],
+        face_elevation: NDArray[np.float64],
+        face_area: NDArray[np.float64],
+        face_lon: NDArray[np.float64],
+        face_lat: NDArray[np.float64],
+        face_face_connectivity: NDArray[np.int64],
+        surface_radius: float,
+        *,
+        crater_id_offsets: NDArray[np.uint64] | None = None,
+        crater_id_values: NDArray[np.uint64] | None = None,
+        allowed_faces: NDArray[np.int64] | None = None,
+        seed_faces: NDArray[np.int64] | None = None,
+        fit_range: tuple[float, float] = (0.0, 2.5),
+        plane_annulus: tuple[float, float] = (2.4, 3.0),
+        n_radial_bins: int = 200,
+        warp_to_rim: bool = True,
+        tare_ejecta_in_plane: bool = True,
+        use_tags: bool = True,
+        require_tags: bool = False,
+        fit_rim: bool = True,
+        fit_vars: Sequence[str] | None = None,
+        transition_diameter: float = ...,
+    ) -> list[dict[str, Any] | None]: ...
+    @staticmethod
     def tally_craters(*args: Any, **kwargs: Any) -> dict[str, Any]: ...
     @staticmethod
     def completeness_diameter(min_face_area: float) -> float: ...

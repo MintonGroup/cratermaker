@@ -1462,6 +1462,33 @@ class Crater(_CraterGISMixin, _CraterIOMixin, ComponentBase, metaclass=_CraterMe
         """The direction of the projectile in degrees, measured clockwise from north. This is the same as `orientation`."""
         return self._fixed.projectile_direction
 
+    def measure_morphometry(self, surface: Any | None = None, **kwargs: Any):
+        """
+        Measure this crater's actual topographic morphometry on ``surface`` (or its attached morphology surface).
+
+        Parameters
+        ----------
+        surface : Surface or LocalSurface, optional
+            Surface or local region to evaluate. If ``None``, uses ``self.morphology.surface`` when available.
+        **kwargs : Any
+            Options forwarded to :py:meth:`~cratermaker.components.surface.Surface.measure_morphometry`.
+
+        Returns
+        -------
+        MeasuredMorphometry
+        """
+        morph = getattr(self, "morphology", None)
+        if surface is None and morph is not None:
+            surface = getattr(morph, "surface", None)
+        if surface is None:
+            raise ValueError(
+                "No surface is attached to this crater; pass surface=<Surface|LocalSurface> "
+                "or call sim.measure_morphometry(crater)."
+            )
+        if morph is not None and "morphology" not in kwargs:
+            kwargs["morphology"] = morph
+        return surface.measure_morphometry(self, **kwargs)
+
 
 
 import_components(__name__, __path__)

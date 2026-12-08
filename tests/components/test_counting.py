@@ -458,6 +458,124 @@ class TestCountingParquetStore(unittest.TestCase):
             c5._morphology_type = "unknown"
             self.assertNotAlmostEqual(c_moon.visibility_function(c5), c_earth.visibility_function(c5))
 
+    def test_measure_morphometry_emplaced_and_crater_arg(self):
+        """Native Rust morphometry tool accurately measures emplaced craters (Mode 1) and arbitrary Crater objects (Mode 2)."""
+        from cratermaker import MeasuredMorphometry, MeasuredMorphometryBatch, Simulation
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                target="Moon",
+                morphology="basicmoon",
+                surface="hireslocal",
+                sim_dir=simdir,
+                local_location=(0.0, 0.0),
+                local_radius=3200.0,
+                resolution=8.0,
+                overwrite=True,
+                seed=123,
+                do_slope_collapse=False,
+            )
+            crater = sim.crater(
+                name="rim_height_test",
+                diameter=1000.0,
+                location=(0.0, 0.0),
+                rim_height=41.0,
+                peak_height=0.0,
+                conserve_volume=False,
+            )
+            sim.emplace(crater, conserve_volume=False)
+
+            # Mode 1: batch measurement via save_emplaced + crater_id tags
+            batch = sim.measure_morphometry()
+            self.assertIsInstance(batch, MeasuredMorphometryBatch)
+            self.assertEqual(len(batch), 1)
+            fit = batch[0]
+            self.assertIsInstance(fit, MeasuredMorphometry)
+            self.assertGreater(fit.n_tagged_faces, 0)
+            self.assertAlmostEqual(fit.rim_height, 41.0, delta=0.35)
+            self.assertAlmostEqual(fit["rim_height"], fit.rim_height)
+            self.assertAlmostEqual(fit.floor_elevation, crater.floor_elevation, delta=0.6)
+            self.assertAlmostEqual(fit.radius, 500.0, delta=2.5)
+            self.assertAlmostEqual(fit.rim_width, crater.rim_width, delta=5.0)
+            self.assertAlmostEqual(fit.floor_radius, crater.floor_radius, delta=5.0)
+            self.assertAlmostEqual(fit.depth, 41.0 - crater.floor_elevation, delta=0.7)
+
+            # DataFrame and xarray exports
+            df = batch.to_dataframe()
+            self.assertEqual(len(df), 1)
+            self.assertIn("rim_height_std", df.columns)
+            ds = batch.to_xarray()
+            self.assertIn("rim_height", ds)
+
+            # Integer crater_id lookup + update_crater
+            fit_by_id = sim.measure_morphometry(int(crater.id), update_crater=True)
+            self.assertAlmostEqual(fit_by_id.rim_height, fit.rim_height, places=6)
+            self.assertAlmostEqual(crater.measured_radius, fit.radius, places=6)
+
+            # Mode 2: pass a plain base Crater (nominal guess, untagged id) to Surface, LocalSurface, and Crater
+            probe = Crater(diameter=1000.0, location=(0.0, 0.0))
+            fit_probe = sim.surface.measure_morphometry(probe)
+            self.assertEqual(fit_probe.n_tagged_faces, 0)
+            self.assertAlmostEqual(fit_probe.rim_height, 41.0, delta=0.35)
+            self.assertAlmostEqual(fit_probe.floor_elevation, crater.floor_elevation, delta=0.6)
+
+            region = sim.surface.extract_region(location=(0.0, 0.0), region_radius=1500.0)
+            fit_region = region.measure_morphometry(crater)
+            self.assertAlmostEqual(fit_region.rim_height, 41.0, delta=0.35)
+
+            fit_self = crater.measure_morphometry()
+            self.assertAlmostEqual(fit_self.rim_height, fit.rim_height, places=6)
+
+            rebuilt = fit.to_crater(morphology=sim.morphology)
+            self.assertAlmostEqual(rebuilt.rim_height, fit.rim_height, places=6)
+
+    def test_measure_morphometry_complex_peak_tilt_and_overlapping_tags(self):
+        """Complex craters recover central peak and floor tilt even when cookie-cut on the rim by a younger crater."""
+        from cratermaker import Simulation
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                target="Moon",
+                morphology="basicmoon",
+                surface="hireslocal",
+                sim_dir=simdir,
+                local_location=(0.0, 0.0),
+                local_radius=80_000.0,
+                resolution=500.0,
+                overwrite=True,
+                seed=77,
+                do_slope_collapse=False,
+            )
+            c_big = sim.crater(
+                diameter=50_000.0,
+                location=(0.0, 0.0),
+                rim_height=1020.0,
+                floor_elevation=-2300.0,
+                peak_height=880.0,
+                peak_width=2100.0,
+                floor_tilt=1.9,
+                floor_tilt_bearing=55.0,
+                conserve_volume=False,
+            )
+            sim.emplace(c_big, conserve_volume=False)
+
+            # Emplace a smaller younger crater directly on the eastern rim of `c_big`
+            east_loc = sim.surface.compute_location_from_distance_bearing(
+                distances=24_500.0, bearings=90.0, reference_location=(0.0, 0.0)
+            )
+            c_young = sim.crater(diameter=10_000.0, location=east_loc, conserve_volume=False)
+            sim.emplace(c_young, conserve_volume=False)
+
+            batch = sim.measure_morphometry()
+            self.assertEqual(len(batch), 2)
+            by_id = batch.by_id()
+            m_big = by_id[int(c_big.id)]
+            self.assertAlmostEqual(m_big.rim_height, 1020.0, delta=25.0)
+            self.assertAlmostEqual(m_big.floor_elevation, -2300.0, delta=35.0)
+            self.assertAlmostEqual(m_big.peak_height, 880.0, delta=45.0)
+            self.assertAlmostEqual(m_big.floor_tilt, 1.9, delta=0.15)
+            self.assertAlmostEqual(m_big.floor_tilt_bearing, 55.0, delta=4.0)
+
 
 if __name__ == "__main__":
     unittest.main()

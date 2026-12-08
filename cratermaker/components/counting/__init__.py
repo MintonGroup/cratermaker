@@ -9,6 +9,12 @@ from numpy.typing import ArrayLike, NDArray
 
 from cratermaker.bindings import basicmoon_bindings, counting_bindings
 from cratermaker.components.counting._export import _CountingExportMixin
+from cratermaker.components.counting._morphometry import (
+    MORPHOMETRY_PARAMETER_NAMES,
+    MeasuredMorphometry,
+    MeasuredMorphometryBatch,
+    _CountingMorphometryMixin,
+)
 from cratermaker.components.counting._plotting import (
     _CountingPlotMixin,
 )
@@ -37,7 +43,7 @@ _DEFAULT_DEG_GAMMA = float(getattr(basicmoon_bindings, "DEFAULT_DEG_GAMMA", 2.0)
 
 
 
-class Counting(_CountingStorageMixin, _CountingExportMixin, _CountingPlotMixin, ComponentBase):
+class Counting(_CountingStorageMixin, _CountingExportMixin, _CountingPlotMixin, _CountingMorphometryMixin, ComponentBase):
     """
     Base class for all crater counting models. It defines the interface for tallying the observable craters on a surface.
     """
@@ -742,5 +748,15 @@ def csfd_equilibrium(diameter: FloatLike | ArrayLike, f_geometric: float | str =
     res, _ = equilibrium_sfd(diameter, presentation="cumulative", model=f_geometric)
     return float(res.item()) if np.ndim(diameter) == 0 else res
 
+
+__all__ = [
+    "Counting",
+    "MeasuredMorphometry",
+    "MeasuredMorphometryBatch",
+    "MORPHOMETRY_PARAMETER_NAMES",
+    "R_to_CSFD",
+    "csfd_geometric_saturation",
+    "csfd_equilibrium",
+]
 
 import_components(__name__, __path__)

@@ -2,9 +2,16 @@
 //! and sharded Apache Parquet counting persistence.
 
 pub mod depthcount;
+pub mod morphometry;
 pub mod rim;
 pub mod sfd;
 pub mod storage;
+
+pub use morphometry::{
+    MeasuredMorphometry, MorphometryCraterInput, MorphometryMeasureOptions, infer_morphology_type,
+    measure_crater_morphometry_region, measure_craters_morphometry_global,
+    measure_craters_morphometry_global_cancellable,
+};
 
 use crate::crater::Crater;
 use crate::surface::{fit_reference_plane, point_distance_bearing_proj};
@@ -152,7 +159,7 @@ pub fn measure_crater_region(
 
 thread_local! {
     /// Generation-stamped visited array over global face indices for per-crater BFS reference-plane expansion.
-    static BFS_MARKS: RefCell<(Vec<u32>, u32)> = const { RefCell::new((Vec::new(), 0)) };
+    pub(super) static BFS_MARKS: RefCell<(Vec<u32>, u32)> = const { RefCell::new((Vec::new(), 0)) };
 }
 
 #[allow(clippy::too_many_arguments)]

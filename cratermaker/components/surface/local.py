@@ -2051,4 +2051,23 @@ class LocalSurface(_LocalSurfaceExportMixin, _LocalSurfaceRasterMixin, _LocalSur
         """
         return [v for v in self.uxds.variables if "n_node" in self.uxds[v].dims]
 
+    def measure_morphometry(self, crater: Any, **kwargs: Any):
+        """
+        Measure morphometric parameters for a ``Crater`` or sequence of ``Crater`` objects on this local region.
+
+        Parameters
+        ----------
+        crater : Crater or Sequence[Crater]
+            Crater object (or sequence of craters) specifying the center ``location`` and initial morphometry guess.
+        **kwargs : Any
+            Options forwarded to :py:meth:`~cratermaker.components.counting.Counting.measure_morphometry`.
+
+        Returns
+        -------
+        MeasuredMorphometry or MeasuredMorphometryBatch
+        """
+        from cratermaker.components.counting._morphometry import measure_surface_morphometry
+
+        return measure_surface_morphometry(self, crater, **kwargs)
+
 

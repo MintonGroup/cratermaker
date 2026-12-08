@@ -25,7 +25,7 @@
 Counting
 ========
 
-The :py:class:`~cratermaker.components.counting.Counting` component tracks craters emplaced onto a surface and evaluates which craters remain recognizable over the course of a landscape evolution run. During simulation runs, :py:meth:`~cratermaker.components.counting.Counting.tally` measures topographic rim crests and floor depths in parallel in Rust, while :py:meth:`~cratermaker.components.counting.depthcount.DepthCount.measure_degradation_state` evaluates the diffusive degradation state of individual craters.
+The :py:class:`~cratermaker.components.counting.Counting` component tracks craters emplaced onto a surface, evaluates which craters remain recognizable over the course of a landscape evolution run, and provides fast, full-profile topographic morphometry measurements. During simulation runs, :py:meth:`~cratermaker.components.counting.Counting.tally` measures topographic rim crests and floor depths in parallel in Rust, :py:meth:`~cratermaker.components.counting.depthcount.DepthCount.measure_degradation_state` evaluates the diffusive degradation state of individual craters, and :py:meth:`~cratermaker.components.counting.Counting.measure_morphometry` fits the complete suite of axisymmetric and 3-D crater morphometric parameters directly from surface topography.
 
 Tracking emplaced and observed craters
 --------------------------------------
@@ -51,6 +51,37 @@ The default counting component (:py:class:`~cratermaker.components.counting.dept
 
    where :math:`p_0` is a calibrated universal exponent and :math:`a(D)` is a continuous piecewise function of target-scaled crater diameter across the simple (:math:`114\text{ m} \le D \le 14.4\text{ km}` on the Moon, scaled by target transition diameter on other bodies) and non-simple (:math:`14.4\text{ km} \le D \le 650\text{ km}` lunar-equivalent) morphology regimes.
 3. **Visibility function** (:py:meth:`~cratermaker.components.counting.depthcount.DepthCount.visibility_function`): A crater is removed from ``observed`` once :math:`K \ge K_v`. By default, :math:`K_v` is evaluated directly from the calibrated :math:`K(d/d_0, D)` relation at the recognition cutoff: simple craters become unrecognizable when their measured depth-to-diameter reaches :math:`(d/D)_{\text{cutoff}} = 0.025` (a provisional value, half that of Minton et al., 2019 [#minton2019]_, pending a calibration against human crater counts), naturally capturing both the shallower initial depths of small simple craters (:math:`K_v / r^2 \approx 0.16` below :math:`114\text{ m}`, rising to :math:`0.22` at :math:`1\text{ km}` and :math:`0.24` at :math:`5\text{ km}`) and per-crater Monte Carlo depth scatter. Above :math:`D_{\text{tr}} = 14.4\text{ km}`, non-simple craters and basins—whose fresh :math:`d/D` falls below :math:`0.025` due to collapse and relaxation—transition continuously to a fractional relief retention cutoff. Passing an explicit ``Kv1`` uses the power-law form :math:`K_v = K_{v,1} r^\gamma`.
+
+
+Measuring full crater morphometry (``measure_morphometry``)
+-----------------------------------------------------------
+
+While :py:meth:`~cratermaker.components.counting.Counting.tally` measures only the rim-crest radius, rim height, and floor elevation needed for crater recognition during simulation runs, :py:meth:`~cratermaker.components.counting.Counting.measure_morphometry` (also exposed directly on :py:meth:`Simulation.measure_morphometry() <cratermaker.core.simulation.Simulation.measure_morphometry>`, :py:meth:`Surface.measure_morphometry() <cratermaker.components.surface.Surface.measure_morphometry>`, :py:meth:`LocalSurface.measure_morphometry() <cratermaker.components.surface.LocalSurface.measure_morphometry>`, and :py:meth:`Crater.measure_morphometry() <cratermaker.components.crater.Crater.measure_morphometry>`) fits the complete suite of axisymmetric and 3-D crater morphometric parameters directly in Rust without requiring an external fitting package:
+
+- **Measured parameters and 1-sigma uncertainties**: ``diameter``, ``radius``, ``rim_height``, ``rim_width``, ``floor_elevation``, ``floor_radius``, ``wall_curvature``, ``floor_blend``, ``frac_ejrim``, ``ejprofile``, ``depth``, ``depth_to_diameter``, ``peak_height``, ``peak_width``, ``peak_ring_radius``, ``floor_tilt``, ``floor_tilt_bearing``, ``scarp_radius``, ``scarp_height``, and ``scarp_width`` (each paired with a ``*_std`` uncertainty), plus ``rms_misfit``, ``rms_misfit_rel``, ``reference_plane``, ``plane_rms``, and radial profile arrays (``radial_bins``, ``binned_elevation``, ``binned_std``, ``fitted_profile``).
+- **Unbiased exterior reference plane & rim warping**: Fits a robust Tukey-biweight plane on an exterior annulus (:math:`2.4\,R`–:math:`3.0\,R` by default, adapting automatically on smaller regions) while jointly accounting for residual distal ejecta thickness so the vertical datum is never biased upward by the crater's rim or proximal ejecta. Azimuthal rim-outline warping (:math:`R_{\text{geom}} / R_{\text{crest}}(\theta)`) eliminates crest smearing on lobate or polygonal rims, and :math:`>4.5\sigma` azimuthal outlier filtering rejects pits from smaller superposed craters.
+- **Two execution modes**:
+
+  1. **Saved emplaced or observed catalog (Mode 1)**: When ``save_emplaced=True`` (the default on |Simulation|), calling ``sim.measure_morphometry()`` with no arguments evaluates all saved emplaced craters in parallel in Rust using their surviving ``crater_id`` face tags and initial morphometry guesses, returning a :py:class:`~cratermaker.components.counting.MeasuredMorphometryBatch` (a ``list`` subclass with ``.to_dataframe()``, ``.to_xarray()``, and ``.by_id()`` helpers). Passing an integer ``crater_id`` returns a single :py:class:`~cratermaker.components.counting.MeasuredMorphometry`.
+  2. **Explicit crater probe (Mode 2)**: Passing any |Crater| object (or sequence of craters) to ``sim.measure_morphometry(crater)``, ``surface.measure_morphometry(crater)``, ``region.measure_morphometry(crater)``, or ``crater.measure_morphometry()`` uses that crater's center ``location`` and initial parameter estimates (falling back to nominal scaling relations if only ``diameter`` and ``location`` are given), enabling direct measurement on synthetic surfaces or imported spacecraft DEMs (:py:class:`~cratermaker.components.surface.datasurface.DataSurface`).
+
+.. code-block:: python
+
+    from cratermaker import Crater, Simulation
+
+    sim = Simulation(surface="hireslocal", local_radius=3000.0, resolution=8.0)
+    crater = sim.emplace(diameter=1000.0, location=(0.0, 0.0))[0]
+
+    # Mode 1: batch-measure all emplaced craters using saved crater_id tags
+    batch = sim.measure_morphometry()
+    df = batch.to_dataframe()
+
+    # Mode 2: measure using an explicit Crater object (attribute or dict access)
+    probe = Crater(diameter=1000.0, location=(0.0, 0.0))
+    fit = sim.surface.measure_morphometry(probe)
+    print(f"Rim height: {fit.rim_height:.2f} ± {fit.rim_height_std:.2f} m")
+    print(f"Depth:      {fit['depth']:.2f} ± {fit['depth_std']:.2f} m")
+    fit.plot(plotfile="measured_profile.png", initial_crater=crater)
 
 
 More Counting examples

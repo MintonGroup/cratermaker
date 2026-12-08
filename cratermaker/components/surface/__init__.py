@@ -2567,6 +2567,26 @@ class Surface(ComponentBase):
         """
         return self._full().node_variables
 
+    def measure_morphometry(self, crater: Any, **kwargs: Any):
+        """
+        Measure morphometric parameters for a ``Crater`` or sequence of ``Crater`` objects on this surface.
+
+        Parameters
+        ----------
+        crater : Crater or Sequence[Crater]
+            Crater object (or sequence of craters) specifying the center ``location`` and initial morphometry guess.
+        **kwargs : Any
+            Options forwarded to :py:meth:`~cratermaker.components.counting.Counting.measure_morphometry`
+            (e.g. ``fit_range``, ``plane_annulus``, ``n_radial_bins``, ``warp_to_rim``, ``use_tags``, ``fit_vars``).
+
+        Returns
+        -------
+        MeasuredMorphometry or MeasuredMorphometryBatch
+        """
+        from cratermaker.components.counting._morphometry import measure_surface_morphometry
+
+        return measure_surface_morphometry(self, crater, **kwargs)
+
 
 
 

@@ -37,6 +37,20 @@ Size-frequency distribution functions
     R_to_CSFD
 
 
+Morphometry measurement containers
+==================================
+
+.. autoclass:: cratermaker.components.counting.MeasuredMorphometry
+    :members:
+    :undoc-members:
+    :no-index-entry:
+
+.. autoclass:: cratermaker.components.counting.MeasuredMorphometryBatch
+    :members:
+    :undoc-members:
+    :no-index-entry:
+
+
 .. currentmodule:: cratermaker.components.counting.depthcount
 
 **********
