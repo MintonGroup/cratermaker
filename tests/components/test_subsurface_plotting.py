@@ -16,6 +16,7 @@ from cratermaker import Production, Simulation
 from cratermaker.utils.plotting_utils import (
     AgeDistributionPlot,
     CorePlot,
+    CrossSectionPlot,
     SFDPlot,
     TransectPlot,
     resolve_isochron_ages,
@@ -246,6 +247,79 @@ class TestSubsurfacePlotting(unittest.TestCase):
             self.assertTrue(out_panels.exists() and out_panels.stat().st_size > 2000)
             self.assertEqual(len(axes), 5)
             plt.close(fig)
+
+    def test_extract_slice_and_cross_section_plots(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            sim = Simulation(
+                sim_dir=Path(td) / "cross_sec",
+                surface="hireslocal",
+                morphology="basicmoon",
+                local_location=(0.0, 0.0),
+                local_radius=200.0,
+                resolution=2.0,
+                subsurface=["composition"],
+                overwrite=True,
+                save_observed=False,
+                do_slope_collapse=False,
+                save_actions=[],
+                quiet=True,
+            )
+            comp = sim.subsurface.composition
+            comp.add_material("bedrock", bulk_density=2900.0, albedo=0.15)
+            comp.add_material("ejecta", bulk_density=2700.0, albedo=0.30)
+            comp.add_material("breccia", bulk_density=2800.0, albedo=0.22)
+            comp.set_basement("bedrock")
+            comp.set_deposit_materials(ejecta="ejecta", breccia="breccia")
+
+            sim.emplace(diameter=100.0, relative_location={"distance": 25.0, "bearing": 270.0}, monte_carlo=False)
+            s1 = sim.surface.extract_slice(bearing=90.0, max_distance=150.0)
+            self.assertGreater(s1["distance"].size, 20)
+            self.assertTrue(np.all(np.diff(s1["distance"]) >= 0.0))
+            self.assertTrue(np.all(np.abs(s1["distance"]) <= 150.0))
+            z1_orig = s1["face_elevation"].copy()
+
+            sim.emplace(diameter=60.0, relative_location={"distance": 25.0, "bearing": 90.0}, monte_carlo=False)
+            s2 = sim.surface.extract_slice(bearing=90.0, max_distance=150.0)
+            np.testing.assert_allclose(s1["face_elevation"], z1_orig)
+            np.testing.assert_allclose(s1["distance"], s2["distance"])
+
+            # CrossSectionPlot multi-stage regolith evolution
+            out_evo = Path(td) / "cross_section_evo.png"
+            cs = CrossSectionPlot(x_units="m")
+            cs.add_regolith_evolution([s1, s2]).finalize(xlim=(-130, 130))
+            cs.save(out_evo)
+            self.assertTrue(out_evo.exists() and out_evo.stat().st_size > 1000)
+            cs.close()
+
+            # LocalSurface.plot_cross_section with regolith thickness panel
+            out_surf = Path(td) / "surface_cross_section.png"
+            p_surf = sim.surface.plot_cross_section(
+                bearing=90.0,
+                max_distance=150.0,
+                show_thickness=True,
+                filename=out_surf,
+                save=True,
+                show=False,
+                return_plot=True,
+            )
+            self.assertIsInstance(p_surf, CrossSectionPlot)
+            self.assertTrue(out_surf.exists() and out_surf.stat().st_size > 1000)
+            p_surf.close()
+
+            # CompositionModel.plot_cross_section (2D stratigraphy)
+            out_comp = Path(td) / "comp_cross_section.png"
+            p_comp = comp.plot_cross_section(
+                bearing=90.0,
+                max_distance=150.0,
+                max_depth=40.0,
+                filename=out_comp,
+                save=True,
+                show=False,
+                return_plot=True,
+            )
+            self.assertIsInstance(p_comp, CrossSectionPlot)
+            self.assertTrue(out_comp.exists() and out_comp.stat().st_size > 1000)
+            p_comp.close()
 
 
 if __name__ == "__main__":

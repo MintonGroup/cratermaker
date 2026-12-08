@@ -8,6 +8,10 @@ Provides:
   points and inline tilted reference labels, Robbins et al. (2018) KDE, and CATWG (1979) /
   Craterstats binned presentations.
 - ``TimeSeriesPlot``: Composable crater density vs. time evolution plot builder.
+- ``CorePlot``: Composable virtual drill-core / vertical stratigraphy column plot builder.
+- ``AgeDistributionPlot``: Composable impact-product age probability density plot builder.
+- ``TransectPlot``: Composable 1D binned compositional transect plot builder.
+- ``CrossSectionPlot``: Composable 2D topographic, regolith, and subsurface stratigraphic cross-section plot builder.
 """
 
 from __future__ import annotations
@@ -1890,6 +1894,409 @@ class TransectPlot(AnalysisPlot):
             handles, _ = self.ax.get_legend_handles_labels()
             if handles:
                 lkw = {"frameon": False, "loc": "upper right", "fontsize": 9.0, **(legend_kwargs or {})}
+                self.ax.legend(**lkw)
+        self._finalized = True
+        return self
+
+
+class CrossSectionPlot(AnalysisPlot):
+    """
+    Composable 2D topographic, regolith, and stratigraphic cross-section plot builder.
+
+    Supports single-state and multi-crater regolith/bedrock cross-sections (such as overlapping
+    simple-crater breccia lens profiles) as well as 2D compositional stratigraphy sampled along
+    a surface slice.
+    """
+
+    def __init__(
+        self,
+        *,
+        x_units: Literal["m", "km"] = "m",
+        z_units: Literal["m", "km"] = "m",
+        ax: Axes | None = None,
+        figsize: tuple[float, float] = (9.5, 4.2),
+        dpi: int = 150,
+        palette: dict[str, str] | None = None,
+    ):
+        super().__init__(ax=ax, figsize=figsize, dpi=dpi, palette=palette)
+        self.x_units = x_units
+        self.z_units = z_units
+        self._x_min: float | None = None
+        self._x_max: float | None = None
+        self._z_min: float | None = None
+        self._z_max: float | None = None
+        self._layer_idx = 0
+
+    @property
+    def _x_factor(self) -> float:
+        return 1e-3 if self.x_units == "km" else 1.0
+
+    @property
+    def _z_factor(self) -> float:
+        return 1e-3 if self.z_units == "km" else 1.0
+
+    def _record_bounds(self, x_plot: NDArray[np.float64], *z_arrays: NDArray[np.float64]) -> None:
+        if x_plot.size:
+            xlo, xhi = float(np.nanmin(x_plot)), float(np.nanmax(x_plot))
+            self._x_min = xlo if self._x_min is None else min(self._x_min, xlo)
+            self._x_max = xhi if self._x_max is None else max(self._x_max, xhi)
+        for arr in z_arrays:
+            if arr.size and np.any(np.isfinite(arr)):
+                zlo, zhi = float(np.nanmin(arr)), float(np.nanmax(arr))
+                self._z_min = zlo if self._z_min is None else min(self._z_min, zlo)
+                self._z_max = zhi if self._z_max is None else max(self._z_max, zhi)
+
+    def add_bedrock(
+        self,
+        x_m: ArrayLike,
+        bedrock_m: ArrayLike,
+        *,
+        z_min_m: float | None = None,
+        label: str | None = "Intact bedrock",
+        color: str = "#b8b8b8",
+        alpha: float = 1.0,
+        **style_kwargs: Any,
+    ) -> CrossSectionPlot:
+        """Fill intact bedrock from ``z_min_m`` up to the ``bedrock_m`` interface."""
+        xp = np.asarray(x_m, dtype=np.float64) * self._x_factor
+        bp = np.asarray(bedrock_m, dtype=np.float64) * self._z_factor
+        if z_min_m is None:
+            pad = max(6.0, 0.15 * float(np.nanmax(bp) - np.nanmin(bp))) if bp.size else 6.0
+            z_lo = float(np.nanmin(bp)) - pad * self._z_factor
+        else:
+            z_lo = float(z_min_m) * self._z_factor
+        self.ax.fill_between(xp, z_lo, bp, color=color, alpha=alpha, label=label, **style_kwargs)
+        self._record_bounds(xp, np.array([z_lo]), bp)
+        self.layers.append({"kind": "bedrock", "label": label})
+        return self
+
+    def add_layer(
+        self,
+        x_m: ArrayLike,
+        bottom_m: ArrayLike,
+        top_m: ArrayLike,
+        *,
+        label: str | None = None,
+        color: str | None = None,
+        alpha: float = 0.85,
+        interpolate: bool = True,
+        **style_kwargs: Any,
+    ) -> CrossSectionPlot:
+        """Fill a cross-section layer between ``bottom_m`` and ``top_m`` wherever ``top_m > bottom_m``."""
+        xp = np.asarray(x_m, dtype=np.float64) * self._x_factor
+        bot = np.asarray(bottom_m, dtype=np.float64) * self._z_factor
+        top = np.asarray(top_m, dtype=np.float64) * self._z_factor
+        if color is None:
+            color = SERIES_COLOR_CYCLE[self._layer_idx % len(SERIES_COLOR_CYCLE)]
+        self._layer_idx += 1
+        self.ax.fill_between(
+            xp,
+            bot,
+            top,
+            where=top > bot,
+            interpolate=interpolate,
+            color=color,
+            alpha=alpha,
+            label=label,
+            **style_kwargs,
+        )
+        self._record_bounds(xp, bot, top)
+        self.layers.append({"kind": "layer", "label": label})
+        return self
+
+    def add_surface(
+        self,
+        x_m: ArrayLike,
+        elevation_m: ArrayLike,
+        *,
+        label: str | None = "Surface",
+        **style_kwargs: Any,
+    ) -> CrossSectionPlot:
+        """Plot a topographic surface elevation curve along the cross-section."""
+        xp = np.asarray(x_m, dtype=np.float64) * self._x_factor
+        zp = np.asarray(elevation_m, dtype=np.float64) * self._z_factor
+        kw = _merge_line_kwargs({"color": "k", "linewidth": 1.8}, style_kwargs)
+        self.ax.plot(xp, zp, label=label, **kw)
+        self._record_bounds(xp, zp)
+        self.layers.append({"kind": "surface", "label": label})
+        return self
+
+    def add_interface(
+        self,
+        x_m: ArrayLike,
+        elevation_m: ArrayLike,
+        *,
+        label: str | None = "Bedrock interface",
+        **style_kwargs: Any,
+    ) -> CrossSectionPlot:
+        """Plot a subsurface interface curve (e.g., bedrock boundary) along the cross-section."""
+        xp = np.asarray(x_m, dtype=np.float64) * self._x_factor
+        zp = np.asarray(elevation_m, dtype=np.float64) * self._z_factor
+        kw = _merge_line_kwargs({"color": "#444444", "linewidth": 1.2, "linestyle": ":"}, style_kwargs)
+        self.ax.plot(xp, zp, label=label, **kw)
+        self._record_bounds(xp, zp)
+        self.layers.append({"kind": "interface", "label": label})
+        return self
+
+    def add_regolith_evolution(
+        self,
+        snapshots: list[dict[str, NDArray]] | list[tuple[ArrayLike, ArrayLike]],
+        *,
+        x_m: ArrayLike | None = None,
+        labels: list[str] | None = None,
+        surface_labels: list[str] | None = None,
+        colors: list[str] | None = None,
+        surface_colors: list[str] | None = None,
+        alpha: float = 0.85,
+        show_bedrock: bool = True,
+        bedrock_label: str = "Intact bedrock",
+        bedrock_color: str = "#b8b8b8",
+        show_surfaces: bool = True,
+        show_bedrock_interface: bool = True,
+        bedrock_interface_label: str | None = None,
+        z_min_m: float | None = None,
+    ) -> CrossSectionPlot:
+        """
+        Shade intact bedrock and stage-by-stage regolith (ejecta + breccia lens) from one or more slice snapshots.
+
+        Parameters
+        ----------
+        snapshots : list of dict or list of (elevation, regolith_thickness)
+            Ordered sequence of slice dictionaries (as returned by ``LocalSurface.extract_slice()``)
+            or ``(elevation_m, regolith_thickness_m)`` pairs captured after successive impacts.
+        x_m : ArrayLike, optional
+            Horizontal coordinates in meters along the slice. Inferred from ``snapshots[0]["distance"]``
+            when ``snapshots`` contains slice dictionaries.
+        labels : list of str, optional
+            Legend labels for each stage's regolith layer.
+        surface_labels : list of str, optional
+            Legend labels for each stage's surface elevation curve.
+        colors : list of str, optional
+            Fill colors for each stage's regolith layer.
+        surface_colors : list of str, optional
+            Line colors for intermediate dashed surface curves (the final surface is drawn in black).
+        alpha : float, default=0.85
+            Fill opacity for regolith layers.
+        show_bedrock : bool, default=True
+            Fill intact bedrock beneath the final bedrock interface.
+        bedrock_label : str, default="Intact bedrock"
+            Legend label for intact bedrock.
+        bedrock_color : str, default="#b8b8b8"
+            Fill color for intact bedrock.
+        show_surfaces : bool, default=True
+            Draw intermediate (dashed) and final (solid) topographic surface profiles.
+        show_bedrock_interface : bool, default=True
+            Draw the final bedrock interface as a dotted line.
+        bedrock_interface_label : str, optional
+            Legend label for the bedrock interface line.
+        z_min_m : float, optional
+            Lower elevation bound (in meters) for bedrock fill. Defaults to 6 m below the deepest bedrock.
+        """
+        if not snapshots:
+            return self
+
+        elevs: list[NDArray[np.float64]] = []
+        thicks: list[NDArray[np.float64]] = []
+        for snap in snapshots:
+            if isinstance(snap, dict):
+                if x_m is None:
+                    x_m = snap["distance"]
+                elevs.append(np.asarray(snap["face_elevation"], dtype=np.float64))
+                thicks.append(np.asarray(snap["regolith_thickness"], dtype=np.float64))
+            else:
+                z_arr, t_arr = snap
+                elevs.append(np.asarray(z_arr, dtype=np.float64))
+                thicks.append(np.asarray(t_arr, dtype=np.float64))
+        if x_m is None:
+            raise ValueError("x_m must be provided when snapshots are not slice dictionaries")
+
+        x_arr = np.asarray(x_m, dtype=np.float64)
+        bedrocks = [z - t for z, t in zip(elevs, thicks, strict=True)]
+        n = len(elevs)
+
+        if z_min_m is None:
+            z_min_m = float(min(np.nanmin(b) for b in bedrocks)) - 6.0
+
+        default_layer_colors = ["#f28e2b", "#1f4e79", "#2ca02c", "#9467bd", "#d62728"]
+        default_surf_colors = ["#d95f02", "#1f4e79", "#1b9e77", "#7570b3"]
+
+        if show_bedrock:
+            self.add_bedrock(x_arr, bedrocks[-1], z_min_m=z_min_m, label=bedrock_label, color=bedrock_color)
+
+        # Future minimum elevation at or after each step k (accounts for subsequent excavation)
+        z_min_future: list[NDArray[np.float64]] = [elevs[-1]] * n
+        for k in range(n - 2, -1, -1):
+            z_min_future[k] = np.minimum(elevs[k], z_min_future[k + 1])
+
+        for k in range(n):
+            col = colors[k] if colors is not None and k < len(colors) else default_layer_colors[k % len(default_layer_colors)]
+            lbl = labels[k] if labels is not None and k < len(labels) else (
+                "Regolith (ejecta + breccia lens)" if n == 1 else f"Stage {k + 1} regolith"
+            )
+            if k == 0:
+                bot = np.maximum(bedrocks[-1], bedrocks[0])
+                top = z_min_future[0]
+                self.add_layer(x_arr, bot, top, label=lbl, color=col, alpha=alpha)
+            else:
+                prev_surv = z_min_future[k - 1]
+                upper_bot = np.maximum(prev_surv, bedrocks[k])
+                upper_top = z_min_future[k]
+                self.add_layer(x_arr, upper_bot, upper_top, label=lbl, color=col, alpha=alpha)
+
+                lower_top = np.minimum(bedrocks[k - 1], z_min_future[k])
+                self.add_layer(x_arr, bedrocks[k], lower_top, label=None, color=col, alpha=alpha)
+
+        if show_surfaces:
+            for k in range(n):
+                if k < n - 1:
+                    slbl = surface_labels[k] if surface_labels is not None and k < len(surface_labels) else f"Surface after stage {k + 1}"
+                    scol = (
+                        surface_colors[k]
+                        if surface_colors is not None and k < len(surface_colors)
+                        else default_surf_colors[k % len(default_surf_colors)]
+                    )
+                    self.add_surface(x_arr, elevs[k], label=slbl, color=scol, linestyle="--", linewidth=1.2, alpha=0.85)
+                else:
+                    slbl = (
+                        surface_labels[k]
+                        if surface_labels is not None and k < len(surface_labels)
+                        else ("Surface" if n == 1 else "Final surface")
+                    )
+                    self.add_surface(x_arr, elevs[k], label=slbl, color="k", linewidth=1.8)
+
+        if show_bedrock_interface:
+            ilbl = bedrock_interface_label if bedrock_interface_label is not None else (
+                "Bedrock interface" if n == 1 else "Final bedrock interface"
+            )
+            self.add_interface(x_arr, bedrocks[-1], label=ilbl)
+
+        return self
+
+    def add_stratigraphy(
+        self,
+        x_m: ArrayLike,
+        elevations_m: ArrayLike,
+        cores: list[dict[str, Any]],
+        *,
+        materials: list[str] | None = None,
+        colors: dict[str, str] | None = None,
+        max_depth_m: float | None = None,
+        alpha: float = 0.9,
+        show_surface: bool = True,
+    ) -> CrossSectionPlot:
+        """
+        Render a 2D compositional stratigraphic cross-section from virtual drill cores sampled along a slice.
+
+        Each column ``i`` is drawn from ``elevations_m[i]`` downward using vertical bands colored by
+        the dominant material in each stratigraphic layer of ``cores[i]``.
+        """
+        xp = np.asarray(x_m, dtype=np.float64) * self._x_factor
+        zp = np.asarray(elevations_m, dtype=np.float64) * self._z_factor
+        if xp.size == 0 or not cores:
+            return self
+
+        mat_names = list(materials) if materials is not None else list(cores[0].get("materials", []))
+        cmap: dict[str, str] = {}
+        for idx, name in enumerate(mat_names):
+            cmap[name] = (colors or {}).get(name, SERIES_COLOR_CYCLE[idx % len(SERIES_COLOR_CYCLE)])
+
+        if xp.size == 1:
+            dx = np.array([1.0])
+        else:
+            edges = np.empty(xp.size + 1, dtype=np.float64)
+            edges[1:-1] = 0.5 * (xp[:-1] + xp[1:])
+            edges[0] = xp[0] - 0.5 * (xp[1] - xp[0])
+            edges[-1] = xp[-1] + 0.5 * (xp[-1] - xp[-2])
+            dx = np.diff(edges)
+
+        used_materials: set[str] = set()
+        z_bottom_min = float(np.nanmin(zp))
+
+        for i, core in enumerate(cores):
+            thicks = np.asarray(core["thicknesses"], dtype=np.float64)
+            if thicks.size == 0:
+                continue
+            depths = np.asarray(core["depths"], dtype=np.float64)
+            tops = np.concatenate(([0.0], depths[:-1]))
+            fracs = core["fractions"]
+            frac_mat = (
+                np.column_stack([np.asarray(fracs[m], dtype=np.float64) for m in mat_names])
+                if mat_names
+                else np.empty((thicks.size, 0))
+            )
+            x_left = float(xp[i] - 0.5 * dx[i])
+            width = float(dx[i])
+            z_surf = float(zp[i])
+
+            for j in range(thicks.size):
+                if max_depth_m is not None and tops[j] >= max_depth_m:
+                    break
+                d_bot = min(float(depths[j]), float(max_depth_m)) if max_depth_m is not None else float(depths[j])
+                h = (d_bot - float(tops[j])) * self._z_factor
+                if h <= 0.0:
+                    continue
+                z_bot = z_surf - d_bot * self._z_factor
+                z_bottom_min = min(z_bottom_min, z_bot)
+                dom_idx = int(np.argmax(frac_mat[j])) if frac_mat.shape[1] > 0 else 0
+                mat = mat_names[dom_idx]
+                used_materials.add(mat)
+                self.ax.bar(
+                    x_left,
+                    h,
+                    width=width,
+                    bottom=z_bot,
+                    align="edge",
+                    color=cmap[mat],
+                    alpha=alpha,
+                    edgecolor="none",
+                )
+
+        existing_labels = set(self.ax.get_legend_handles_labels()[1])
+        for mat in mat_names:
+            if mat in used_materials and mat not in existing_labels:
+                self.ax.fill_between([], [], [], color=cmap[mat], alpha=alpha, label=mat)
+
+        if show_surface:
+            self.add_surface(x_m, elevations_m, label="Surface", color="k", linewidth=1.6)
+
+        self._record_bounds(xp, np.array([z_bottom_min]), zp)
+        self.layers.append({"kind": "stratigraphy", "materials": mat_names})
+        return self
+
+    def finalize(
+        self,
+        xlim: tuple[float, float] | None = None,
+        ylim: tuple[float, float] | None = None,
+        xlabel: str | None = None,
+        ylabel: str | None = None,
+        grid: bool = True,
+        legend: bool = True,
+        legend_kwargs: dict[str, Any] | None = None,
+        title: str | None = None,
+    ) -> CrossSectionPlot:
+        """Apply axis limits, labels, grid, legend, and title."""
+        if xlim is not None:
+            self.ax.set_xlim(*xlim)
+        elif self._x_min is not None and self._x_max is not None:
+            self.ax.set_xlim(self._x_min, self._x_max)
+        if ylim is not None:
+            self.ax.set_ylim(*ylim)
+        elif self._z_min is not None and self._z_max is not None:
+            z_pad = max(5.0 * self._z_factor, 0.12 * (self._z_max - self._z_min))
+            self.ax.set_ylim(self._z_min, self._z_max + z_pad)
+        if xlabel is None:
+            self.ax.set_xlabel(f"Horizontal distance along slice ({self.x_units})")
+        elif xlabel != "":
+            self.ax.set_xlabel(xlabel)
+        self.ax.set_ylabel(ylabel if ylabel is not None else f"Elevation ({self.z_units})")
+        if grid:
+            self.ax.grid(True, alpha=0.25)
+        if title is not None:
+            self.set_title(title)
+        if legend:
+            handles, _ = self.ax.get_legend_handles_labels()
+            if handles:
+                lkw = {"loc": "lower right", "fontsize": 8.5, "framealpha": 0.92, **(legend_kwargs or {})}
                 self.ax.legend(**lkw)
         self._finalized = True
         return self

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -823,6 +824,195 @@ class LocalSurface(_LocalSurfaceExportMixin, _LocalSurfaceRasterMixin, _LocalSur
             region_radius=subregion_radius,
             **vars(self.common_args),
         )
+
+    def extract_slice(
+        self,
+        *,
+        bearing: FloatLike = 90.0,
+        half_width: FloatLike | None = None,
+        max_distance: FloatLike | None = None,
+        variables: Sequence[str] | None = None,
+    ) -> dict[str, NDArray]:
+        """
+        Extract a 1D cross-section slice of mesh faces through the center of the local surface.
+
+        Faces within ``half_width`` perpendicular to the transect azimuth ``bearing`` are selected
+        and sorted in ascending order of signed distance along the transect.
+
+        Parameters
+        ----------
+        bearing : float, default=90.0
+            Azimuth of the positive slice direction in degrees clockwise from north
+            (``90.0`` = east–west, positive eastward; ``0.0`` = south–north, positive northward).
+        half_width : float, optional
+            Half-width of the strip perpendicular to the slice in meters.
+            Defaults to ``0.6 * self.pix``.
+        max_distance : float, optional
+            Maximum absolute signed distance along the slice in meters. If ``None``, all faces
+            in the strip across the local surface are returned.
+        variables : sequence of str, optional
+            Face variable names to sample along the slice. Defaults to
+            ``("face_elevation", "regolith_thickness")`` (including any that exist on the surface).
+
+        Returns
+        -------
+        dict[str, NDArray]
+            Dictionary containing ``"distance"`` (signed distance along ``bearing`` in meters),
+            ``"face_indices"`` (local face indices in sorted order), ``"global_face_indices"``
+            (parent surface face indices in sorted order), and a copy of each sampled variable array.
+        """
+        self.set_face_proj()
+        px = np.ascontiguousarray(self.face_proj_x, dtype=np.float64)
+        py = np.ascontiguousarray(self.face_proj_y, dtype=np.float64)
+        hw = 0.6 * float(self.pix) if half_width is None else float(half_width)
+        fi = None if isinstance(self.face_indices, slice) else np.ascontiguousarray(self.face_indices, dtype=np.int64)
+
+        distance, sorted_local_idx, global_idx = surface_bindings.extract_slice(
+            px,
+            py,
+            bearing_deg=float(bearing),
+            half_width=hw,
+            max_distance=None if max_distance is None else float(max_distance),
+            face_indices=fi,
+        )
+
+        result: dict[str, NDArray] = {
+            "distance": distance,
+            "face_indices": sorted_local_idx,
+            "global_face_indices": global_idx,
+        }
+
+        if variables is None:
+            var_list = [v for v in ("face_elevation", "regolith_thickness") if v in self.uxds or hasattr(self, v)]
+        else:
+            var_list = list(variables)
+
+        for name in var_list:
+            resolved = _resolve_variable_name(name)
+            arr = np.asarray(getattr(self, resolved) if hasattr(self, resolved) else self.uxds[resolved].values)
+            result[name] = arr[sorted_local_idx].copy()
+
+        return result
+
+    def plot_cross_section(
+        self,
+        *,
+        bearing: FloatLike = 90.0,
+        half_width: FloatLike | None = None,
+        max_distance: FloatLike | None = None,
+        x_units: str = "m",
+        z_units: str = "m",
+        show_thickness: bool = False,
+        xlim: tuple[float, float] | None = None,
+        ylim: tuple[float, float] | None = None,
+        title: str | None = None,
+        filename: str | Path | None = None,
+        show: bool = False,
+        save: bool = False,
+        ax: Any | None = None,
+        close_when_done: bool | None = None,
+        figsize: tuple[float, float] | None = None,
+        dpi: int = 150,
+        return_plot: bool = False,
+    ):
+        """
+        Plot a 2D topographic and regolith cross-section through the center of the local surface.
+
+        Parameters
+        ----------
+        bearing : float, default=90.0
+            Azimuth of the positive slice direction in degrees clockwise from north.
+        half_width : float, optional
+            Half-width of the selection strip perpendicular to the slice in meters.
+        max_distance : float, optional
+            Maximum absolute signed distance along the slice in meters.
+        x_units : {"m", "km"}, default="m"
+            Horizontal axis units.
+        z_units : {"m", "km"}, default="m"
+            Vertical elevation axis units.
+        show_thickness : bool, default=False
+            When ``True`` and ``ax`` is ``None``, adds a lower panel showing regolith thickness
+            along the slice.
+        xlim, ylim : tuple of float, optional
+            Axis limits in plot units.
+        title : str, optional
+            Title for the cross-section axes.
+        filename : str or Path, optional
+            Output path when ``save=True``.
+        show : bool, default=False
+            Call ``plt.show()`` before returning.
+        save : bool, default=False
+            Save figure to ``filename``.
+        ax : matplotlib.axes.Axes, optional
+            Existing axes to draw into.
+        close_when_done : bool, optional
+            Close figure after saving when not showing or returning the plot object.
+        figsize : tuple of float, optional
+            Figure size in inches.
+        dpi : int, default=150
+            Figure resolution in dots per inch.
+        return_plot : bool, default=False
+            Return the :py:class:`~cratermaker.utils.plotting_utils.CrossSectionPlot` instance instead
+            of the Matplotlib axes.
+        """
+        import matplotlib.pyplot as plt
+
+        from cratermaker.utils.plotting_utils import CrossSectionPlot
+
+        if close_when_done is None:
+            close_when_done = save and not show and not return_plot and ax is None
+
+        sl = self.extract_slice(bearing=bearing, half_width=half_width, max_distance=max_distance)
+        has_regolith = "regolith_thickness" in sl
+
+        ax_bot = None
+        if show_thickness and has_regolith and ax is None:
+            fig, (ax_top, ax_bot) = plt.subplots(
+                2,
+                1,
+                figsize=figsize or (9.5, 6.2),
+                dpi=dpi,
+                sharex=True,
+                gridspec_kw={"height_ratios": [1.35, 1.0]},
+                layout="constrained",
+            )
+            p = CrossSectionPlot(x_units=x_units, z_units=z_units, ax=ax_top, dpi=dpi)
+        else:
+            p = CrossSectionPlot(x_units=x_units, z_units=z_units, ax=ax, figsize=figsize or (9.5, 4.2), dpi=dpi)
+
+        if has_regolith:
+            p.add_regolith_evolution([sl])
+        else:
+            p.add_surface(sl["distance"], sl["face_elevation"])
+
+        p.finalize(
+            xlim=xlim,
+            ylim=ylim,
+            xlabel="" if ax_bot is not None else None,
+            title=title,
+        )
+
+        if ax_bot is not None:
+            xf = 1e-3 if x_units == "km" else 1.0
+            zf = 1e-3 if z_units == "km" else 1.0
+            x_plot = sl["distance"] * xf
+            t_plot = sl["regolith_thickness"] * zf
+            ax_bot.fill_between(x_plot, 0.0, t_plot, color="#1f4e79", alpha=0.28)
+            ax_bot.plot(x_plot, t_plot, color="#1f4e79", lw=1.8, label="Regolith thickness")
+            ax_bot.set_xlabel(f"Horizontal distance along slice ({x_units})")
+            ax_bot.set_ylabel(f"Regolith thickness ({z_units})")
+            ax_bot.set_ylim(0.0, max(float(np.nanmax(t_plot)) * 1.15, 1e-6))
+            if xlim is not None:
+                ax_bot.set_xlim(*xlim)
+            ax_bot.grid(True, alpha=0.25)
+
+        if save and filename is not None:
+            p.save(filename, dpi=dpi)
+        if show:
+            p.show()
+        if close_when_done:
+            p.close()
+        return p if return_plot else p.ax
 
     def compute_volume(self, elevation: NDArray) -> NDArray:
         """

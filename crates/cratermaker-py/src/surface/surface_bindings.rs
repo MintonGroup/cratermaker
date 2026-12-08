@@ -993,3 +993,43 @@ pub fn compute_face_bins<'py>(
         .collect();
     Ok((py_indices, areas, argmin, argmax))
 }
+
+/// Extracts a 1D cross-section slice along `bearing_deg` from projected local face coordinates,
+/// returning `(distance, local_face_indices, global_face_indices)`.
+#[pyfunction]
+#[pyo3(signature = (face_proj_x, face_proj_y, bearing_deg=90.0, half_width=1.0, max_distance=None, face_indices=None))]
+#[allow(clippy::type_complexity)]
+pub fn extract_slice<'py>(
+    py: Python<'py>,
+    face_proj_x: PyReadonlyArray1<'py, f64>,
+    face_proj_y: PyReadonlyArray1<'py, f64>,
+    bearing_deg: f64,
+    half_width: f64,
+    max_distance: Option<f64>,
+    face_indices: Option<PyReadonlyArray1<'py, i64>>,
+) -> PyResult<(
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<i64>>,
+    Bound<'py, PyArray1<i64>>,
+)> {
+    let px = face_proj_x.as_slice()?;
+    let py_arr = face_proj_y.as_slice()?;
+    let fi_slice = face_indices.as_ref().map(|a| a.as_slice()).transpose()?;
+    let selection = py
+        .detach(|| {
+            cratermaker_core::surface::extract_slice(
+                px,
+                py_arr,
+                fi_slice,
+                bearing_deg,
+                half_width,
+                max_distance,
+            )
+        })
+        .map_err(to_py_err)?;
+    Ok((
+        PyArray1::from_vec(py, selection.distance),
+        PyArray1::from_vec(py, selection.local_indices),
+        PyArray1::from_vec(py, selection.global_indices),
+    ))
+}

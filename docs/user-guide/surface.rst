@@ -500,7 +500,7 @@ In practice, you will often inspect a |Surface| that belongs to a :ref:`Simulati
 
     from cratermaker import Simulation
 
-    sim = Simulation(grid_level=5, seed=42, quiet=True)
+    sim = Simulation(grid_level=5, seed=64182937, quiet=True)
     sim.run(age=3800, n_intervals=2)
 
     surf = sim.surface

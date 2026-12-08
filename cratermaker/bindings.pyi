@@ -1068,6 +1068,15 @@ class surface_bindings:
         face_area: NDArray[np.float64],
     ) -> tuple[list[NDArray[np.int64]], list[float], list[int], list[int]]: ...
     @staticmethod
+    def extract_slice(
+        face_proj_x: NDArray[np.float64],
+        face_proj_y: NDArray[np.float64],
+        bearing_deg: float = 90.0,
+        half_width: float = 1.0,
+        max_distance: float | None = None,
+        face_indices: NDArray[np.int64] | None = None,
+    ) -> tuple[NDArray[np.float64], NDArray[np.int64], NDArray[np.int64]]: ...
+    @staticmethod
     def distribute_points_deserno(
         distance: float,
         radius: float = 1.0,

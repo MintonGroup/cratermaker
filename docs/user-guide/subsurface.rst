@@ -6,7 +6,7 @@ Subsurface
 
 The |Subsurface| component adds per-face vertical stratigraphy tracking to a Cratermaker |Simulation|. Each mesh face maintains a dynamic bottom-to-top column of compositional layers sitting above a semi-infinite basement, backed by a parallel Rust engine and persisted inside ``surface.zarr/ragged_shards/``.
 
-See the :ref:`gal-subsurface` gallery for full pre-rendered examples reproducing Huang et al. (2017) [#huang2017]_ and Huang et al. (2018) [#huang2018]_, and :ref:`api-subsurface` for the full API reference.
+See the :ref:`gal-subsurface` gallery for full pre-rendered examples reproducing Huang et al. (2017) [#huang2017]_, Huang et al. (2018) [#huang2018]_, and Hirabayashi et al. (2018) [#hirabayashi2018]_, and :ref:`api-subsurface` for the full API reference.
 
 Enabling Subsurface in a Simulation
 ===================================
@@ -28,7 +28,7 @@ Enable subsurface composition tracking by passing ``subsurface=["composition"]``
         resolution=250.0,
         do_rays=True,
         subsurface=["composition"],
-        seed=42,
+        seed=92741063,
                 overwrite=True,
         save_actions=[],
         quiet=True,
@@ -112,7 +112,8 @@ Volume Conservation and Persistence
 ===================================
 
 - **Volume auditing**: Call ``comp.material_volumes(datum=-5000.0, superdomain=True)`` to integrate each column from the current surface elevation down to a fixed datum below the deepest excavation.
-- **Visualization**: ``sim.show3d()`` automatically renders ``comp.surface_albedo()`` in grayscale when composition is active, and 2D hillshade overlays accept any surface array directly via ``sim.surface.local.plot(plot_style="hillshade", variable=basalt_frac, variable_name="Basalt Fraction")``.
+- **Visualization**: ``sim.show3d()`` automatically renders ``comp.surface_albedo()`` in grayscale when composition is active, and 2D hillshade overlays accept any surface array directly via ``sim.surface.local.plot(plot_style="hillshade", variable=basalt_frac, variable_name="Basalt Fraction")``. Virtual drill cores, binned transects, and age distributions can be plotted with ``comp.plot_core()``, ``comp.plot_transect()``, and ``comp.plot_age_distribution()``.
+- **Cross-sections and slices**: Any |LocalSurface| (or |HiResLocalSurface|) provides :py:meth:`~cratermaker.components.surface.local.LocalSurface.extract_slice` to sample sorted surface variables (such as ``face_elevation`` and ``regolith_thickness``) along an arbitrary azimuth ``bearing`` through the region center, and :py:meth:`~cratermaker.components.surface.local.LocalSurface.plot_cross_section` to draw topographic and regolith/bedrock profiles. When ``subsurface=["composition"]`` is enabled, :py:meth:`~cratermaker.components.subsurface.composition.CompositionModel.plot_cross_section` renders a 2D compositional stratigraphic cross-section directly from virtual drill cores along the slice. For multi-stage comparisons (such as overlapping craters and breccia lenses), pass successive ``extract_slice()`` snapshots to :py:class:`~cratermaker.utils.plotting_utils.CrossSectionPlot` via ``add_regolith_evolution()`` (see :ref:`sphx_glr_auto_examples_06-subsurface_6.3-hirabayashi2018_breccia_lens.py`).
 - **Zarr v3 storage**: On ``sim.save()``, composition stacks (material metadata, thicknesses, material fractions, fragmented fractions, and populated age bins) are packed into ``surface.zarr/ragged_shards/subsurface_composition/`` and restored automatically when reloading a simulation with ``reset=False``.
 
 References
@@ -120,6 +121,7 @@ References
 
 .. [#huang2017] Huang, Y.-H., Minton, D.A., Hirabayashi, M., Elliott, J.R., Richardson, J.E., Fassett, C.I., Zellner, N.E.B., 2017. Heterogeneous impact transport on the Moon. Journal of Geophysical Research: Planets 122, 1158-1180. `doi:10.1002/2016JE005160 <https://doi.org/10.1002/2016JE005160>`_
 .. [#huang2018] Huang, Y.-H., Minton, D.A., Zellner, N.E.B., Hirabayashi, M., Richardson, J.E., Fassett, C.I., 2018. No Change in the Recent Lunar Impact Flux Required Based on Modeling of Impact Glass Spherule Age Distributions. Geophysical Research Letters 45, 6805-6813. `doi:10.1029/2018GL077254 <https://doi.org/10.1029/2018GL077254>`_
+.. [#hirabayashi2018] Hirabayashi, M., Howl, B.A., Fassett, C.I., Soderblom, J.M., Minton, D.A., Melosh, H.J., 2018. The Role of Breccia Lenses in Regolith Generation From the Formation of Small, Simple Craters: Application to the Apollo 15 Landing Site. Journal of Geophysical Research: Planets 123, 527-543. `doi:10.1002/2017JE005377 <https://doi.org/10.1002/2017JE005377>`_
 .. [#gault1974] Gault, D.E., Hörz, F., Brownlee, D.E., Hartung, J.B., 1974. Mixing of the lunar regolith, in: Proceedings of the 5th Lunar Science Conference. pp. 2365-2386. `ADS <https://ui.adsabs.harvard.edu/abs/1974LPSC....5.2365G/abstract>`_
 .. [#costello2018] Costello, E.S., Ghent, R.R., Lucey, P.G., 2018. The mixing of lunar regolith: Vital updates to a canonical model. Icarus 314, 327-344. `doi:10.1016/j.icarus.2018.05.023 <https://doi.org/10.1016/j.icarus.2018.05.023>`_
 .. [#minton2019] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_

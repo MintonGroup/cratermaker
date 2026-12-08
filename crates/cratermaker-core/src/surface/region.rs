@@ -525,6 +525,103 @@ pub fn build_region_indices(
     Ok((faces, nodes, edges))
 }
 
+/// Result of extracting a 1D cross-section slice through a local surface region.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SliceSelection {
+    /// Signed distance along the positive `bearing` axis in meters, sorted in ascending order.
+    pub distance: Vec<f64>,
+    /// Local face indices (into the projected arrays) in sorted order.
+    pub local_indices: Vec<i64>,
+    /// Global face indices in sorted order (equals `local_indices` when `face_indices` is `None`).
+    pub global_indices: Vec<i64>,
+}
+
+/// Extract a 1D cross-section slice of faces through the center of a projected local surface.
+///
+/// Selects all faces whose perpendicular distance to the transect along `bearing_deg`
+/// (degrees clockwise from north: `90.0` = east–west, `0.0` = south–north) is at most
+/// `half_width`, optionally bounded by `|along| <= max_distance`, and sorts them in
+/// ascending order of signed distance along the transect.
+pub fn extract_slice(
+    face_proj_x: &[f64],
+    face_proj_y: &[f64],
+    face_indices: Option<&[i64]>,
+    bearing_deg: f64,
+    half_width: f64,
+    max_distance: Option<f64>,
+) -> Result<SliceSelection> {
+    let n = face_proj_x.len();
+    if face_proj_y.len() != n {
+        return Err(CratermakerError::DimensionMismatch(format!(
+            "extract_slice: face_proj_x length ({n}) != face_proj_y length ({})",
+            face_proj_y.len()
+        )));
+    }
+    if let Some(fi) = face_indices
+        && fi.len() != n
+    {
+        return Err(CratermakerError::DimensionMismatch(format!(
+            "extract_slice: face_indices length ({}) != face_proj_x length ({n})",
+            fi.len()
+        )));
+    }
+    if !bearing_deg.is_finite() {
+        return Err(CratermakerError::InvalidInput(
+            "extract_slice: bearing_deg must be finite".to_string(),
+        ));
+    }
+    if !half_width.is_finite() || half_width < 0.0 {
+        return Err(CratermakerError::InvalidInput(
+            "extract_slice: half_width must be finite and non-negative".to_string(),
+        ));
+    }
+    if let Some(md) = max_distance
+        && (!md.is_finite() || md < 0.0)
+    {
+        return Err(CratermakerError::InvalidInput(
+            "extract_slice: max_distance must be finite and non-negative".to_string(),
+        ));
+    }
+
+    let (sin_t, cos_t) = bearing_deg.to_radians().sin_cos();
+    let mut selected: Vec<(f64, usize)> = Vec::new();
+    for i in 0..n {
+        let px = face_proj_x[i];
+        let py = face_proj_y[i];
+        let along = px * sin_t + py * cos_t;
+        let perp = -px * cos_t + py * sin_t;
+        if !along.is_finite() || !perp.is_finite() || perp.abs() > half_width {
+            continue;
+        }
+        if let Some(md) = max_distance
+            && along.abs() > md
+        {
+            continue;
+        }
+        selected.push((along, i));
+    }
+
+    selected.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+    let mut distance = Vec::with_capacity(selected.len());
+    let mut local_indices = Vec::with_capacity(selected.len());
+    let mut global_indices = Vec::with_capacity(selected.len());
+    for (d, idx) in selected {
+        distance.push(d);
+        local_indices.push(idx as i64);
+        global_indices.push(match face_indices {
+            Some(fi) => fi[idx],
+            None => idx as i64,
+        });
+    }
+
+    Ok(SliceSelection {
+        distance,
+        local_indices,
+        global_indices,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -582,5 +679,28 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn extract_slice_filters_sorts_and_maps_indices() {
+        let px = [20.0, -10.0, 0.0, 5.0, 100.0];
+        let py = [0.2, -0.3, 0.0, 5.0, 0.0];
+        let global = [100_i64, 200, 300, 400, 500];
+
+        // East-west slice (bearing=90 deg), half_width=0.5, max_distance=50.0
+        let sl = extract_slice(&px, &py, Some(&global), 90.0, 0.5, Some(50.0)).unwrap();
+        assert_eq!(sl.distance, vec![-10.0, 0.0, 20.0]);
+        assert_eq!(sl.local_indices, vec![1, 2, 0]);
+        assert_eq!(sl.global_indices, vec![200, 300, 100]);
+
+        // South-north slice (bearing=0 deg), half_width=1.0
+        let sl_ns = extract_slice(&px, &py, None, 0.0, 1.0, None).unwrap();
+        assert_eq!(sl_ns.local_indices, vec![2]);
+        assert_eq!(sl_ns.global_indices, vec![2]);
+
+        // Reject invalid parameters
+        assert!(extract_slice(&px, &py[..3], None, 90.0, 1.0, None).is_err());
+        assert!(extract_slice(&px, &py, None, 90.0, -1.0, None).is_err());
+        assert!(extract_slice(&px, &py, None, 90.0, 1.0, Some(-5.0)).is_err());
     }
 }
