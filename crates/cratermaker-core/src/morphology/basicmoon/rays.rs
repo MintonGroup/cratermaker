@@ -307,11 +307,8 @@ pub fn ray_patterns_with_params(
     let n = radial_distances.len();
     let mut ej = vec![0.0_f64; n];
     let mut diff = vec![0.0_f64; n];
-    ej.par_iter_mut()
-        .zip(diff.par_iter_mut())
-        .enumerate()
-        .with_min_len(512)
-        .for_each(|(i, (ej_dst, diff_dst))| {
+    if n < 2048 || (rayon::current_thread_index().is_some() && n < 16_384) {
+        for i in 0..n {
             let (e, d) = ray_patterns_point(
                 radial_distances[i],
                 bearings[i],
@@ -324,9 +321,31 @@ pub fn ray_patterns_with_params(
                 ray_p,
                 ray_q,
             );
-            *ej_dst = e;
-            *diff_dst = d;
-        });
+            ej[i] = e;
+            diff[i] = d;
+        }
+    } else {
+        ej.par_iter_mut()
+            .zip(diff.par_iter_mut())
+            .enumerate()
+            .with_min_len(2048)
+            .for_each(|(i, (ej_dst, diff_dst))| {
+                let (e, d) = ray_patterns_point(
+                    radial_distances[i],
+                    bearings[i],
+                    crater_radius,
+                    rmin,
+                    l1,
+                    rray,
+                    &layers,
+                    inv_weight_sum,
+                    ray_p,
+                    ray_q,
+                );
+                *ej_dst = e;
+                *diff_dst = d;
+            });
+    }
 
     Ok((Array1::from_vec(ej), Array1::from_vec(diff)))
 }

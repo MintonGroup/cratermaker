@@ -33,8 +33,8 @@ pub const DEFAULT_DEG_PSI_1: f64 = 2.0;
 pub const DEFAULT_DEG_PSI_2: f64 = 1.2;
 /// Default smoothness parameter `delta` of the broken power-law transition at `r_b`.
 pub const DEFAULT_DEG_DELTA: f64 = 0.5;
-/// Default unit-radius visibility degradation state `K_{v,1}` (Minton et al. 2019).
-pub const DEFAULT_DEG_KV1: f64 = 0.1560765654825957;
+/// Default normalized visibility degradation state `K_v(r_b) / r_b^2` at `r_b = 500 m` (Minton et al. 2019).
+pub const DEFAULT_DEG_KV1: f64 = 0.211194928478787;
 /// Default unit-radius equilibrium cumulative coefficient `N_{eq,1}` (Minton et al. 2019).
 pub const DEFAULT_DEG_NEQ1: f64 = 0.0084;
 /// Default production SFD cumulative slope magnitude `eta` in Minton et al. (2019) Eq. 32.

@@ -50,6 +50,22 @@
    "name": "AgeDistributionPlot"
   }
  ],
+ "CompositionModel.average_age_distributions": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "function"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cratermaker.components.subsurface.composition.CompositionModel",
+   "module_short": "cratermaker.components.subsurface.composition.CompositionModel",
+   "name": "average_age_distributions"
+  }
+ ],
  "ax_depth": [
   {
    "is_class": false,
@@ -259,22 +275,6 @@
    "name": "float"
   }
  ],
- "np.exp": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "ufunc"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "exp"
-  }
- ],
  "np.ndarray": [
   {
    "is_class": true,
@@ -289,86 +289,6 @@
    "module": "numpy",
    "module_short": "numpy",
    "name": "ndarray"
-  }
- ],
- "np.pi": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "float"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "pi"
-  }
- ],
- "np.sqrt": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "ufunc"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "sqrt"
-  }
- ],
- "np.sum": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "_ArrayFunctionDispatcher"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "sum"
-  }
- ],
- "np.trapezoid": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "_ArrayFunctionDispatcher"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "trapezoid"
-  }
- ],
- "np.zeros_like": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "_ArrayFunctionDispatcher"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "zeros_like"
   }
  ],
  "onset": [
@@ -396,15 +316,6 @@
    "module": "builtins",
    "module_short": "builtins",
    "name": "list"
-  }
- ],
- "onset_values": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "tuple"
   }
  ],
  "p_depth": [
@@ -670,7 +581,7 @@
    "name": "dict"
   }
  ],
- "run_glass_ensemble": [
+ "run_huang2018_ensemble": [
   {
    "is_class": false,
    "is_explicit": false,

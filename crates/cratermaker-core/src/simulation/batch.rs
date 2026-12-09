@@ -34,7 +34,7 @@ use crate::scaling::{LUNAR_TRANSITION_DIAMETER, MorphologyType, TransientScaling
 use crate::simulation::engine::SimCraterRecord;
 use crate::subsurface::composition::{
     CompositionStack, CraterEventInfo, DEFAULT_MELT_ENERGY_J_KG, DEFAULT_REGOLITH_THRESHOLD,
-    PoissonMixingPlan, abramov_melt_fraction,
+    LazyPoissonTracker, PoissonMixingPlan, abramov_melt_fraction,
 };
 use crate::surface::geodesy::{compute_face_bins, compute_one_bearing};
 use crate::surface::grid::{INT_FILL_VALUE, SurfaceGrid};
@@ -45,7 +45,7 @@ use crate::surface::region::{
     validate_and_normalize_location_deg,
 };
 use crate::surface::{
-    DiffusionTopology, LocalSurfaceView, apply_diffusion_step_with_topology_cancellable,
+    DiffusionTopology, LocalSurfaceView, compute_diffusion_step_with_topology_cancellable,
     compute_one_distance, interpolate_node_elevation_from_faces,
 };
 use crate::{CratermakerError, Result, VSMALL, check_cancelled};
@@ -61,7 +61,9 @@ pub const MESH_SMALL_LENGTH_FACTOR: f64 = 1.0e-5;
 const RMAX_LOOKAHEAD_WINDOW: usize = 256;
 /// Lookahead window size for parallel `extract_region_indices_batch` queries.
 const REGION_LOOKAHEAD_WINDOW: usize = 32;
-/// Minimum crater diameter in face linear widths (`50 * sqrt(face_area)`) eligible for volume-balance retries.
+/// Minimum crater diameter in face linear widths (`8 * sqrt(face_area)`) eligible for volume-balance retries.
+const MIN_VOLUME_RETRY_FACES: f64 = 8.0;
+/// Minimum crater diameter in face linear widths (`50 * sqrt(face_area)`) for emitting unformed-crater warnings.
 const SKIP_WARNING_FACES: f64 = 50.0;
 /// Maximum redraw retries for well-resolved craters that excavate no net volume on rough local terrain.
 const MAX_VOLUME_RETRIES: usize = 5;
@@ -926,16 +928,17 @@ pub fn sample_interval_population_binned(
     Ok(merged)
 }
 
-/// Precomputed per-bin subpixel degradation rates and optional Poisson overturning plan.
+/// Precomputed per-bin subpixel degradation rates and optional lazy Poisson overturning state.
 pub struct SubpixelDegradationRunner<'a> {
     pub base_rates: Vec<f64>,
     pub kdiff_bins: Vec<f64>,
-    pub poisson_plan: Option<(&'a PoissonMixingPlan, Vec<f64>)>,
+    pub lazy_poisson: Option<LazyPoissonTracker<'a>>,
     pub applied_any: bool,
 }
 
 impl<'a> SubpixelDegradationRunner<'a> {
-    /// Precompute Minton et al. (2019) Eq. 34 central log-difference per-bin 1-My degradation rates.
+    /// Precompute Minton et al. (2019) Eq. 34 central log-difference per-bin 1-My degradation rates
+    /// and 1-My lazy Poisson overturning rate vectors.
     pub fn new(
         bins: &FaceBinPartition,
         prod_model: &ProductionModel,
@@ -980,7 +983,7 @@ impl<'a> SubpixelDegradationRunner<'a> {
             base_rates[b] = rate;
         }
 
-        let poisson_pair = if let Some(plan) = poisson_plan {
+        let lazy_poisson = if let Some(plan) = poisson_plan {
             let edges_slice = plan.crater_edges.as_slice().unwrap_or(&[]);
             let eval_edges = if from_projectile && !edges_slice.is_empty() {
                 impact_model
@@ -989,7 +992,14 @@ impl<'a> SubpixelDegradationRunner<'a> {
             } else {
                 edges_slice.to_vec()
             };
-            Some((plan, eval_edges))
+            let unit_n_formed: Vec<f64> = eval_edges
+                .iter()
+                .map(|&d| {
+                    let v = prod_model.csfd(d);
+                    if v.is_finite() { v.max(0.0) } else { 0.0 }
+                })
+                .collect();
+            Some(LazyPoissonTracker::new(plan, &unit_n_formed)?)
         } else {
             None
         };
@@ -1002,12 +1012,41 @@ impl<'a> SubpixelDegradationRunner<'a> {
         Ok(Self {
             base_rates,
             kdiff_bins,
-            poisson_plan: poisson_pair,
+            lazy_poisson,
             applied_any: false,
         })
     }
 
-    /// Accumulate subpixel `kdiff_bins` + Poisson overturning across `[time_start, time_end]`,
+    /// Synchronize deferred subpixel Poisson vertical overturning onto `face_slices` right before
+    /// emplacing a batch of resolved craters on those faces.
+    pub fn sync_poisson_faces(
+        &mut self,
+        face_slices: &[&[i64]],
+        regolith_thickness: &mut [f64],
+        composition: Option<&mut CompositionStack>,
+    ) -> usize {
+        if let (Some(comp), Some(tracker)) = (composition, self.lazy_poisson.as_mut()) {
+            comp.sync_lazy_poisson_faces(tracker, face_slices, regolith_thickness)
+        } else {
+            0
+        }
+    }
+
+    /// Flush deferred subpixel Poisson vertical overturning across all mesh faces.
+    pub fn flush_poisson_all(
+        &mut self,
+        regolith_thickness: &mut [f64],
+        composition: Option<&mut CompositionStack>,
+        update_regolith: bool,
+    ) -> usize {
+        if let (Some(comp), Some(tracker)) = (composition, self.lazy_poisson.as_mut()) {
+            comp.flush_lazy_poisson_all(tracker, regolith_thickness, update_regolith)
+        } else {
+            0
+        }
+    }
+
+    /// Accumulate subpixel `kdiff_bins` + lazy Poisson chronology across `[time_start, time_end]`,
     /// flushing global diffusion (and returning `Ok(true)`) whenever any bin exceeds `bin_min_areas`.
     #[allow(clippy::too_many_arguments)]
     pub fn step(
@@ -1026,7 +1065,7 @@ impl<'a> SubpixelDegradationRunner<'a> {
         node_elevation: &mut [f64],
         regolith_thickness: &mut [f64],
         track_regolith_diffusion: bool,
-        mut composition: Option<&mut CompositionStack>,
+        composition: Option<&mut CompositionStack>,
         cancel: Option<&AtomicBool>,
     ) -> Result<bool> {
         if time_end >= time_start {
@@ -1037,25 +1076,15 @@ impl<'a> SubpixelDegradationRunner<'a> {
             for (kd, &rate) in self.kdiff_bins.iter_mut().zip(self.base_rates.iter()) {
                 *kd += rate * chron;
             }
-        }
-
-        if let (Some(comp), Some((plan, eval_edges))) =
-            (composition.as_deref_mut(), self.poisson_plan.as_ref())
-            && comp.n_materials() > 0
-            && !plan.bins.is_empty()
-            && !eval_edges.is_empty()
-        {
-            let n_formed: Vec<f64> = eval_edges
-                .iter()
-                .map(|&d| prod_model.function(d, time_start, time_end))
-                .collect();
-            if plan.has_active_overturn(&n_formed) {
-                let seed = rng_integer(rng, 0, (1i128 << 63) - 1)? as u64;
-                let n_mixed = comp.apply_poisson_mixing_plan(plan, &n_formed, seed)?;
-                if n_mixed > 0 {
-                    let updated_reg = comp.regolith_thickness(DEFAULT_REGOLITH_THRESHOLD, None)?;
-                    regolith_thickness.copy_from_slice(updated_reg.as_slice().unwrap_or(&[]));
+            if let (Some(comp), Some(tracker)) =
+                (composition.as_deref(), self.lazy_poisson.as_mut())
+                && comp.n_materials() > 0
+                && tracker.has_any_rate
+            {
+                if tracker.seed_base.is_none() {
+                    tracker.seed_base = Some(rng_integer(rng, 0, (1i128 << 63) - 1)? as u64);
                 }
+                tracker.chron_cursor += chron;
             }
         }
 
@@ -1083,7 +1112,8 @@ impl<'a> SubpixelDegradationRunner<'a> {
         Ok(false)
     }
 
-    /// Flush any positive accumulated `kdiff_bins` onto the global surface via `DiffusionTopology`.
+    /// Flush any pending lazy Poisson overturning and positive accumulated `kdiff_bins` onto the
+    /// global surface via `DiffusionTopology`.
     #[allow(clippy::too_many_arguments)]
     pub fn flush(
         &mut self,
@@ -1102,6 +1132,8 @@ impl<'a> SubpixelDegradationRunner<'a> {
     ) -> Result<bool> {
         let max_kd = self.kdiff_bins.iter().copied().fold(0.0_f64, f64::max);
         if max_kd < VSMALL {
+            check_cancelled(cancel)?;
+            self.flush_poisson_all(regolith_thickness, composition, true);
             self.kdiff_bins.fill(0.0);
             return Ok(false);
         }
@@ -1111,7 +1143,8 @@ impl<'a> SubpixelDegradationRunner<'a> {
             .map(|v| ArrayView1::from(v.as_slice()))
             .collect();
         let kdiff = expand_bin_kdiff(grid.n_face, &bin_views, &self.kdiff_bins);
-        let delta = {
+        let track_transfers = composition.as_ref().is_some_and(|c| c.n_materials() > 0);
+        let (delta, transfers) = {
             let view = LocalSurfaceView {
                 n_face: grid.n_face,
                 face_area: face_area_m2.view(),
@@ -1128,15 +1161,26 @@ impl<'a> SubpixelDegradationRunner<'a> {
                 face_bearing: None,
                 location: None,
             };
-            apply_diffusion_step_with_topology_cancellable(
+            compute_diffusion_step_with_topology_cancellable(
                 kdiff.view(),
                 ArrayView1::from(&*face_elevation),
                 &view,
                 global_topology,
-                composition.as_deref_mut(),
+                track_transfers,
                 cancel,
             )?
         };
+
+        // Synchronize all faces' vertical Poisson overturning up to the diffusion step before
+        // transporting the overturned columns laterally across edges.
+        self.flush_poisson_all(regolith_thickness, composition.as_deref_mut(), false);
+        if let Some(comp) = composition.as_deref_mut()
+            && comp.n_materials() > 0
+            && !transfers.is_empty()
+        {
+            comp.apply_lateral_transport_subset(None, face_area_m2.view(), &transfers);
+        }
+
         for (fe, &d) in face_elevation.iter_mut().zip(delta.iter()) {
             *fe += d;
         }
@@ -2216,6 +2260,11 @@ pub fn execute_crater_queue_batch(
         let rng_before_step = rng.clone();
         let cursor_before_step = cursor_time;
         let kdiff_before_step = subpixel.as_ref().map(|s| s.kdiff_bins.clone());
+        let poisson_before_step = subpixel.as_ref().and_then(|s| {
+            s.lazy_poisson
+                .as_ref()
+                .map(|lp| (lp.chron_cursor, lp.seed_base))
+        });
 
         let mut max_time = f64::NEG_INFINITY;
         let mut min_time = f64::INFINITY;
@@ -2259,6 +2308,12 @@ pub fn execute_crater_queue_batch(
                             cursor_time = cursor_before_step;
                             if let Some(kb) = kdiff_before_step {
                                 sub.kdiff_bins = kb;
+                            }
+                            if let (Some(lp), Some((cc, sb))) =
+                                (sub.lazy_poisson.as_mut(), poisson_before_step)
+                            {
+                                lp.chron_cursor = cc;
+                                lp.seed_base = sb;
                             }
                             cancelled = true;
                             break;
@@ -2310,6 +2365,15 @@ pub fn execute_crater_queue_batch(
                 _ => unreachable!(),
             })
             .collect();
+
+        if let Some(sub) = subpixel.as_deref_mut() {
+            let batch_face_slices: Vec<&[i64]> = batch_reg_refs.iter().map(|r| r.0).collect();
+            sub.sync_poisson_faces(
+                &batch_face_slices,
+                regolith_thickness,
+                composition.as_deref_mut(),
+            );
+        }
 
         let form_outcomes = match execute_prepared_form_batch(
             rng,
@@ -2380,7 +2444,8 @@ pub fn execute_crater_queue_batch(
             let c_face = face_kdtree
                 .query_nearest(spec_orig.lon_deg, spec_orig.lat_deg)
                 .max(0) as usize;
-            if spec_orig.impact.diameter < SKIP_WARNING_FACES * fa_slice[c_face].sqrt() {
+            let face_width = fa_slice[c_face].sqrt();
+            if spec_orig.impact.diameter < MIN_VOLUME_RETRY_FACES * face_width {
                 continue;
             }
 
@@ -2435,6 +2500,13 @@ pub fn execute_crater_queue_batch(
                     r_rad,
                     er_v[0].max(r_rad),
                 )];
+                if let Some(sub) = subpixel.as_deref_mut() {
+                    sub.sync_poisson_faces(
+                        &[r_faces.as_slice()],
+                        regolith_thickness,
+                        composition.as_deref_mut(),
+                    );
+                }
                 let retry_res = execute_prepared_form_batch(
                     rng,
                     grid,
@@ -2464,7 +2536,7 @@ pub fn execute_crater_queue_batch(
                 }
             }
 
-            if !succeeded {
+            if !succeeded && spec_orig.impact.diameter >= SKIP_WARNING_FACES * face_width {
                 skipped_warnings.push(format!(
                     "A crater {:.3} km across at ({}, {}) was not formed after {} retries: its shape relative to its reference plane removes no net volume ({:.3e} m3), so its ejecta could not balance it",
                     spec_orig.impact.diameter * 1e-3,
@@ -2614,6 +2686,8 @@ pub fn execute_crater_queue_batch(
                 Some(&mut emplaced),
             )?;
         }
+    } else if let Some(sub) = subpixel.as_deref_mut() {
+        sub.flush_poisson_all(regolith_thickness, composition, true);
     }
 
     let subpixel_applied = subpixel.is_some_and(|s| s.applied_any);

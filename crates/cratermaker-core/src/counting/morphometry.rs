@@ -350,11 +350,11 @@ impl MeasuredMorphometry {
         n_tagged_faces: usize,
     ) -> Self {
         let diameter = 2.0 * rim.radius;
-        let depth = rim.rim_height - rim.floor_elevation;
+        let depth = (rim.rim_height - rim.floor_elevation).max(0.0);
         let depth_to_diameter = if diameter.is_finite() && diameter > 0.0 {
             depth / diameter
         } else {
-            f64::NAN
+            0.0
         };
         Self {
             crater_id: input.id,
@@ -534,14 +534,31 @@ fn measure_crater_fast_from_slices(
         fallback_pix
     };
     let is_multiring = input.morphology_type == "multiring";
-    let rim = measure_rim(&z_rim, &d_rim, &b_rim, pix, r_init, is_multiring)?;
-    Ok(MeasuredMorphometry::from_fast(
-        input,
-        rim,
-        plane,
-        n_faces,
-        n_tagged_faces,
-    ))
+    match measure_rim(&z_rim, &d_rim, &b_rim, pix, r_init, is_multiring) {
+        Ok(rim) => Ok(MeasuredMorphometry::from_fast(
+            input,
+            rim,
+            plane,
+            n_faces,
+            n_tagged_faces,
+        )),
+        Err(_) if n_faces >= 4 && pix.is_finite() && pix > 0.0 => {
+            let mut m = MeasuredMorphometry::from_fast(
+                input,
+                RimMeasurement {
+                    radius: r_init,
+                    rim_height: 0.0,
+                    floor_elevation: 0.0,
+                },
+                plane,
+                n_faces,
+                n_tagged_faces,
+            );
+            m.converged = false;
+            Ok(m)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 #[inline]
@@ -4112,5 +4129,75 @@ mod tests {
             "m2 hf={}",
             m2.floor_elevation
         );
+    }
+
+    #[test]
+    fn degraded_or_breached_rim_fast_returns_zero_not_nan() {
+        let r_init = 500.0_f64;
+        let pix = 10.0_f64;
+        let mut px = Vec::new();
+        let mut py = Vec::new();
+        let mut z = Vec::new();
+        let mut area = Vec::new();
+        let mut dist = Vec::new();
+        let mut bearing = Vec::new();
+        let mut ids_flat = Vec::new();
+
+        // Build a local grid where surviving crater_id tags exist only in a narrow 60° wedge
+        // (< 180° arc, so `measure_rim` cannot fit a closed Fourier rim outline).
+        for ix in -160..=160 {
+            for iy in -160..=160 {
+                let x = ix as f64 * pix;
+                let y = iy as f64 * pix;
+                let d = x.hypot(y);
+                if d > 3.0 * r_init {
+                    continue;
+                }
+                let b = x.atan2(y).to_degrees().rem_euclid(360.0);
+                px.push(x);
+                py.push(y);
+                z.push(0.0);
+                area.push(pix * pix);
+                dist.push(d);
+                bearing.push(b);
+                ids_flat.push(if d <= TAG_EXTENT * r_init && b <= 60.0 {
+                    42_u64
+                } else {
+                    0_u64
+                });
+            }
+        }
+        let n_face = z.len();
+        let crater_id_arr = Array2::from_shape_vec((n_face, 1), ids_flat).unwrap();
+        let view = CountingRegionView {
+            face_elevation: ndarray::ArrayView1::from(&z),
+            desloped_face_elevation: None,
+            face_distance: ndarray::ArrayView1::from(&dist),
+            face_bearing: ndarray::ArrayView1::from(&bearing),
+            face_area: ndarray::ArrayView1::from(&area),
+            face_proj_x: Some(ndarray::ArrayView1::from(&px)),
+            face_proj_y: Some(ndarray::ArrayView1::from(&py)),
+            crater_id: Some(crater_id_arr.view()),
+            pix,
+        };
+        let input = MorphometryCraterInput::from_nominal(
+            Some(42),
+            0.0,
+            0.0,
+            2.0 * r_init,
+            Some("simple"),
+            LUNAR_TRANSITION_DIAMETER,
+        );
+        let opts = MorphometryMeasureOptions {
+            fast: true,
+            ..MorphometryMeasureOptions::default()
+        };
+        let m = measure_crater_morphometry_region(&view, &input, &opts).unwrap();
+        assert!(!m.converged);
+        assert_eq!(m.rim_height, 0.0);
+        assert_eq!(m.floor_elevation, 0.0);
+        assert_eq!(m.depth, 0.0);
+        assert_eq!(m.depth_to_diameter, 0.0);
+        assert!(m.radius.is_finite() && (m.radius - r_init).abs() < 1e-12);
     }
 }

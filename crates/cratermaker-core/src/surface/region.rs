@@ -112,7 +112,7 @@ pub fn extract_region_indices_batch(
         Ok((loc, ExtractedRegionIndices::Local(expanded)))
     };
 
-    if n < 4 {
+    if n < 8 {
         (0..n).map(extract_one).collect()
     } else {
         (0..n).into_par_iter().map(extract_one).collect()
@@ -221,7 +221,8 @@ pub fn prepare_regions_with_metrics_batch(
         })
     };
 
-    if n < 2 {
+    let total_faces: usize = face_indices_list.iter().map(|a| a.len()).sum();
+    if n < 2 || (n <= 4 && total_faces < 1024) {
         (0..n).map(prep_one).collect()
     } else {
         (0..n).into_par_iter().map(prep_one).collect()
@@ -461,12 +462,10 @@ fn remap_rows(
     let ncols = connectivity.ncols();
     let mut data = vec![fill_value; rows.len() * ncols];
     if ncols > 0 {
-        // Each output row depends only on its own input row, so rows are filled in parallel. The minimum chunk length keeps
-        // small regions on a single thread.
-        data.par_chunks_mut(ncols)
-            .zip(rows.par_iter())
-            .with_min_len(REMAP_MIN_PAR_ROWS)
-            .for_each(|(out_row, &r)| {
+        if rows.len() <= REMAP_MIN_PAR_ROWS
+            || (rayon::current_thread_index().is_some() && rows.len() < 32_768)
+        {
+            for (out_row, &r) in data.chunks_mut(ncols).zip(rows.iter()) {
                 for (o, &v) in out_row.iter_mut().zip(connectivity.row(r).iter()) {
                     if v != fill_value && in_domain(v) {
                         let local = map[v as usize];
@@ -475,7 +474,22 @@ fn remap_rows(
                         }
                     }
                 }
-            });
+            }
+        } else {
+            data.par_chunks_mut(ncols)
+                .zip(rows.par_iter())
+                .with_min_len(REMAP_MIN_PAR_ROWS)
+                .for_each(|(out_row, &r)| {
+                    for (o, &v) in out_row.iter_mut().zip(connectivity.row(r).iter()) {
+                        if v != fill_value && in_domain(v) {
+                            let local = map[v as usize];
+                            if local >= 0 {
+                                *o = local;
+                            }
+                        }
+                    }
+                });
+        }
     }
     Array2::from_shape_vec((rows.len(), ncols), data).expect("the shape matches the data length")
 }

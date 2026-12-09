@@ -266,6 +266,75 @@ pub fn sample_secondary_poisson_depth(
     )
 }
 
+/// Precomputed crater-invariant constants for [`sample_secondary_poisson_depth_with_params`],
+/// avoiding redundant per-face logarithms and divisions across distal ray blankets.
+#[derive(Clone, Copy, Debug)]
+pub struct PreparedSecondarySampler {
+    pub z_lo: f64,
+    pub z_max: f64,
+    pref: f64,
+    lam_lo_per_dk: f64,
+}
+
+impl PreparedSecondarySampler {
+    #[inline]
+    pub fn new(
+        primary_diameter: f64,
+        scale_factor: f64,
+        min_depth: f64,
+        params: &SecondaryMixingParams,
+    ) -> Option<Self> {
+        if non_positive_or_nan(primary_diameter) || non_positive_or_nan(scale_factor) {
+            return None;
+        }
+        let ds_max = (params.max_frac * primary_diameter).max(2.0 * params.d_min);
+        let z_max = params.h_ratio * ds_max;
+        let z_lo = min_depth.max(1e-4);
+        if z_max <= z_lo {
+            return None;
+        }
+        let ln_span = (ds_max / params.d_min).ln().max(1.0);
+        let pref =
+            scale_factor * (2.0 * params.h_ratio * params.h_ratio) / (3.0 * params.kp1 * ln_span);
+        let q_lo = z_lo / z_max;
+        let taper_lo = (1.0 - 3.0 * q_lo * q_lo + 2.0 * q_lo * q_lo * q_lo).max(0.0);
+        let lam_lo_per_dk = pref * taper_lo / (z_lo * z_lo);
+        if non_positive_or_nan(lam_lo_per_dk) {
+            return None;
+        }
+        Some(Self {
+            z_lo,
+            z_max,
+            pref,
+            lam_lo_per_dk,
+        })
+    }
+
+    #[inline]
+    pub fn sample(&self, delta_k: f64, seed: u64, face_id: usize) -> f64 {
+        if non_positive_or_nan(delta_k) {
+            return 0.0;
+        }
+        let face_seed = seed.wrapping_add(0xD1B5_4A32_D192_ED03)
+            ^ (face_id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let u: f64 = hash_unit_f64(face_seed);
+        if !(u > 0.0 && u < 1.0) {
+            return 0.0;
+        }
+        let target_lam = -(1.0 - u).ln();
+        if delta_k * self.lam_lo_per_dk <= target_lam {
+            return 0.0;
+        }
+        // Exact closed-form root of `pref * (delta_k / z^2) * (1 - 3 q^2 + 2 q^3) = target_lam` on `q = z / z_max in (0, 1)`
+        // via depressed cubic `u^3 - (3 + c) u + 2 = 0` in `u = 1 / q > 1`, where `c = target_lam * z_max^2 / (pref * delta_k)`.
+        let c = target_lam * self.z_max * self.z_max / (self.pref * delta_k);
+        let p_over_3 = 1.0 + c / 3.0;
+        let cos_3theta = (-p_over_3.powf(-1.5)).clamp(-1.0, 0.0);
+        let u_root = 2.0 * p_over_3.sqrt() * (cos_3theta.acos() / 3.0).cos();
+        (self.z_max / u_root).clamp(self.z_lo, self.z_max)
+    }
+}
+
 pub fn sample_secondary_poisson_depth_with_params(
     delta_k: f64,
     primary_diameter: f64,
@@ -275,48 +344,12 @@ pub fn sample_secondary_poisson_depth_with_params(
     face_id: usize,
     params: &SecondaryMixingParams,
 ) -> f64 {
-    if non_positive_or_nan(delta_k)
-        || non_positive_or_nan(primary_diameter)
-        || non_positive_or_nan(scale_factor)
-    {
+    let Some(sampler) =
+        PreparedSecondarySampler::new(primary_diameter, scale_factor, min_depth, params)
+    else {
         return 0.0;
-    }
-    let ds_max = (params.max_frac * primary_diameter).max(2.0 * params.d_min);
-    let z_max = params.h_ratio * ds_max;
-    let z_lo = min_depth.max(1e-4);
-    if z_max <= z_lo {
-        return 0.0;
-    }
-
-    let face_seed = seed.wrapping_add(0xD1B5_4A32_D192_ED03)
-        ^ (face_id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    let u: f64 = hash_unit_f64(face_seed);
-    if !(u > 0.0 && u < 1.0) {
-        return 0.0;
-    }
-    let target_lam = -(1.0 - u).ln();
-
-    let lam_lo = minton_costello_secondary_lambda_with_params(
-        z_lo,
-        delta_k,
-        primary_diameter,
-        scale_factor,
-        params,
-    );
-    if lam_lo <= target_lam {
-        return 0.0;
-    }
-
-    // Exact closed-form root of `pref * (delta_k / z^2) * (1 - 3 q^2 + 2 q^3) = target_lam` on `q = z / z_max in (0, 1)`
-    // via depressed cubic `u^3 - (3 + c) u + 2 = 0` in `u = 1 / q > 1`, where `c = target_lam * z_max^2 / (pref * delta_k)`.
-    let ln_span = (ds_max / params.d_min).ln().max(1.0);
-    let pref =
-        scale_factor * (2.0 * params.h_ratio * params.h_ratio) / (3.0 * params.kp1 * ln_span);
-    let c = target_lam * z_max * z_max / (pref * delta_k);
-    let p_over_3 = 1.0 + c / 3.0;
-    let cos_3theta = (-p_over_3.powf(-1.5)).clamp(-1.0, 0.0);
-    let u = 2.0 * p_over_3.sqrt() * (cos_3theta.acos() / 3.0).cos();
-    (z_max / u).clamp(z_lo, z_max)
+    };
+    sampler.sample(delta_k, seed, face_id)
 }
 
 /// Single quadrature matrix term in a [`PoissonMixingBin`].
@@ -564,24 +597,27 @@ impl PoissonMixingPlan {
         false
     }
 
-    /// Evaluate per-bin overturn probabilities $1 - \exp(-\lambda(z))$ from cumulative counts `n_formed`.
-    /// Returns `Ok(None)` when every probability is zero across all bins.
-    pub fn evaluate_probs(&self, n_formed: &[f64]) -> crate::Result<Option<Vec<Vec<f64>>>> {
-        if n_formed.len() != self.crater_edges.len() {
+    /// Precompute per-bin 1-My expected overturn rate vectors `λ_1(z)` from unit cumulative counts
+    /// `unit_n_formed` (`prod_model.csfd(edge)`).
+    ///
+    /// Because every [`crate::production::ProductionModel`] factors as `N(D, t_a, t_b) = csfd(D) * chronology(t_a, t_b)`,
+    /// the expected overturns over any interval with chronology increment `ΔΦ = chronology(t_a, t_b)` equal
+    /// `ΔΦ * λ_1(z)` identically.
+    pub fn compute_unit_lambdas(&self, unit_n_formed: &[f64]) -> crate::Result<Vec<Vec<f64>>> {
+        if unit_n_formed.len() != self.crater_edges.len() {
             return Err(crate::CratermakerError::DimensionMismatch(format!(
-                "n_formed length ({}) must match crater_edges length ({})",
-                n_formed.len(),
+                "unit_n_formed length ({}) must match crater_edges length ({})",
+                unit_n_formed.len(),
                 self.crater_edges.len()
             )));
         }
         let mut out = Vec::with_capacity(self.bins.len());
-        let mut any_positive = false;
         let mut dn_buf = Vec::new();
         for bin in &self.bins {
             let n_d = bin.depths.len();
             let mut lam = vec![0.0_f64; n_d];
             for term in &bin.terms {
-                let n_cum = &n_formed[term.edge_offset..term.edge_offset + term.n_edges];
+                let n_cum = &unit_n_formed[term.edge_offset..term.edge_offset + term.n_edges];
                 let n_cols = term.n_edges.saturating_sub(1);
                 dn_buf.clear();
                 dn_buf.extend((0..n_cols).map(|j| (n_cum[j] - n_cum[j + 1]).max(0.0)));
@@ -594,6 +630,26 @@ impl PoissonMixingPlan {
                     *lam_i += acc;
                 }
             }
+            for v in &mut lam {
+                *v = v.max(0.0);
+            }
+            for i in 1..n_d {
+                if lam[i] > lam[i - 1] {
+                    lam[i] = lam[i - 1];
+                }
+            }
+            out.push(lam);
+        }
+        Ok(out)
+    }
+
+    /// Evaluate per-bin overturn probabilities $1 - \exp(-\lambda(z))$ from cumulative counts `n_formed`.
+    /// Returns `Ok(None)` when every probability is zero across all bins.
+    pub fn evaluate_probs(&self, n_formed: &[f64]) -> crate::Result<Option<Vec<Vec<f64>>>> {
+        let lambdas = self.compute_unit_lambdas(n_formed)?;
+        let mut out = Vec::with_capacity(lambdas.len());
+        let mut any_positive = false;
+        for lam in lambdas {
             let probs: Vec<f64> = lam
                 .into_iter()
                 .map(|l| {
@@ -611,5 +667,208 @@ impl PoissonMixingPlan {
         } else {
             Ok(None)
         }
+    }
+}
+
+/// Per-face lazy chronology accumulator for exact deferred subpixel Poisson vertical overturning.
+///
+/// On any face untouched by resolved craters or global diffusion over `[Φ_a, Φ_b]`, sequential
+/// `mix_top(Z_k)` steps reduce to `mix_top(max_k Z_k)`, where `max_k Z_k` has exact survival
+/// probability `1 - exp(-(Φ_b - Φ_a) * λ_1(z))`. Deferring evaluation until a face is actually
+/// touched by a resolved crater batch or a global diffusion flush avoids scanning the entire mesh
+/// between small non-overlapping crater batches.
+#[derive(Clone, Debug)]
+pub struct LazyPoissonTracker<'a> {
+    pub plan: &'a PoissonMixingPlan,
+    pub unit_lambdas: Vec<Vec<f64>>,
+    pub log_depths: Vec<Vec<f64>>,
+    pub face_to_bin: Vec<u32>,
+    pub face_last_chron: Vec<f64>,
+    pub chron_cursor: f64,
+    pub seed_base: Option<u64>,
+    pub has_any_rate: bool,
+}
+
+impl<'a> LazyPoissonTracker<'a> {
+    /// Precompute per-bin 1-My overturn rates and face-to-bin lookup tables from `unit_n_formed`.
+    pub fn new(plan: &'a PoissonMixingPlan, unit_n_formed: &[f64]) -> crate::Result<Self> {
+        let unit_lambdas = plan.compute_unit_lambdas(unit_n_formed)?;
+        let has_any_rate = unit_lambdas
+            .iter()
+            .any(|lam| lam.first().copied().unwrap_or(0.0) > 0.0);
+        let log_depths: Vec<Vec<f64>> = plan
+            .bins
+            .iter()
+            .map(|b| b.depths.iter().map(|&d| d.ln()).collect())
+            .collect();
+        let n_slots = if has_any_rate {
+            plan.bins
+                .iter()
+                .flat_map(|b| b.face_indices.iter().copied())
+                .max()
+                .map_or(0, |m| m + 1)
+        } else {
+            0
+        };
+        let mut face_to_bin = vec![u32::MAX; n_slots];
+        if has_any_rate {
+            for (b, bin) in plan.bins.iter().enumerate() {
+                if unit_lambdas[b].first().copied().unwrap_or(0.0) > 0.0 {
+                    for &f in &bin.face_indices {
+                        if f < n_slots {
+                            face_to_bin[f] = b as u32;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            plan,
+            unit_lambdas,
+            log_depths,
+            face_to_bin,
+            face_last_chron: vec![0.0_f64; n_slots],
+            chron_cursor: 0.0,
+            seed_base: None,
+            has_any_rate,
+        })
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn sample_face_depth(
+        &self,
+        face_idx: usize,
+        bin_idx: usize,
+        last_chron: f64,
+        chron_cursor: f64,
+        seed_base: u64,
+        col: &super::column::FaceColumn,
+        merge_tol: f64,
+    ) -> Option<f64> {
+        sample_lazy_poisson_depth(
+            &self.plan.bins,
+            &self.unit_lambdas,
+            &self.log_depths,
+            face_idx,
+            bin_idx,
+            last_chron,
+            chron_cursor,
+            seed_base,
+            col,
+            merge_tol,
+        )
+    }
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn sample_lazy_poisson_depth(
+    bins: &[PoissonMixingBin],
+    unit_lambdas: &[Vec<f64>],
+    log_depths: &[Vec<f64>],
+    face_idx: usize,
+    bin_idx: usize,
+    last_chron: f64,
+    chron_cursor: f64,
+    seed_base: u64,
+    col: &super::column::FaceColumn,
+    merge_tol: f64,
+) -> Option<f64> {
+    if col.layers.is_empty() && (col.basement_fragmented - 1.0).abs() <= merge_tol {
+        return None;
+    }
+    let delta_chron = chron_cursor - last_chron;
+    if non_positive_or_nan(delta_chron) {
+        return None;
+    }
+    let unit_lam = &unit_lambdas[bin_idx];
+    let depths = &bins[bin_idx].depths;
+    let n_d = depths.len();
+    if n_d == 0 {
+        return None;
+    }
+    let lam0 = unit_lam[0];
+    if non_positive_or_nan(lam0) {
+        return None;
+    }
+
+    let face_seed = seed_base
+        ^ ((bin_idx as u64).wrapping_add(1)).wrapping_mul(0xD1B5_4A32_D192_ED03)
+        ^ (face_idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ chron_cursor.to_bits().rotate_left(17)
+        ^ last_chron.to_bits().rotate_right(13);
+    let u = hash_unit_f64(face_seed);
+    if !(0.0..1.0).contains(&u) {
+        return None;
+    }
+
+    if u > 0.0 {
+        let target_lam1 = -(1.0 - u).ln() / delta_chron;
+        if lam0 <= target_lam1 {
+            return None;
+        }
+        let mut lo = 0usize;
+        let mut hi = n_d;
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2;
+            if unit_lam[mid] >= target_lam1 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let z_upper = depths[(lo + 1).min(n_d - 1)];
+        if let Some(top) = col.layers.last()
+            && top.thickness >= z_upper
+            && (top.fragmented_fraction - 1.0).abs() <= merge_tol
+        {
+            return None;
+        }
+        let p_lo = -(-(delta_chron * unit_lam[lo])).exp_m1();
+        let z = if lo + 1 < n_d {
+            let p_hi = -(-(delta_chron * unit_lam[lo + 1])).exp_m1();
+            if p_lo > p_hi {
+                let frac = ((p_lo - u) / (p_lo - p_hi)).clamp(0.0, 1.0);
+                let log_d = &log_depths[bin_idx];
+                (log_d[lo] + frac * (log_d[lo + 1] - log_d[lo])).exp()
+            } else {
+                depths[lo]
+            }
+        } else {
+            depths[lo]
+        };
+        if non_positive_or_nan(z) {
+            return None;
+        }
+        if let Some(top) = col.layers.last()
+            && top.thickness >= z
+            && (top.fragmented_fraction - 1.0).abs() <= merge_tol
+        {
+            return None;
+        }
+        Some(z)
+    } else {
+        let mut lo = 0usize;
+        let mut hi = n_d;
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2;
+            if unit_lam[mid] > 0.0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let z = depths[lo];
+        if non_positive_or_nan(z) {
+            return None;
+        }
+        if let Some(top) = col.layers.last()
+            && top.thickness >= z
+            && (top.fragmented_fraction - 1.0).abs() <= merge_tol
+        {
+            return None;
+        }
+        Some(z)
     }
 }

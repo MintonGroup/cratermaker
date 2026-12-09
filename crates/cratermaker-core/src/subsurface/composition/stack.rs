@@ -2,13 +2,16 @@
 
 use super::age::AgeEntry;
 use super::column::{FaceColumn, Layer};
-use super::physics::{PoissonMixingPlan, SecondaryMixingParams};
+use super::physics::{
+    LazyPoissonTracker, PoissonMixingPlan, SecondaryMixingParams, sample_lazy_poisson_depth,
+};
 use super::transport::{CraterTransportConfig, apply_lateral_transport};
 use super::types::{
     AgeBinConfig, DEFAULT_GLASS_FRACTION, DEFAULT_GLASS_ONSET_RADIUS_RATIO,
     DEFAULT_MAX_LAYERS_PER_FACE, DEFAULT_MERGE_TOLERANCE_M, DEFAULT_MIN_LAYER_THICKNESS_M,
-    DEFAULT_SECONDARY_MIXING_FACTOR, GlassProductionConfig, MaterialSpec, SampledCoreArrays,
-    TransportMode, default_albedo, hash_unit_f64, non_positive_or_nan,
+    DEFAULT_REGOLITH_THRESHOLD, DEFAULT_SECONDARY_MIXING_FACTOR, GlassProductionConfig,
+    MaterialSpec, SampledCoreArrays, TransportMode, default_albedo, hash_unit_f64,
+    non_positive_or_nan,
 };
 use crate::math::linspace;
 use crate::surface::ragged::{RaggedCol, RaggedCsr, RaggedDtype, RaggedSchema};
@@ -514,16 +517,21 @@ impl CompositionStack {
 
     /// Compute `(bin_centers, abundances, ages_grid, relative_probability)` with Gaussian kernel
     /// smoothing of width `sigma` (Ma) normalized to unit trapezoidal area (Huang et al. 2018 §2).
-    #[allow(clippy::type_complexity)]
-    pub fn age_distribution_pdf(
-        &self,
-        material_name: &str,
-        depth: f64,
+    /// Smooth a discrete `(centers, abundances)` age histogram into a unit-area Gaussian PDF
+    /// `(ages_grid, relative_probability)` over `[0, max_age]`.
+    pub fn smooth_age_distribution_pdf(
+        centers: &[f64],
+        abundances: &[f64],
         sigma: f64,
         n_points: usize,
-        face_indices: Option<&[usize]>,
-    ) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>)> {
-        let (centers, abundances) = self.age_distribution(material_name, depth, face_indices)?;
+    ) -> Result<(Vec<f64>, Vec<f64>)> {
+        if centers.len() != abundances.len() {
+            return Err(CratermakerError::DimensionMismatch(format!(
+                "centers length ({}) must match abundances length ({})",
+                centers.len(),
+                abundances.len()
+            )));
+        }
         let max_age = if centers.len() > 1 {
             centers.iter().copied().fold(0.0_f64, f64::max) + 0.5 * (centers[1] - centers[0])
         } else {
@@ -557,6 +565,56 @@ impl CompositionStack {
                 }
             }
         }
+        Ok((ages_grid, rel_prob))
+    }
+
+    /// Average an ensemble of age-bin `runs` sharing `centers` and evaluate the unit-area Gaussian PDF
+    /// `(mean_abundances, ages_grid, relative_probability)`.
+    pub fn average_age_distributions_pdf(
+        centers: &[f64],
+        runs: &[&[f64]],
+        sigma: f64,
+        n_points: usize,
+    ) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>)> {
+        if runs.is_empty() {
+            return Err(CratermakerError::InvalidInput(
+                "average_age_distributions_pdf requires at least one run".into(),
+            ));
+        }
+        let n_bins = centers.len();
+        let mut mean_ab = vec![0.0_f64; n_bins];
+        for run in runs {
+            if run.len() != n_bins {
+                return Err(CratermakerError::DimensionMismatch(format!(
+                    "run abundance length ({}) must match centers length ({n_bins})",
+                    run.len()
+                )));
+            }
+            for (dst, &v) in mean_ab.iter_mut().zip(run.iter()) {
+                *dst += v;
+            }
+        }
+        let inv_runs = 1.0 / (runs.len() as f64);
+        for v in &mut mean_ab {
+            *v *= inv_runs;
+        }
+        let (ages_grid, rel_prob) =
+            Self::smooth_age_distribution_pdf(centers, &mean_ab, sigma, n_points)?;
+        Ok((mean_ab, ages_grid, rel_prob))
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub fn age_distribution_pdf(
+        &self,
+        material_name: &str,
+        depth: f64,
+        sigma: f64,
+        n_points: usize,
+        face_indices: Option<&[usize]>,
+    ) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>)> {
+        let (centers, abundances) = self.age_distribution(material_name, depth, face_indices)?;
+        let (ages_grid, rel_prob) =
+            Self::smooth_age_distribution_pdf(&centers, &abundances, sigma, n_points)?;
         Ok((centers, abundances, ages_grid, rel_prob))
     }
 
@@ -1060,9 +1118,16 @@ impl CompositionStack {
         let merge_tol = self.merge_tolerance;
         let min_thick = self.min_layer_thickness;
         let max_layers = self.max_layers_per_face;
-        let mut all_sampled: Vec<(usize, f64)> = Vec::new();
-        let mut total_sampled = 0usize;
+        struct ActiveBin<'a> {
+            fi: &'a [usize],
+            depths: &'a [f64],
+            probs: &'a [f64],
+            log_depths: Vec<f64>,
+            bin_seed: u64,
+        }
 
+        let mut active_bins: Vec<ActiveBin<'_>> = Vec::with_capacity(bin_indices.len());
+        let mut total_faces = 0usize;
         for (b, ((fi, depths), probs)) in bin_indices
             .iter()
             .zip(bin_depths.iter())
@@ -1077,65 +1142,90 @@ impl CompositionStack {
             if depths.is_empty() || fi.is_empty() || non_positive_or_nan(probs[0]) {
                 continue;
             }
-            let p_max = probs[0];
-            let n_bins = depths.len();
-            let log_depths: Vec<f64> = depths.iter().map(|&d| d.ln()).collect();
-            let bin_seed = seed ^ ((b as u64).wrapping_add(1)).wrapping_mul(0xD1B5_4A32_D192_ED03);
-
-            let sample_face = |f: usize| -> Option<(usize, f64)> {
-                if f >= self.n_face {
-                    return None;
-                }
-                let col = &self.columns[f];
-                if col.layers.is_empty() && (col.basement_fragmented - 1.0).abs() <= merge_tol {
-                    return None;
-                }
-                let face_seed = bin_seed ^ (f as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-                let u: f64 = hash_unit_f64(face_seed);
-                if u >= p_max {
-                    return None;
-                }
-                let mut lo = 0usize;
-                let mut hi = n_bins;
-                while lo + 1 < hi {
-                    let mid = (lo + hi) / 2;
-                    if probs[mid] >= u {
-                        lo = mid;
-                    } else {
-                        hi = mid;
-                    }
-                }
-                let z = if lo + 1 < n_bins && probs[lo] > probs[lo + 1] {
-                    let frac = (probs[lo] - u) / (probs[lo] - probs[lo + 1]);
-                    (log_depths[lo] + frac * (log_depths[lo + 1] - log_depths[lo])).exp()
-                } else {
-                    depths[lo]
-                };
-                if non_positive_or_nan(z) {
-                    return None;
-                }
-                if let Some(top) = col.layers.last()
-                    && top.thickness >= z
-                    && (top.fragmented_fraction - 1.0).abs() <= merge_tol
-                {
-                    return None;
-                }
-                Some((f, z))
-            };
-
-            if fi.len() >= 1024 {
-                let sampled: Vec<(usize, f64)> = fi
-                    .par_iter()
-                    .filter_map(|&face_i| sample_face(face_i))
-                    .collect();
-                total_sampled += sampled.len();
-                all_sampled.extend(sampled);
-            } else {
-                let before = all_sampled.len();
-                all_sampled.extend(fi.iter().filter_map(|&face_i| sample_face(face_i)));
-                total_sampled += all_sampled.len() - before;
-            }
+            total_faces += fi.len();
+            active_bins.push(ActiveBin {
+                fi,
+                depths,
+                probs,
+                log_depths: depths.iter().map(|&d| d.ln()).collect(),
+                bin_seed: seed ^ ((b as u64).wrapping_add(1)).wrapping_mul(0xD1B5_4A32_D192_ED03),
+            });
         }
+
+        if active_bins.is_empty() {
+            return Ok(0);
+        }
+
+        let sample_bin_face = |ab: &ActiveBin<'_>, f: usize| -> Option<(usize, f64)> {
+            if f >= self.n_face {
+                return None;
+            }
+            let col = &self.columns[f];
+            if col.layers.is_empty() && (col.basement_fragmented - 1.0).abs() <= merge_tol {
+                return None;
+            }
+            let face_seed = ab.bin_seed ^ (f as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let u: f64 = hash_unit_f64(face_seed);
+            if u >= ab.probs[0] {
+                return None;
+            }
+            let n_bins = ab.depths.len();
+            let mut lo = 0usize;
+            let mut hi = n_bins;
+            while lo + 1 < hi {
+                let mid = (lo + hi) / 2;
+                if ab.probs[mid] >= u {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let z_upper = ab.depths[(lo + 1).min(n_bins - 1)];
+            if let Some(top) = col.layers.last()
+                && top.thickness >= z_upper
+                && (top.fragmented_fraction - 1.0).abs() <= merge_tol
+            {
+                return None;
+            }
+            let z = if lo + 1 < n_bins && ab.probs[lo] > ab.probs[lo + 1] {
+                let frac = (ab.probs[lo] - u) / (ab.probs[lo] - ab.probs[lo + 1]);
+                (ab.log_depths[lo] + frac * (ab.log_depths[lo + 1] - ab.log_depths[lo])).exp()
+            } else {
+                ab.depths[lo]
+            };
+            if non_positive_or_nan(z) {
+                return None;
+            }
+            if let Some(top) = col.layers.last()
+                && top.thickness >= z
+                && (top.fragmented_fraction - 1.0).abs() <= merge_tol
+            {
+                return None;
+            }
+            Some((f, z))
+        };
+
+        let mut all_sampled: Vec<(usize, f64)> = if total_faces >= 1024 {
+            active_bins
+                .par_iter()
+                .flat_map(|ab| {
+                    ab.fi
+                        .par_iter()
+                        .filter_map(move |&face_i| sample_bin_face(ab, face_i))
+                })
+                .collect()
+        } else {
+            let mut out = Vec::new();
+            for ab in &active_bins {
+                out.extend(
+                    ab.fi
+                        .iter()
+                        .filter_map(|&face_i| sample_bin_face(ab, face_i)),
+                );
+            }
+            out
+        };
+        let total_sampled = all_sampled.len();
 
         if total_sampled == 0 {
             return Ok(0);
@@ -1152,6 +1242,315 @@ impl CompositionStack {
             max_layers,
         );
         Ok(total_sampled)
+    }
+
+    /// Synchronize deferred subpixel Poisson vertical overturning onto the subset of faces in
+    /// `face_slices` up to `tracker.chron_cursor`, updating `regolith_thickness` on mixed faces.
+    pub fn sync_lazy_poisson_faces(
+        &mut self,
+        tracker: &mut LazyPoissonTracker<'_>,
+        face_slices: &[&[i64]],
+        regolith_thickness: &mut [f64],
+    ) -> usize {
+        let nm = self.n_materials();
+        let Some(seed_base) = tracker.seed_base else {
+            return 0;
+        };
+        if nm == 0 || !tracker.has_any_rate || tracker.chron_cursor <= 0.0 || face_slices.is_empty()
+        {
+            return 0;
+        }
+        let merge_tol = self.merge_tolerance;
+        let min_thick = self.min_layer_thickness;
+        let max_layers = self.max_layers_per_face;
+        let total_faces: usize = face_slices.iter().map(|s| s.len()).sum();
+
+        if total_faces < 4096 {
+            let mut n_mixed = 0usize;
+            let chron_cursor = tracker.chron_cursor;
+            let n_slots = tracker.face_to_bin.len();
+            for &slice in face_slices {
+                for &fi_i64 in slice {
+                    if fi_i64 < 0 {
+                        continue;
+                    }
+                    let f = fi_i64 as usize;
+                    if f >= self.n_face || f >= n_slots {
+                        continue;
+                    }
+                    let last_c = tracker.face_last_chron[f];
+                    if chron_cursor <= last_c {
+                        continue;
+                    }
+                    tracker.face_last_chron[f] = chron_cursor;
+                    let b = tracker.face_to_bin[f];
+                    if b == u32::MAX {
+                        continue;
+                    }
+                    if let Some(z) = tracker.sample_face_depth(
+                        f,
+                        b as usize,
+                        last_c,
+                        chron_cursor,
+                        seed_base,
+                        &self.columns[f],
+                        merge_tol,
+                    ) {
+                        self.columns[f].mix_top(z, nm, merge_tol, min_thick, max_layers);
+                        if f < regolith_thickness.len() {
+                            regolith_thickness[f] =
+                                self.columns[f].regolith_thickness(DEFAULT_REGOLITH_THRESHOLD);
+                        }
+                        n_mixed += 1;
+                    }
+                }
+            }
+            return n_mixed;
+        }
+
+        let chron_cursor = tracker.chron_cursor;
+        let n_face = self.n_face;
+        let n_slots = tracker.face_to_bin.len();
+        let mut sampled: Vec<(usize, f64)> = {
+            let cols_ref = &self.columns;
+            let tracker_ref = &*tracker;
+            face_slices
+                .par_iter()
+                .flat_map(|&slice| {
+                    slice.par_iter().filter_map(move |&fi_i64| {
+                        if fi_i64 < 0 {
+                            return None;
+                        }
+                        let f = fi_i64 as usize;
+                        if f >= n_face || f >= n_slots {
+                            return None;
+                        }
+                        let last_c = tracker_ref.face_last_chron[f];
+                        if chron_cursor <= last_c {
+                            return None;
+                        }
+                        let b = tracker_ref.face_to_bin[f];
+                        if b == u32::MAX {
+                            return None;
+                        }
+                        tracker_ref
+                            .sample_face_depth(
+                                f,
+                                b as usize,
+                                last_c,
+                                chron_cursor,
+                                seed_base,
+                                &cols_ref[f],
+                                merge_tol,
+                            )
+                            .map(|z| (f, z))
+                    })
+                })
+                .collect()
+        };
+
+        for &slice in face_slices {
+            for &fi_i64 in slice {
+                if fi_i64 >= 0 {
+                    let f = fi_i64 as usize;
+                    if f < n_face && f < n_slots && tracker.face_last_chron[f] < chron_cursor {
+                        tracker.face_last_chron[f] = chron_cursor;
+                    }
+                }
+            }
+        }
+
+        if sampled.is_empty() {
+            return 0;
+        }
+        sort_and_coalesce_sparse_mix(&mut sampled);
+        let n_mixed = sampled.len();
+        mix_sparse_sorted(
+            &mut self.columns,
+            0,
+            &sampled,
+            nm,
+            merge_tol,
+            min_thick,
+            max_layers,
+        );
+        for &(f, _) in &sampled {
+            if f < regolith_thickness.len() {
+                regolith_thickness[f] =
+                    self.columns[f].regolith_thickness(DEFAULT_REGOLITH_THRESHOLD);
+            }
+        }
+        n_mixed
+    }
+
+    /// Flush deferred subpixel Poisson vertical overturning across all mesh faces up to
+    /// `tracker.chron_cursor` in a single allocation-free parallel pass.
+    pub fn flush_lazy_poisson_all(
+        &mut self,
+        tracker: &mut LazyPoissonTracker<'_>,
+        regolith_thickness: &mut [f64],
+        update_regolith: bool,
+    ) -> usize {
+        let nm = self.n_materials();
+        let Some(seed_base) = tracker.seed_base else {
+            return 0;
+        };
+        if nm == 0 || !tracker.has_any_rate || tracker.chron_cursor <= 0.0 {
+            return 0;
+        }
+        let n = self.n_face.min(tracker.face_to_bin.len());
+        if n == 0 {
+            return 0;
+        }
+        let merge_tol = self.merge_tolerance;
+        let min_thick = self.min_layer_thickness;
+        let max_layers = self.max_layers_per_face;
+        let LazyPoissonTracker {
+            plan,
+            ref unit_lambdas,
+            ref log_depths,
+            ref face_to_bin,
+            ref mut face_last_chron,
+            chron_cursor,
+            ..
+        } = *tracker;
+        let bins = &plan.bins;
+
+        if update_regolith && regolith_thickness.len() >= n {
+            if n >= 2048 {
+                self.columns[..n]
+                    .par_iter_mut()
+                    .zip(&mut face_last_chron[..n])
+                    .zip(&face_to_bin[..n])
+                    .zip(&mut regolith_thickness[..n])
+                    .enumerate()
+                    .with_min_len(2048)
+                    .map(|(f, (((col, last_c), &b), rt))| {
+                        let prev_c = *last_c;
+                        if chron_cursor <= prev_c {
+                            return 0usize;
+                        }
+                        *last_c = chron_cursor;
+                        if b == u32::MAX {
+                            return 0usize;
+                        }
+                        if let Some(z) = sample_lazy_poisson_depth(
+                            bins,
+                            unit_lambdas,
+                            log_depths,
+                            f,
+                            b as usize,
+                            prev_c,
+                            chron_cursor,
+                            seed_base,
+                            col,
+                            merge_tol,
+                        ) {
+                            col.mix_top(z, nm, merge_tol, min_thick, max_layers);
+                            *rt = col.regolith_thickness(DEFAULT_REGOLITH_THRESHOLD);
+                            1usize
+                        } else {
+                            0usize
+                        }
+                    })
+                    .sum()
+            } else {
+                let mut n_mixed = 0usize;
+                for f in 0..n {
+                    let prev_c = face_last_chron[f];
+                    if chron_cursor <= prev_c {
+                        continue;
+                    }
+                    face_last_chron[f] = chron_cursor;
+                    let b = face_to_bin[f];
+                    if b == u32::MAX {
+                        continue;
+                    }
+                    if let Some(z) = sample_lazy_poisson_depth(
+                        bins,
+                        unit_lambdas,
+                        log_depths,
+                        f,
+                        b as usize,
+                        prev_c,
+                        chron_cursor,
+                        seed_base,
+                        &self.columns[f],
+                        merge_tol,
+                    ) {
+                        self.columns[f].mix_top(z, nm, merge_tol, min_thick, max_layers);
+                        regolith_thickness[f] =
+                            self.columns[f].regolith_thickness(DEFAULT_REGOLITH_THRESHOLD);
+                        n_mixed += 1;
+                    }
+                }
+                n_mixed
+            }
+        } else if n >= 2048 {
+            self.columns[..n]
+                .par_iter_mut()
+                .zip(&mut face_last_chron[..n])
+                .zip(&face_to_bin[..n])
+                .enumerate()
+                .with_min_len(2048)
+                .map(|(f, ((col, last_c), &b))| {
+                    let prev_c = *last_c;
+                    if chron_cursor <= prev_c {
+                        return 0usize;
+                    }
+                    *last_c = chron_cursor;
+                    if b == u32::MAX {
+                        return 0usize;
+                    }
+                    if let Some(z) = sample_lazy_poisson_depth(
+                        bins,
+                        unit_lambdas,
+                        log_depths,
+                        f,
+                        b as usize,
+                        prev_c,
+                        chron_cursor,
+                        seed_base,
+                        col,
+                        merge_tol,
+                    ) {
+                        col.mix_top(z, nm, merge_tol, min_thick, max_layers);
+                        1usize
+                    } else {
+                        0usize
+                    }
+                })
+                .sum()
+        } else {
+            let mut n_mixed = 0usize;
+            for f in 0..n {
+                let prev_c = face_last_chron[f];
+                if chron_cursor <= prev_c {
+                    continue;
+                }
+                face_last_chron[f] = chron_cursor;
+                let b = face_to_bin[f];
+                if b == u32::MAX {
+                    continue;
+                }
+                if let Some(z) = sample_lazy_poisson_depth(
+                    bins,
+                    unit_lambdas,
+                    log_depths,
+                    f,
+                    b as usize,
+                    prev_c,
+                    chron_cursor,
+                    seed_base,
+                    &self.columns[f],
+                    merge_tol,
+                ) {
+                    self.columns[f].mix_top(z, nm, merge_tol, min_thick, max_layers);
+                    n_mixed += 1;
+                }
+            }
+            n_mixed
+        }
     }
 
     /// Evaluate per-bin Poisson overturn probabilities from a prebuilt [`PoissonMixingPlan`] and cumulative

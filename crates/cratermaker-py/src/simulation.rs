@@ -588,7 +588,7 @@ pub fn populate_and_emplace_native<'py>(
         compute_nominal: !impact_model.inner.monte_carlo,
         conserve_volume,
         peak_in_profile,
-        ejecta_truncation: ejecta_truncation.unwrap_or(f64::INFINITY),
+        ejecta_truncation: ejecta_truncation.unwrap_or(20.0),
         transition_diameter: fs.transition_nominal,
     };
 

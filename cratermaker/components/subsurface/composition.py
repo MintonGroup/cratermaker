@@ -381,6 +381,31 @@ class CompositionModel:
             "relative_probability": np.asarray(rel_prob, dtype=np.float64),
         }
 
+    @staticmethod
+    def average_age_distributions(
+        distributions: Sequence[dict[str, NDArray[np.float64]]],
+        *,
+        sigma: float = 50.0,
+        n_points: int = 601,
+    ) -> dict[str, NDArray[np.float64]]:
+        """Average an ensemble of ``age_distribution`` results and smooth the combined PDF in Rust."""
+        if not distributions:
+            raise ValueError("distributions must contain at least one age_distribution result")
+        centers = np.ascontiguousarray(distributions[0]["bin_centers"], dtype=np.float64)
+        runs = [np.ascontiguousarray(d["abundances"], dtype=np.float64) for d in distributions]
+        mean_ab, ages_grid, rel_prob = subsurface_bindings.CompositionStack.average_age_distributions_pdf(
+            centers,
+            runs,
+            float(sigma),
+            int(n_points),
+        )
+        return {
+            "bin_centers": centers,
+            "abundances": np.asarray(mean_ab, dtype=np.float64),
+            "ages": np.asarray(ages_grid, dtype=np.float64),
+            "relative_probability": np.asarray(rel_prob, dtype=np.float64),
+        }
+
     def set_transport(self, mode: str = "maxwell_z") -> CompositionModel:
         """
         Set the crater ejecta transport mode.

@@ -481,9 +481,9 @@ class MorphologyCrater(Crater):
         except (ValueError, KeyError):
             if not has_tags:
                 return None
-            self._var._measured_rim_height = float("nan")
-            self._var._measured_floor_elevation = float("nan")
-            return float("nan"), float("nan")
+            self._var._measured_rim_height = 0.0
+            self._var._measured_floor_elevation = 0.0
+            return 0.0, 0.0
         else:
             return m.rim_height, m.floor_elevation
 
@@ -508,7 +508,7 @@ class MorphologyCrater(Crater):
         if res is None:
             return None
         rim_height, floor_elevation = res
-        return (rim_height - floor_elevation) / self.measured_diameter
+        return max(0.0, rim_height - floor_elevation) / self.measured_diameter
 
 
 class Morphology(ComponentBase):

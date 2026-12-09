@@ -1690,7 +1690,7 @@ impl Simulation {
         let batch_cfg = BatchQueueConfig {
             body_radius_m: body_r,
             local_location_deg: local_loc,
-            ejecta_truncation: Some(morph_settings.ejecta_truncation),
+            ejecta_truncation: None,
             do_rays: self.config.morphology.do_rays,
             conserve_volume: self.config.morphology.conserve_volume,
             critical_slope,

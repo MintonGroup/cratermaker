@@ -86,15 +86,18 @@ pub fn compute_distances(
     }
     let n = lon2.len();
 
-    let result_vec: Vec<f64> = (0..n)
-        .into_par_iter()
-        .with_min_len(512)
-        .map(|i| {
-            let lon2_i = lon2[i];
-            let lat2_i = lat2[i];
-            compute_one_distance(lon1, lat1, lon2_i, lat2_i, radius)
-        })
-        .collect();
+    let result_vec: Vec<f64> =
+        if n < 2048 || (rayon::current_thread_index().is_some() && n < 16_384) {
+            (0..n)
+                .map(|i| compute_one_distance(lon1, lat1, lon2[i], lat2[i], radius))
+                .collect()
+        } else {
+            (0..n)
+                .into_par_iter()
+                .with_min_len(2048)
+                .map(|i| compute_one_distance(lon1, lat1, lon2[i], lat2[i], radius))
+                .collect()
+        };
 
     Ok(Array1::from_vec(result_vec))
 }
@@ -582,54 +585,61 @@ pub fn compute_distances_and_bearings(
     let shared_dlon =
         matches!((d_origin, b_origin), (Some(d), Some(b)) if d.0.to_bits() == b.0.to_bits());
 
-    let values: Vec<[f64; 4]> = (0..n)
-        .into_par_iter()
-        .with_min_len(DISTANCE_MIN_PAR_LEN)
-        .map(|k| {
-            let (lon2, lat2) = point(k);
-            let (sin_lat2, cos_lat2) = lat2.sin_cos();
-            let mut dlon_d = f64::NAN;
-            let distance = match d_origin {
-                Some((lon1, lat1, cos_lat1, _)) => {
-                    // Haversine distance, as in compute_one_distance
-                    dlon_d = positive_mod(lon2 - lon1 + PI, TAU) - PI;
-                    let dlat = lat2 - lat1;
-                    let a = (dlat / 2.0).sin().powi(2)
-                        + cos_lat1 * cos_lat2 * (dlon_d / 2.0).sin().powi(2);
-                    radius * (2.0 * a.clamp(0.0, 1.0).sqrt().asin())
-                }
-                None => f64::NAN,
-            };
-            let bearing_rad = match b_origin {
-                Some((lon1, _, cos_lat1, sin_lat1)) => {
-                    // Initial bearing, as in compute_one_bearing, normalized to [0, 2π)
-                    let dlon = if shared_dlon {
-                        dlon_d
-                    } else {
-                        positive_mod(lon2 - lon1 + PI, TAU) - PI
-                    };
-                    let (sin_dlon, cos_dlon) = dlon.sin_cos();
-                    let x = sin_dlon * cos_lat2;
-                    let y = cos_lat1 * sin_lat2 - sin_lat1 * cos_lat2 * cos_dlon;
-                    positive_mod(x.atan2(y), TAU)
-                }
-                None => f64::NAN,
-            };
-            let (proj_x, proj_y) = if with_projection {
-                let (sin_b, cos_b) = bearing_rad.sin_cos();
-                (distance * sin_b, distance * cos_b)
-            } else {
-                (f64::NAN, f64::NAN)
-            };
-            let bearing_deg = bearing_rad.to_degrees();
-            let bearing_deg = if bearing_deg >= 360.0 {
-                0.0
-            } else {
-                bearing_deg
-            };
-            [distance, bearing_deg, proj_x, proj_y]
-        })
-        .collect();
+    let eval_one = |k: usize| -> [f64; 4] {
+        let (lon2, lat2) = point(k);
+        let (sin_lat2, cos_lat2) = lat2.sin_cos();
+        let mut dlon_d = f64::NAN;
+        let distance = match d_origin {
+            Some((lon1, lat1, cos_lat1, _)) => {
+                // Haversine distance, as in compute_one_distance
+                dlon_d = positive_mod(lon2 - lon1 + PI, TAU) - PI;
+                let dlat = lat2 - lat1;
+                let a =
+                    (dlat / 2.0).sin().powi(2) + cos_lat1 * cos_lat2 * (dlon_d / 2.0).sin().powi(2);
+                radius * (2.0 * a.clamp(0.0, 1.0).sqrt().asin())
+            }
+            None => f64::NAN,
+        };
+        let bearing_rad = match b_origin {
+            Some((lon1, _, cos_lat1, sin_lat1)) => {
+                // Initial bearing, as in compute_one_bearing, normalized to [0, 2π)
+                let dlon = if shared_dlon {
+                    dlon_d
+                } else {
+                    positive_mod(lon2 - lon1 + PI, TAU) - PI
+                };
+                let (sin_dlon, cos_dlon) = dlon.sin_cos();
+                let x = sin_dlon * cos_lat2;
+                let y = cos_lat1 * sin_lat2 - sin_lat1 * cos_lat2 * cos_dlon;
+                positive_mod(x.atan2(y), TAU)
+            }
+            None => f64::NAN,
+        };
+        let (proj_x, proj_y) = if with_projection {
+            let (sin_b, cos_b) = bearing_rad.sin_cos();
+            (distance * sin_b, distance * cos_b)
+        } else {
+            (f64::NAN, f64::NAN)
+        };
+        let bearing_deg = bearing_rad.to_degrees();
+        let bearing_deg = if bearing_deg >= 360.0 {
+            0.0
+        } else {
+            bearing_deg
+        };
+        [distance, bearing_deg, proj_x, proj_y]
+    };
+
+    let values: Vec<[f64; 4]> =
+        if n <= DISTANCE_MIN_PAR_LEN || (rayon::current_thread_index().is_some() && n < 16_384) {
+            (0..n).map(eval_one).collect()
+        } else {
+            (0..n)
+                .into_par_iter()
+                .with_min_len(DISTANCE_MIN_PAR_LEN)
+                .map(eval_one)
+                .collect()
+        };
 
     let column = |j: usize| Array1::from_iter(values.iter().map(|v| v[j]));
     Ok((
@@ -669,17 +679,18 @@ pub fn compute_bearings(
         )));
     }
     let n = lon2.len();
-    let result_vec: Vec<f64> = (0..n)
-        .into_par_iter()
-        .with_min_len(512)
-        .map(|i| {
-            let lon2_i = lon2[i];
-            let lat2_i = lat2[i];
-            let initial_bearing = compute_one_bearing(lon1, lat1, lon2_i, lat2_i);
-            // Normalize bearing to 0 to 2*PI radians
-            positive_mod(initial_bearing, TAU)
-        })
-        .collect();
+    let result_vec: Vec<f64> =
+        if n < 2048 || (rayon::current_thread_index().is_some() && n < 16_384) {
+            (0..n)
+                .map(|i| positive_mod(compute_one_bearing(lon1, lat1, lon2[i], lat2[i]), TAU))
+                .collect()
+        } else {
+            (0..n)
+                .into_par_iter()
+                .with_min_len(2048)
+                .map(|i| positive_mod(compute_one_bearing(lon1, lat1, lon2[i], lat2[i]), TAU))
+                .collect()
+        };
     Ok(Array1::from_vec(result_vec))
 }
 

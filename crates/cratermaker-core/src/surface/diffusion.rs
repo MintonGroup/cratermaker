@@ -119,6 +119,26 @@ pub fn apply_diffusion_step_with_topology(
     )
 }
 
+/// Compute one explicit diffusion step `(delta, transfers)` reusing a prebuilt [`DiffusionTopology`]
+/// without mutating `composition`.
+pub fn compute_diffusion_step_with_topology_cancellable(
+    face_kappa: ArrayView1<'_, f64>,
+    face_variable: ArrayView1<'_, f64>,
+    region: &LocalSurfaceView<'_>,
+    topology: &DiffusionTopology,
+    track_transfers: bool,
+    cancel: Option<&AtomicBool>,
+) -> crate::Result<(Array1<f64>, Vec<EdgeTransfer>)> {
+    apply_diffusion_core(
+        face_kappa,
+        face_variable,
+        region,
+        || topology,
+        track_transfers,
+        cancel,
+    )
+}
+
 /// Cancellable variant of [`apply_diffusion_step_with_topology`].
 pub fn apply_diffusion_step_with_topology_cancellable(
     face_kappa: ArrayView1<'_, f64>,
@@ -129,8 +149,14 @@ pub fn apply_diffusion_step_with_topology_cancellable(
     cancel: Option<&AtomicBool>,
 ) -> ArrayResult {
     if let Some(comp) = composition {
-        let (delta, transfers) =
-            apply_diffusion_core(face_kappa, face_variable, region, || topology, true, cancel)?;
+        let (delta, transfers) = compute_diffusion_step_with_topology_cancellable(
+            face_kappa,
+            face_variable,
+            region,
+            topology,
+            true,
+            cancel,
+        )?;
         if comp.n_materials() > 0 && !transfers.is_empty() {
             let indices = region
                 .face_indices
@@ -140,11 +166,11 @@ pub fn apply_diffusion_step_with_topology_cancellable(
         }
         Ok(delta)
     } else {
-        let (delta, _) = apply_diffusion_core(
+        let (delta, _) = compute_diffusion_step_with_topology_cancellable(
             face_kappa,
             face_variable,
             region,
-            || topology,
+            topology,
             false,
             cancel,
         )?;
