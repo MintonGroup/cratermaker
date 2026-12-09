@@ -50,6 +50,22 @@ def _cmd_plot(args: argparse.Namespace) -> int:
 
     sim = Simulation.load(simdir)
 
+    if args.panels:
+        panels = [name for item in args.panels for name in item.split(",") if name]
+        panel_kwargs: dict = {
+            "panels": panels,
+            "interval": args.interval,
+            "show": not args.no_show,
+            "save": args.save or (args.filename is not None),
+            "close_when_done": args.no_show,
+        }
+        if args.filename is not None:
+            panel_kwargs["filename"] = args.filename
+        if args.no_label:
+            panel_kwargs["suptitle"] = None
+        sim.plot_panels(**panel_kwargs)
+        return 0
+
     plot_kwargs: dict = {
         "interval": args.interval,
         "plot_style": args.plot_style,
@@ -242,11 +258,19 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     # plot
     p_plot = subparsers.add_parser(
         "plot",
-        help="Generate a 2D map or hillshade plot of a saved simulation.",
+        help="Generate a 2D map, hillshade, or multi-panel plot of a saved simulation.",
     )
     p_plot.add_argument("simdir", nargs="?", type=Path, default=Path(), help="Simulation directory (default: .).")
     p_plot.add_argument("-i", "--interval", type=int, default=None, help="Interval to plot (default: latest).")
     p_plot.add_argument("--style", dest="plot_style", choices=["hillshade", "map"], default="hillshade", help="Plot style (default: hillshade).")
+    p_plot.add_argument(
+        "--panels",
+        nargs="+",
+        metavar="PANEL",
+        default=None,
+        help="Compose a multi-panel figure instead of a single plot, e.g. '--panels hillshade csfd' or '--panels hillshade,csfd'. "
+        "Available: hillshade, map, counting, csfd, dsfd, rplot, hartmann, density_vs_time, isochrons, composition, core, transect, age_distribution.",
+    )
     p_plot.add_argument("-v", "--variable", dest="variable_name", type=str, default=None, help="Face variable to plot.")
     p_plot.add_argument("--cmap", type=str, default=None, help="Colormap name.")
     p_plot.add_argument("-o", "--output", dest="filename", type=Path, default=None, help="Output image path.")

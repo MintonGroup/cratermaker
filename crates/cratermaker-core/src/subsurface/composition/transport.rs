@@ -1432,8 +1432,8 @@ fn apply_lateral_transport_with_scratch(
                 continue;
             }
             let inv_tot = 1.0 / tot_vol;
-            for m in 0..nm {
-                sc.frac_buf[m] *= inv_tot;
+            for frac in sc.frac_buf.iter_mut().take(nm) {
+                *frac *= inv_tot;
             }
             if !sc.dirty_keys.is_empty() {
                 sc.dirty_keys.sort_unstable();
@@ -1483,8 +1483,8 @@ fn apply_lateral_transport_with_scratch(
                 continue;
             }
             let inv_tot = 1.0 / tot_vol;
-            for m in 0..nm {
-                sc.frac_buf[m] *= inv_tot;
+            for frac in sc.frac_buf.iter_mut().take(nm) {
+                *frac *= inv_tot;
             }
             if track_any_ages && !sc.recv_age_acc.is_empty() {
                 for &(key, v) in &sc.recv_age_acc {

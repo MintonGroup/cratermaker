@@ -4,11 +4,11 @@
 //! overlap validation, gather/scatter, and Rayon-parallel crater formation batch to
 //! [`cratermaker_core::morphology::form_crater::form_craters_batch`] with the GIL released.
 
-use crate::convert::to_py_err;
+use crate::convert::{detach_cancellable, to_py_err};
 use crate::subsurface::PyCompositionStack;
 use cratermaker_core::morphology::basicmoon::{DegradationParams, RayParams};
 use cratermaker_core::morphology::form_crater::{
-    CraterProfile, CraterRegionView, form_craters_batch, parse_regolith_sources,
+    CraterProfile, CraterRegionView, form_craters_batch_cancellable, parse_regolith_sources,
 };
 use cratermaker_core::subsurface::composition::CraterEventInfo;
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
@@ -152,8 +152,8 @@ pub fn run_form_craters<'py, P: CraterProfile>(
     let regolith_global = regolith_thickness.as_slice_mut()?;
     let comp_ref = composition.as_deref_mut().map(|c| &mut c.inner);
 
-    py.detach(|| {
-        form_craters_batch(
+    detach_cancellable(py, |cancel| {
+        form_craters_batch_cancellable(
             models,
             &views,
             &fi_views,
@@ -171,7 +171,7 @@ pub fn run_form_craters<'py, P: CraterProfile>(
             Some(deg),
             Some(ray),
             ejecta_soften_factor,
+            Some(cancel),
         )
     })
-    .map_err(to_py_err)
 }

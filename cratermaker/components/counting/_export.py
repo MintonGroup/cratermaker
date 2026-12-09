@@ -7,13 +7,13 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import xarray as xr
-from tqdm import tqdm
 
 from cratermaker import __version__ as cratermaker_version
 from cratermaker.bindings import counting_bindings, surface_bindings
 from cratermaker.components.counting._plotting import _ring_polydata, _ring_vertex_count
 from cratermaker.components.crater import Crater
 from cratermaker.constants import VECTOR_DRIVER_TO_EXTENSION_MAP, FloatLike
+from cratermaker.utils.progress import progress_bar
 
 if TYPE_CHECKING:
     from geopandas import GeoSeries
@@ -172,14 +172,20 @@ class _CountingExportMixin:
             craters = [c for _, c in self.observed.items()]
         surface = self.surface
         crater_gs = []
-        for crater in tqdm(
-            craters,
-            total=len(craters),
-            desc="Converting craters to GeoSeries polygons",
-            unit="crater",
-            position=0,
-            leave=False,
-        ):
+        export_quiet = bool(kwargs.get("quiet", self.quiet))
+        c_iter = (
+            progress_bar(
+                craters,
+                total=len(craters),
+                desc="Converting craters to GeoSeries polygons",
+                unit="crater",
+                quiet=export_quiet,
+                leave=False,
+            )
+            if len(craters) > 10
+            else craters
+        )
+        for crater in c_iter:
             crater_gs.append(
                 crater.to_geoseries(
                     surface=surface, split_antimeridian=split_antimeridian, use_measured_properties=use_measured_properties

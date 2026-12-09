@@ -329,17 +329,20 @@ class DataSurface(HiResLocalSurface):
 
             return points
 
-        print(f"Center of local region: {self.local_location}")
-        print(f"Radius of local region: {format_large_units(self.local_radius, quantity='length')}")
-        print(f"Local region pixel size: {format_large_units(self.pix, quantity='length')}")
+        if not self.quiet:
+            print(f"Center of local region: {self.local_location}")
+            print(f"Radius of local region: {format_large_units(self.local_radius, quantity='length')}")
+            print(f"Local region pixel size: {format_large_units(self.pix, quantity='length')}")
 
         interior_points = _interior_distribution()
-        print(f"Generated {len(interior_points)} points in the local region.")
+        if not self.quiet:
+            print(f"Generated {len(interior_points)} points in the local region.")
 
         theta = (self.local_radius + 0.5 * self.pix) / self.radius
         exterior_points = self._build_superdomain_rings(theta)
 
-        print(f"Generated {len(exterior_points)} points in the superdomain region.")
+        if not self.quiet:
+            print(f"Generated {len(exterior_points)} points in the superdomain region.")
         exterior_points = self._rotate_point_cloud(exterior_points)
 
         points = np.vstack([interior_points, exterior_points])

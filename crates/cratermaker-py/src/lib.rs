@@ -9,6 +9,7 @@ pub mod counting;
 pub mod montecarlo;
 pub mod morphology;
 pub mod production;
+pub mod progress;
 pub mod projectile;
 pub mod rng;
 pub mod scaling;
@@ -377,6 +378,15 @@ mod cratermaker {
         const DEFAULT_NOMINAL_ANGLE: f64 = cratermaker_core::impact::DEFAULT_NOMINAL_ANGLE;
         #[pymodule_export]
         const DEFAULT_NOMINAL_DIRECTION: f64 = cratermaker_core::impact::DEFAULT_NOMINAL_DIRECTION;
+    }
+
+    #[pymodule]
+    mod progress_bindings {
+        #[pymodule_export]
+        use crate::progress::{
+            PyTerminalProgress, has_active_progress, is_stderr_interactive_tty,
+            is_stdout_interactive_tty, log_terminal_message, terminal_columns,
+        };
     }
 
     #[pymodule]

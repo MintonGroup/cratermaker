@@ -1,3 +1,4 @@
+import contextlib
 import difflib
 import inspect
 from collections.abc import Callable, Iterator, Sequence
@@ -8,7 +9,6 @@ from warnings import warn
 import numpy as np
 import yaml
 from numpy.typing import ArrayLike
-from tqdm import tqdm
 
 from cratermaker.components.counting import Counting
 from cratermaker.components.crater import Crater
@@ -33,6 +33,7 @@ from cratermaker.utils.general_utils import (
     parameter,
     validate_and_normalize_location,
 )
+from cratermaker.utils.progress import ProgressBar, SimulationProgress
 
 
 class _DualLoadDescriptor:
@@ -269,6 +270,7 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
         object.__setattr__(self, "_do_quasimc", None)
         object.__setattr__(self, "_max_crater_diameter_range", None)
         object.__setattr__(self, "_protected_zones", [])
+        object.__setattr__(self, "_active_progress", None)
 
         # If sim_dir is None, CratermakerBase lazily provisions an isolated managed temp directory (leaving CWD clean)
         if simdir is None and reset is None:
@@ -914,85 +916,91 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
         if self.is_new:
             self.save(**kwargs)
 
-        with tqdm(
-            total=ninterval,
-            initial=initial_interval,
-            unit="interval",
-            position=3,
+        run_quiet = bool(kwargs.get("quiet", self.quiet))
+        with SimulationProgress(
+            total_intervals=ninterval,
+            initial_interval=initial_interval,
+            quiet=run_quiet,
             leave=True,
-        ) as pbar:
-            for i in range(initial_interval, ninterval):
-                self.counting._emplaced = []
-                object.__setattr__(self.counting, "_pending_emplaced_batch", None)
-                if is_time_interval:
-                    time = max(time_start - i * time_interval, 0.0)
-                    current_time_end = max(time_start - (i + 1) * time_interval, 0.0)
-                    if current_time_end < time_end:
-                        current_time_end = time_end
-                    time_str = format_large_units(time, quantity="time")
-                    elapsed_str = format_large_units(self.elapsed_time, quantity="time")
-                    pbar.set_description(f"Current: {time_str} bp; Elapsed: {elapsed_str}")
-                    self.populate(time_start=time, time_end=current_time_end, _return_craters=False, **kwargs)
-                else:
-                    current_diameter_number = (
-                        diameter_number[0],
-                        max(diameter_number[1] - i * diameter_number_interval[1], 0.0),
-                    )
-                    current_diameter_number_end = (
-                        diameter_number[0],
-                        max(diameter_number[1] - (i + 1) * diameter_number_interval[1], 0.0),
-                    )
-                    self.populate(
-                        diameter_number=current_diameter_number,
-                        diameter_number_end=current_diameter_number_end,
-                        _return_craters=False,
-                        **kwargs,
-                    )
-                    current_diameter_number_density = (
-                        current_diameter_number[0],
-                        current_diameter_number[1] / self.surface.area,
-                    )
-                    time = self.production.age_from_D_N(*current_diameter_number_density, validate_inputs=validate_inputs)
-                    if current_diameter_number_end[1] > 0:
-                        current_diameter_number_density_end = (
-                            current_diameter_number_end[0],
-                            current_diameter_number_end[1] / self.surface.area,
-                        )
-
-                        current_time_end = self.production.age_from_D_N(
-                            *current_diameter_number_density_end,
-                            validate_inputs=validate_inputs,
-                        )
+        ) as sim_prog:
+            object.__setattr__(self, "_active_progress", sim_prog)
+            try:
+                for i in range(initial_interval, ninterval):
+                    self.counting._emplaced = []
+                    object.__setattr__(self.counting, "_pending_emplaced_batch", None)
+                    if is_time_interval:
+                        time = max(time_start - i * time_interval, 0.0)
+                        current_time_end = max(time_start - (i + 1) * time_interval, 0.0)
+                        if current_time_end < time_end:
+                            current_time_end = time_end
+                        time_str = f"{format_large_units(time, quantity='time')} bp"
+                        sim_prog.begin_interval(i + 1, time_str)
+                        self.populate(time_start=time, time_end=current_time_end, _return_craters=False, **kwargs)
                     else:
-                        current_time_end = 0.0
-                    if current_time_end < 0.0:
-                        current_time_end = 0.0
-                    time_interval = time - current_time_end
-                prev_ro = self._config_readonly
-                object.__setattr__(self, "_config_readonly", True)
-                try:
-                    self.elapsed_time += time_interval
-                    eval_dstd = (
-                        float(self.scaling.nominal_final_to_projectile(_DSTD))
-                        if self.production.generator_type == "projectile" and self.scaling is not None
-                        else _DSTD
-                    )
-                    self.elapsed_n1 += (
-                        self.production.function(
-                            diameter=eval_dstd,
-                            time_start=time,
-                            time_end=current_time_end,
-                            validate_inputs=validate_inputs,
-                        ).item()
-                        * self.production.N_conversion_factor
-                    )
-                    self.time = current_time_end
-                    self.interval += 1
-                finally:
-                    object.__setattr__(self, "_config_readonly", prev_ro)
-                self.save(**kwargs)
-                pbar.update(1)
-                yield self.interval
+                        current_diameter_number = (
+                            diameter_number[0],
+                            max(diameter_number[1] - i * diameter_number_interval[1], 0.0),
+                        )
+                        current_diameter_number_end = (
+                            diameter_number[0],
+                            max(diameter_number[1] - (i + 1) * diameter_number_interval[1], 0.0),
+                        )
+                        sim_prog.begin_interval(i + 1, None)
+                        self.populate(
+                            diameter_number=current_diameter_number,
+                            diameter_number_end=current_diameter_number_end,
+                            _return_craters=False,
+                            **kwargs,
+                        )
+                        current_diameter_number_density = (
+                            current_diameter_number[0],
+                            current_diameter_number[1] / self.surface.area,
+                        )
+                        time = self.production.age_from_D_N(*current_diameter_number_density, validate_inputs=validate_inputs)
+                        if current_diameter_number_end[1] > 0:
+                            current_diameter_number_density_end = (
+                                current_diameter_number_end[0],
+                                current_diameter_number_end[1] / self.surface.area,
+                            )
+
+                            current_time_end = self.production.age_from_D_N(
+                                *current_diameter_number_density_end,
+                                validate_inputs=validate_inputs,
+                            )
+                        else:
+                            current_time_end = 0.0
+                        if current_time_end < 0.0:
+                            current_time_end = 0.0
+                        time_interval = time - current_time_end
+                    prev_ro = self._config_readonly
+                    object.__setattr__(self, "_config_readonly", True)
+                    try:
+                        self.elapsed_time += time_interval
+                        eval_dstd = (
+                            float(self.scaling.nominal_final_to_projectile(_DSTD))
+                            if self.production.generator_type == "projectile" and self.scaling is not None
+                            else _DSTD
+                        )
+                        self.elapsed_n1 += (
+                            self.production.function(
+                                diameter=eval_dstd,
+                                time_start=time,
+                                time_end=current_time_end,
+                                validate_inputs=validate_inputs,
+                            ).item()
+                            * self.production.N_conversion_factor
+                        )
+                        self.time = current_time_end
+                        self.interval += 1
+                    finally:
+                        object.__setattr__(self, "_config_readonly", prev_ro)
+                    end_time_str = f"{format_large_units(self.time, quantity='time')} bp"
+                    sim_prog.begin_saving(end_time_str)
+                    self.save(**kwargs)
+                    sim_prog.finish_interval(end_time_str)
+                    yield self.interval
+            finally:
+                object.__setattr__(self, "_active_progress", None)
 
     def run(
         self,
@@ -1548,59 +1556,73 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
         if local_loc is not None:
             local_loc = (float(local_loc[0]), float(local_loc[1]))
 
-        emplaced_batch, craters_list, new_has_super = simulation_bindings.populate_and_emplace_native(
-            self.rng,
-            surf._get_grid_handle(),
-            rust_prod,
-            impact_model,
-            morph,
-            variables["face_elevation"].data,
-            variables["node_elevation"].data,
-            variables["regolith_thickness"].data,
-            float(surf.radius),
-            t_start,
-            t_end,
-            smallest_crater_m,
-            largest_crater_m,
-            smallest_proj_m,
-            largest_proj_m,
-            min_crater_d,
-            max_crater_d,
-            float(morph.valid_diameter_range[0]),
-            float(morph.valid_diameter_range[1]),
-            conserve_vol,
-            bool(type(morph).peak_in_profile),
-            ej_trunc,
-            bool(morph.dorays),
-            crit_slope,
-            bool(morph.do_subpixel_degradation),
-            morph.regolith_sources,
-            float(morph.fe),
-            morph._degradation_params_dict(),
-            morph._ray_params_dict(),
-            float(morph.ejecta_soften_factor),
-            hfield_model=hfield_model,
-            hfield_pix=hfield_pix,
-            composition=comp_stack,
-            poisson_plan=poisson_plan,
-            crater_tags=cid_rdata,
-            depth_model=depth_model,
-            observed_dict=obs_dict,
-            tagged_faces_dict=tf_dict,
-            save_observed=save_obs,
-            save_emplaced=save_emp,
-            count_superdomain=count_super,
-            has_superdomain_tags=has_super_tags,
-            is_local_face=is_local_face,
-            local_face_indices=local_fi,
-            prune_faces=prune_fi,
-            local_location=local_loc,
-            protected_zones=zones,
-            quasimc_craters=qmc_seq,
-            has_quasimc=has_quasimc,
-            emplace=emplace,
-            return_craters=return_craters,
+        active_prog = getattr(self, "_active_progress", None)
+        pop_quiet = bool(kwargs.get("quiet", self.quiet))
+        standalone_ctx = (
+            ProgressBar(desc="Emplacing craters", unit="crater", quiet=pop_quiet, leave=False)
+            if (active_prog is None and emplace and not pop_quiet)
+            else contextlib.nullcontext(None)
         )
+        with standalone_ctx as standalone_prog:
+            rust_prog = (
+                active_prog.rust
+                if active_prog is not None
+                else (standalone_prog.rust if standalone_prog is not None else None)
+            )
+            emplaced_batch, craters_list, new_has_super = simulation_bindings.populate_and_emplace_native(
+                self.rng,
+                surf._get_grid_handle(),
+                rust_prod,
+                impact_model,
+                morph,
+                variables["face_elevation"].data,
+                variables["node_elevation"].data,
+                variables["regolith_thickness"].data,
+                float(surf.radius),
+                t_start,
+                t_end,
+                smallest_crater_m,
+                largest_crater_m,
+                smallest_proj_m,
+                largest_proj_m,
+                min_crater_d,
+                max_crater_d,
+                float(morph.valid_diameter_range[0]),
+                float(morph.valid_diameter_range[1]),
+                conserve_vol,
+                bool(type(morph).peak_in_profile),
+                ej_trunc,
+                bool(morph.dorays),
+                crit_slope,
+                bool(morph.do_subpixel_degradation),
+                morph.regolith_sources,
+                float(morph.fe),
+                morph._degradation_params_dict(),
+                morph._ray_params_dict(),
+                float(morph.ejecta_soften_factor),
+                hfield_model=hfield_model,
+                hfield_pix=hfield_pix,
+                composition=comp_stack,
+                poisson_plan=poisson_plan,
+                crater_tags=cid_rdata,
+                depth_model=depth_model,
+                observed_dict=obs_dict,
+                tagged_faces_dict=tf_dict,
+                save_observed=save_obs,
+                save_emplaced=save_emp,
+                count_superdomain=count_super,
+                has_superdomain_tags=has_super_tags,
+                is_local_face=is_local_face,
+                local_face_indices=local_fi,
+                prune_faces=prune_fi,
+                local_location=local_loc,
+                protected_zones=zones,
+                quasimc_craters=qmc_seq,
+                has_quasimc=has_quasimc,
+                emplace=emplace,
+                return_craters=return_craters,
+                progress=rust_prog,
+            )
 
         if emplace and cnt is not None:
             cnt._has_superdomain_tags = bool(new_has_super)

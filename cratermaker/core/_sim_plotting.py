@@ -8,9 +8,9 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from numpy.typing import ArrayLike
-from tqdm import tqdm
 
 from cratermaker.components.surface.hireslocal import HiResLocalSurface
+from cratermaker.utils.progress import progress_bar
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
@@ -648,7 +648,10 @@ class _SimPlottingMixin:
         frame_dir.mkdir(parents=True, exist_ok=True)
 
         try:
-            for idx, iv in enumerate(tqdm(intervals, desc="Rendering animation frames", unit="frame")):
+            anim_quiet = bool(panel_kwargs.pop("quiet", self.quiet))
+            for idx, iv in enumerate(
+                progress_bar(intervals, desc="Rendering animation frames", unit="frame", quiet=anim_quiet)
+            ):
                 frame_path = frame_dir / f"frame_{idx:06d}.png"
                 self.plot_panels(
                     panels=panels,

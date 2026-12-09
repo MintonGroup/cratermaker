@@ -1,15 +1,16 @@
 //! PyO3 bindings for spherical Voronoi mesh generation, superdomain ring layouts, and 3-D unit-sphere KD-tree queries.
 
-use crate::convert::to_py_err;
+use crate::convert::detach_cancellable;
 use crate::morphology::form_crater_bindings::parse_degradation_params;
 use crate::scaling::scaling_bindings::PyFinalScaling;
-use cratermaker_core::surface::hull::build_spherical_voronoi as build_voronoi_rs;
+use cratermaker_core::surface::hull::build_spherical_voronoi_cancellable as build_voronoi_rs;
 use cratermaker_core::surface::kdtree::SphericalKDTree;
 use cratermaker_core::surface::meshgen::{
-    SphericalVoronoiMesh, build_hireslocal_face_distribution as build_hireslocal_rs,
-    build_icosphere_voronoi as build_ico_rs,
-    build_spherical_voronoi_from_hull as build_voronoi_hull_rs,
-    build_superdomain_rings as build_rings_rs, distribute_points_deserno as distribute_rs,
+    SphericalVoronoiMesh, build_hireslocal_face_distribution_cancellable as build_hireslocal_rs,
+    build_icosphere_voronoi_cancellable as build_ico_rs,
+    build_spherical_voronoi_from_hull_cancellable as build_voronoi_hull_rs,
+    build_superdomain_rings_cancellable as build_rings_rs,
+    distribute_points_deserno_cancellable as distribute_rs,
     fit_superdomain_parameters as fit_superdomain_rs, merge_coincident_nodes as merge_nodes_rs,
     rotate_point_cloud_from_north_pole as rotate_pts_rs, superdomain_pix as superdomain_pix_rs,
 };
@@ -93,8 +94,15 @@ pub fn build_spherical_voronoi_from_hull<'py>(
             .ok_or_else(|| PyValueError::new_err("simplices must be contiguous"))?,
     );
 
-    let mesh =
-        py.detach(|| build_voronoi_hull_rs(pts_slice, simp_slice, merge_tolerance, fill_value));
+    let mesh = detach_cancellable(py, |cancel| {
+        build_voronoi_hull_rs(
+            pts_slice,
+            simp_slice,
+            merge_tolerance,
+            fill_value,
+            Some(cancel),
+        )
+    })?;
     voronoi_mesh_to_py(py, mesh)
 }
 
@@ -108,7 +116,9 @@ pub fn build_icosphere_voronoi<'py>(
     gridlevel: usize,
     fill_value: i64,
 ) -> PyResult<VoronoiMesh<'py>> {
-    let mesh = py.detach(|| build_ico_rs(gridlevel, fill_value));
+    let mesh = detach_cancellable(py, |cancel| {
+        build_ico_rs(gridlevel, fill_value, Some(cancel))
+    })?;
     let n_max_corners = mesh
         .face_node_connectivity
         .len()
@@ -134,7 +144,9 @@ pub fn distribute_points_deserno<'py>(
     lon_range: (f64, f64),
     lat_range: (f64, f64),
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-    let (xs, ys, zs) = py.detach(|| distribute_rs(distance, radius, lon_range, lat_range));
+    let (xs, ys, zs) = detach_cancellable(py, |cancel| {
+        distribute_rs(distance, radius, lon_range, lat_range, Some(cancel))
+    })?;
     let n = xs.len();
     let mut flat = Vec::with_capacity(3 * n);
     flat.extend_from_slice(&xs);
@@ -262,9 +274,9 @@ pub fn build_spherical_voronoi<'py>(
             .ok_or_else(|| PyValueError::new_err("points must be contiguous"))?,
     );
 
-    let mesh = py
-        .detach(|| build_voronoi_rs(pts_slice, merge_tolerance, fill_value))
-        .map_err(to_py_err)?;
+    let mesh = detach_cancellable(py, |cancel| {
+        build_voronoi_rs(pts_slice, merge_tolerance, fill_value, Some(cancel), None)
+    })?;
     voronoi_mesh_to_py(py, mesh)
 }
 
@@ -332,19 +344,18 @@ pub fn build_hireslocal_face_distribution<'py>(
     slope: f64,
     exponent: f64,
 ) -> PyResult<(usize, usize, Bound<'py, PyArray2<f64>>)> {
-    let (n_int, n_ext, rotated) = py
-        .detach(|| {
-            build_hireslocal_rs(
-                pix,
-                local_radius,
-                target_radius,
-                local_lon_deg,
-                local_lat_deg,
-                slope,
-                exponent,
-            )
-        })
-        .map_err(to_py_err)?;
+    let (n_int, n_ext, rotated) = detach_cancellable(py, |cancel| {
+        build_hireslocal_rs(
+            pix,
+            local_radius,
+            target_radius,
+            local_lon_deg,
+            local_lat_deg,
+            slope,
+            exponent,
+            Some(cancel),
+        )
+    })?;
     let n = rotated.len();
     let mut flat = vec![0.0_f64; 3 * n];
     for (i, p) in rotated.into_iter().enumerate() {
@@ -368,7 +379,7 @@ pub fn build_superdomain_rings<'py>(
     slope: f64,
     exponent: f64,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-    let rings = py.detach(|| {
+    let rings = detach_cancellable(py, |cancel| {
         build_rings_rs(
             theta_start,
             pix,
@@ -376,8 +387,9 @@ pub fn build_superdomain_rings<'py>(
             target_radius,
             slope,
             exponent,
+            Some(cancel),
         )
-    });
+    })?;
     let n = rings.len();
     let flat: Vec<f64> = bytemuck::cast_vec(rings);
     let arr =

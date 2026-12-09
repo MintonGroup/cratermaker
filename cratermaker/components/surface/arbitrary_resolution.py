@@ -151,7 +151,8 @@ class ArbitraryResolutionSurface(Surface):
             Array of points on a unit sphere.
         """
         pix_str = format_large_units(self.pix, quantity="length")
-        print(f"Generating a mesh with uniformly distributed faces of size ~{pix_str}.")
+        if not self.quiet:
+            print(f"Generating a mesh with uniformly distributed faces of size ~{pix_str}.")
         points = self._distribute_points(distance=self.pix / self.radius)
         points[:, 0] = np.array([0, 0, 1])
         points[:, -1] = np.array([0, 0, -1])

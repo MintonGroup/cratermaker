@@ -1447,6 +1447,7 @@ impl Simulation {
             &qmc_specs,
             has_quasimc,
             max_craters,
+            cancel,
         )?;
 
         let next_interval = self.config.interval + 1;

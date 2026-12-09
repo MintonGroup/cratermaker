@@ -16,7 +16,6 @@ import numpy as np
 import uxarray as uxr
 import xarray as xr
 from numpy.typing import ArrayLike, NDArray
-from tqdm import tqdm
 from uxarray import INT_FILL_VALUE, UxDataArray, UxDataset
 
 if TYPE_CHECKING:
@@ -1777,7 +1776,8 @@ class Surface(ComponentBase):
                             return False
         except Exception:
             # Failed to open an old file for whatever reason, so we'll need to regrid
-            print("Generating a new grid.")
+            if not self.quiet:
+                print("Generating a new grid.")
             return False
         else:
             return True
@@ -1826,7 +1826,8 @@ class Surface(ComponentBase):
             regrid = not self._check_same_grid(allow_legacy=allow_legacy and not reset)
 
         if regrid:
-            print("Creating a new grid")
+            if not self.quiet:
+                print("Creating a new grid")
             if self.zarr_store_path.exists():
                 shutil.rmtree(self.zarr_store_path, ignore_errors=True)
             object.__setattr__(self, "_surface_store", None)

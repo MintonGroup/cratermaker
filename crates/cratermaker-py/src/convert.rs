@@ -13,6 +13,9 @@ use pyo3::exceptions::{
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
 
 /// Extract an optional attribute from a Python object, returning `Ok(None)` when the attribute is `None` or missing.
 pub fn getattr_optional<'py, T>(obj: &Bound<'py, PyAny>, name: &str) -> PyResult<Option<T>>
@@ -50,6 +53,78 @@ pub fn to_py_err(err: CratermakerError) -> PyErr {
         CratermakerError::NotFound(msg) => PyKeyError::new_err(msg),
         CratermakerError::Storage(msg) => PyIOError::new_err(msg),
         CratermakerError::Cancelled(msg) => PyKeyboardInterrupt::new_err(msg),
+    }
+}
+
+/// Release the Python GIL via `py.detach` and run `f(&cancel)` on a scoped worker thread while
+/// the calling Python thread sleeps on a `Condvar` (`0%` CPU) and polls `py.check_signals()` once
+/// every `80 ms`.
+///
+/// Because CPython only delivers `SIGINT` (`Ctrl-C`) on the Python main interpreter thread,
+/// keeping the calling Python thread parked on a `Condvar` allows `Python::attach(|py| py.check_signals())`
+/// to run on the genuine main thread without adding any overhead to Rayon worker loops.
+pub fn detach_cancellable<T, F>(py: Python<'_>, f: F) -> PyResult<T>
+where
+    T: Send,
+    F: FnOnce(&AtomicBool) -> cratermaker_core::Result<T> + Send,
+{
+    py.check_signals()?;
+
+    let cancel = AtomicBool::new(false);
+    let done_pair = (Mutex::new(false), Condvar::new());
+    let mut sig_err: Option<PyErr> = None;
+
+    let res: std::thread::Result<cratermaker_core::Result<T>> = py.detach(|| {
+        std::thread::scope(|s| {
+            let (lock, cvar) = &done_pair;
+            let cancel_ref = &cancel;
+            let handle = s.spawn(move || {
+                struct NotifyOnDrop<'a>(&'a Mutex<bool>, &'a Condvar);
+                impl Drop for NotifyOnDrop<'_> {
+                    fn drop(&mut self) {
+                        let mut finished = self.0.lock().unwrap_or_else(|e| e.into_inner());
+                        *finished = true;
+                        self.1.notify_all();
+                    }
+                }
+                let _guard = NotifyOnDrop(lock, cvar);
+                f(cancel_ref)
+            });
+
+            let mut finished = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while !*finished {
+                let (next_guard, _) = cvar
+                    .wait_timeout(finished, Duration::from_millis(80))
+                    .unwrap_or_else(|e| e.into_inner());
+                finished = next_guard;
+                if !*finished
+                    && sig_err.is_none()
+                    && let Err(err) = Python::attach(|py_inner| py_inner.check_signals())
+                {
+                    cancel_ref.store(true, Ordering::Relaxed);
+                    sig_err = Some(err);
+                }
+            }
+            drop(finished);
+            handle.join()
+        })
+    });
+
+    if let Some(err) = sig_err {
+        return Err(err);
+    }
+    py.check_signals()?;
+
+    match res {
+        Ok(Ok(val)) => {
+            if cancel.load(Ordering::Relaxed) {
+                Err(PyKeyboardInterrupt::new_err("Operation cancelled"))
+            } else {
+                Ok(val)
+            }
+        }
+        Ok(Err(core_err)) => Err(to_py_err(core_err)),
+        Err(panic_payload) => std::panic::resume_unwind(panic_payload),
     }
 }
 

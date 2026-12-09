@@ -6,13 +6,14 @@
 //! allocating Python `Crater` or `LocalSurface` objects for transient/erased craters.
 
 use crate::convert::{
-    PyBasicMoonCrater, extract_opt_usize_indices, extract_usize_indices, getattr_optional,
-    to_py_err,
+    PyBasicMoonCrater, detach_cancellable, extract_opt_usize_indices, extract_usize_indices,
+    getattr_optional, to_py_err,
 };
 use crate::counting::counting_bindings::{PyDepthCountModel, extract_tally_execution_crater};
 use crate::morphology::form_crater_bindings::{parse_degradation_params, parse_ray_params};
 use crate::morphology::realmoon_bindings::PyHfieldModel;
 use crate::production::{PyProductionModel, PyProtectedZone};
+use crate::progress::PyTerminalProgress;
 use crate::rng::PyRng;
 use crate::scaling::scaling_bindings::PyImpactModel;
 use crate::subsurface::{PyCompositionStack, PyPoissonMixingPlan};
@@ -25,7 +26,7 @@ use cratermaker_core::quasimc::ProtectedZone;
 use cratermaker_core::scaling::{MorphologyType, ScalingFactors};
 use cratermaker_core::simulation::{
     BatchCountingState, BatchEmplacedCrater, BatchObservedEntry, BatchObservedOrigin,
-    BatchQueueConfig, DEFAULT_TALLY_CADENCE, FxHashMap, QueuedCraterSpec,
+    BatchProgressCallback, BatchQueueConfig, DEFAULT_TALLY_CADENCE, FxHashMap, QueuedCraterSpec,
     SubpixelDegradationRunner, execute_crater_queue_batch, sample_interval_population_binned,
 };
 use numpy::{PyArray1, PyReadonlyArray1, PyReadwriteArray1};
@@ -442,6 +443,7 @@ type NativePopulateReturn<'py> = (Option<PyEmplacedBatch>, Option<Bound<'py, PyL
     has_quasimc=false,
     emplace=true,
     return_craters=false,
+    progress=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub fn populate_and_emplace_native<'py>(
@@ -497,6 +499,7 @@ pub fn populate_and_emplace_native<'py>(
     has_quasimc: bool,
     emplace: bool,
     return_craters: bool,
+    progress: Option<&PyTerminalProgress>,
 ) -> PyResult<NativePopulateReturn<'py>> {
     let grid_arc = Arc::clone(&grid_handle.grid);
     let n_face = grid_arc.n_face;
@@ -605,9 +608,10 @@ pub fn populate_and_emplace_native<'py>(
     let hm_ref = hfield_model.map(|h| &h.inner);
     let pp_ref = poisson_plan.map(|p| &p.inner);
     let dm_val = depth_model.map(|d| d.inner);
+    let prog_arc = progress.map(|p| Arc::clone(&p.inner));
 
-    let (queue, outcome_opt, final_obs, final_tf, final_has_super) = py
-        .detach(|| -> cratermaker_core::Result<_> {
+    let (queue, outcome_opt, final_obs, final_tf, final_has_super) =
+        detach_cancellable(py, |cancel| {
             let metrics = grid_handle.metrics_for_radius(body_radius_m);
             let kdtree = grid_handle.face_kdtree();
             let bins = metrics.face_bins();
@@ -635,10 +639,15 @@ pub fn populate_and_emplace_native<'py>(
                 &qmc_specs,
                 has_quasimc,
                 None,
+                Some(cancel),
             )?;
 
             if !emplace {
                 return Ok((queue, None, obs_map, tf_map, has_superdomain_tags));
+            }
+
+            if let Some(ref p) = prog_arc {
+                p.begin_emplacement(queue.len());
             }
 
             let mut subpixel_runner = if do_subpixel_degradation {
@@ -713,7 +722,7 @@ pub fn populate_and_emplace_native<'py>(
                         rt_slice,
                         reg_sources.diffusion,
                         comp_inner.as_deref_mut(),
-                        None,
+                        Some(cancel),
                     )?;
                     let flushed_end = if !flushed {
                         sub.flush(
@@ -728,7 +737,7 @@ pub fn populate_and_emplace_native<'py>(
                             rt_slice,
                             reg_sources.diffusion,
                             comp_inner,
-                            None,
+                            Some(cancel),
                         )?
                     } else {
                         true
@@ -758,6 +767,19 @@ pub fn populate_and_emplace_native<'py>(
                 return Ok((queue, None, fo, ft, fhs));
             }
 
+            let queue_total = queue.len();
+            let mut progress_cb_fn;
+            let on_batch_prog: Option<BatchProgressCallback<'_>> = if let Some(ref p) = prog_arc {
+                let p_ref = Arc::clone(p);
+                progress_cb_fn =
+                    move |done: usize, tot: usize, _last_d: f64, _fe: &[f64], _ne: &[f64]| {
+                        p_ref.set_position(done, tot);
+                    };
+                Some(&mut progress_cb_fn)
+            } else {
+                None
+            };
+
             let outcome = execute_crater_queue_batch(
                 rng_inner,
                 &grid_arc,
@@ -778,9 +800,19 @@ pub fn populate_and_emplace_native<'py>(
                 comp_inner,
                 counting_state.as_mut(),
                 tags_inner,
-                None,
-                None,
+                Some(cancel),
+                on_batch_prog,
             )?;
+
+            if outcome.cancelled {
+                return Err(cratermaker_core::CratermakerError::Cancelled(
+                    "Simulation interrupted".into(),
+                ));
+            }
+
+            if let Some(ref p) = prog_arc {
+                p.set_position(queue_total, queue_total);
+            }
 
             let (fo, ft, fhs) = match counting_state {
                 Some(c) => (c.observed, c.tagged_faces, c.has_superdomain_tags),
@@ -791,8 +823,7 @@ pub fn populate_and_emplace_native<'py>(
                 ),
             };
             Ok((queue, Some(outcome), fo, ft, fhs))
-        })
-        .map_err(to_py_err)?;
+        })?;
 
     drop(tags_borrow);
     drop(comp_borrow);

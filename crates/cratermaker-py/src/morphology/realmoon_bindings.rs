@@ -1,6 +1,8 @@
 //! PyO3 bindings for realistic spectral lunar crater profiles, EOF H-field synthesis, and 3-D central peaks.
 
-use crate::convert::{PyBasicMoonCrater, extract_usize_indices, extract_usize_slice, to_py_err};
+use crate::convert::{
+    PyBasicMoonCrater, detach_cancellable, extract_usize_indices, extract_usize_slice, to_py_err,
+};
 use crate::morphology::form_crater_bindings::{
     PyCraterRegion, parse_degradation_params, parse_ray_params, run_form_craters,
 };
@@ -11,7 +13,7 @@ use cratermaker_core::morphology::basicmoon::{
 };
 use cratermaker_core::morphology::central_peak::{CentralPeak, PeakModel};
 use cratermaker_core::morphology::form_crater::{
-    CraterRegionView, RealMoonModel, build_crater_event_infos, form_craters_batch,
+    CraterRegionView, RealMoonModel, build_crater_event_infos, form_craters_batch_cancellable,
     parse_regolith_sources,
 };
 use cratermaker_core::morphology::realmoon::{DrawnWallLevels, RealMoonField, WallLevels};
@@ -340,7 +342,7 @@ pub fn form_craters_prepared<'py>(
         job_refs.iter().map(|j| j.map(|pj| &pj.inner)).collect();
     let hfield_inner = &hfield_model.inner;
 
-    py.detach(|| -> cratermaker_core::Result<Vec<(f64, Option<f64>)>> {
+    detach_cancellable(py, |cancel| {
         let synthesized = hfield_inner.execute_prepared_optional_batch(&core_job_refs)?;
 
         let empty: [f64; 0] = [];
@@ -398,7 +400,7 @@ pub fn form_craters_prepared<'py>(
             }
         }
 
-        form_craters_batch(
+        form_craters_batch_cancellable(
             &models,
             &views,
             &fi_views,
@@ -416,9 +418,9 @@ pub fn form_craters_prepared<'py>(
             Some(deg),
             Some(ray),
             ejecta_soften_factor,
+            Some(cancel),
         )
     })
-    .map_err(to_py_err)
 }
 
 /// Builds the central peak or peak ring of a realistic lunar crater on a region (see `central_peak.rs`): the peak, less
