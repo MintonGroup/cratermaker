@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from cratermaker.bindings import basicmoon_bindings, counting_bindings
+from cratermaker.bindings import basicmoon_bindings
 from cratermaker.components.crater import Crater, CraterFixed, CraterVariable
 from cratermaker.constants import PairOfFloats
 from cratermaker.utils.general_utils import format_large_units
@@ -428,14 +428,8 @@ class MorphologyCrater(Crater):
             self._var._emplaceable = self.crater_region is not None or self.ejecta_region is not None
         return self._var._emplaceable
 
-    def _measure_rim_and_floor(self) -> tuple[float, float] | None:
-        """
-        Measure the rim crest and floor of the crater from the surface (see `counting_bindings.tally_craters`).
-
-        Sets the measured radius (that of the rim crest, which moves outward as the crater degrades), rim height and floor
-        elevation, relative to the crater's reference plane, and returns `(rim_height, floor_elevation)` (NaN if the crater
-        could not be measured), or None if the crater is not on a surface.
-        """
+    def _ensure_fast_morphometry(self) -> tuple[float, float] | None:
+        """Populate fast rim/floor morphometry via ``self.measure_morphometry(fast=True, update_crater=True)``."""
         if getattr(self._var, "_tally_cached", False):
             return self._var._measured_rim_height, self._var._measured_floor_elevation
         if not self._has_initialized_surface_data:
@@ -444,71 +438,47 @@ class MorphologyCrater(Crater):
             return None
 
         surface = self.morphology.surface
-        if surface.uxds is not None and "crater_id" in surface.ragged:
-            counting = self.morphology.counting
-            active_faces = None
-            tags_complete = False
-            if counting is not None and hasattr(counting, "_tagged_faces"):
-                active_faces = counting._tagged_faces.get(self.id)
-                if active_faces is not None:
-                    tags_complete = True
-            if active_faces is None and not surface.is_global and hasattr(surface, "local") and surface.local is not None:
-                if counting is None or not (counting.count_superdomain or getattr(counting, "_has_superdomain_tags", False)):
-                    active_faces = np.ascontiguousarray(surface.local.face_indices, dtype=np.int64)
-                    tags_complete = True
-
-            mlon, mlat = self.measured_location
-            cid_offsets, cid_cols, *_ = surface.ragged["crater_id"].to_csr()
-            tally = counting_bindings.tally_craters(
-                ids=np.array([self.id], dtype=np.uint64),
-                lons=np.array([mlon], dtype=np.float64),
-                lats=np.array([mlat], dtype=np.float64),
-                radii=np.array([self.radius], dtype=np.float64),
-                multiring=np.array([self.morphology_type == "multiring"], dtype=bool),
-                face_elevation=np.ascontiguousarray(surface.uxds.variables["face_elevation"].data, dtype=np.float64),
-                face_area=np.ascontiguousarray(surface.face_area, dtype=np.float64),
-                face_lon=np.ascontiguousarray(surface.face_lon, dtype=np.float64),
-                face_lat=np.ascontiguousarray(surface.face_lat, dtype=np.float64),
-                face_face_connectivity=surface._global_connectivity_args["face_face_connectivity"],
-                crater_id_offsets=np.ascontiguousarray(cid_offsets, dtype=np.uint64),
-                crater_id_values=np.ascontiguousarray(cid_cols["values"], dtype=np.uint64),
-                surface_radius=float(surface.radius),
-                active_faces=active_faces,
-                tags_complete_in_active=tags_complete,
+        has_tags = surface.uxds is not None and "crater_id" in surface.ragged
+        counting = self.morphology.counting
+        count_super = bool(
+            counting is not None
+            and (counting.count_superdomain or getattr(counting, "_has_superdomain_tags", False))
+        )
+        try:
+            m = self.measure_morphometry(
+                surface=surface,
+                fast=True,
+                update_crater=True,
+                require_tags=has_tags,
+                count_superdomain=count_super,
             )
-            radius, rim_h, floor_h = (float(tally[k][0]) for k in ("radius", "rim_height", "floor_elevation"))
-        else:
-            region = surface.extract_region(location=self.measured_location, region_radius=2.0 * self.radius)
-            if region is None:
+        except (ValueError, KeyError):
+            if not has_tags:
                 return None
-            region.compute_desloped_face_elevation(reference_radius=2.0 * self.radius)
-            radius, rim_h, floor_h = counting_bindings.measure_crater(region, self)
-        if np.isfinite(radius):
-            self._var.measured_radius = radius
-        self._var._measured_rim_height = rim_h
-        self._var._measured_floor_elevation = floor_h
-        return rim_h, floor_h
+            self._var._measured_rim_height = float("nan")
+            self._var._measured_floor_elevation = float("nan")
+            return float("nan"), float("nan")
+        else:
+            return m.rim_height, m.floor_elevation
 
     @property
     def measured_rim_height(self) -> float | None:
-        """The measured height of the rim crest above the crater's reference plane, from the surface around the crater (see `_measure_rim_and_floor`)."""
-        res = self._measure_rim_and_floor()
+        """The measured height of the rim crest above the crater's reference plane (via ``measure_morphometry(fast=True)``)."""
+        res = self._ensure_fast_morphometry()
         return None if res is None else res[0]
 
     @property
     def measured_floor_elevation(self) -> float | None:
-        """The measured elevation of the floor relative to the crater's reference plane, from the surface around the crater (see `_measure_rim_and_floor`)."""
-        res = self._measure_rim_and_floor()
+        """The measured elevation of the floor relative to the crater's reference plane (via ``measure_morphometry(fast=True)``)."""
+        res = self._ensure_fast_morphometry()
         return None if res is None else res[1]
 
     @property
     def measured_depth_to_diameter(self) -> float | None:
         """
-        The measured depth to diameter ratio of the crater.
-
-        This is `measured_rim_height` - `measured_floor_elevation` over `measured_diameter` (the diameter of the rim crest).
+        The measured depth to diameter ratio of the crater (`(measured_rim_height - measured_floor_elevation) / measured_diameter`).
         """
-        res = self._measure_rim_and_floor()
+        res = self._ensure_fast_morphometry()
         if res is None:
             return None
         rim_height, floor_elevation = res

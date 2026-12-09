@@ -265,6 +265,38 @@ pub fn lonlat_deg_to_unit_xyz(lon_deg: f64, lat_deg: f64) -> [f64; 3] {
     [cos_lat * cos_lon, cos_lat * sin_lon, sin_lat]
 }
 
+/// Convert arrays of `(lon_deg, lat_deg)` (degrees) and `elevation` (m) on a sphere of `surface_radius` (m)
+/// into 3D Cartesian coordinates `[x, y, z]` (m), optionally adding `offset_scale * extra_offset[i]` to each radial height.
+pub fn lonlat_elev_to_xyz(
+    lon_deg: &[f64],
+    lat_deg: &[f64],
+    elevation: &[f64],
+    surface_radius: f64,
+    extra_offset: Option<(&[f64], f64)>,
+) -> Result<Vec<[f64; 3]>> {
+    let n = lon_deg.len();
+    if lat_deg.len() != n || elevation.len() != n {
+        return Err(CratermakerError::DimensionMismatch(
+            "lon_deg, lat_deg, and elevation must have the same length".into(),
+        ));
+    }
+    if let Some((off, _)) = extra_offset
+        && off.len() != n
+    {
+        return Err(CratermakerError::DimensionMismatch(
+            "extra_offset length must match lon_deg length".into(),
+        ));
+    }
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let u = lonlat_deg_to_unit_xyz(lon_deg[i], lat_deg[i]);
+        let dz = extra_offset.map_or(0.0, |(off, scale)| scale * off[i]);
+        let r = surface_radius + elevation[i] + dz;
+        out.push([r * u[0], r * u[1], r * u[2]]);
+    }
+    Ok(out)
+}
+
 /// Convert a 3D Cartesian direction vector `[x, y, z]` into geographic `(lon_deg, lat_deg)` in degrees.
 #[inline]
 pub fn unit_xyz_to_lonlat_deg(v: [f64; 3]) -> (f64, f64) {

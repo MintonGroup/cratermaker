@@ -233,78 +233,47 @@ class Counting(_CountingStorageMixin, _CountingExportMixin, _CountingPlotMixin, 
         if not add_to_observed or base_region.n_face < _MIN_FACE_FOR_COUNTING:
             return crater
 
-        base_faces = (
-            np.arange(self.surface.n_face, dtype=np.int64)[base_region.face_indices]
+        count_superdomain = kwargs.pop("count_superdomain", self.count_superdomain)
+        is_local_face = None
+        if not count_superdomain and not self.surface.is_global:
+            if "is_local_face" not in self.surface.uxds.variables and hasattr(self.surface, "local"):
+                _ = self.surface.local
+            if "is_local_face" in self.surface.uxds.variables:
+                is_local_face = np.ascontiguousarray(self.surface.uxds.variables["is_local_face"].data, dtype=bool)
+
+        face_indices_arg = (
+            base_region.face_indices
             if isinstance(base_region.face_indices, slice)
-            else np.asarray(base_region.face_indices, dtype=np.int64)
+            else np.ascontiguousarray(base_region.face_indices, dtype=np.int64)
         )
-        tag_radius = counting_bindings.TAG_EXTENT * crater.radius
-        if tag_radius < base_region.region_radius:
-            seed_faces = base_faces[base_region.face_distance <= tag_radius]
-            if seed_faces.size == 0:
-                return crater
-            tag_faces = self.surface._region_indices(seed_faces)[0]
-        else:
-            tag_faces = base_faces
-
-        if tag_faces.size >= _MIN_FACE_FOR_COUNTING:
-            count_superdomain = kwargs.pop("count_superdomain", self.count_superdomain)
-            if count_superdomain:
-                self._has_superdomain_tags = True
-            is_local_face = None
-            if not count_superdomain and not self.surface.is_global:
-                if "is_local_face" not in self.surface.uxds.variables and hasattr(self.surface, "local"):
-                    _ = self.surface.local
-                if "is_local_face" in self.surface.uxds.variables:
-                    is_local_face = self.surface.uxds.variables["is_local_face"].data
-                    tag_faces = tag_faces[is_local_face[tag_faces]]
-                    if tag_faces.size < _MIN_FACE_FOR_COUNTING:
-                        return crater
-
-            if "crater_id" not in self.surface.ragged:
-                self.surface.add_tag(name="crater_id", long_name=_TALLY_LONG_NAME, tag=None)
-
-            cid_rdata = self.surface.ragged["crater_id"]
-            tag_faces_contig = np.ascontiguousarray(tag_faces, dtype=np.int64)
-            cid_rdata.push_u64(tag_faces_contig, int(crater.id))
-
-            self._tagged_faces[crater.id] = tag_faces_contig
-            self.observed[crater.id] = crater
-
-            # Cookie cutting: remove any smaller craters that are overlapped by this new crater's interior
-            int_seed = base_faces[base_region.face_distance <= crater.radius]
-            if int_seed.size > 0:
-                interior_faces = (
-                    self.surface._region_indices(int_seed)[0]
-                    if crater.radius < base_region.region_radius
-                    else base_faces
-                )
-                if is_local_face is not None:
-                    interior_faces = interior_faces[is_local_face[interior_faces]]
-                if interior_faces.size > 0:
-                    interior_faces_contig = np.ascontiguousarray(interior_faces, dtype=np.int64)
-                    unique_ids = cid_rdata.unique_u64(interior_faces_contig)
-                    if unique_ids.size > 0:
-                        removes = [
-                            int(uid)
-                            for uid in unique_ids
-                            if int(uid) != crater.id
-                            and (obs := self.observed.get(int(uid))) is not None
-                            and obs.diameter < crater.diameter
-                        ]
-                        if removes:
-                            cid_rdata.remove_u64(
-                                np.asarray(removes, dtype=np.uint64),
-                                interior_faces_contig,
-                            )
-                            for remove_id in removes:
-                                tf = self._tagged_faces.get(remove_id)
-                                still_present = cid_rdata.contains_u64(remove_id, tf)
-                                if not still_present:
-                                    self.observed.pop(remove_id, None)
-                                    self._tagged_faces.pop(remove_id, None)
+        tagged = counting_bindings.tag_and_cookie_cut_crater(
+            crater,
+            face_indices_arg,
+            np.ascontiguousarray(base_region.face_distance, dtype=np.float64),
+            float(base_region.region_radius),
+            int(_MIN_FACE_FOR_COUNTING),
+            surface=self.surface,
+            tally_long_name=_TALLY_LONG_NAME,
+            observed_dict=self.observed,
+            tagged_faces_dict=self._tagged_faces,
+            is_local_face=is_local_face,
+            **self.surface._global_connectivity_args,
+        )
+        if tagged and count_superdomain:
+            self._has_superdomain_tags = True
 
         return crater
+
+    def _prune_faces_arg(self) -> Any:
+        if (
+            not (self.count_superdomain or self._has_superdomain_tags)
+            and not self.surface.is_global
+            and hasattr(self.surface, "local")
+            and self.surface.local is not None
+        ):
+            fi = self.surface.local.face_indices
+            return fi if isinstance(fi, slice) else np.ascontiguousarray(fi, dtype=np.int64)
+        return None
 
     def remove(self, crater_id: int) -> None:
         """
@@ -315,14 +284,7 @@ class Counting(_CountingStorageMixin, _CountingExportMixin, _CountingPlotMixin, 
         crater_id : int
             The ID of the crater to be removed.
         """
-        cid = int(crater_id)
-        if "crater_id" in self.surface.ragged:
-            cid_rdata = self.surface.ragged["crater_id"]
-            tf = self._tagged_faces.pop(cid, None)
-            cid_rdata.remove_u64(np.array([cid], dtype=np.uint64), tf)
-        else:
-            self._tagged_faces.pop(cid, None)
-        self.observed.pop(cid, None)
+        self.remove_many([int(crater_id)])
         return
 
     def remove_many(self, crater_ids: ArrayLike) -> None:
@@ -337,26 +299,20 @@ class Counting(_CountingStorageMixin, _CountingExportMixin, _CountingPlotMixin, 
         ids_arr = np.ascontiguousarray(np.atleast_1d(np.asarray(crater_ids, dtype=np.uint64)).ravel())
         if ids_arr.size == 0:
             return
-        if "crater_id" in self.surface.ragged:
-            cid_rdata = self.surface.ragged["crater_id"]
-            if ids_arr.size <= 32 and all(int(uid) in self._tagged_faces for uid in ids_arr):
-                faces = np.unique(np.concatenate([self._tagged_faces[int(uid)] for uid in ids_arr]))
-                cid_rdata.remove_u64(ids_arr, np.ascontiguousarray(faces, dtype=np.int64))
-            else:
-                active_faces = None
-                if (
-                    not (self.count_superdomain or self._has_superdomain_tags)
-                    and not self.surface.is_global
-                    and hasattr(self.surface, "local")
-                    and self.surface.local is not None
-                ):
-                    active_faces = np.ascontiguousarray(self.surface.local.face_indices, dtype=np.int64)
-                cid_rdata.remove_u64(ids_arr, active_faces)
-        for uid in ids_arr:
-            cid = int(uid)
-            self.observed.pop(cid, None)
-            self._tagged_faces.pop(cid, None)
+        cid_rdata = self.surface.ragged.get("crater_id")
+        counting_bindings.remove_crater_ids(
+            ids_arr,
+            crater_tags=cid_rdata,
+            prune_faces=self._prune_faces_arg(),
+            observed_dict=self.observed,
+            tagged_faces_dict=self._tagged_faces,
+            n_face=int(self.surface.n_face),
+        )
         return
+
+    def _rust_tally_model(self, **kwargs: Any) -> Any:
+        """Return a native ``DepthCountModel`` when no Python degradation/visibility methods are overridden."""
+        return None
 
     def tally(self, region: LocalSurface | None = None, quiet: bool = False, **kwargs: Any) -> None:
         """
@@ -385,7 +341,8 @@ class Counting(_CountingStorageMixin, _CountingExportMixin, _CountingPlotMixin, 
             if surface.uxds is None or "crater_id" not in surface.ragged:
                 return
             if not use_superdomain and not surface.is_global and hasattr(surface, "local") and surface.local is not None:
-                active_faces = np.ascontiguousarray(surface.local.face_indices, dtype=np.int64)
+                fi = surface.local.face_indices
+                active_faces = fi if isinstance(fi, slice) else np.ascontiguousarray(fi, dtype=np.int64)
                 tags_complete = True
             else:
                 active_faces = None
@@ -413,7 +370,7 @@ class Counting(_CountingStorageMixin, _CountingExportMixin, _CountingPlotMixin, 
                 )
                 is_full_tally = is_local_domain
                 active_faces = (
-                    np.arange(*region.face_indices.indices(surface.n_face), dtype=np.int64)
+                    region.face_indices
                     if isinstance(region.face_indices, slice)
                     else np.ascontiguousarray(np.asarray(region.face_indices, dtype=np.int64).ravel())
                 )
@@ -422,57 +379,36 @@ class Counting(_CountingStorageMixin, _CountingExportMixin, _CountingPlotMixin, 
             raise TypeError(f"Expected a LocalSurface, but got {type(region).__name__}.")
 
         obs_craters = list(self.observed.values())
-        n_obs = len(obs_craters)
-        ids = np.fromiter((c.id for c in obs_craters), dtype=np.uint64, count=n_obs)
-        locations = np.array(
-            [c._var._measured_location or c._fixed.location for c in obs_craters], dtype=np.float64
-        ).reshape(n_obs, 2)
-        radii = np.fromiter((c.radius for c in obs_craters), dtype=np.float64, count=n_obs)
-        multiring = np.fromiter((c.morphology_type == "multiring" for c in obs_craters), dtype=bool, count=n_obs)
-
-        cid_offsets, cid_cols, *_ = surface.ragged["crater_id"].to_csr()
-        tally = counting_bindings.tally_craters(
-            ids=ids,
-            lons=np.ascontiguousarray(locations[:, 0]),
-            lats=np.ascontiguousarray(locations[:, 1]),
-            radii=radii,
-            multiring=multiring,
-            face_elevation=np.ascontiguousarray(surface.uxds.variables["face_elevation"].data, dtype=np.float64),
-            face_area=np.ascontiguousarray(surface.face_area, dtype=np.float64),
-            face_lon=np.ascontiguousarray(surface.face_lon, dtype=np.float64),
-            face_lat=np.ascontiguousarray(surface.face_lat, dtype=np.float64),
-            face_face_connectivity=surface._global_connectivity_args["face_face_connectivity"],
-            crater_id_offsets=np.ascontiguousarray(cid_offsets, dtype=np.uint64),
-            crater_id_values=np.ascontiguousarray(cid_cols["values"], dtype=np.uint64),
-            surface_radius=float(surface.radius),
+        rust_model = self._rust_tally_model(**kwargs)
+        pending = counting_bindings.run_tally(
+            obs_craters,
+            np.ascontiguousarray(surface.uxds.variables["face_elevation"].data, dtype=np.float64),
+            np.ascontiguousarray(surface.face_area, dtype=np.float64),
+            np.ascontiguousarray(surface.face_lon, dtype=np.float64),
+            np.ascontiguousarray(surface.face_lat, dtype=np.float64),
+            surface._global_connectivity_args["face_face_connectivity"],
+            surface.ragged["crater_id"],
+            float(surface.radius),
             active_faces=active_faces,
             tags_complete_in_active=tags_complete,
+            is_full_tally=is_full_tally,
+            prune_faces=self._prune_faces_arg(),
+            depth_model=rust_model,
+            observed_dict=self.observed,
+            tagged_faces_dict=self._tagged_faces,
         )
 
-        remove_ids: list[int] = [int(oid) for oid in tally["orphan_ids"]]
-        evaluated, has_tags = tally["evaluated"], tally["has_tags"]
-        if is_full_tally:
-            remove_ids.extend(ids[evaluated & ~has_tags].tolist())
-
-        # Record the measured rim crest and floor of each measured crater, drop those that could not be measured, and drop those
-        # degraded beyond recognition
-        measured = np.flatnonzero(evaluated & has_tags)
-        radius, rim, floor = (tally[k][measured] for k in ("radius", "rim_height", "floor_elevation"))
-        valid = np.isfinite(radius) & (radius > 0.0) & np.isfinite(rim) & np.isfinite(floor)
-        for k, r, h, z in zip(measured[valid].tolist(), radius[valid].tolist(), rim[valid].tolist(), floor[valid].tolist(), strict=True):
-            crater = obs_craters[k]
-            crater._var.measured_radius = r
-            crater._var._measured_rim_height = h
-            crater._var._measured_floor_elevation = z
-        remove_ids.extend(ids[measured[~valid]].tolist())
-        counted = measured[valid]
-        if counted.size > 0:
-            relief = rim[valid] - floor[valid]
-            Kd, Kv = self._degradation_and_visibility([obs_craters[k] for k in counted], relief, **kwargs)
-            remove_ids.extend(ids[counted[Kd >= Kv]].tolist())
-
-        if remove_ids:
-            self.remove_many(remove_ids)
+        # Custom user subclass fallback when `measure_degradation_state` or `visibility_function` is overridden in Python
+        if pending is not None:
+            measured_idx, relief, remove_ids = pending
+            if measured_idx:
+                counted_craters = [obs_craters[k] for k in measured_idx]
+                Kd, Kv = self._degradation_and_visibility(counted_craters, relief, **kwargs)
+                for c, kd_val, kv_val in zip(counted_craters, Kd, Kv, strict=True):
+                    if kd_val >= kv_val:
+                        remove_ids.append(int(c.id))
+            if remove_ids:
+                self.remove_many(remove_ids)
 
         self.remove_complex_data()
 
@@ -550,14 +486,16 @@ class Counting(_CountingStorageMixin, _CountingExportMixin, _CountingPlotMixin, 
             return diameters
         if diameters.size == 0:
             return diameters
-        dists = np.asarray(
-            self.surface.compute_distances(
-                reference_location=self.surface.local_location,
-                locations=np.column_stack((lons, lats)),
-            ),
-            dtype=np.float64,
+        center_lon, center_lat = self.surface.local_location
+        return counting_bindings.filter_diameters_in_cap(
+            np.ascontiguousarray(diameters, dtype=np.float64),
+            np.ascontiguousarray(lons, dtype=np.float64),
+            np.ascontiguousarray(lats, dtype=np.float64),
+            float(center_lon),
+            float(center_lat),
+            float(self.surface.local_radius),
+            float(self.surface.radius),
         )
-        return diameters[dists <= float(self.surface.local_radius)]
 
     def remove_complex_data(self):
         """
@@ -682,10 +620,10 @@ def R_to_CSFD(
         mids, widths = counting_bindings.r_to_csfd_quadrature_nodes(float(d_val), float(Dlim))
         if mids.size == 0:
             return 0.0
-        r_vals = np.asarray(R(mids, *args), dtype=np.float64)
-        if r_vals.shape != mids.shape:
+        r_vals = np.ascontiguousarray(np.asarray(R(mids, *args), dtype=np.float64).ravel())
+        if r_vals.size != mids.size:
             r_vals = np.fromiter((float(R(float(m), *args)) for m in mids), dtype=np.float64, count=mids.size)
-        return float(np.sum((r_vals / (mids**3)) * widths))
+        return float(counting_bindings.r_to_csfd_integrate(mids, widths, r_vals))
 
     if np.isscalar(D):
         return _R_to_CSFD_scalar(float(D))

@@ -2577,7 +2577,8 @@ class Surface(ComponentBase):
             Crater object (or sequence of craters) specifying the center ``location`` and initial morphometry guess.
         **kwargs : Any
             Options forwarded to :py:meth:`~cratermaker.components.counting.Counting.measure_morphometry`
-            (e.g. ``fit_range``, ``plane_annulus``, ``n_radial_bins``, ``warp_to_rim``, ``use_tags``, ``fit_vars``).
+            (e.g. ``fast``, ``fit_range``, ``plane_annulus``, ``n_radial_bins``, ``warp_to_rim``, ``use_tags``,
+            ``fit_vars``, ``update_crater``).
 
         Returns
         -------

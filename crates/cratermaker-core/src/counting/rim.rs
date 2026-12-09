@@ -620,24 +620,48 @@ pub fn measure_rim_with_outline(
         n_valid_bearings: valid.len(),
     };
 
-    // The mean profile in fractions of the crest radius, from the unsmoothed grid
+    // The mean profile in fractions of the crest radius, from the unsmoothed grid.
+    // For bearings that are inliers of `rim_outline`, sample `rim_height` at that bearing's own
+    // crest radius `s_i` so high-wavenumber rim meanders (e.g. RealMoon) are measured at their
+    // true crest rather than down the flank; outlier bearings (e.g. a younger crater on the rim)
+    // sample along the smooth outline `rim_outline.eval_scale(t)`.
+    let outline_tol = OUTLINE_CLIP * azimuthal_ln_rms.max(0.5 * grid.radial_spacing).max(1e-9);
     let d_rho = grid.radial_spacing.max(0.005);
     let n_rho = (FLOOR_RHO / d_rho).floor() as usize + 1;
     let mut floor_profile = vec![0.0; n_rho];
     let mut rim_height = 0.0;
-    for (&i, &t) in valid.iter().zip(&theta) {
+    for ((&i, &t), &lc) in valid.iter().zip(&theta).zip(&log_crest) {
         let crest = rim_outline.eval_scale(t);
+        let crest_sample = if (lc - crest.ln()).abs() <= outline_tol {
+            lc.exp()
+        } else {
+            crest
+        };
         let row = grid.row(i);
-        rim_height += interpolate(row, crest / grid.radial_spacing);
+        rim_height += interpolate(row, crest_sample / grid.radial_spacing);
         for (m, v) in floor_profile.iter_mut().enumerate() {
             *v += interpolate(row, m as f64 * d_rho * crest / grid.radial_spacing);
         }
     }
     let n = valid.len() as f64;
-    let floor_elevation = floor_profile
-        .iter()
-        .map(|v| v / n)
-        .fold(f64::INFINITY, f64::min);
+    for v in &mut floor_profile {
+        *v /= n;
+    }
+    // Lightly average `floor_profile` across a ~0.04 R radial window so floor hummocks/pits on
+    // textured complex craters average out rather than biasing `.min()` downward, while keeping
+    // simple crater bowls unbiased.
+    let w_floor = (0.04 / d_rho).round() as usize;
+    let floor_elevation = if w_floor > 0 && floor_profile.len() > 2 * w_floor {
+        (0..floor_profile.len())
+            .map(|m| {
+                let lo = m.saturating_sub(w_floor);
+                let hi = (m + w_floor).min(floor_profile.len() - 1);
+                floor_profile[lo..=hi].iter().sum::<f64>() / (hi - lo + 1) as f64
+            })
+            .fold(f64::INFINITY, f64::min)
+    } else {
+        floor_profile.iter().copied().fold(f64::INFINITY, f64::min)
+    };
     let radius = reference_radius * rim_outline.coef[0].exp();
     let rim_height = rim_height / n;
     if !(radius > 0.0

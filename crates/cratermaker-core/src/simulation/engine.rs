@@ -4,15 +4,18 @@
 
 use crate::counting::depthcount::{CountedCrater, CountedType, DepthCountModel};
 use crate::counting::storage::{ColData, CountingStore, CraterTable};
-use crate::counting::{TAG_EXTENT, TallyCraterInput, tally_craters_cancellable};
+use crate::counting::{
+    MeasuredMorphometry, MorphometryCraterInput, MorphometryMeasureOptions, TAG_EXTENT,
+    TallyCraterInput, measure_single_crater_morphometry_bfs, tally_craters_ragged_cancellable,
+};
 use crate::crater::crater_id;
 use crate::gis::{ExportCraterRecord, RasterQuantity, extract_local_dem_patch, sample_raster};
 use crate::impact::{Given, ImpactModel, SizeKind};
 use crate::montecarlo::{ProductionTable, population_grids, random_locations_on_faces};
 use crate::morphology::basicmoon::{
-    MorphometryOverrides, MorphometrySettings, NewCrater, RealMoonPeakGiven, VALID_DIAMETER_MAX,
-    VALID_DIAMETER_MIN, rmax_with_degradation, sample_basicmoon_morphometry, sample_new_craters,
-    sample_realmoon_peak, subpixel_degradation_quadrature_with_params,
+    BasicMoonCrater, MorphometryOverrides, MorphometrySettings, NewCrater, RealMoonPeakGiven,
+    VALID_DIAMETER_MAX, VALID_DIAMETER_MIN, rmax_with_degradation, sample_basicmoon_morphometry,
+    sample_new_craters, sample_realmoon_peak, subpixel_degradation_quadrature_with_params,
 };
 use crate::morphology::form_crater::{
     BasicMoonModel, CraterProfile, CraterRegionView, CraterSurfaceState, FormCraterOptions,
@@ -49,7 +52,7 @@ use crate::surface::meshgen::{
     build_superdomain_rings_cancellable, distribute_points_deserno_cancellable,
     fit_superdomain_parameters, rotate_point_cloud_from_north_pole, superdomain_pix,
 };
-use crate::surface::ragged::{RaggedCol, RaggedDtype, RaggedFaceData};
+use crate::surface::ragged::{RaggedDtype, RaggedFaceData};
 use crate::surface::storage::{SurfaceStore, VarData, VarPayload};
 use crate::surface::{
     GlobalConnectivity, LocalSurfaceView, apply_diffusion_step_cancellable,
@@ -106,9 +109,47 @@ pub struct SimCraterRecord {
     pub morphology_type: String,
     pub degradation_state: Option<f64>,
     pub time: Option<f64>,
+    /// Exact original morphometric parameters at formation (when recorded at emplacement or stored in `catalog_*.parquet`).
+    pub initial_morphometry: Option<BasicMoonCrater>,
 }
 
 impl SimCraterRecord {
+    /// Return `(initial_crater, is_exact_stored)`, falling back to nominal scaling relations for
+    /// legacy catalog records that did not persist full morphometric columns.
+    pub fn initial_or_nominal_morphometry(
+        &self,
+        transition_diameter: f64,
+    ) -> (BasicMoonCrater, bool) {
+        if let Some(bm) = self.initial_morphometry {
+            return (bm, true);
+        }
+        let dtr = if transition_diameter > 0.0 && transition_diameter.is_finite() {
+            transition_diameter
+        } else {
+            LUNAR_TRANSITION_DIAMETER
+        };
+        let settings = MorphometrySettings {
+            valid_d_min: 0.0,
+            valid_d_max: f64::INFINITY,
+            compute_nominal: true,
+            conserve_volume: false,
+            peak_in_profile: true,
+            ejecta_truncation: 20.0,
+            transition_diameter: dtr,
+        };
+        let mtype = self.morphology_type.as_str();
+        let mut bm = sample_basicmoon_morphometry(
+            self.diameter.max(1.0),
+            mtype,
+            &settings,
+            &MorphometryOverrides::default(),
+            0,
+        )
+        .crater(self.diameter.max(1.0), mtype);
+        bm.level_floor = mtype != "simple";
+        (bm, false)
+    }
+
     /// Effective center `(lon_deg, lat_deg)` (measured rim center if available, else initial impact location).
     pub fn effective_lonlat(&self) -> (f64, f64) {
         (
@@ -2270,7 +2311,49 @@ impl Simulation {
             morphology_type: mtype_str.to_string(),
             degradation_state: Some(0.0),
             time: age_ma,
+            initial_morphometry: Some(bm_crater),
         }))
+    }
+
+    /// Simple-to-complex transition diameter (`m`) resolved from the active target & scaling configuration.
+    pub fn transition_diameter(&self) -> f64 {
+        build_final_scaling(&self.config)
+            .map_or(LUNAR_TRANSITION_DIAMETER, |fs| fs.transition_nominal)
+    }
+
+    /// Measure the full suite of morphometric parameters and $1\sigma$ uncertainties for `crater`
+    /// directly on the current surface topography via localized KD-tree + BFS extraction.
+    pub fn measure_crater_morphometry(
+        &self,
+        crater: &SimCraterRecord,
+    ) -> Result<MeasuredMorphometry> {
+        let dtr = self.transition_diameter();
+        let (initial, _) = crater.initial_or_nominal_morphometry(dtr);
+        let (lon_deg, lat_deg) = crater.effective_lonlat();
+        let seed_face = self
+            .face_kdtree
+            .query_nearest_index(lon_deg, lat_deg)
+            .unwrap_or(0);
+        let input = MorphometryCraterInput {
+            id: (crater.id != 0).then_some(crater.id),
+            lon_deg,
+            lat_deg,
+            initial,
+            morphology_type: crater.morphology_type.clone(),
+            seed_face: Some(seed_face),
+        };
+        measure_single_crater_morphometry_bfs(
+            &input,
+            &MorphometryMeasureOptions::default(),
+            seed_face,
+            self.face_elevation.view(),
+            self.face_area_m2.view(),
+            self.grid.face_lon.view(),
+            self.grid.face_lat.view(),
+            self.grid.face_face_connectivity.view(),
+            Some(&self.crater_tags),
+            self.config.target.radius_m,
+        )
     }
 
     /// Re-measure all tagged craters across the mesh and filter by `DepthCountModel` visibility.
@@ -2304,11 +2387,6 @@ impl Simulation {
             return Ok(());
         }
 
-        let csr = self.crater_tags.to_csr(None)?;
-        let values = match csr.outer_cols.get("values") {
-            Some(RaggedCol::U64(v)) => v.as_slice(),
-            _ => &[],
-        };
         let active_faces = if !self.config.counting.count_superdomain
             && let Some(ref reg) = self.local_region
         {
@@ -2317,15 +2395,14 @@ impl Simulation {
             None
         };
 
-        let (measurements, _) = tally_craters_cancellable(
+        let (measurements, _) = tally_craters_ragged_cancellable(
             &inputs,
             self.face_elevation.view(),
             self.face_area_m2.view(),
             self.grid.face_lon.view(),
             self.grid.face_lat.view(),
             self.grid.face_face_connectivity.view(),
-            &csr.outer_offsets,
-            values,
+            &self.crater_tags,
             self.config.target.radius_m,
             active_faces,
             false,
@@ -2361,7 +2438,10 @@ impl Simulation {
             } else {
                 None
             };
-            let init_d_over_d = rec.depth.filter(|&d| d > 0.0).map(|d| d / rec.diameter);
+            let init_d_over_d = rec
+                .initial_morphometry
+                .map(|bm| (bm.rim_height - bm.floor_elevation).max(0.0) / rec.diameter)
+                .or_else(|| rec.depth.filter(|&d| d > 0.0).map(|d| d / rec.diameter));
             let ctype = if rec.morphology_type == "simple" {
                 CountedType::Simple
             } else {
@@ -3136,6 +3216,24 @@ fn records_to_crater_table(records: &[SimCraterRecord], include_measured: bool) 
     let mut mtype = Vec::with_capacity(records.len());
     let mut time = Vec::with_capacity(records.len());
 
+    let mut rim_h = Vec::with_capacity(records.len());
+    let mut rim_w = Vec::with_capacity(records.len());
+    let mut fl_elev = Vec::with_capacity(records.len());
+    let mut fl_rad = Vec::with_capacity(records.len());
+    let mut wall_c = Vec::with_capacity(records.len());
+    let mut fl_blend = Vec::with_capacity(records.len());
+    let mut frac_ej = Vec::with_capacity(records.len());
+    let mut ej_prof = Vec::with_capacity(records.len());
+    let mut pk_h = Vec::with_capacity(records.len());
+    let mut pk_w = Vec::with_capacity(records.len());
+    let mut pk_rr = Vec::with_capacity(records.len());
+    let mut fl_tilt = Vec::with_capacity(records.len());
+    let mut fl_tbear = Vec::with_capacity(records.len());
+    let mut sc_rad = Vec::with_capacity(records.len());
+    let mut sc_h = Vec::with_capacity(records.len());
+    let mut sc_w = Vec::with_capacity(records.len());
+    let mut any_morph = false;
+
     let mut mlon = Vec::with_capacity(records.len());
     let mut mlat = Vec::with_capacity(records.len());
     let mut mdiam = Vec::with_capacity(records.len());
@@ -3157,6 +3255,43 @@ fn records_to_crater_table(records: &[SimCraterRecord], include_measured: bool) 
         ori.push(Some(r.orientation));
         mtype.push(Some(r.morphology_type.clone()));
         time.push(r.time);
+
+        if let Some(bm) = r.initial_morphometry {
+            any_morph = true;
+            rim_h.push(Some(bm.rim_height));
+            rim_w.push(Some(bm.rim_width));
+            fl_elev.push(Some(bm.floor_elevation));
+            fl_rad.push(Some(bm.floor_radius));
+            wall_c.push(Some(bm.wall_curvature));
+            fl_blend.push(Some(bm.floor_blend));
+            frac_ej.push(Some(bm.frac_ejrim));
+            ej_prof.push(Some(bm.ejprofile));
+            pk_h.push(Some(bm.peak_height));
+            pk_w.push(Some(bm.peak_width));
+            pk_rr.push(Some(bm.peak_ring_radius));
+            fl_tilt.push(Some(bm.floor_tilt));
+            fl_tbear.push(Some(bm.floor_tilt_bearing));
+            sc_rad.push(Some(bm.scarp_radius));
+            sc_h.push(Some(bm.scarp_height));
+            sc_w.push(Some(bm.scarp_width));
+        } else {
+            rim_h.push(None);
+            rim_w.push(None);
+            fl_elev.push(None);
+            fl_rad.push(None);
+            wall_c.push(None);
+            fl_blend.push(None);
+            frac_ej.push(None);
+            ej_prof.push(None);
+            pk_h.push(None);
+            pk_w.push(None);
+            pk_rr.push(None);
+            fl_tilt.push(None);
+            fl_tbear.push(None);
+            sc_rad.push(None);
+            sc_h.push(None);
+            sc_w.push(None);
+        }
 
         if include_measured {
             mlon.push(r.measured_longitude.or(Some(r.longitude)));
@@ -3182,6 +3317,25 @@ fn records_to_crater_table(records: &[SimCraterRecord], include_measured: bool) 
     columns.insert("orientation".to_string(), ColData::F64(ori));
     columns.insert("morphology_type".to_string(), ColData::Str(mtype));
     columns.insert("time".to_string(), ColData::F64(time));
+
+    if any_morph {
+        columns.insert("rim_height".to_string(), ColData::F64(rim_h));
+        columns.insert("rim_width".to_string(), ColData::F64(rim_w));
+        columns.insert("floor_elevation".to_string(), ColData::F64(fl_elev));
+        columns.insert("floor_radius".to_string(), ColData::F64(fl_rad));
+        columns.insert("wall_curvature".to_string(), ColData::F64(wall_c));
+        columns.insert("floor_blend".to_string(), ColData::F64(fl_blend));
+        columns.insert("frac_ejrim".to_string(), ColData::F64(frac_ej));
+        columns.insert("ejprofile".to_string(), ColData::F64(ej_prof));
+        columns.insert("peak_height".to_string(), ColData::F64(pk_h));
+        columns.insert("peak_width".to_string(), ColData::F64(pk_w));
+        columns.insert("peak_ring_radius".to_string(), ColData::F64(pk_rr));
+        columns.insert("floor_tilt".to_string(), ColData::F64(fl_tilt));
+        columns.insert("floor_tilt_bearing".to_string(), ColData::F64(fl_tbear));
+        columns.insert("scarp_radius".to_string(), ColData::F64(sc_rad));
+        columns.insert("scarp_height".to_string(), ColData::F64(sc_h));
+        columns.insert("scarp_width".to_string(), ColData::F64(sc_w));
+    }
 
     if include_measured {
         columns.insert("measured_longitude".to_string(), ColData::F64(mlon));
@@ -3249,10 +3403,100 @@ fn crater_table_to_records(
             .or_else(|| get_f64("depth", i))
             .or_else(|| {
                 let rh = get_f64("measured_rim_height", i)?;
-                let fd = get_f64("measured_floor_depth", i)?;
+                let fd = get_f64("measured_floor_depth", i)
+                    .or_else(|| get_f64("measured_floor_elevation", i))?;
                 Some((rh - fd).max(0.0))
             })
             .or_else(|| fb.and_then(|r| r.depth));
+
+        let has_stored_morph = [
+            "rim_height",
+            "floor_elevation",
+            "floor_radius",
+            "rim_width",
+            "wall_curvature",
+            "floor_blend",
+            "ejprofile",
+        ]
+        .iter()
+        .any(|k| get_f64(k, i).is_some());
+
+        let initial_morphometry = if has_stored_morph {
+            let settings = MorphometrySettings {
+                valid_d_min: 0.0,
+                valid_d_max: f64::INFINITY,
+                compute_nominal: true,
+                conserve_volume: false,
+                peak_in_profile: true,
+                ejecta_truncation: 20.0,
+                transition_diameter: LUNAR_TRANSITION_DIAMETER,
+            };
+            let mut bm = fb.and_then(|r| r.initial_morphometry).unwrap_or_else(|| {
+                let mut nom = sample_basicmoon_morphometry(
+                    diam.max(1.0),
+                    &mtype,
+                    &settings,
+                    &MorphometryOverrides::default(),
+                    0,
+                )
+                .crater(diam.max(1.0), &mtype);
+                nom.level_floor = mtype != "simple";
+                nom
+            });
+            bm.diameter = diam;
+            bm.radius = get_f64("radius", i).unwrap_or(0.5 * diam);
+            if let Some(v) = get_f64("rim_height", i) {
+                bm.rim_height = v;
+            }
+            if let Some(v) = get_f64("rim_width", i) {
+                bm.rim_width = v;
+            }
+            if let Some(v) = get_f64("floor_elevation", i) {
+                bm.floor_elevation = v;
+            }
+            if let Some(v) = get_f64("floor_radius", i) {
+                bm.floor_radius = v;
+            }
+            if let Some(v) = get_f64("wall_curvature", i) {
+                bm.wall_curvature = v;
+            }
+            if let Some(v) = get_f64("floor_blend", i) {
+                bm.floor_blend = v;
+            }
+            if let Some(v) = get_f64("frac_ejrim", i) {
+                bm.frac_ejrim = v;
+            }
+            if let Some(v) = get_f64("ejprofile", i) {
+                bm.ejprofile = v;
+            }
+            if let Some(v) = get_f64("peak_height", i) {
+                bm.peak_height = v;
+            }
+            if let Some(v) = get_f64("peak_width", i) {
+                bm.peak_width = v;
+            }
+            if let Some(v) = get_f64("peak_ring_radius", i) {
+                bm.peak_ring_radius = v;
+            }
+            if let Some(v) = get_f64("floor_tilt", i) {
+                bm.floor_tilt = v;
+            }
+            if let Some(v) = get_f64("floor_tilt_bearing", i) {
+                bm.floor_tilt_bearing = v;
+            }
+            if let Some(v) = get_f64("scarp_radius", i) {
+                bm.scarp_radius = v;
+            }
+            if let Some(v) = get_f64("scarp_height", i) {
+                bm.scarp_height = v;
+            }
+            if let Some(v) = get_f64("scarp_width", i) {
+                bm.scarp_width = v;
+            }
+            Some(bm)
+        } else {
+            fb.and_then(|r| r.initial_morphometry)
+        };
 
         out.push(SimCraterRecord {
             id,
@@ -3272,6 +3516,7 @@ fn crater_table_to_records(
             morphology_type: mtype,
             degradation_state: get_f64("degradation_state", i),
             time,
+            initial_morphometry,
         });
     }
     out

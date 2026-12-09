@@ -4,7 +4,7 @@ use super::profile::basicmoon_parts_one;
 use crate::morphology::{smootherstep, smoothstep};
 
 /// Axisymmetric and 3-D peak/scarp morphometric parameters defining a lunar-like impact crater.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BasicMoonCrater {
     /// Rim-crest diameter at formation (m).
     pub diameter: f64,

@@ -7,7 +7,13 @@
 //! 3. Built-in pure-Rust multi-interval Moon icosphere demonstration scene.
 
 use crate::camera::{RegionCap, ViewMode};
-use cratermaker_core::simulation::{Simulation, SimulationConfig, SurfaceModelKind, TargetConfig};
+use cratermaker_core::counting::{
+    MeasuredMorphometry, MorphometryCraterInput, MorphometryMeasureOptions,
+    measure_single_crater_morphometry_on_grid,
+};
+use cratermaker_core::simulation::{
+    SimCraterRecord, Simulation, SimulationConfig, SurfaceModelKind, TargetConfig,
+};
 use cratermaker_core::surface::grid::{
     GridTopology, SurfaceGrid, read_grid_region, read_grid_store,
 };
@@ -877,6 +883,44 @@ impl LoadedScene {
     /// Query the nearest vertex/face index to `(lon_deg, lat_deg)` in `O(log N)` time via [`SphericalKDTree`].
     pub fn nearest_face_index(&self, lon_deg: f64, lat_deg: f64) -> Option<usize> {
         query_nearest_face(&self.face_kdtree, lon_deg, lat_deg)
+    }
+
+    /// Measure morphometric parameters on a read-only `SimStore` scene when no live [`Simulation`] is attached.
+    pub fn measure_crater_morphometry(
+        &self,
+        crater: &SimCraterRecord,
+        transition_diameter: f64,
+    ) -> Option<Result<MeasuredMorphometry, String>> {
+        let SceneBackend::SimStore { ref grid, .. } = self.backend else {
+            return None;
+        };
+        if self.elevations_m.len() != grid.n_face {
+            return None;
+        }
+        let r0 = self.body_radius_m.max(1.0);
+        let (lon_deg, lat_deg) = crater.effective_lonlat();
+        let seed_face = self.nearest_face_index(lon_deg, lat_deg).unwrap_or(0);
+        let (initial, _) = crater.initial_or_nominal_morphometry(transition_diameter);
+        let input = MorphometryCraterInput {
+            id: (crater.id != 0).then_some(crater.id),
+            lon_deg,
+            lat_deg,
+            initial,
+            morphology_type: crater.morphology_type.clone(),
+            seed_face: Some(seed_face),
+        };
+        Some(
+            measure_single_crater_morphometry_on_grid(
+                &input,
+                &MorphometryMeasureOptions::default(),
+                seed_face,
+                &self.elevations_m,
+                r0,
+                grid,
+                None,
+            )
+            .map_err(|e| e.to_string()),
+        )
     }
 
     /// Extract world-space 3D positions (`m`), triangles, and named scalar arrays for `.vtp` / `.vtksz` export.

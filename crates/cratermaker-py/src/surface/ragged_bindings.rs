@@ -313,6 +313,23 @@ impl PyRaggedFaceData {
         self.inner.remove_u64(rem, fi.as_deref()).map_err(to_py_err)
     }
 
+    /// Remove all occurrences of `remove_ids` across a sequence of per-crater face index arrays in one pass.
+    pub fn remove_u64_face_lists(
+        &mut self,
+        remove_ids: PyReadonlyArray1<'_, u64>,
+        face_lists: Vec<PyReadonlyArray1<'_, i64>>,
+    ) -> PyResult<()> {
+        let rem = remove_ids.as_slice()?;
+        let mut converted: Vec<Vec<usize>> = Vec::with_capacity(face_lists.len());
+        for arr in &face_lists {
+            converted.push(extract_usize_indices(arr)?);
+        }
+        let refs: Vec<&[usize]> = converted.iter().map(Vec::as_slice).collect();
+        self.inner
+            .remove_u64_face_lists(rem, &refs)
+            .map_err(to_py_err)
+    }
+
     /// Return sorted unique `uint64` values across the selected (or all) faces.
     #[pyo3(signature = (face_indices=None))]
     pub fn unique_u64<'py>(

@@ -10,7 +10,7 @@ import xarray as xr
 from tqdm import tqdm
 
 from cratermaker import __version__ as cratermaker_version
-from cratermaker.bindings import surface_bindings
+from cratermaker.bindings import counting_bindings, surface_bindings
 from cratermaker.components.counting._plotting import _ring_polydata, _ring_vertex_count
 from cratermaker.components.crater import Crater
 from cratermaker.constants import VECTOR_DRIVER_TO_EXTENSION_MAP, FloatLike
@@ -283,53 +283,35 @@ class _CountingExportMixin:
                 drop_cols = [c for c in ("interval", "isring", "parent") if c in attrs_df.columns]
                 if drop_cols:
                     attrs_df = attrs_df.drop(columns=drop_cols)
-                loc_lon = np.asarray(ds["longitude"].values, dtype=np.float64)
-                loc_lat = np.asarray(ds["latitude"].values, dtype=np.float64)
-                rad0 = (
-                    np.asarray(ds["radius"].values, dtype=np.float64)
-                    if "radius" in ds
-                    else 0.5 * np.asarray(ds["diameter"].values, dtype=np.float64)
+
+                def _col(name: str):
+                    if name not in ds:
+                        return None
+                    return np.ascontiguousarray(ds[name].values, dtype=np.float64)
+
+                coalesced = counting_bindings.coalesce_crater_export_columns(
+                    _col("longitude"),
+                    _col("latitude"),
+                    radius=_col("radius"),
+                    diameter=_col("diameter"),
+                    semimajor_axis=_col("semimajor_axis"),
+                    semiminor_axis=_col("semiminor_axis"),
+                    orientation=_col("orientation"),
+                    measured_longitude=_col("measured_longitude"),
+                    measured_latitude=_col("measured_latitude"),
+                    measured_radius=_col("measured_radius"),
+                    measured_diameter=_col("measured_diameter"),
+                    measured_semimajor_axis=_col("measured_semimajor_axis"),
+                    measured_semiminor_axis=_col("measured_semiminor_axis"),
+                    measured_orientation=_col("measured_orientation"),
+                    use_measured_properties=bool(use_measured_properties),
+                    filter_finite=False,
                 )
-                if use_measured_properties and "measured_longitude" in ds:
-                    mlon = np.asarray(ds["measured_longitude"].values, dtype=np.float64)
-                    mlat = np.asarray(ds["measured_latitude"].values, dtype=np.float64)
-                    lons = np.where(np.isnan(mlon), loc_lon, mlon)
-                    lats = np.where(np.isnan(mlat), loc_lat, mlat)
-                else:
-                    lons, lats = loc_lon, loc_lat
-                if use_measured_properties and "measured_radius" in ds:
-                    mr = np.asarray(ds["measured_radius"].values, dtype=np.float64)
-                    rads = np.where(np.isnan(mr), rad0, mr)
-                elif use_measured_properties and "measured_diameter" in ds:
-                    md = 0.5 * np.asarray(ds["measured_diameter"].values, dtype=np.float64)
-                    rads = np.where(np.isnan(md), rad0, md)
-                else:
-                    rads = rad0
-                semimajor = (
-                    np.asarray(ds["semimajor_axis"].values, dtype=np.float64)
-                    if "semimajor_axis" in ds
-                    else rads.copy()
-                )
-                semiminor = (
-                    np.asarray(ds["semiminor_axis"].values, dtype=np.float64)
-                    if "semiminor_axis" in ds
-                    else rads.copy()
-                )
-                orient = (
-                    np.asarray(ds["orientation"].values, dtype=np.float64)
-                    if "orientation" in ds
-                    else np.zeros_like(rads)
-                )
-                if use_measured_properties:
-                    if "measured_semimajor_axis" in ds:
-                        ma = np.asarray(ds["measured_semimajor_axis"].values, dtype=np.float64)
-                        semimajor = np.where(np.isnan(ma), semimajor, ma)
-                    if "measured_semiminor_axis" in ds:
-                        mb = np.asarray(ds["measured_semiminor_axis"].values, dtype=np.float64)
-                        semiminor = np.where(np.isnan(mb), semiminor, mb)
-                    if "measured_orientation" in ds:
-                        mo = np.asarray(ds["measured_orientation"].values, dtype=np.float64)
-                        orient = np.where(np.isnan(mo), orient, mo)
+                lons = coalesced["lons"]
+                lats = coalesced["lats"]
+                semimajor = coalesced["semimajor"]
+                semiminor = coalesced["semiminor"]
+                orient = coalesced["orientation"]
             else:
                 attrs_df = pd.DataFrame()
                 lons = lats = semimajor = semiminor = orient = np.empty(0, dtype=np.float64)
@@ -451,17 +433,6 @@ class _CountingExportMixin:
             vtkPoints,
         )
 
-        def lonlat_to_xyz(R):
-            def _f(lon_deg, lat_deg, z=0.0):
-                lon = np.deg2rad(lon_deg)
-                lat = np.deg2rad(lat_deg)
-                X = (R + z) * np.cos(lat) * np.cos(lon)
-                Y = (R + z) * np.cos(lat) * np.sin(lon)
-                Z = (R + z) * np.sin(lat)
-                return X, Y, Z
-
-            return _f
-
         def draw_rings(craters, surface):
             # The rings follow the topography (see _ring_polydata)
             rings_lonlat = []
@@ -483,30 +454,31 @@ class _CountingExportMixin:
             return _ring_polydata(rings_lonlat, surface)
 
         def draw_points(craters, surface, crater_style):
-            from shapely.geometry import Point
+            import math
 
-            geoms = []
-            for crater in craters:
-                z = surface.face_elevation[crater.face_index]
-                if crater_style == "points":
-                    z += crater_size_scale_factor * surface.face_size[crater.face_index] / 2
-                elif crater_style == "spheres":
-                    z += crater_size_scale_factor * crater.projectile_radius
-                elif crater_style == "impacts":
-                    z += np.sqrt(crater_size_scale_factor) * crater.floor_radius / 2
-                geoms.append(Point(crater.location[0], crater.location[1], z))
-            from geopandas import GeoSeries
-
-            gs = GeoSeries(geoms, crs=surface.crs)
-
-            # Convert to Cartesian coordinates using transform
-            R = surface.radius
-            points = vtkPoints()
-            for geom in gs:
-                x, y, z = lonlat_to_xyz(R)(geom.x, geom.y, geom.z)
-                points.InsertNextPoint(float(x), float(y), float(z))
             from vtk import vtkPolyData
 
+            n_c = len(craters)
+            lons = np.empty(n_c, dtype=np.float64)
+            lats = np.empty(n_c, dtype=np.float64)
+            zs = np.empty(n_c, dtype=np.float64)
+            root_scale = math.sqrt(float(crater_size_scale_factor))
+            for k, crater in enumerate(craters):
+                z = float(surface.face_elevation[crater.face_index])
+                if crater_style == "points":
+                    z += float(crater_size_scale_factor) * float(surface.face_size[crater.face_index]) * 0.5
+                elif crater_style == "spheres":
+                    z += float(crater_size_scale_factor) * float(crater.projectile_radius)
+                elif crater_style == "impacts":
+                    z += root_scale * float(crater.floor_radius) * 0.5
+                lons[k] = float(crater.location[0])
+                lats[k] = float(crater.location[1])
+                zs[k] = z
+
+            xyz = surface_bindings.lonlat_elev_to_xyz(lons, lats, zs, float(surface.radius))
+            points = vtkPoints()
+            for x, y, z in xyz:
+                points.InsertNextPoint(float(x), float(y), float(z))
             poly_data = vtkPolyData()
             poly_data.SetPoints(points)
             return poly_data
@@ -741,34 +713,28 @@ class _CountingExportMixin:
             if "interval" in craters.dims and interval is not None:
                 craters = craters.sel(interval=interval)
             if "id" in craters.dims and craters.sizes["id"] > 0:
-                if "measured_radius" in craters and "radius" in craters:
-                    mr = np.asarray(craters["measured_radius"].values, dtype=np.float64)
-                    r0 = np.asarray(craters["radius"].values, dtype=np.float64)
-                    m_rad = np.where(np.isnan(mr), r0, mr)
-                elif "measured_radius" in craters:
-                    m_rad = np.asarray(craters["measured_radius"].values, dtype=np.float64)
-                elif "measured_diameter" in craters:
-                    m_rad = 0.5 * np.asarray(craters["measured_diameter"].values, dtype=np.float64)
-                else:
-                    m_rad = 0.5 * np.asarray(craters["diameter"].values, dtype=np.float64)
+                def _scol(name: str):
+                    if name not in craters:
+                        return None
+                    return np.ascontiguousarray(craters[name].values, dtype=np.float64)
 
-                loc_lon = np.asarray(craters["longitude"].values, dtype=np.float64)
-                loc_lat = np.asarray(craters["latitude"].values, dtype=np.float64)
-                if "measured_longitude" in craters:
-                    mlon = np.asarray(craters["measured_longitude"].values, dtype=np.float64)
-                    mlat = np.asarray(craters["measured_latitude"].values, dtype=np.float64)
-                    m_lon = np.where(np.isnan(mlon), loc_lon, mlon)
-                    m_lat = np.where(np.isnan(mlat), loc_lat, mlat)
-                else:
-                    m_lon = loc_lon
-                    m_lat = loc_lat
-
-                valid_mask = np.isfinite(m_rad) & np.isfinite(m_lon) & np.isfinite(m_lat)
-                m_rad = m_rad[valid_mask]
-                m_lon = m_lon[valid_mask]
-                m_lat = m_lat[valid_mask]
-                loc_lon = loc_lon[valid_mask]
-                loc_lat = loc_lat[valid_mask]
+                coalesced = counting_bindings.coalesce_crater_export_columns(
+                    _scol("longitude"),
+                    _scol("latitude"),
+                    radius=_scol("radius"),
+                    diameter=_scol("diameter"),
+                    measured_longitude=_scol("measured_longitude"),
+                    measured_latitude=_scol("measured_latitude"),
+                    measured_radius=_scol("measured_radius"),
+                    measured_diameter=_scol("measured_diameter"),
+                    use_measured_properties=True,
+                    filter_finite=True,
+                )
+                m_rad = coalesced["radii"]
+                m_lon = coalesced["lons"]
+                m_lat = coalesced["lats"]
+                loc_lon = coalesced["initial_lons"]
+                loc_lat = coalesced["initial_lats"]
             else:
                 m_rad = np.empty(0, dtype=np.float64)
                 m_lon = np.empty(0, dtype=np.float64)

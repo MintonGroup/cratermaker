@@ -27,12 +27,15 @@ mod cratermaker {
     mod counting_bindings {
         #[pymodule_export]
         use crate::counting::counting_bindings::{
-            PyDepthCountModel, completeness_diameter, compute_count_errors, compute_cumulative,
-            compute_differential, compute_hartmann, compute_relative,
-            cumulative_stencil_to_presentation, equilibrium_models, geometric_saturation_sfd,
-            make_diameter_bins, measure_crater, measure_morphometry_batch,
-            measure_morphometry_region, normalize_presentation, r_to_csfd_quadrature_nodes,
-            tally_craters, validate_sfd_method,
+            PyDepthCountModel, clean_diameters, coalesce_crater_export_columns,
+            completeness_diameter, compute_count_errors, compute_cumulative, compute_differential,
+            compute_hartmann, compute_relative, cumulative_stencil_grid,
+            cumulative_stencil_to_presentation, equilibrium_models, equilibrium_sfd,
+            filter_diameters_in_cap, geometric_saturation_sfd, make_diameter_bins,
+            measure_morphometry_batch, measure_morphometry_region, measure_morphometry_single,
+            normalize_presentation, r_to_csfd_integrate, r_to_csfd_quadrature_nodes,
+            remove_crater_ids, resolve_diameters_from_columns, run_tally,
+            tag_and_cookie_cut_crater, tally_craters, validate_sfd_method,
         };
         #[pymodule_export]
         use crate::counting::storage_bindings::PyCountingStore;
@@ -53,6 +56,12 @@ mod cratermaker {
         #[pymodule_export]
         const MELOSH_GEOM_SATURATION_COEF: f64 =
             cratermaker_core::counting::sfd::MELOSH_GEOM_SATURATION_COEF;
+        #[pymodule_export]
+        const NEQ1_GEOM_SATURATION_COEF: f64 =
+            cratermaker_core::counting::sfd::NEQ1_GEOM_SATURATION_COEF;
+        #[pymodule_export]
+        const HARTMANN_EQUILIBRIUM_FACTOR: f64 =
+            cratermaker_core::counting::sfd::HARTMANN_EQUILIBRIUM_FACTOR;
         #[pymodule_export]
         const DEFAULT_SHARD_SIZE: usize = cratermaker_core::DEFAULT_SHARD_SIZE;
         #[pymodule_export]
@@ -309,9 +318,10 @@ mod cratermaker {
             compute_face_bins, compute_location_from_distance_bearing, compute_radial_gradient,
             compute_slope, default_superdomain_dem_url, extract_slice, geodesic_ellipse_lonlat,
             interpolate_node_elevation_from_faces, location_extents_deg, lola_cylindrical_files,
-            lola_cylindrical_url, lola_dem_file_list, lola_polar_files, normalize_coords,
-            prepare_regions_batch, reference_surface, remap_connectivity_to_local,
-            reset_radial_distances, slope_collapse, slope_collapse_field, turbulence_noise,
+            lola_cylindrical_url, lola_dem_file_list, lola_polar_files, lonlat_elev_to_xyz,
+            normalize_coords, prepare_regions_batch, reference_surface,
+            remap_connectivity_to_local, reset_radial_distances, slope_collapse,
+            slope_collapse_field, turbulence_noise,
         };
         #[pymodule_export]
         const HIRESLOCAL_PIX_THRESHOLD_FACTOR: f64 =

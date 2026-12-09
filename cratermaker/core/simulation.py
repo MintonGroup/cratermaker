@@ -1368,8 +1368,8 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
               :py:class:`~cratermaker.components.counting.MeasuredMorphometryBatch`.
         **kwargs : Any
             Keyword arguments forwarded to :py:meth:`~cratermaker.components.counting.Counting.measure_morphometry`
-            (e.g. ``source``, ``fit_range``, ``plane_annulus``, ``n_radial_bins``, ``warp_to_rim``, ``use_tags``,
-            ``fit_vars``, ``update_crater``).
+            (e.g. ``fast``, ``source``, ``fit_range``, ``plane_annulus``, ``n_radial_bins``, ``warp_to_rim``,
+            ``use_tags``, ``fit_vars``, ``update_crater``).
 
         Returns
         -------

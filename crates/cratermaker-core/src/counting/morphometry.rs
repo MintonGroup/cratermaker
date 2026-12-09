@@ -22,8 +22,12 @@
 //!    flat floors, distinguishes axisymmetric Gaussian peaks/rings from 3-D massif summits, and propagates
 //!    autocorrelation-inflated parameter covariance plus exterior reference-plane datum uncertainty.
 
-use super::rim::{RimOutline, measure_rim_with_outline, qr_least_squares};
-use super::{BFS_MARKS, CountingRegionView, TAG_EXTENT};
+use super::rim::{
+    RimMeasurement, RimOutline, measure_rim, measure_rim_with_outline, qr_least_squares,
+};
+use super::{
+    BFS_MARKS, CountingRegionView, EXTERIOR_PLANE_OUTER, TAG_EXTENT, fit_tared_exterior_plane,
+};
 use crate::morphology::basicmoon::{
     BasicMoonCrater, MorphometryOverrides, MorphometrySettings, basicmoon_profile_one,
     sample_basicmoon_morphometry,
@@ -185,6 +189,10 @@ pub struct MorphometryMeasureOptions {
     pub fit_rim: bool,
     /// Optional explicit list of parameter names to optimize; unlisted parameters remain fixed.
     pub fit_vars: Option<Vec<String>>,
+    /// When `true`, run only the fast exterior-plane + rim/floor detector (`tally` path), populating
+    /// `diameter`, `radius`, `rim_height`, `floor_elevation`, `depth`, `depth_to_diameter`, and
+    /// `reference_plane` while setting unfitted shape parameters and uncertainties to `NaN`.
+    pub fast: bool,
 }
 
 impl Default for MorphometryMeasureOptions {
@@ -199,6 +207,17 @@ impl Default for MorphometryMeasureOptions {
             require_tags: false,
             fit_rim: true,
             fit_vars: None,
+            fast: false,
+        }
+    }
+}
+
+impl MorphometryMeasureOptions {
+    /// Construct options for the fast rim-and-floor measurement path (`fast = true`).
+    pub fn fast() -> Self {
+        Self {
+            fast: true,
+            ..Self::default()
         }
     }
 }
@@ -320,6 +339,82 @@ pub struct MeasuredMorphometry {
 }
 
 impl MeasuredMorphometry {
+    /// Build a [`MeasuredMorphometry`] from a fast rim-and-floor measurement (`fast = true`),
+    /// setting unfitted profile-shape parameters, uncertainties, and misfit scalars to `NaN`
+    /// and radial profile arrays to empty `Array1`s.
+    pub fn from_fast(
+        input: &MorphometryCraterInput,
+        rim: RimMeasurement,
+        reference_plane: (f64, f64, f64),
+        n_faces: usize,
+        n_tagged_faces: usize,
+    ) -> Self {
+        let diameter = 2.0 * rim.radius;
+        let depth = rim.rim_height - rim.floor_elevation;
+        let depth_to_diameter = if diameter.is_finite() && diameter > 0.0 {
+            depth / diameter
+        } else {
+            f64::NAN
+        };
+        Self {
+            crater_id: input.id,
+            lon_deg: input.lon_deg,
+            lat_deg: input.lat_deg,
+            morphology_type: input.morphology_type.clone(),
+            diameter,
+            diameter_std: f64::NAN,
+            radius: rim.radius,
+            radius_std: f64::NAN,
+            rim_height: rim.rim_height,
+            rim_height_std: f64::NAN,
+            rim_width: f64::NAN,
+            rim_width_std: f64::NAN,
+            floor_elevation: rim.floor_elevation,
+            floor_elevation_std: f64::NAN,
+            floor_radius: f64::NAN,
+            floor_radius_std: f64::NAN,
+            wall_curvature: f64::NAN,
+            wall_curvature_std: f64::NAN,
+            floor_blend: f64::NAN,
+            floor_blend_std: f64::NAN,
+            frac_ejrim: f64::NAN,
+            frac_ejrim_std: f64::NAN,
+            ejprofile: f64::NAN,
+            ejprofile_std: f64::NAN,
+            depth,
+            depth_std: f64::NAN,
+            depth_to_diameter,
+            depth_to_diameter_std: f64::NAN,
+            peak_height: f64::NAN,
+            peak_height_std: f64::NAN,
+            peak_width: f64::NAN,
+            peak_width_std: f64::NAN,
+            peak_ring_radius: f64::NAN,
+            peak_ring_radius_std: f64::NAN,
+            floor_tilt: f64::NAN,
+            floor_tilt_std: f64::NAN,
+            floor_tilt_bearing: f64::NAN,
+            floor_tilt_bearing_std: f64::NAN,
+            scarp_radius: f64::NAN,
+            scarp_radius_std: f64::NAN,
+            scarp_height: f64::NAN,
+            scarp_height_std: f64::NAN,
+            scarp_width: f64::NAN,
+            scarp_width_std: f64::NAN,
+            rms_misfit: f64::NAN,
+            rms_misfit_rel: f64::NAN,
+            reference_plane,
+            plane_rms: f64::NAN,
+            n_faces,
+            n_tagged_faces,
+            converged: true,
+            radial_bins: Array1::zeros(0),
+            binned_elevation: Array1::zeros(0),
+            binned_std: Array1::zeros(0),
+            fitted_profile: Array1::zeros(0),
+        }
+    }
+
     /// Convert the measured parameters back into a [`BasicMoonCrater`] struct.
     pub fn to_basicmoon_crater(&self, template: Option<&BasicMoonCrater>) -> BasicMoonCrater {
         let level_floor = self.morphology_type != "simple";
@@ -351,6 +446,102 @@ impl MeasuredMorphometry {
             scarp_width: self.scarp_width,
         }
     }
+}
+
+/// Fast rim-and-floor measurement (`options.fast == true`) on gathered local slices.
+#[allow(clippy::too_many_arguments)]
+fn measure_crater_fast_from_slices(
+    input: &MorphometryCraterInput,
+    px: &[f64],
+    py: &[f64],
+    z_raw: &[f64],
+    area: &[f64],
+    dist: &[f64],
+    bearing_rad: &[f64],
+    interior_valid: &[bool],
+    pre_desloped: Option<&[f64]>,
+    has_xy_projection: bool,
+    n_tagged_faces: usize,
+    fallback_pix: f64,
+) -> Result<MeasuredMorphometry> {
+    let n_faces = z_raw.len();
+    let r_init = input.initial.radius;
+    if !(r_init > 0.0 && r_init.is_finite()) {
+        return Err(CratermakerError::InvalidInput(
+            "initial crater radius must be positive and finite".into(),
+        ));
+    }
+    let r_cut = TAG_EXTENT * r_init;
+
+    let (plane, computed_desloped): ((f64, f64, f64), Option<Vec<f64>>) =
+        if pre_desloped.is_some() || !has_xy_projection {
+            ((0.0, 0.0, 0.0), None)
+        } else {
+            let mut ext_pts = Vec::new();
+            let mut int_pts = Vec::new();
+            for i in 0..n_faces {
+                if !z_raw[i].is_finite() {
+                    continue;
+                }
+                let item = (px[i], py[i], z_raw[i], dist[i]);
+                if dist[i] >= r_cut {
+                    ext_pts.push(item);
+                } else {
+                    int_pts.push(item);
+                }
+            }
+            match fit_tared_exterior_plane(&ext_pts, &int_pts, r_init) {
+                Some((a, b, c)) => (
+                    (a, b, c),
+                    Some(
+                        (0..n_faces)
+                            .map(|i| z_raw[i] - (a * px[i] + b * py[i] + c))
+                            .collect(),
+                    ),
+                ),
+                None => ((0.0, 0.0, 0.0), None),
+            }
+        };
+
+    let mut z_rim = Vec::new();
+    let mut d_rim = Vec::new();
+    let mut b_rim = Vec::new();
+    let mut area_sum = 0.0;
+    let mut area_cnt = 0usize;
+    for i in 0..n_faces {
+        if !interior_valid[i] || dist[i] > r_cut {
+            continue;
+        }
+        let z_val = match (pre_desloped, &computed_desloped) {
+            (Some(ds), _) => ds[i],
+            (None, Some(ds)) => ds[i],
+            (None, None) => z_raw[i],
+        };
+        if !z_val.is_finite() {
+            continue;
+        }
+        z_rim.push(z_val);
+        d_rim.push(dist[i]);
+        b_rim.push(bearing_rad[i]);
+        if area[i] > 0.0 && area[i].is_finite() {
+            area_sum += area[i];
+            area_cnt += 1;
+        }
+    }
+    let pix = if area_cnt > 0 {
+        (area_sum / area_cnt as f64).sqrt()
+    } else {
+        fallback_pix
+    };
+    let is_multiring = input.morphology_type == "multiring";
+    let rim = measure_rim(&z_rim, &d_rim, &b_rim, pix, r_init, is_multiring)?;
+    Ok(MeasuredMorphometry::from_fast(
+        input,
+        rim,
+        plane,
+        n_faces,
+        n_tagged_faces,
+    ))
 }
 
 #[inline]
@@ -2493,6 +2684,25 @@ pub fn measure_crater_morphometry_region(
     let area_vec = region.face_area.to_vec();
     let dist_vec = region.face_distance.to_vec();
 
+    if options.fast {
+        let pre_ds: Option<Vec<f64>> = region.desloped_face_elevation.map(|a| a.to_vec());
+        let has_xy = region.face_proj_x.is_some() && region.face_proj_y.is_some();
+        return measure_crater_fast_from_slices(
+            input,
+            &px,
+            &py,
+            &z_vec,
+            &area_vec,
+            &dist_vec,
+            &bearing_rad,
+            &interior_valid,
+            pre_ds.as_deref(),
+            has_xy,
+            n_tagged,
+            region.pix,
+        );
+    }
+
     measure_crater_from_slices(
         input,
         options,
@@ -2612,6 +2822,80 @@ pub fn measure_craters_morphometry_global(
     )
 }
 
+/// Measure morphometric parameters for a batch of craters in parallel directly from `RaggedFaceData`
+/// without packing CSR arrays.
+#[allow(clippy::too_many_arguments)]
+pub fn measure_craters_morphometry_ragged(
+    craters: &[MorphometryCraterInput],
+    options: &MorphometryMeasureOptions,
+    face_elevation: ArrayView1<'_, f64>,
+    face_area: ArrayView1<'_, f64>,
+    face_lon: ArrayView1<'_, f64>,
+    face_lat: ArrayView1<'_, f64>,
+    face_face_connectivity: ArrayView2<'_, i64>,
+    crater_tags: Option<&crate::surface::ragged::RaggedFaceData>,
+    allowed_faces: Option<ArrayView1<'_, i64>>,
+    surface_radius: f64,
+) -> Result<Vec<Option<MeasuredMorphometry>>> {
+    measure_craters_morphometry_ragged_cancellable(
+        craters,
+        options,
+        face_elevation,
+        face_area,
+        face_lon,
+        face_lat,
+        face_face_connectivity,
+        crater_tags,
+        allowed_faces,
+        surface_radius,
+        None,
+    )
+}
+
+/// Cancellable variant of [`measure_craters_morphometry_ragged`].
+#[allow(clippy::too_many_arguments)]
+pub fn measure_craters_morphometry_ragged_cancellable(
+    craters: &[MorphometryCraterInput],
+    options: &MorphometryMeasureOptions,
+    face_elevation: ArrayView1<'_, f64>,
+    face_area: ArrayView1<'_, f64>,
+    face_lon: ArrayView1<'_, f64>,
+    face_lat: ArrayView1<'_, f64>,
+    face_face_connectivity: ArrayView2<'_, i64>,
+    crater_tags: Option<&crate::surface::ragged::RaggedFaceData>,
+    allowed_faces: Option<ArrayView1<'_, i64>>,
+    surface_radius: f64,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<Option<MeasuredMorphometry>>> {
+    let n_face = face_elevation.len();
+    let lists_opt = match crater_tags {
+        Some(tags) => {
+            if tags.n_face() != n_face {
+                return Err(CratermakerError::DimensionMismatch(
+                    "crater_tags.n_face() must match face_elevation length".into(),
+                ));
+            }
+            Some(tags.u64_lists()?)
+        }
+        None => None,
+    };
+    let has_any_tags = lists_opt.is_some_and(|lists| lists.iter().any(|v| !v.is_empty()));
+    measure_craters_morphometry_with_tags(
+        craters,
+        options,
+        face_elevation,
+        face_area,
+        face_lon,
+        face_lat,
+        face_face_connectivity,
+        has_any_tags,
+        |f| lists_opt.map_or(&[][..], |lists| lists[f].as_slice()),
+        allowed_faces,
+        surface_radius,
+        cancel,
+    )
+}
+
 /// Cancellable variant of [`measure_craters_morphometry_global`].
 #[allow(clippy::too_many_arguments)]
 pub fn measure_craters_morphometry_global_cancellable(
@@ -2623,6 +2907,60 @@ pub fn measure_craters_morphometry_global_cancellable(
     face_lat: ArrayView1<'_, f64>,
     face_face_connectivity: ArrayView2<'_, i64>,
     crater_id_csr: Option<(&[u64], &[u64])>,
+    allowed_faces: Option<ArrayView1<'_, i64>>,
+    surface_radius: f64,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<Option<MeasuredMorphometry>>> {
+    let n_face = face_elevation.len();
+    if let Some((offsets, values)) = crater_id_csr {
+        if offsets.len() != n_face + 1 {
+            return Err(CratermakerError::DimensionMismatch(
+                "crater_id_offsets length must equal n_face + 1".into(),
+            ));
+        }
+        let n_val = values.len() as u64;
+        if offsets.last().is_some_and(|&end| end > n_val) || offsets.windows(2).any(|w| w[1] < w[0])
+        {
+            return Err(CratermakerError::DataCorruption(
+                "crater_id_offsets must be monotonic and bounded by crater_id_values.len()".into(),
+            ));
+        }
+    }
+    let has_any_tags = crater_id_csr.is_some_and(|(_, values)| !values.is_empty());
+    measure_craters_morphometry_with_tags(
+        craters,
+        options,
+        face_elevation,
+        face_area,
+        face_lon,
+        face_lat,
+        face_face_connectivity,
+        has_any_tags,
+        |f| match crater_id_csr {
+            Some((offsets, values)) => {
+                let s = offsets[f] as usize;
+                let e = offsets[f + 1] as usize;
+                &values[s..e]
+            }
+            None => &[],
+        },
+        allowed_faces,
+        surface_radius,
+        cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn measure_craters_morphometry_with_tags<'a>(
+    craters: &[MorphometryCraterInput],
+    options: &MorphometryMeasureOptions,
+    face_elevation: ArrayView1<'_, f64>,
+    face_area: ArrayView1<'_, f64>,
+    face_lon: ArrayView1<'_, f64>,
+    face_lat: ArrayView1<'_, f64>,
+    face_face_connectivity: ArrayView2<'_, i64>,
+    has_any_tags: bool,
+    face_tags: impl Fn(usize) -> &'a [u64],
     allowed_faces: Option<ArrayView1<'_, i64>>,
     surface_radius: f64,
     cancel: Option<&AtomicBool>,
@@ -2640,20 +2978,6 @@ pub fn measure_craters_morphometry_global_cancellable(
         return Err(CratermakerError::DimensionMismatch(
             "global surface arrays must all match n_face".into(),
         ));
-    }
-    if let Some((offsets, values)) = crater_id_csr {
-        if offsets.len() != n_face + 1 {
-            return Err(CratermakerError::DimensionMismatch(
-                "crater_id_offsets length must equal n_face + 1".into(),
-            ));
-        }
-        let n_val = values.len() as u64;
-        if offsets.last().is_some_and(|&end| end > n_val) || offsets.windows(2).any(|w| w[1] < w[0])
-        {
-            return Err(CratermakerError::DataCorruption(
-                "crater_id_offsets must be monotonic and bounded by crater_id_values.len()".into(),
-            ));
-        }
     }
 
     let elev_cow = face_elevation.as_standard_layout();
@@ -2694,13 +3018,10 @@ pub fn measure_craters_morphometry_global_cancellable(
         None
     };
 
-    // Single linear pass over `crater_id` CSR to collect tagged faces for all requested crater IDs.
+    // Single linear pass over per-face tags to collect tagged faces for all requested crater IDs.
     let n_craters = craters.len();
     let mut tagged_faces: Vec<Vec<usize>> = vec![Vec::new(); n_craters];
-    if options.use_tags
-        && let Some((offsets, values)) = crater_id_csr
-        && !values.is_empty()
-    {
+    if options.use_tags && has_any_tags {
         let mut id_to_slots: FxHashMap<u64, Vec<usize>> =
             FxHashMap::with_capacity_and_hasher(n_craters * 2, Default::default());
         for (k, c) in craters.iter().enumerate() {
@@ -2717,9 +3038,7 @@ pub fn measure_craters_morphometry_global_cancellable(
                 {
                     continue;
                 }
-                let s = offsets[f] as usize;
-                let e = offsets[f + 1] as usize;
-                for &id in &values[s..e] {
+                for &id in face_tags(f) {
                     if id == 0 {
                         continue;
                     }
@@ -2735,11 +3054,16 @@ pub fn measure_craters_morphometry_global_cancellable(
         }
     }
 
-    let max_mult = options
-        .fit_range
-        .1
-        .max(options.plane_annulus.1)
-        .max(TAG_EXTENT);
+    let max_mult = if options.fast {
+        EXTERIOR_PLANE_OUTER.max(TAG_EXTENT)
+    } else {
+        options
+            .fit_range
+            .1
+            .max(options.plane_annulus.1)
+            .max(TAG_EXTENT)
+    };
+    let min_gathered = if options.fast { 4 } else { 16 };
 
     craters
         .par_iter()
@@ -2880,7 +3204,7 @@ pub fn measure_craters_morphometry_global_cancellable(
                 }
             });
 
-            if gathered.len() < 16 {
+            if gathered.len() < min_gathered {
                 return Ok(None);
             }
             // Sort by global face index for deterministic floating-point reductions regardless of BFS order.
@@ -2912,6 +3236,24 @@ pub fn measure_craters_morphometry_global_cancellable(
                 interior_valid.push(ok);
             }
 
+            if options.fast {
+                return Ok(measure_crater_fast_from_slices(
+                    crater,
+                    &px,
+                    &py,
+                    &z_raw,
+                    &area,
+                    &dist,
+                    &bearing_rad,
+                    &interior_valid,
+                    None,
+                    true,
+                    n_tagged,
+                    local_pix,
+                )
+                .ok());
+            }
+
             Ok(measure_crater_from_slices(
                 crater,
                 options,
@@ -2928,6 +3270,323 @@ pub fn measure_craters_morphometry_global_cancellable(
             .ok())
         })
         .collect()
+}
+
+/// Fast single-crater morphometry evaluation via localized BFS around `seed_face` (`O(local_faces)`).
+///
+/// Unlike [`measure_craters_morphometry_global`], this never scans global `crater_id` buffers across
+/// the entire mesh; instead it expands from `seed_face` (e.g. from a KD-tree query) out to
+/// `max(fit_range.1, plane_annulus.1, 1.5) * r_init` and queries `crater_tags` only on visited faces.
+#[allow(clippy::too_many_arguments)]
+pub fn measure_single_crater_morphometry_bfs(
+    crater: &MorphometryCraterInput,
+    options: &MorphometryMeasureOptions,
+    seed_face: usize,
+    face_elevation: ArrayView1<'_, f64>,
+    face_area: ArrayView1<'_, f64>,
+    face_lon: ArrayView1<'_, f64>,
+    face_lat: ArrayView1<'_, f64>,
+    face_face_connectivity: ArrayView2<'_, i64>,
+    crater_tags: Option<&crate::surface::ragged::RaggedFaceData>,
+    surface_radius: f64,
+) -> Result<MeasuredMorphometry> {
+    measure_single_crater_morphometry_bfs_filtered(
+        crater,
+        options,
+        seed_face,
+        face_elevation,
+        face_area,
+        face_lon,
+        face_lat,
+        face_face_connectivity,
+        crater_tags,
+        None,
+        surface_radius,
+    )
+}
+
+/// Variant of [`measure_single_crater_morphometry_bfs`] with an optional `allowed_faces` subset mask.
+#[allow(clippy::too_many_arguments)]
+pub fn measure_single_crater_morphometry_bfs_filtered(
+    crater: &MorphometryCraterInput,
+    options: &MorphometryMeasureOptions,
+    seed_face: usize,
+    face_elevation: ArrayView1<'_, f64>,
+    face_area: ArrayView1<'_, f64>,
+    face_lon: ArrayView1<'_, f64>,
+    face_lat: ArrayView1<'_, f64>,
+    face_face_connectivity: ArrayView2<'_, i64>,
+    crater_tags: Option<&crate::surface::ragged::RaggedFaceData>,
+    allowed_faces: Option<ArrayView1<'_, i64>>,
+    surface_radius: f64,
+) -> Result<MeasuredMorphometry> {
+    let n_face = face_elevation.len();
+    if seed_face >= n_face
+        || face_area.len() != n_face
+        || face_lon.len() != n_face
+        || face_lat.len() != n_face
+        || face_face_connectivity.nrows() != n_face
+    {
+        return Err(CratermakerError::DimensionMismatch(
+            "surface array lengths or seed_face out of bounds".into(),
+        ));
+    }
+    let r_init = crater.initial.radius;
+    if !(r_init > 0.0 && r_init.is_finite()) {
+        return Err(CratermakerError::InvalidInput(
+            "initial crater radius must be positive and finite".into(),
+        ));
+    }
+
+    let allowed_mask: Option<Vec<bool>> = if let Some(sub) = allowed_faces {
+        let mut mask = vec![false; n_face];
+        for &f_raw in sub.iter() {
+            if f_raw < 0 || (f_raw as usize) >= n_face {
+                return Err(CratermakerError::IndexOutOfBounds(format!(
+                    "allowed face index {f_raw} out of range [0, {n_face})"
+                )));
+            }
+            mask[f_raw as usize] = true;
+        }
+        Some(mask)
+    } else {
+        None
+    };
+
+    let elev_cow = face_elevation.as_standard_layout();
+    let area_cow = face_area.as_standard_layout();
+    let lon_cow = face_lon.as_standard_layout();
+    let lat_cow = face_lat.as_standard_layout();
+    let ff_cow = face_face_connectivity.as_standard_layout();
+
+    let elev_slice = elev_cow
+        .as_slice()
+        .ok_or_else(|| CratermakerError::InvalidInput("non-contiguous face_elevation".into()))?;
+    let area_slice = area_cow
+        .as_slice()
+        .ok_or_else(|| CratermakerError::InvalidInput("non-contiguous face_area".into()))?;
+    let lon_slice = lon_cow
+        .as_slice()
+        .ok_or_else(|| CratermakerError::InvalidInput("non-contiguous face_lon".into()))?;
+    let lat_slice = lat_cow
+        .as_slice()
+        .ok_or_else(|| CratermakerError::InvalidInput("non-contiguous face_lat".into()))?;
+    let ff_slice = ff_cow.as_slice().ok_or_else(|| {
+        CratermakerError::InvalidInput("non-contiguous face_face_connectivity".into())
+    })?;
+    let ff_ncols = ff_cow.ncols();
+
+    let lon1 = crater.lon_deg.to_radians();
+    let lat1 = crater.lat_deg.to_radians();
+    let (sin_lat1, cos_lat1) = lat1.sin_cos();
+
+    let seed_face = find_seed_face(
+        lon1,
+        lat1,
+        sin_lat1,
+        cos_lat1,
+        r_init,
+        Some(seed_face),
+        lon_slice,
+        lat_slice,
+        ff_slice,
+        ff_ncols,
+        allowed_mask.as_deref(),
+        surface_radius,
+    )
+    .ok_or_else(|| CratermakerError::NotFound("no allowed faces available around crater".into()))?;
+
+    let local_pix = area_slice[seed_face].max(0.0).sqrt();
+    let max_mult = if options.fast {
+        EXTERIOR_PLANE_OUTER.max(TAG_EXTENT)
+    } else {
+        options
+            .fit_range
+            .1
+            .max(options.plane_annulus.1)
+            .max(TAG_EXTENT)
+    };
+    let min_gathered = if options.fast { 4 } else { 16 };
+    let outer_r = max_mult * r_init;
+    let search_r = outer_r + 3.5 * local_pix;
+    let target_id = if options.use_tags {
+        crater.id.filter(|&id| id != 0)
+    } else {
+        None
+    };
+
+    let mut gathered: Vec<(usize, f64, f64, f64, f64, bool)> = Vec::with_capacity(512);
+    BFS_MARKS.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let (marks, gen_id) = &mut *guard;
+        if marks.len() < n_face {
+            marks.resize(n_face, 0);
+        }
+        if *gen_id == u32::MAX {
+            marks.fill(0);
+            *gen_id = 1;
+        } else {
+            *gen_id += 1;
+        }
+        let stamp = *gen_id;
+
+        let mut queue: VecDeque<(usize, f64)> = VecDeque::with_capacity(256);
+        marks[seed_face] = stamp;
+        let (d0, b0, x0, y0) = point_distance_bearing_proj(
+            lon1,
+            lat1,
+            sin_lat1,
+            cos_lat1,
+            lon_slice[seed_face],
+            lat_slice[seed_face],
+            surface_radius,
+        );
+        queue.push_back((seed_face, d0));
+        if d0 <= outer_r {
+            let tagged = match (crater_tags, target_id) {
+                (Some(tags), Some(id)) => tags.face_has_u64(seed_face, id),
+                _ => false,
+            };
+            gathered.push((seed_face, x0, y0, d0, b0, tagged));
+        }
+
+        while let Some((curr_f, curr_d)) = queue.pop_front() {
+            let row = &ff_slice[curr_f * ff_ncols..(curr_f + 1) * ff_ncols];
+            for &nb_raw in row {
+                if nb_raw < 0 {
+                    continue;
+                }
+                let nb = nb_raw as usize;
+                if nb >= n_face || marks[nb] == stamp {
+                    continue;
+                }
+                if let Some(mask) = &allowed_mask
+                    && !mask[nb]
+                {
+                    continue;
+                }
+                marks[nb] = stamp;
+                let (d_nb, b_nb, x_nb, y_nb) = point_distance_bearing_proj(
+                    lon1,
+                    lat1,
+                    sin_lat1,
+                    cos_lat1,
+                    lon_slice[nb],
+                    lat_slice[nb],
+                    surface_radius,
+                );
+                if d_nb <= outer_r {
+                    let tagged = match (crater_tags, target_id) {
+                        (Some(tags), Some(id)) => tags.face_has_u64(nb, id),
+                        _ => false,
+                    };
+                    gathered.push((nb, x_nb, y_nb, d_nb, b_nb, tagged));
+                }
+                if d_nb <= search_r || d_nb < curr_d {
+                    queue.push_back((nb, d_nb));
+                }
+            }
+        }
+    });
+
+    if gathered.len() < min_gathered {
+        return Err(CratermakerError::InvalidInput(
+            "too few faces around crater to measure morphometry".into(),
+        ));
+    }
+    gathered.sort_unstable_by_key(|item| item.0);
+
+    let r_tag_cut = TAG_EXTENT * r_init;
+    let n_tagged = gathered
+        .iter()
+        .filter(|&&(_, _, _, d, _, t)| t && d <= r_tag_cut)
+        .count();
+    if options.require_tags && n_tagged == 0 {
+        return Err(CratermakerError::NotFound(
+            "no surface faces carry the requested crater_id tag".into(),
+        ));
+    }
+
+    let n_loc = gathered.len();
+    let mut px = Vec::with_capacity(n_loc);
+    let mut py = Vec::with_capacity(n_loc);
+    let mut z_raw = Vec::with_capacity(n_loc);
+    let mut area = Vec::with_capacity(n_loc);
+    let mut dist = Vec::with_capacity(n_loc);
+    let mut bearing_rad = Vec::with_capacity(n_loc);
+    let mut interior_valid = Vec::with_capacity(n_loc);
+
+    for &(f, x, y, d, b_rad, is_tagged) in &gathered {
+        px.push(x);
+        py.push(y);
+        z_raw.push(elev_slice[f]);
+        area.push(area_slice[f]);
+        dist.push(d);
+        bearing_rad.push(b_rad);
+        let ok = if n_tagged > 0 && options.use_tags && d <= r_tag_cut {
+            is_tagged
+        } else {
+            true
+        };
+        interior_valid.push(ok);
+    }
+
+    if options.fast {
+        return measure_crater_fast_from_slices(
+            crater,
+            &px,
+            &py,
+            &z_raw,
+            &area,
+            &dist,
+            &bearing_rad,
+            &interior_valid,
+            None,
+            true,
+            n_tagged,
+            local_pix,
+        );
+    }
+
+    measure_crater_from_slices(
+        crater,
+        options,
+        &px,
+        &py,
+        &z_raw,
+        &area,
+        &dist,
+        &bearing_rad,
+        &interior_valid,
+        n_tagged,
+        local_pix,
+    )
+}
+
+/// Convenience wrapper around [`measure_single_crater_morphometry_bfs`] taking a [`crate::surface::grid::SurfaceGrid`]
+/// and a flat `face_elevation` slice (`m`).
+pub fn measure_single_crater_morphometry_on_grid(
+    crater: &MorphometryCraterInput,
+    options: &MorphometryMeasureOptions,
+    seed_face: usize,
+    face_elevation: &[f64],
+    body_radius_m: f64,
+    grid: &crate::surface::grid::SurfaceGrid,
+    crater_tags: Option<&crate::surface::ragged::RaggedFaceData>,
+) -> Result<MeasuredMorphometry> {
+    let face_area_m2 = grid.face_area.mapv(|sr| sr * body_radius_m * body_radius_m);
+    measure_single_crater_morphometry_bfs(
+        crater,
+        options,
+        seed_face,
+        ArrayView1::from(face_elevation),
+        face_area_m2.view(),
+        grid.face_lon.view(),
+        grid.face_lat.view(),
+        grid.face_face_connectivity.view(),
+        crater_tags,
+        body_radius_m,
+    )
 }
 
 #[cfg(test)]

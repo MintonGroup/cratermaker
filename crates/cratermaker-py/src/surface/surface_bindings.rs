@@ -885,6 +885,47 @@ pub fn normalize_coords(lon_deg: f64, lat_deg: f64) -> (f64, f64) {
     cratermaker_core::surface::normalize_coords_deg_one(lon_deg, lat_deg)
 }
 
+/// Convert arrays of `(lon_deg, lat_deg)` (degrees) and `elevation` (m) on a sphere of `surface_radius` (m)
+/// into an `(n, 3)` Cartesian coordinate array `[x, y, z]` (m).
+#[pyfunction]
+#[pyo3(signature = (lon_deg, lat_deg, elevation, surface_radius, extra_offset=None, offset_scale=0.0))]
+pub fn lonlat_elev_to_xyz<'py>(
+    py: Python<'py>,
+    lon_deg: PyReadonlyArray1<'py, f64>,
+    lat_deg: PyReadonlyArray1<'py, f64>,
+    elevation: PyReadonlyArray1<'py, f64>,
+    surface_radius: f64,
+    extra_offset: Option<PyReadonlyArray1<'py, f64>>,
+    offset_scale: f64,
+) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let lon_s = lon_deg.as_slice()?;
+    let lat_s = lat_deg.as_slice()?;
+    let elev_s = elevation.as_slice()?;
+    let off_s = match &extra_offset {
+        Some(a) => Some((a.as_slice()?, offset_scale)),
+        None => None,
+    };
+    let pts = py
+        .detach(|| {
+            cratermaker_core::surface::lonlat_elev_to_xyz(
+                lon_s,
+                lat_s,
+                elev_s,
+                surface_radius,
+                off_s,
+            )
+        })
+        .map_err(to_py_err)?;
+    let n = pts.len();
+    let mut flat = Vec::with_capacity(n * 3);
+    for p in pts {
+        flat.extend_from_slice(&p);
+    }
+    let arr = numpy::ndarray::Array2::from_shape_vec((n, 3), flat)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok(PyArray2::from_owned_array(py, arr))
+}
+
 /// Compute `(lon_min, lon_max, lat_min, lat_max)` in degrees bounding a circular region of `region_radius_m` on `body_radius_m`.
 #[pyfunction]
 pub fn location_extents_deg(

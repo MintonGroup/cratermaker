@@ -408,7 +408,7 @@ pub fn build_overlay_lines(ctx: &OverlayBuildContext<'_>) -> Vec<LineVertex> {
         }
     }
 
-    // 4. Emplaced Craters (coral/magenta)
+    // 4. Emplaced Craters (coral/magenta; highlighted gold-white if selected and not already drawn in Observed)
     if ctx.settings.show_emplaced_craters {
         let min_d_m = (ctx.settings.min_observed_diam_km.max(0.0) as f64) * 1_000.0;
         for c in ctx
@@ -419,15 +419,41 @@ pub fn build_overlay_lines(ctx: &OverlayBuildContext<'_>) -> Vec<LineVertex> {
             if c.diameter < min_d_m {
                 continue;
             }
+            let is_sel = is_selected(SelectedItem::Crater(c.id))
+                && !(ctx.settings.show_observed_craters
+                    && ctx.observed_craters.iter().any(|o| o.id == c.id));
+            let n_seg = if is_sel {
+                LARGE_CRATER_SEGMENTS
+            } else {
+                EMPLACED_CRATER_SEGMENTS
+            };
             let ring = ellipse_pts(
                 c.longitude,
                 c.latitude,
                 c.semimajor_axis,
                 c.semiminor_axis,
                 c.orientation,
-                EMPLACED_CRATER_SEGMENTS,
+                n_seg,
             );
-            push_polyline(&mut out, &ring, COLOR_EMPLACED_CRATER, LIFT_SUBTLE, true);
+            if is_sel {
+                push_polyline(
+                    &mut out,
+                    &ring,
+                    [1.0, 0.96, 0.28, 1.0],
+                    LIFT_SELECTED_RING,
+                    true,
+                );
+                push_crosshair(
+                    &mut out,
+                    c.longitude,
+                    c.latitude,
+                    (0.18 * c.diameter).max(500.0),
+                    [1.0, 1.0, 1.0, 0.95],
+                    LIFT_HIGHLIGHT_OUTER,
+                );
+            } else {
+                push_polyline(&mut out, &ring, COLOR_EMPLACED_CRATER, LIFT_SUBTLE, true);
+            }
         }
     }
 

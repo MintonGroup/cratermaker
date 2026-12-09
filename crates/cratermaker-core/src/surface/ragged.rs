@@ -462,6 +462,60 @@ impl RaggedFaceData {
 
     // ---- Specialized fast U64 tag operations (crater_id & general integer ID tags) ----
 
+    /// Borrow the underlying per-face `u64` tag stacks directly when `self` is `Scalar(U64)`.
+    pub fn u64_lists(&self) -> Result<&[Vec<u64>]> {
+        match &self.storage {
+            RaggedStorage::U64Lists(v) => Ok(v.as_slice()),
+            _ => Err(CratermakerError::InvalidInput(
+                "u64_lists is only valid on Scalar(U64) RaggedFaceData".to_string(),
+            )),
+        }
+    }
+
+    /// Remove all occurrences of `remove_ids` across multiple per-crater face index slices in one pass.
+    pub fn remove_u64_face_lists(
+        &mut self,
+        remove_ids: &[u64],
+        face_lists: &[&[usize]],
+    ) -> Result<()> {
+        let lists = match &mut self.storage {
+            RaggedStorage::U64Lists(v) => v,
+            _ => {
+                return Err(CratermakerError::InvalidInput(
+                    "remove_u64_face_lists is only valid on Scalar(U64) RaggedFaceData".to_string(),
+                ));
+            }
+        };
+        if remove_ids.is_empty() || face_lists.is_empty() {
+            return Ok(());
+        }
+        let rem_set: Option<FxHashSet<u64>> = if remove_ids.len() > 8 {
+            Some(remove_ids.iter().copied().collect())
+        } else {
+            None
+        };
+        let should_remove = |id: u64| -> bool {
+            match &rem_set {
+                Some(s) => s.contains(&id),
+                None => remove_ids.contains(&id),
+            }
+        };
+        for faces in face_lists {
+            for &f in *faces {
+                if f >= self.n_face {
+                    return Err(CratermakerError::IndexOutOfBounds(format!(
+                        "face index {f} out of range [0, {})",
+                        self.n_face
+                    )));
+                }
+                if !lists[f].is_empty() {
+                    lists[f].retain(|&id| !should_remove(id));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Append `tag` to each face in `face_indices` (skipping duplicates if already present on a face).
     pub fn push_u64(&mut self, face_indices: &[usize], tag: u64) -> Result<()> {
         let lists = match &mut self.storage {
@@ -572,6 +626,18 @@ impl RaggedFaceData {
         let mut out: Vec<u64> = seen.into_iter().collect();
         out.sort_unstable();
         Ok(out)
+    }
+
+    /// Return true if `tag` is present in the `u64` tag list on `face_idx` (`false` if absent, out of bounds, or non-`U64`).
+    #[inline]
+    pub fn face_has_u64(&self, face_idx: usize, tag: u64) -> bool {
+        if tag == 0 || face_idx >= self.n_face {
+            return false;
+        }
+        match &self.storage {
+            RaggedStorage::U64Lists(v) => v[face_idx].contains(&tag),
+            _ => false,
+        }
     }
 
     /// Return true if `tag` appears on any face in `face_indices` (or any face if `None`).

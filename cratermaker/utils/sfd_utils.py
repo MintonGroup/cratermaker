@@ -63,29 +63,13 @@ EQUILIBRIUM_MODELS: dict[str, tuple[float, str]] = {
 }
 
 # Melosh (1989) geometric crater saturation coefficient: N(>D) = 1.54 * D^-2.
-GEOMETRIC_SATURATION_FACTOR: float = float(
-    getattr(
-        counting_bindings,
-        "MELOSH_GEOM_SATURATION_COEF",
-        getattr(
-            counting_bindings,
-            "GEOMETRIC_SATURATION_FACTOR",
-            counting_bindings.geometric_saturation_sfd(np.array([1.0], dtype=np.float64), "cumulative")[0],
-        ),
-    )
-)
+GEOMETRIC_SATURATION_FACTOR: float = float(counting_bindings.MELOSH_GEOM_SATURATION_COEF)
 
 # Radius-normalized geometric saturation coefficient N(>r) * r^2 = (1.54 / 4) = 0.385 (Melosh 1989; Minton et al. 2019).
-NEQ1_GEOMETRIC_SATURATION_FACTOR: float = 0.25 * GEOMETRIC_SATURATION_FACTOR
+NEQ1_GEOMETRIC_SATURATION_FACTOR: float = float(counting_bindings.NEQ1_GEOM_SATURATION_COEF)
 
 # Hartmann (1984) empirical equilibrium fraction of geometric saturation (0.10; Minton et al. 2019).
-HARTMANN_EQUILIBRIUM_FACTOR: float = float(
-    getattr(
-        counting_bindings,
-        "HARTMANN_EQUILIBRIUM_FACTOR",
-        EQUILIBRIUM_MODELS["hartmann1984"][0],
-    )
-)
+HARTMANN_EQUILIBRIUM_FACTOR: float = float(counting_bindings.HARTMANN_EQUILIBRIUM_FACTOR)
 
 
 @dataclass
@@ -308,8 +292,9 @@ def evaluate_production_sfd(
         return n_cum.reshape(shape)
 
     eps = 1e-4
-    n_lo = cumulative(d_flat * float(np.exp(-eps)))
-    n_hi = cumulative(d_flat * float(np.exp(eps)))
+    d_lo, d_hi = counting_bindings.cumulative_stencil_grid(d_flat, eps)
+    n_lo = cumulative(d_lo)
+    n_hi = cumulative(d_hi)
     out = counting_bindings.cumulative_stencil_to_presentation(d_flat, n_cum, n_lo, n_hi, eps, pres)
     return out.reshape(shape)
 
@@ -333,14 +318,11 @@ def equilibrium_sfd(
     presentation: PresentationType = "cumulative",
     model: str | float = "minton2019",
 ) -> tuple[NDArray[np.float64], str]:
-    """Evaluate a crater equilibrium reference curve in any SFD presentation (SI units)."""
-    if isinstance(model, str):
-        key = model.strip().lower()
-        if key not in EQUILIBRIUM_MODELS:
-            valid = ", ".join(EQUILIBRIUM_MODELS.keys())
-            raise ValueError(f"Unknown equilibrium model '{model}'. Valid presets: {valid}, or pass a float f_geometric.")
-        f_geom, label = EQUILIBRIUM_MODELS[key]
-    else:
-        f_geom = float(model)
-        label = f"Equilibrium ({100.0 * f_geom:.2g}% geom. sat.)"
-    return f_geom * geometric_saturation_sfd(diameters_m, presentation=presentation), label
+    """Evaluate a crater equilibrium reference curve in any SFD presentation (SI units) via Rust."""
+    d_in = np.asarray(diameters_m, dtype=np.float64)
+    vals, label = counting_bindings.equilibrium_sfd(
+        np.ascontiguousarray(d_in.ravel(), dtype=np.float64),
+        presentation=presentation,
+        model=model,
+    )
+    return vals.reshape(d_in.shape), label

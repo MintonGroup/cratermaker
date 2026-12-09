@@ -1,3 +1,4 @@
+import math
 import tempfile
 import unittest
 
@@ -525,6 +526,29 @@ class TestCountingParquetStore(unittest.TestCase):
 
             fit_self = crater.measure_morphometry()
             self.assertAlmostEqual(fit_self.rim_height, fit.rim_height, places=6)
+            self.assertFalse(fit_self.is_fast)
+
+            # Fast mode (`fast=True`) returns unbiased rim/floor/depth, sets unfitted parameters & uncertainties to NaN,
+            # and matches `crater.measured_rim_height` / `measured_floor_elevation` / `measured_depth_to_diameter`
+            fit_fast = crater.measure_morphometry(fast=True, update_crater=True)
+            self.assertTrue(fit_fast.is_fast)
+            self.assertAlmostEqual(fit_fast.rim_height, fit.rim_height, delta=1.5)
+            self.assertAlmostEqual(fit_fast.floor_elevation, fit.floor_elevation, delta=1.5)
+            self.assertAlmostEqual(fit_fast.radius, fit.radius, delta=4.0)
+            self.assertTrue(math.isnan(fit_fast.rim_width))
+            self.assertTrue(math.isnan(fit_fast.wall_curvature))
+            self.assertTrue(math.isnan(fit_fast.rim_height_std))
+            self.assertEqual(fit_fast.radial_bins.size, 0)
+            self.assertAlmostEqual(crater.measured_rim_height, fit_fast.rim_height, places=6)
+            self.assertAlmostEqual(crater.measured_floor_elevation, fit_fast.floor_elevation, places=6)
+            self.assertAlmostEqual(crater.measured_depth_to_diameter, fit_fast.depth_to_diameter, places=6)
+            with self.assertRaises(ValueError):
+                fit_fast.to_crater(morphology=sim.morphology)
+
+            batch_fast = sim.measure_morphometry(fast=True)
+            self.assertEqual(len(batch_fast), 1)
+            self.assertTrue(batch_fast[0].is_fast)
+            self.assertAlmostEqual(batch_fast[0].rim_height, fit_fast.rim_height, places=6)
 
             rebuilt = fit.to_crater(morphology=sim.morphology)
             self.assertAlmostEqual(rebuilt.rim_height, fit.rim_height, places=6)

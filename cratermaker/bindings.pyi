@@ -15,6 +15,8 @@ class counting_bindings:
     COUNTING_N_LAYER: int
     MIN_FACE_FOR_COUNTING: int
     MELOSH_GEOM_SATURATION_COEF: float
+    NEQ1_GEOM_SATURATION_COEF: float
+    HARTMANN_EQUILIBRIUM_FACTOR: float
     DEFAULT_SHARD_SIZE: int
     DEFAULT_SASH_N_POINTS: int
     DEFAULT_SASH_BINS_PER_DECADE: float
@@ -42,6 +44,7 @@ class counting_bindings:
             initial_d_over_d: NDArray[np.float64],
             morphology: NDArray[np.int8],
         ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+        def evaluate_one(self, crater: Any) -> tuple[float, float]: ...
 
     class CountingStore:
         def __init__(self, store_dir: str, shard_size: int | None = 50) -> None: ...
@@ -67,12 +70,11 @@ class counting_bindings:
         ) -> tuple[NDArray[np.uint64], dict[str, Any]]: ...
 
     @staticmethod
-    def measure_crater(region: Any, crater: Any) -> tuple[float, float, float]: ...
-    @staticmethod
     def measure_morphometry_region(
         region: Any,
         crater: Any,
         *,
+        fast: bool = False,
         fit_range: tuple[float, float] = (0.0, 2.5),
         plane_annulus: tuple[float, float] = (2.4, 3.0),
         n_radial_bins: int = 200,
@@ -82,6 +84,33 @@ class counting_bindings:
         require_tags: bool = False,
         fit_rim: bool = True,
         fit_vars: Sequence[str] | None = None,
+        update_crater: bool = False,
+        transition_diameter: float = ...,
+    ) -> dict[str, Any]: ...
+    @staticmethod
+    def measure_morphometry_single(
+        crater: Any,
+        seed_face: int,
+        face_elevation: NDArray[np.float64],
+        face_area: NDArray[np.float64],
+        face_lon: NDArray[np.float64],
+        face_lat: NDArray[np.float64],
+        face_face_connectivity: NDArray[np.int64],
+        surface_radius: float,
+        *,
+        crater_tags: surface_bindings.RaggedFaceData | None = None,
+        allowed_faces: Any = None,
+        fast: bool = False,
+        fit_range: tuple[float, float] = (0.0, 2.5),
+        plane_annulus: tuple[float, float] = (2.4, 3.0),
+        n_radial_bins: int = 200,
+        warp_to_rim: bool = True,
+        tare_ejecta_in_plane: bool = True,
+        use_tags: bool = True,
+        require_tags: bool = False,
+        fit_rim: bool = True,
+        fit_vars: Sequence[str] | None = None,
+        update_crater: bool = False,
         transition_diameter: float = ...,
     ) -> dict[str, Any]: ...
     @staticmethod
@@ -94,10 +123,12 @@ class counting_bindings:
         face_face_connectivity: NDArray[np.int64],
         surface_radius: float,
         *,
+        crater_tags: surface_bindings.RaggedFaceData | None = None,
         crater_id_offsets: NDArray[np.uint64] | None = None,
         crater_id_values: NDArray[np.uint64] | None = None,
-        allowed_faces: NDArray[np.int64] | None = None,
+        allowed_faces: Any = None,
         seed_faces: NDArray[np.int64] | None = None,
+        fast: bool = False,
         fit_range: tuple[float, float] = (0.0, 2.5),
         plane_annulus: tuple[float, float] = (2.4, 3.0),
         n_radial_bins: int = 200,
@@ -107,10 +138,17 @@ class counting_bindings:
         require_tags: bool = False,
         fit_rim: bool = True,
         fit_vars: Sequence[str] | None = None,
+        update_crater: bool = False,
         transition_diameter: float = ...,
     ) -> list[dict[str, Any] | None]: ...
     @staticmethod
     def tally_craters(*args: Any, **kwargs: Any) -> dict[str, Any]: ...
+    @staticmethod
+    def run_tally(*args: Any, **kwargs: Any) -> tuple[list[int], NDArray[np.float64], list[int]] | None: ...
+    @staticmethod
+    def remove_crater_ids(*args: Any, **kwargs: Any) -> None: ...
+    @staticmethod
+    def tag_and_cookie_cut_crater(*args: Any, **kwargs: Any) -> bool: ...
     @staticmethod
     def completeness_diameter(min_face_area: float) -> float: ...
     @staticmethod
@@ -157,6 +195,43 @@ class counting_bindings:
         d_start: float,
         d_lim: float,
     ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+    @staticmethod
+    def r_to_csfd_integrate(
+        mids: NDArray[np.float64],
+        widths: NDArray[np.float64],
+        r_vals: NDArray[np.float64],
+    ) -> float: ...
+    @staticmethod
+    def cumulative_stencil_grid(
+        diameters: NDArray[np.float64],
+        eps: float = 1e-4,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+    @staticmethod
+    def equilibrium_sfd(
+        diameters: NDArray[np.float64],
+        presentation: str = "cumulative",
+        model: str | float | None = None,
+    ) -> tuple[NDArray[np.float64], str]: ...
+    @staticmethod
+    def clean_diameters(
+        diameters: NDArray[np.float64],
+        d_min: float | None = None,
+        d_max: float | None = None,
+    ) -> NDArray[np.float64]: ...
+    @staticmethod
+    def resolve_diameters_from_columns(*args: Any, **kwargs: Any) -> NDArray[np.float64]: ...
+    @staticmethod
+    def filter_diameters_in_cap(
+        diameters: NDArray[np.float64],
+        lons_deg: NDArray[np.float64],
+        lats_deg: NDArray[np.float64],
+        center_lon_deg: float,
+        center_lat_deg: float,
+        max_radius_m: float,
+        surface_radius_m: float,
+    ) -> NDArray[np.float64]: ...
+    @staticmethod
+    def coalesce_crater_export_columns(*args: Any, **kwargs: Any) -> dict[str, NDArray[np.float64]]: ...
 
 class basicmoon_bindings:
     DEFAULT_CRITICAL_SLOPE_ANGLE: float
@@ -912,6 +987,11 @@ class surface_bindings:
             remove_ids: NDArray[np.uint64],
             face_indices: NDArray[np.int64] | None = None,
         ) -> None: ...
+        def remove_u64_face_lists(
+            self,
+            remove_ids: NDArray[np.uint64],
+            face_lists: Sequence[NDArray[np.int64]],
+        ) -> None: ...
         def unique_u64(
             self,
             face_indices: NDArray[np.int64] | None = None,
@@ -1172,6 +1252,15 @@ class surface_bindings:
     def slope_collapse_field(*args: Any, **kwargs: Any) -> NDArray[np.float64]: ...
     @staticmethod
     def turbulence_noise(*args: Any, **kwargs: Any) -> NDArray[np.float64]: ...
+    @staticmethod
+    def lonlat_elev_to_xyz(
+        lon_deg: NDArray[np.float64],
+        lat_deg: NDArray[np.float64],
+        elevation: NDArray[np.float64],
+        surface_radius: float,
+        extra_offset: NDArray[np.float64] | None = None,
+        offset_scale: float = 0.0,
+    ) -> NDArray[np.float64]: ...
 
 class target_bindings:
     GRAVITATIONAL_CONSTANT: float

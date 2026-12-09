@@ -784,9 +784,7 @@ impl CratermakerApp {
                 self.viewer.delete_selected_items();
             }
             Message::ClearSelection => {
-                self.viewer.selected_items.clear();
-                self.viewer.rebuild_overlays();
-                self.viewer.refresh_status_text();
+                self.viewer.clear_selection();
             }
             Message::UndoAction => {
                 self.viewer.undo_last_action();

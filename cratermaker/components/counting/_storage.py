@@ -297,36 +297,39 @@ class _CountingStorageMixin:
         return
 
     @staticmethod
-    def _extract_diameters_from_columns(cols: dict[str, Any], use_measured_properties: bool = True) -> NDArray[np.float64]:
-        """Extract crater diameters in meters from a columnar Parquet dict or xarray Dataset."""
+    def _extract_diameters_from_columns(
+        cols: dict[str, Any],
+        use_measured_properties: bool = True,
+        *,
+        filter_bounds: bool = False,
+        d_min: float | None = None,
+        d_max: float | None = None,
+    ) -> NDArray[np.float64]:
+        """Extract crater diameters in meters from a columnar Parquet dict or xarray Dataset via Rust."""
         if not cols:
             return np.empty(0, dtype=np.float64)
         keys = set(cols.keys()) if isinstance(cols, dict) else set(cols.data_vars)
 
-        def _arr(name: str) -> NDArray[np.float64]:
+        def _opt(name: str) -> NDArray[np.float64] | None:
+            if name not in keys:
+                return None
             v = cols[name]
-            return np.asarray(v.values if hasattr(v, "values") else v, dtype=np.float64).ravel()
+            return np.ascontiguousarray(
+                np.asarray(v.values if hasattr(v, "values") else v, dtype=np.float64).ravel()
+            )
 
-        if "radius" in keys:
-            d0 = 2.0 * _arr("radius")
-        elif "diameter" in keys:
-            d0 = _arr("diameter")
-        elif "semimajor_axis" in keys:
-            d0 = 2.0 * _arr("semimajor_axis")
-        else:
-            return np.empty(0, dtype=np.float64)
-
-        if use_measured_properties:
-            if "measured_radius" in keys:
-                dm = 2.0 * _arr("measured_radius")
-                d0 = np.where(np.isnan(dm), d0, dm)
-            elif "measured_diameter" in keys:
-                dm = _arr("measured_diameter")
-                d0 = np.where(np.isnan(dm), d0, dm)
-            elif "measured_semimajor_axis" in keys:
-                dm = 2.0 * _arr("measured_semimajor_axis")
-                d0 = np.where(np.isnan(dm), d0, dm)
-        return d0
+        return counting_bindings.resolve_diameters_from_columns(
+            radius=_opt("radius"),
+            diameter=_opt("diameter"),
+            semimajor_axis=_opt("semimajor_axis"),
+            measured_radius=_opt("measured_radius"),
+            measured_diameter=_opt("measured_diameter"),
+            measured_semimajor_axis=_opt("measured_semimajor_axis"),
+            use_measured_properties=bool(use_measured_properties),
+            filter_bounds=bool(filter_bounds),
+            d_min=None if d_min is None else float(d_min),
+            d_max=None if d_max is None else float(d_max),
+        )
 
     def get_diameters(
         self,
@@ -362,13 +365,15 @@ class _CountingStorageMixin:
         if crater_type not in ("observed", "emplaced"):
             raise ValueError("crater_type must be 'observed' or 'emplaced'.")
 
+        d_min_f = None if d_min is None else float(d_min)
+        d_max_f = None if d_max is None else float(d_max)
+
         def _apply_bounds(arr: NDArray[np.float64]) -> NDArray[np.float64]:
-            arr = arr[np.isfinite(arr) & (arr > 0.0)]
-            if d_min is not None:
-                arr = arr[arr >= d_min]
-            if d_max is not None:
-                arr = arr[arr <= d_max]
-            return arr
+            return counting_bindings.clean_diameters(
+                np.ascontiguousarray(arr, dtype=np.float64),
+                d_min=d_min_f,
+                d_max=d_max_f,
+            )
 
         if crater_type == "observed":
             if interval is None and self.observed:
@@ -391,27 +396,36 @@ class _CountingStorageMixin:
                 if target not in obs_ivs:
                     return np.empty(0, dtype=np.float64)
                 _, cols = store.load_observed(int(target))
-                return _apply_bounds(self._extract_diameters_from_columns(cols, use_measured_properties=use_measured_properties))
+                return self._extract_diameters_from_columns(
+                    cols,
+                    use_measured_properties=use_measured_properties,
+                    filter_bounds=True,
+                    d_min=d_min_f,
+                    d_max=d_max_f,
+                )
 
             obs_ds, _ = self.read_saved_output(interval=interval if interval is not None else -1)
             if isinstance(obs_ds, xr.Dataset) and len(obs_ds.data_vars) > 0:
                 ds0 = obs_ds.isel(interval=-1) if "interval" in obs_ds.dims else obs_ds
-                return _apply_bounds(self._extract_diameters_from_columns(ds0, use_measured_properties=use_measured_properties))
+                return self._extract_diameters_from_columns(
+                    ds0,
+                    use_measured_properties=use_measured_properties,
+                    filter_bounds=True,
+                    d_min=d_min_f,
+                    d_max=d_max_f,
+                )
             return np.empty(0, dtype=np.float64)
 
         # crater_type == "emplaced"
         def _craters_to_chunk(craters_seq) -> NDArray[np.float64] | None:
-            ed = np.fromiter((c.diameter for c in craters_seq), dtype=np.float64, count=len(craters_seq))
-            mask = np.isfinite(ed) & (ed > 0.0)
-            if d_min is not None:
-                mask &= ed >= d_min
-            if d_max is not None:
-                mask &= ed <= d_max
-            if not np.any(mask):
+            n_seq = len(craters_seq)
+            if n_seq == 0:
                 return None
-            lons = np.fromiter((c.location[0] for c in craters_seq), dtype=np.float64, count=len(craters_seq))[mask]
-            lats = np.fromiter((c.location[1] for c in craters_seq), dtype=np.float64, count=len(craters_seq))[mask]
-            return self._filter_to_counting_region(ed[mask], lons, lats)
+            ed = np.fromiter((c.diameter for c in craters_seq), dtype=np.float64, count=n_seq)
+            lons = np.fromiter((c.location[0] for c in craters_seq), dtype=np.float64, count=n_seq)
+            lats = np.fromiter((c.location[1] for c in craters_seq), dtype=np.float64, count=n_seq)
+            filtered = _apply_bounds(self._filter_to_counting_region(ed, lons, lats))
+            return filtered if filtered.size > 0 else None
 
         chunks: list[NDArray[np.float64]] = []
         if self._has_parquet_store():
@@ -431,16 +445,11 @@ class _CountingStorageMixin:
                     if not cols:
                         continue
                     ed = self._extract_diameters_from_columns(cols, use_measured_properties=False)
-                    mask = np.isfinite(ed) & (ed > 0.0)
-                    if d_min is not None:
-                        mask &= ed >= d_min
-                    if d_max is not None:
-                        mask &= ed <= d_max
-                    if not np.any(mask):
-                        continue
-                    lons = np.asarray(cols["longitude"], dtype=np.float64)[mask] if "longitude" in cols else None
-                    lats = np.asarray(cols["latitude"], dtype=np.float64)[mask] if "latitude" in cols else None
-                    chunks.append(self._filter_to_counting_region(ed[mask], lons, lats))
+                    lons = np.asarray(cols["longitude"], dtype=np.float64) if "longitude" in cols else None
+                    lats = np.asarray(cols["latitude"], dtype=np.float64) if "latitude" in cols else None
+                    filtered = _apply_bounds(self._filter_to_counting_region(ed, lons, lats))
+                    if filtered.size > 0:
+                        chunks.append(filtered)
                 if interval is None and not cumulative_emplaced and len(emp_ivs) > 1 and self.emplaced:
                     # Also exclude IDs from earlier saved shards when checking for unsaved craters
                     for iv in emp_ivs[:-1]:
@@ -461,4 +470,4 @@ class _CountingStorageMixin:
 
         if not chunks:
             return np.empty(0, dtype=np.float64)
-        return _apply_bounds(np.concatenate(chunks))
+        return np.concatenate(chunks) if len(chunks) > 1 else chunks[0]

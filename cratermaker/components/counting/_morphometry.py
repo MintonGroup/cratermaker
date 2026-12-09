@@ -214,6 +214,11 @@ class MeasuredMorphometry(Mapping[str, Any]):
         """Dictionary of 1-sigma parameter uncertainties keyed by parameter name."""
         return {k: getattr(self, f"{k}_std") for k in MORPHOMETRY_PARAMETER_NAMES}
 
+    @property
+    def is_fast(self) -> bool:
+        """Return ``True`` when produced by ``measure_morphometry(..., fast=True)`` (rim/floor only, no profile fit)."""
+        return self.radial_bins.size == 0
+
     def as_dict(self, *, include_profiles: bool = False) -> dict[str, Any]:
         """Return a dictionary of scalar fields (and radial profile arrays if ``include_profiles=True``)."""
         keys = _ALL_KEYS if include_profiles else _SCALAR_KEYS
@@ -225,6 +230,11 @@ class MeasuredMorphometry(Mapping[str, Any]):
         crater: Crater | None = None,
     ) -> Crater:
         """Construct a Cratermaker ``Crater`` populated with the measured morphometric parameters."""
+        if self.is_fast:
+            raise ValueError(
+                "Cannot construct a full profile Crater from a fast=True measurement "
+                "(unfitted shape parameters are NaN); re-run measure_morphometry(..., fast=False)."
+            )
         from cratermaker.components.morphology import Morphology
 
         if morphology is None and crater is not None and hasattr(crater, "morphology"):
@@ -290,6 +300,11 @@ class MeasuredMorphometry(Mapping[str, Any]):
         show_guides : bool, optional
             Draw dotted reference guides and uncertainty bands for the measured rim crest and floor. Default is ``True``.
         """
+        if self.is_fast:
+            raise ValueError(
+                "Cannot plot radial profile for a fast=True measurement (radial_bins is empty); "
+                "re-run measure_morphometry(..., fast=False)."
+            )
         import matplotlib.pyplot as plt
 
         from cratermaker.utils.general_utils import format_large_units
@@ -620,6 +635,7 @@ def measure_surface_morphometry(
     surface_or_region: Surface | LocalSurface,
     craters: Crater | Sequence[Crater],
     *,
+    fast: bool = False,
     fit_range: tuple[float, float] = (0.0, 2.5),
     plane_annulus: tuple[float, float] = (2.4, 3.0),
     n_radial_bins: int = 200,
@@ -629,6 +645,7 @@ def measure_surface_morphometry(
     require_tags: bool = False,
     fit_rim: bool = True,
     fit_vars: Sequence[str] | None = None,
+    update_crater: bool = False,
     count_superdomain: bool = False,
     transition_diameter: float | None = None,
     morphology: Morphology | None = None,
@@ -671,6 +688,7 @@ def measure_surface_morphometry(
             raw = counting_bindings.measure_morphometry_region(
                 region,
                 crater_list[0],
+                fast=bool(fast),
                 fit_range=fit_range_pair,
                 plane_annulus=plane_pair,
                 n_radial_bins=int(n_radial_bins),
@@ -680,6 +698,7 @@ def measure_surface_morphometry(
                 require_tags=bool(require_tags),
                 fit_rim=bool(fit_rim),
                 fit_vars=fit_vars_list,
+                update_crater=bool(update_crater),
                 transition_diameter=td,
             )
             return MeasuredMorphometry(raw)
@@ -688,7 +707,7 @@ def measure_surface_morphometry(
             allowed_faces = None
         else:
             allowed_faces = (
-                np.arange(*region.face_indices.indices(surface.n_face), dtype=np.int64)
+                region.face_indices
                 if isinstance(region.face_indices, slice)
                 else np.ascontiguousarray(np.asarray(region.face_indices, dtype=np.int64).ravel())
             )
@@ -698,7 +717,7 @@ def measure_surface_morphometry(
         if not count_superdomain and not surface.is_global and hasattr(surface, "local") and surface.local is not None:
             loc_idx = surface.local.face_indices
             allowed_faces = (
-                np.arange(*loc_idx.indices(surface.n_face), dtype=np.int64)
+                loc_idx
                 if isinstance(loc_idx, slice)
                 else np.ascontiguousarray(np.asarray(loc_idx, dtype=np.int64).ravel())
             )
@@ -710,15 +729,59 @@ def measure_surface_morphometry(
     if surface.uxds is None or "face_elevation" not in surface.uxds.variables:
         raise ValueError("Surface has no initialized face_elevation data.")
 
-    cid_offsets = None
-    cid_values = None
-    if use_tags and "crater_id" in surface.ragged:
-        off, cols, *_ = surface.ragged["crater_id"].to_csr()
-        cid_offsets = np.ascontiguousarray(off, dtype=np.uint64)
-        cid_values = np.ascontiguousarray(cols["values"], dtype=np.uint64)
+    cid_rdata = surface.ragged.get("crater_id") if use_tags else None
+    has_nonempty_tags = cid_rdata is not None and cid_rdata.total_outer_len() > 0
+
+    face_elev = np.ascontiguousarray(surface.uxds.variables["face_elevation"].data, dtype=np.float64)
+    face_area = np.ascontiguousarray(surface.face_area, dtype=np.float64)
+    face_lon = np.ascontiguousarray(surface.face_lon, dtype=np.float64)
+    face_lat = np.ascontiguousarray(surface.face_lat, dtype=np.float64)
+    face_face = surface._global_connectivity_args["face_face_connectivity"]
+
+    if single_input:
+        c0 = crater_list[0]
+        f_idx = None
+        if cid_rdata is not None and morphology is not None and getattr(morphology, "counting", None) is not None:
+            tf = getattr(morphology.counting, "_tagged_faces", {}).get(c0.id)
+            if tf is not None and tf.size > 0:
+                f_idx = int(tf[0])
+        if f_idx is None:
+            f_idx = getattr(c0, "_face_index", None)
+        if f_idx is None and hasattr(c0, "_var"):
+            f_idx = getattr(c0._var, "_face_index", None)
+        if f_idx is None and c0.location is not None:
+            try:
+                f_idx = int(surface.find_nearest_face(c0.location))
+            except Exception:
+                f_idx = None
+        if f_idx is not None and int(f_idx) >= 0:
+            raw = counting_bindings.measure_morphometry_single(
+                c0,
+                int(f_idx),
+                face_elev,
+                face_area,
+                face_lon,
+                face_lat,
+                face_face,
+                float(surface.radius),
+                crater_tags=cid_rdata,
+                allowed_faces=allowed_faces,
+                fast=bool(fast),
+                fit_range=fit_range_pair,
+                plane_annulus=plane_pair,
+                n_radial_bins=int(n_radial_bins),
+                warp_to_rim=bool(warp_to_rim),
+                tare_ejecta_in_plane=bool(tare_ejecta_in_plane),
+                use_tags=bool(use_tags),
+                require_tags=bool(require_tags),
+                fit_rim=bool(fit_rim),
+                fit_vars=fit_vars_list,
+                update_crater=bool(update_crater),
+                transition_diameter=td,
+            )
+            return MeasuredMorphometry(raw)
 
     # Supply spatial-tree seed faces when craters lack `face_index` and tags are unavailable/unused.
-    has_nonempty_tags = cid_values is not None and cid_values.size > 0
     seed_faces = np.full(len(crater_list), -1, dtype=np.int64)
     for k, c in enumerate(crater_list):
         f_idx = getattr(c, "_face_index", None)
@@ -734,16 +797,16 @@ def measure_surface_morphometry(
 
     raw_list = counting_bindings.measure_morphometry_batch(
         crater_list,
-        np.ascontiguousarray(surface.uxds.variables["face_elevation"].data, dtype=np.float64),
-        np.ascontiguousarray(surface.face_area, dtype=np.float64),
-        np.ascontiguousarray(surface.face_lon, dtype=np.float64),
-        np.ascontiguousarray(surface.face_lat, dtype=np.float64),
-        surface._global_connectivity_args["face_face_connectivity"],
+        face_elev,
+        face_area,
+        face_lon,
+        face_lat,
+        face_face,
         float(surface.radius),
-        crater_id_offsets=cid_offsets,
-        crater_id_values=cid_values,
+        crater_tags=cid_rdata,
         allowed_faces=allowed_faces,
         seed_faces=seed_faces,
+        fast=bool(fast),
         fit_range=fit_range_pair,
         plane_annulus=plane_pair,
         n_radial_bins=int(n_radial_bins),
@@ -753,6 +816,7 @@ def measure_surface_morphometry(
         require_tags=bool(require_tags),
         fit_rim=bool(fit_rim),
         fit_vars=fit_vars_list,
+        update_crater=bool(update_crater),
         transition_diameter=td,
     )
 
@@ -774,6 +838,7 @@ class _CountingMorphometryMixin:
         self,
         crater: Crater | Sequence[Crater] | int | None = None,
         *,
+        fast: bool = False,
         source: str = "emplaced",
         fit_range: tuple[float, float] = (0.0, 2.5),
         plane_annulus: tuple[float, float] = (2.4, 3.0),
@@ -787,7 +852,7 @@ class _CountingMorphometryMixin:
         update_crater: bool = False,
     ) -> MeasuredMorphometry | MeasuredMorphometryBatch:
         """
-        Measure full morphometric parameters of emplaced/observed craters or user-supplied crater object(s).
+        Measure morphometric parameters of emplaced/observed craters or user-supplied crater object(s).
 
         Parameters
         ----------
@@ -800,6 +865,11 @@ class _CountingMorphometryMixin:
               single :class:`MeasuredMorphometry`.
             - ``Sequence[Crater]``: Measure the provided craters in parallel and return a
               :class:`MeasuredMorphometryBatch`.
+        fast : bool, optional
+            If ``True``, run the fast rim-and-floor path used by :py:meth:`tally` (populating ``diameter``,
+            ``radius``, ``rim_height``, ``floor_elevation``, ``depth``, ``depth_to_diameter``, and
+            ``reference_plane`` while setting unfitted shape parameters and uncertainties to ``NaN`` and
+            profile arrays to empty arrays). Default is ``False`` (full profile fit + 1-sigma uncertainties).
         source : {"emplaced", "observed"}, optional
             Catalog to measure when ``crater is None``. Default is ``"emplaced"``.
         fit_range : tuple[float, float], optional
@@ -838,7 +908,7 @@ class _CountingMorphometryMixin:
             use_tags
             and surface.uxds is not None
             and "crater_id" in surface.ragged
-            and surface.ragged["crater_id"].to_csr()[1]["values"].size > 0
+            and surface.ragged["crater_id"].total_outer_len() > 0
         )
 
         target_craters: Crater | list[Crater]
@@ -879,9 +949,10 @@ class _CountingMorphometryMixin:
                 f"crater must be None, a Crater, an integer crater_id, or a sequence of Craters; got {type(crater).__name__}."
             )
 
-        result = measure_surface_morphometry(
+        return measure_surface_morphometry(
             surface,
             target_craters,
+            fast=fast,
             fit_range=fit_range,
             plane_annulus=plane_annulus,
             n_radial_bins=n_radial_bins,
@@ -891,22 +962,7 @@ class _CountingMorphometryMixin:
             require_tags=req_tags,
             fit_rim=fit_rim,
             fit_vars=fit_vars,
+            update_crater=update_crater,
             count_superdomain=self.count_superdomain,
             morphology=self.morphology,
         )
-
-        if update_crater:
-            if isinstance(result, MeasuredMorphometry) and isinstance(target_craters, Crater):
-                target_craters._var.measured_radius = result.radius
-                target_craters._var._measured_rim_height = result.rim_height
-                target_craters._var._measured_floor_elevation = result.floor_elevation
-            elif isinstance(result, MeasuredMorphometryBatch) and isinstance(target_craters, list):
-                by_id = result.by_id()
-                for c in target_craters:
-                    m = by_id.get(int(c.id))
-                    if m is not None:
-                        c._var.measured_radius = m.radius
-                        c._var._measured_rim_height = m.rim_height
-                        c._var._measured_floor_elevation = m.floor_elevation
-
-        return result
