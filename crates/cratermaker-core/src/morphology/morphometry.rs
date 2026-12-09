@@ -43,6 +43,36 @@ const VOLUME_SOLVE_ITERATIONS: usize = 10;
 const MULTIRING_FRAC_EJRIM: f64 = 0.39742395162500277;
 const MULTIRING_EJPROFILE: f64 = -2.8973886576960663;
 
+/// Fixed-capacity stack buffer of sorted quadrature interval edges (`<= 43` edges in all regimes).
+struct QuadratureEdges {
+    buf: [f64; 48],
+    len: usize,
+}
+
+impl QuadratureEdges {
+    #[inline]
+    fn as_slice(&self) -> &[f64] {
+        &self.buf[..self.len]
+    }
+}
+
+/// Sort `slice` in ascending order and deduplicate adjacent equal values in place, returning the unique length.
+#[inline]
+fn sort_dedup_slice(slice: &mut [f64]) -> usize {
+    if slice.is_empty() {
+        return 0;
+    }
+    slice.sort_unstable_by(f64::total_cmp);
+    let mut write = 1usize;
+    for read in 1..slice.len() {
+        if slice[read] != slice[write - 1] {
+            slice[write] = slice[read];
+            write += 1;
+        }
+    }
+    write
+}
+
 /// The subinterval edges of the composite Gauss-Legendre integral of the volume of a crater's profile out to `rmax` (see
 /// [`estimate_volume`]), or None if the crater's parameters do not give a valid set.
 ///
@@ -56,7 +86,7 @@ fn volume_quadrature_edges(
     include_crater: bool,
     include_ejecta: bool,
     rmax: f64,
-) -> Option<Vec<f64>> {
+) -> Option<QuadratureEdges> {
     let radius = crater.radius;
     let floor_radius = crater.floor_radius;
     let rim_width = crater.rim_width;
@@ -67,49 +97,61 @@ fn volume_quadrature_edges(
     }) * crater.floor_blend;
     let rim_outer = radius + rim_width;
 
-    let mut pts = vec![
-        0.0,
-        floor_radius - floor_blend_width,
-        floor_radius,
-        floor_radius + floor_blend_width,
-        radius - rim_width,
-        radius,
-    ];
+    let mut pts = [0.0_f64; 24];
+    let mut n_pts = 0usize;
+    let mut push_pt = |v: f64| {
+        pts[n_pts] = v;
+        n_pts += 1;
+    };
+    push_pt(0.0);
+    push_pt(floor_radius - floor_blend_width);
+    push_pt(floor_radius);
+    push_pt(floor_radius + floor_blend_width);
+    push_pt(radius - rim_width);
+    push_pt(radius);
     if crater.peak_width > 0.0 {
-        pts.extend([-3.0, 0.0, 3.0].map(|k| crater.peak_ring_radius + k * crater.peak_width));
+        for k in [-3.0, 0.0, 3.0] {
+            push_pt(crater.peak_ring_radius + k * crater.peak_width);
+        }
     }
     let top = if include_crater && !include_ejecta {
         let top = rmax.min(radius + (12.0 * rim_width).max(2.0 * radius));
         if rim_outer < top {
-            pts.extend((0..4).map(|i| rim_outer + (top - rim_outer) * (i as f64 / 3.0)));
+            for i in 0..4 {
+                push_pt(rim_outer + (top - rim_outer) * (i as f64 / 3.0));
+            }
         }
         top
     } else {
         if 0.0 < rim_outer && rim_outer < rmax {
             let ratio = (rmax / rim_outer).ln();
-            pts.extend((0..12).map(|i| rim_outer * (ratio * i as f64 / 11.0).exp()));
+            for i in 0..12 {
+                push_pt(rim_outer * (ratio * i as f64 / 11.0).exp());
+            }
         }
         rmax
     };
-    pts.push(top);
-    if !(top.is_finite() && top > 0.0) || pts.iter().any(|x| !x.is_finite()) {
+    push_pt(top);
+    if !(top.is_finite() && top > 0.0) || pts[..n_pts].iter().any(|x| !x.is_finite()) {
         return None;
     }
-    for x in &mut pts {
+    for x in &mut pts[..n_pts] {
         *x = x.clamp(0.0, top);
     }
-    pts.sort_by(f64::total_cmp);
-    pts.dedup();
-    if pts.len() < 2 {
+    n_pts = sort_dedup_slice(&mut pts[..n_pts]);
+    if n_pts < 2 {
         return None;
     }
-    let mut edges = Vec::with_capacity(pts.len() * 2 - 1);
-    for w in pts.windows(2) {
-        edges.push(w[0]);
-        edges.push(0.5 * (w[0] + w[1]));
+    let mut buf = [0.0_f64; 48];
+    let mut len = 0usize;
+    for w in pts[..n_pts].windows(2) {
+        buf[len] = w[0];
+        buf[len + 1] = 0.5 * (w[0] + w[1]);
+        len += 2;
     }
-    edges.push(top);
-    Some(edges)
+    buf[len] = top;
+    len += 1;
+    Some(QuadratureEdges { buf, len })
 }
 
 /// The volume change (m³) made by a crater, the integral of its axisymmetric profile over the plane out to
@@ -133,24 +175,31 @@ pub fn estimate_volume(
     ) else {
         return 0.0;
     };
-    let n = (edges.len() - 1) * GL8_NODES.len();
-    let mut r = Vec::with_capacity(n);
-    let mut w = Vec::with_capacity(n);
-    for seg in edges.windows(2) {
+    let edge_slice = edges.as_slice();
+    let n = (edge_slice.len() - 1) * GL8_NODES.len();
+    let mut r_stack = [0.0_f64; 48 * 8];
+    let mut w_stack = [0.0_f64; 48 * 8];
+    let mut idx = 0usize;
+    for seg in edge_slice.windows(2) {
         let half = 0.5 * (seg[1] - seg[0]);
         let mid = 0.5 * (seg[0] + seg[1]);
         for (x, wt) in GL8_NODES.iter().zip(GL8_WEIGHTS) {
-            r.push(mid + half * x);
-            w.push(half * wt);
+            r_stack[idx] = mid + half * x;
+            w_stack[idx] = half * wt;
+            idx += 1;
         }
     }
     let integrand = volume_integrand(
-        ndarray::ArrayView1::from(&r),
+        ndarray::ArrayView1::from(&r_stack[..n]),
         crater,
         include_crater,
         include_ejecta,
     );
-    TAU * integrand.iter().zip(&w).map(|(f, wt)| f * wt).sum::<f64>()
+    TAU * integrand
+        .iter()
+        .zip(&w_stack[..n])
+        .map(|(f, wt)| f * wt)
+        .sum::<f64>()
 }
 
 // The morphometry of fresh lunar craters (Minton et al. 2026 in prep). The floor elevation, rim height, rim width, floor radius,
@@ -324,10 +373,13 @@ pub fn solve_ejecta_volume_balance(
 
     let mut v_base_acc = 0.0f64;
     let mut v_uplift_acc = 0.0f64;
-    // Only points strictly inside (rim_inner, rim_outer) contribute to V_ej_diff(pej)
-    let mut ej_zone: Vec<(f64, f64, f64)> = Vec::with_capacity(32); // (r, wr, phi_rim)
+    // Only points strictly inside (rim_inner, rim_outer) contribute to V_ej_diff(pej).
+    // Stored on the stack (at most 48 subintervals * 8 = 384 total GL nodes, typically <= 48 in rim zone).
+    let mut ej_zone_stack = [(0.0_f64, 0.0_f64, 0.0_f64); 96];
+    let mut ej_zone_heap: Vec<(f64, f64, f64)> = Vec::new();
+    let mut ej_len = 0usize;
 
-    for seg in edges.windows(2) {
+    for seg in edges.as_slice().windows(2) {
         let a = seg[0];
         let b = seg[1];
         let half = 0.5 * (b - a);
@@ -360,18 +412,32 @@ pub fn solve_ejecta_volume_balance(
             if phi_rim > 0.0 {
                 v_uplift_acc += wr * phi_rim * upliftfunc(r, radius, crater.rim_height, rim_width);
                 if phi_rim < 1.0 {
-                    ej_zone.push((r, wr, phi_rim));
+                    if ej_zone_heap.is_empty() && ej_len < ej_zone_stack.len() {
+                        ej_zone_stack[ej_len] = (r, wr, phi_rim);
+                        ej_len += 1;
+                    } else {
+                        if ej_zone_heap.is_empty() {
+                            ej_zone_heap.extend_from_slice(&ej_zone_stack[..ej_len]);
+                        }
+                        ej_zone_heap.push((r, wr, phi_rim));
+                    }
                 }
             }
         }
     }
+
+    let ej_zone: &[(f64, f64, f64)] = if ej_zone_heap.is_empty() {
+        &ej_zone_stack[..ej_len]
+    } else {
+        &ej_zone_heap
+    };
 
     let v_base = TAU * v_base_acc;
     let v_uplift = TAU * v_uplift_acc;
 
     let v_ej_diff = |pej: f64| -> f64 {
         let mut acc = 0.0f64;
-        for &(r, wr, phi_rim) in &ej_zone {
+        for &(r, wr, phi_rim) in ej_zone {
             let ej_rim = ejecta_rim_function(r, radius, 1.0, crater.rim_height, pej, rim_width);
             let ej_prof = if r > radius { ej_rim } else { 0.0 };
             acc += wr * (phi_rim * ej_rim - ej_prof);
@@ -432,29 +498,28 @@ pub fn solve_ejecta_volume_balance(
         best.map(|(imb, _, _, f, ejp, idx)| (f, ejp, imb, idx))
     };
 
-    // Coarse scan across (0, 1]
-    let mut coarse = Vec::with_capacity(52);
-    coarse.push(frac_ref);
+    // Coarse scan across (0, 1] on the stack
+    let mut coarse_buf = [0.0_f64; 52];
+    coarse_buf[0] = frac_ref;
     for i in 0..50 {
-        coarse.push(0.01 + (0.99 - 0.01) * (i as f64 / 49.0));
+        coarse_buf[1 + i] = 0.01 + (0.99 - 0.01) * (i as f64 / 49.0);
     }
-    coarse.push(1.0);
-    coarse.sort_by(|a, b| a.total_cmp(b));
-    coarse.dedup();
+    coarse_buf[51] = 1.0;
+    let coarse_len = sort_dedup_slice(&mut coarse_buf);
+    let coarse = &coarse_buf[..coarse_len];
 
-    if let Some((mut f_best, mut ejp_best, _, idx_best)) = evaluate_grid(&coarse, ejp_out) {
+    if let Some((mut f_best, mut ejp_best, _, idx_best)) = evaluate_grid(coarse, ejp_out) {
         let lo_f = coarse[idx_best.saturating_sub(1)];
         let hi_f = coarse[(idx_best + 1).min(coarse.len() - 1)];
-        let mut fine = Vec::with_capacity(26);
+        let mut fine_buf = [0.0_f64; 26];
         for _ in 0..2 {
-            fine.clear();
-            fine.push(f_best);
+            fine_buf[0] = f_best;
             for i in 0..25 {
-                fine.push(lo_f + (hi_f - lo_f) * (i as f64 / 24.0));
+                fine_buf[1 + i] = lo_f + (hi_f - lo_f) * (i as f64 / 24.0);
             }
-            fine.sort_by(|a, b| a.total_cmp(b));
-            fine.dedup();
-            let Some((f_ref, ejp_ref, _, _)) = evaluate_grid(&fine, ejp_best) else {
+            let fine_len = sort_dedup_slice(&mut fine_buf);
+            let Some((f_ref, ejp_ref, _, _)) = evaluate_grid(&fine_buf[..fine_len], ejp_best)
+            else {
                 break;
             };
             let prev_ejp = ejp_best;

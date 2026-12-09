@@ -12,6 +12,16 @@ from numpy.typing import NDArray
 from cratermaker.bindings import counting_bindings
 from cratermaker.components.crater import _TALLY_LONG_NAME, Crater
 
+_OBS_DIAMETER_COLS = [
+    "radius",
+    "diameter",
+    "semimajor_axis",
+    "measured_radius",
+    "measured_diameter",
+    "measured_semimajor_axis",
+]
+_EMP_DIAMETER_COLS = ["radius", "diameter", "semimajor_axis", "longitude", "latitude"]
+
 
 class _CountingStorageMixin:
     """Catalog storage, xarray conversion, and diameter extraction methods for :class:`Counting`."""
@@ -165,6 +175,7 @@ class _CountingStorageMixin:
         self._has_superdomain_tags = True
         self._observed.clear()
         self._emplaced = []
+        object.__setattr__(self, "_pending_emplaced_batch", None)
         observed, emplaced = self.read_saved_output(interval=interval)
         if observed:
             obs_iv = observed.interval.values[-1]
@@ -275,58 +286,80 @@ class _CountingStorageMixin:
 
         self.remove_complex_data()
 
-        obs_tbl = None
-        emp_tbl = None
-        if crater_type in ("observed", "both") and self.observed:
-            obs_tbl = self._xarray_to_table(self.to_xarray(self.observed))
-        if crater_type in ("emplaced", "both") and self.emplaced:
-            emp_tbl = self._xarray_to_table(self.to_xarray(self.emplaced))
+        obs_src = self.observed if (crater_type in ("observed", "both") and self.observed) else None
+        pending_emp = self._pending_emplaced_batch
+        if crater_type in ("emplaced", "both"):
+            if pending_emp is not None and not self._emplaced:
+                emp_src = pending_emp if len(pending_emp) > 0 else None
+            else:
+                emp_src = self.emplaced if self.emplaced else None
+        else:
+            emp_src = None
 
-        if obs_tbl is not None or emp_tbl is not None:
+        if obs_src is not None or emp_src is not None:
             store = self._get_counting_store(create=True)
             tv_clean = {k: float(v) for k, v in (time_variables or {}).items() if v is not None}
-            store.save_interval(
-                int(interval),
-                observed=obs_tbl,
-                emplaced=emp_tbl,
-                time_variables=tv_clean,
+            saved_direct = (
+                store.save_craters_interval(
+                    int(interval),
+                    observed=obs_src,
+                    emplaced=emp_src,
+                    time_variables=tv_clean,
+                )
+                if hasattr(store, "save_craters_interval")
+                else False
             )
+            if not saved_direct:
+                if emp_src is pending_emp and pending_emp is not None:
+                    emp_src = self.emplaced if self.emplaced else None
+                obs_tbl = self._xarray_to_table(self.to_xarray(obs_src)) if obs_src is not None else None
+                emp_tbl = self._xarray_to_table(self.to_xarray(emp_src)) if emp_src is not None else None
+                if obs_tbl is not None or emp_tbl is not None:
+                    store.save_interval(
+                        int(interval),
+                        observed=obs_tbl,
+                        emplaced=emp_tbl,
+                        time_variables=tv_clean,
+                    )
 
         save_args = {"interval": interval, **kwargs}
         super().save(**save_args)
         return
 
     @staticmethod
-    def _extract_diameters_from_columns(cols: dict[str, Any], use_measured_properties: bool = True) -> NDArray[np.float64]:
-        """Extract crater diameters in meters from a columnar Parquet dict or xarray Dataset."""
+    def _extract_diameters_from_columns(
+        cols: dict[str, Any],
+        use_measured_properties: bool = True,
+        *,
+        filter_bounds: bool = False,
+        d_min: float | None = None,
+        d_max: float | None = None,
+    ) -> NDArray[np.float64]:
+        """Extract crater diameters in meters from a columnar Parquet dict or xarray Dataset via Rust."""
         if not cols:
             return np.empty(0, dtype=np.float64)
         keys = set(cols.keys()) if isinstance(cols, dict) else set(cols.data_vars)
 
-        def _arr(name: str) -> NDArray[np.float64]:
+        def _opt(name: str) -> NDArray[np.float64] | None:
+            if name not in keys:
+                return None
             v = cols[name]
-            return np.asarray(v.values if hasattr(v, "values") else v, dtype=np.float64).ravel()
+            return np.ascontiguousarray(
+                np.asarray(v.values if hasattr(v, "values") else v, dtype=np.float64).ravel()
+            )
 
-        if "radius" in keys:
-            d0 = 2.0 * _arr("radius")
-        elif "diameter" in keys:
-            d0 = _arr("diameter")
-        elif "semimajor_axis" in keys:
-            d0 = 2.0 * _arr("semimajor_axis")
-        else:
-            return np.empty(0, dtype=np.float64)
-
-        if use_measured_properties:
-            if "measured_radius" in keys:
-                dm = 2.0 * _arr("measured_radius")
-                d0 = np.where(np.isnan(dm), d0, dm)
-            elif "measured_diameter" in keys:
-                dm = _arr("measured_diameter")
-                d0 = np.where(np.isnan(dm), d0, dm)
-            elif "measured_semimajor_axis" in keys:
-                dm = 2.0 * _arr("measured_semimajor_axis")
-                d0 = np.where(np.isnan(dm), d0, dm)
-        return d0
+        return counting_bindings.resolve_diameters_from_columns(
+            radius=_opt("radius"),
+            diameter=_opt("diameter"),
+            semimajor_axis=_opt("semimajor_axis"),
+            measured_radius=_opt("measured_radius"),
+            measured_diameter=_opt("measured_diameter"),
+            measured_semimajor_axis=_opt("measured_semimajor_axis"),
+            use_measured_properties=bool(use_measured_properties),
+            filter_bounds=bool(filter_bounds),
+            d_min=None if d_min is None else float(d_min),
+            d_max=None if d_max is None else float(d_max),
+        )
 
     def get_diameters(
         self,
@@ -362,13 +395,15 @@ class _CountingStorageMixin:
         if crater_type not in ("observed", "emplaced"):
             raise ValueError("crater_type must be 'observed' or 'emplaced'.")
 
+        d_min_f = None if d_min is None else float(d_min)
+        d_max_f = None if d_max is None else float(d_max)
+
         def _apply_bounds(arr: NDArray[np.float64]) -> NDArray[np.float64]:
-            arr = arr[np.isfinite(arr) & (arr > 0.0)]
-            if d_min is not None:
-                arr = arr[arr >= d_min]
-            if d_max is not None:
-                arr = arr[arr <= d_max]
-            return arr
+            return counting_bindings.clean_diameters(
+                np.ascontiguousarray(arr, dtype=np.float64),
+                d_min=d_min_f,
+                d_max=d_max_f,
+            )
 
         if crater_type == "observed":
             if interval is None and self.observed:
@@ -390,28 +425,56 @@ class _CountingStorageMixin:
                 target = obs_ivs[-1] if interval is None else (obs_ivs[interval] if interval < 0 else interval)
                 if target not in obs_ivs:
                     return np.empty(0, dtype=np.float64)
-                _, cols = store.load_observed(int(target))
-                return _apply_bounds(self._extract_diameters_from_columns(cols, use_measured_properties=use_measured_properties))
+                _, cols = store.load_observed(int(target), columns=_OBS_DIAMETER_COLS)
+                return self._extract_diameters_from_columns(
+                    cols,
+                    use_measured_properties=use_measured_properties,
+                    filter_bounds=True,
+                    d_min=d_min_f,
+                    d_max=d_max_f,
+                )
 
             obs_ds, _ = self.read_saved_output(interval=interval if interval is not None else -1)
             if isinstance(obs_ds, xr.Dataset) and len(obs_ds.data_vars) > 0:
                 ds0 = obs_ds.isel(interval=-1) if "interval" in obs_ds.dims else obs_ds
-                return _apply_bounds(self._extract_diameters_from_columns(ds0, use_measured_properties=use_measured_properties))
+                return self._extract_diameters_from_columns(
+                    ds0,
+                    use_measured_properties=use_measured_properties,
+                    filter_bounds=True,
+                    d_min=d_min_f,
+                    d_max=d_max_f,
+                )
             return np.empty(0, dtype=np.float64)
 
         # crater_type == "emplaced"
         def _craters_to_chunk(craters_seq) -> NDArray[np.float64] | None:
-            ed = np.fromiter((c.diameter for c in craters_seq), dtype=np.float64, count=len(craters_seq))
-            mask = np.isfinite(ed) & (ed > 0.0)
-            if d_min is not None:
-                mask &= ed >= d_min
-            if d_max is not None:
-                mask &= ed <= d_max
-            if not np.any(mask):
+            n_seq = len(craters_seq)
+            if n_seq == 0:
                 return None
-            lons = np.fromiter((c.location[0] for c in craters_seq), dtype=np.float64, count=len(craters_seq))[mask]
-            lats = np.fromiter((c.location[1] for c in craters_seq), dtype=np.float64, count=len(craters_seq))[mask]
-            return self._filter_to_counting_region(ed[mask], lons, lats)
+            ed = np.fromiter((c.diameter for c in craters_seq), dtype=np.float64, count=n_seq)
+            lons = np.fromiter((c.location[0] for c in craters_seq), dtype=np.float64, count=n_seq)
+            lats = np.fromiter((c.location[1] for c in craters_seq), dtype=np.float64, count=n_seq)
+            filtered = _apply_bounds(self._filter_to_counting_region(ed, lons, lats))
+            return filtered if filtered.size > 0 else None
+
+        def _pending_batch_to_chunk(batch, exclude_ids: set[int] | None = None) -> tuple[bool, NDArray[np.float64] | None]:
+            if len(batch) == 0:
+                return False, None
+            ed, lons, lats = batch.diameters_lons_lats()
+            if exclude_ids:
+                bids = batch.ids()
+                excl = np.fromiter(exclude_ids, dtype=np.uint64, count=len(exclude_ids))
+                keep = np.isin(bids, excl, invert=True)
+                if not np.any(keep):
+                    return False, None
+                ed = ed[keep]
+                lons = lons[keep]
+                lats = lats[keep]
+            filtered = _apply_bounds(self._filter_to_counting_region(ed, lons, lats))
+            return True, (filtered if filtered.size > 0 else None)
+
+        pending_emp = self._pending_emplaced_batch if not self._emplaced else None
+        has_in_mem_emp = bool(self._emplaced) or (pending_emp is not None and len(pending_emp) > 0)
 
         chunks: list[NDArray[np.float64]] = []
         if self._has_parquet_store():
@@ -425,40 +488,46 @@ class _CountingStorageMixin:
                     target = emp_ivs[interval] if interval < 0 else interval
                     target_ivs = [iv for iv in emp_ivs if iv <= target] if cumulative_emplaced else ([target] if target in emp_ivs else [])
                 for iv in target_ivs:
-                    ids, cols = store.load_emplaced(int(iv))
+                    ids, cols = store.load_emplaced(int(iv), columns=_EMP_DIAMETER_COLS)
                     if interval is None:
                         loaded_ids.update(int(x) for x in ids)
                     if not cols:
                         continue
                     ed = self._extract_diameters_from_columns(cols, use_measured_properties=False)
-                    mask = np.isfinite(ed) & (ed > 0.0)
-                    if d_min is not None:
-                        mask &= ed >= d_min
-                    if d_max is not None:
-                        mask &= ed <= d_max
-                    if not np.any(mask):
-                        continue
-                    lons = np.asarray(cols["longitude"], dtype=np.float64)[mask] if "longitude" in cols else None
-                    lats = np.asarray(cols["latitude"], dtype=np.float64)[mask] if "latitude" in cols else None
-                    chunks.append(self._filter_to_counting_region(ed[mask], lons, lats))
-                if interval is None and not cumulative_emplaced and len(emp_ivs) > 1 and self.emplaced:
+                    lons = np.asarray(cols["longitude"], dtype=np.float64) if "longitude" in cols else None
+                    lats = np.asarray(cols["latitude"], dtype=np.float64) if "latitude" in cols else None
+                    filtered = _apply_bounds(self._filter_to_counting_region(ed, lons, lats))
+                    if filtered.size > 0:
+                        chunks.append(filtered)
+                if interval is None and not cumulative_emplaced and len(emp_ivs) > 1 and has_in_mem_emp:
                     # Also exclude IDs from earlier saved shards when checking for unsaved craters
                     for iv in emp_ivs[:-1]:
                         prev_ids, _ = store.load_emplaced(int(iv), columns=[])
                         loaded_ids.update(int(x) for x in prev_ids)
-            if interval is None and self.emplaced:
-                unsaved = [c for c in self.emplaced if int(c.id) not in loaded_ids]
-                if unsaved:
-                    if not cumulative_emplaced:
-                        chunks.clear()
-                    chunk = _craters_to_chunk(unsaved)
-                    if chunk is not None:
-                        chunks.append(chunk)
-        elif self.emplaced:
-            chunk = _craters_to_chunk(self.emplaced)
+            if interval is None and has_in_mem_emp:
+                if pending_emp is not None:
+                    had_unsaved, chunk = _pending_batch_to_chunk(pending_emp, loaded_ids)
+                    if had_unsaved:
+                        if not cumulative_emplaced:
+                            chunks.clear()
+                        if chunk is not None:
+                            chunks.append(chunk)
+                else:
+                    unsaved = [c for c in self.emplaced if int(c.id) not in loaded_ids]
+                    if unsaved:
+                        if not cumulative_emplaced:
+                            chunks.clear()
+                        chunk = _craters_to_chunk(unsaved)
+                        if chunk is not None:
+                            chunks.append(chunk)
+        elif has_in_mem_emp:
+            if pending_emp is not None:
+                _, chunk = _pending_batch_to_chunk(pending_emp, None)
+            else:
+                chunk = _craters_to_chunk(self.emplaced)
             if chunk is not None:
                 chunks.append(chunk)
 
         if not chunks:
             return np.empty(0, dtype=np.float64)
-        return _apply_bounds(np.concatenate(chunks))
+        return np.concatenate(chunks) if len(chunks) > 1 else chunks[0]

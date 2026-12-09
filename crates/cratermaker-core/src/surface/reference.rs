@@ -53,6 +53,60 @@ pub(crate) fn median_in_place(v: &mut [f64]) -> f64 {
     }
 }
 
+/// Robustly fits `z = a*x + b*y + c` to pre-filtered coordinate slices `(xs, ys, zs)` using Tukey's biweight,
+/// scaling slope convergence by `scale_radius`. Returns `None` if fewer than 5 points are given.
+pub(crate) fn fit_reference_plane_slices(
+    xs: &[f64],
+    ys: &[f64],
+    zs: &[f64],
+    scale_radius: f64,
+) -> Option<(f64, f64, f64)> {
+    if zs.len() < 5 || xs.len() != zs.len() || ys.len() != zs.len() {
+        return None;
+    }
+    let mut w = vec![1.0; zs.len()];
+    let mut plane = weighted_plane(xs, ys, zs, &w)?;
+    let mut res = vec![0.0; zs.len()];
+    let mut work = vec![0.0; zs.len()];
+    for _ in 0..REFERENCE_ITERATIONS {
+        let (a, b, c) = plane;
+        for i in 0..zs.len() {
+            res[i] = zs[i] - (a * xs[i] + b * ys[i] + c);
+        }
+        work.copy_from_slice(&res);
+        let med = median_in_place(&mut work);
+        for (wv, r) in work.iter_mut().zip(&res) {
+            *wv = (r - med).abs();
+        }
+        let s = 1.4826 * median_in_place(&mut work);
+        if s.is_nan() || s <= 0.0 {
+            break;
+        }
+        // Residuals are measured from their median: the plane being refined may still be offset by the points it is
+        // learning to ignore, so the bulk of the surface need not lie at zero residual
+        let cut = REFERENCE_BIWEIGHT_C * s;
+        for i in 0..zs.len() {
+            let u = (res[i] - med) / cut;
+            w[i] = if u.abs() < 1.0 {
+                (1.0 - u * u).powi(2)
+            } else {
+                0.0
+            };
+        }
+        let Some(new) = weighted_plane(xs, ys, zs, &w) else {
+            break;
+        };
+        // Converged when the plane moves by less than 1e-6 of the scatter anywhere within the radius
+        let change =
+            (new.0 - a).abs() * scale_radius + (new.1 - b).abs() * scale_radius + (new.2 - c).abs();
+        plane = new;
+        if change <= 1e-6 * s {
+            break;
+        }
+    }
+    Some(plane)
+}
+
 /// Fits the reference plane `z = a*x + b*y + c` to the points within `reference_radius`, robustly.
 ///
 /// The plane is fitted by iteratively reweighted least squares with Tukey's biweight: starting from the least-squares plane,
@@ -79,48 +133,7 @@ pub fn fit_reference_plane(
     let xs: Vec<f64> = idx.iter().map(|&i| x[i]).collect();
     let ys: Vec<f64> = idx.iter().map(|&i| y[i]).collect();
     let zs: Vec<f64> = idx.iter().map(|&i| elevation[i]).collect();
-    let mut w = vec![1.0; idx.len()];
-    let mut plane = weighted_plane(&xs, &ys, &zs, &w)?;
-    let mut res = vec![0.0; idx.len()];
-    let mut work = vec![0.0; idx.len()];
-    for _ in 0..REFERENCE_ITERATIONS {
-        let (a, b, c) = plane;
-        for i in 0..zs.len() {
-            res[i] = zs[i] - (a * xs[i] + b * ys[i] + c);
-        }
-        work.copy_from_slice(&res);
-        let med = median_in_place(&mut work);
-        for (wv, r) in work.iter_mut().zip(&res) {
-            *wv = (r - med).abs();
-        }
-        let s = 1.4826 * median_in_place(&mut work);
-        if s.is_nan() || s <= 0.0 {
-            break;
-        }
-        // Residuals are measured from their median: the plane being refined may still be offset by the points it is
-        // learning to ignore, so the bulk of the surface need not lie at zero residual
-        let cut = REFERENCE_BIWEIGHT_C * s;
-        for i in 0..zs.len() {
-            let u = (res[i] - med) / cut;
-            w[i] = if u.abs() < 1.0 {
-                (1.0 - u * u).powi(2)
-            } else {
-                0.0
-            };
-        }
-        let Some(new) = weighted_plane(&xs, &ys, &zs, &w) else {
-            break;
-        };
-        // Converged when the plane moves by less than 1e-6 of the scatter anywhere within the radius
-        let change = (new.0 - a).abs() * reference_radius
-            + (new.1 - b).abs() * reference_radius
-            + (new.2 - c).abs();
-        plane = new;
-        if change <= 1e-6 * s {
-            break;
-        }
-    }
-    Some(plane)
+    fit_reference_plane_slices(&xs, &ys, &zs, reference_radius)
 }
 
 /// Computes the elevation of the reference plane fitted to the points within a reference radius of a region's center.

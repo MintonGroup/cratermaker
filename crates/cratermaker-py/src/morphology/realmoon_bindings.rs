@@ -1,23 +1,28 @@
 //! PyO3 bindings for realistic spectral lunar crater profiles, EOF H-field synthesis, and 3-D central peaks.
 
-use crate::convert::{PyBasicMoonCrater, extract_usize_indices, extract_usize_slice};
-use crate::morphology::form_crater_bindings::{PyCraterRegion, run_form_craters};
+use crate::convert::{PyBasicMoonCrater, extract_usize_indices, extract_usize_slice, to_py_err};
+use crate::morphology::form_crater_bindings::{
+    PyCraterRegion, parse_degradation_params, parse_ray_params, run_form_craters,
+};
 use crate::rng::PyRng;
 use crate::subsurface::PyCompositionStack;
 use cratermaker_core::morphology::basicmoon::{
     BasicMoonCrater, RealMoonPeak, RealMoonPeakGiven, sample_realmoon_peak_from_scalars,
 };
 use cratermaker_core::morphology::central_peak::{CentralPeak, PeakModel};
-use cratermaker_core::morphology::form_crater::{RealMoonModel, build_crater_event_infos};
+use cratermaker_core::morphology::form_crater::{
+    CraterRegionView, RealMoonModel, build_crater_event_infos, form_craters_batch,
+    parse_regolith_sources,
+};
 use cratermaker_core::morphology::realmoon::{DrawnWallLevels, RealMoonField, WallLevels};
 use cratermaker_core::morphology::realmoon_texture::{
     HfieldDrawJob, HfieldModel, PreparedHfieldJob, TextureFinishJob, TextureParams, TextureSpec,
     finish_texture as finish_texture_impl, finish_textures_batch as finish_textures_batch_impl,
 };
-use numpy::ndarray::ArrayView1;
+use numpy::ndarray::{Array1, ArrayView1};
 use numpy::{
-    PyArray1, PyArray2, PyArray3, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3,
-    PyReadonlyArray4,
+    PyArray1, PyArray2, PyArray3, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2,
+    PyReadonlyArray3, PyReadonlyArray4,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -212,6 +217,208 @@ pub fn form_craters<'py>(
         ray_params,
         ejecta_soften_factor,
     )
+}
+
+type PyPrecomputedRealMoon<'py> = (
+    PyReadonlyArray1<'py, f64>, // rim
+    PyReadonlyArray2<'py, f64>, // field
+    f64,                        // rho_max
+    PyReadonlyArray1<'py, f64>, // scarp_radius
+    PyReadonlyArray1<'py, f64>, // scarp_height
+    PyReadonlyArray1<'py, f64>, // wall_nominal
+    PyReadonlyArray3<'py, f64>, // wall_levels
+    PyReadonlyArray1<'py, f64>, // wall_params
+);
+
+/// Fused Rayon H-field synthesis + parallel crater formation for a non-overlapping batch of RealMoon craters.
+///
+/// Each crater supplies either its Rust-resident [`PyPreparedHfieldJob`] (synthesized and dropped inside Rust
+/// without ever allocating Python `PyArray2`s) or a pre-existing Python `(rim, field, rho_max, scarp, wall)` tuple
+/// when user code accessed `crater.hfield` beforehand.
+#[pyfunction]
+#[pyo3(signature = (hfield_model, craters, prepared_jobs, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, precomputed=None, critical_slope=None, regolith_sources=None, composition=None, crater_ages=None, crater_melt_fractions=None, crater_distances_from_local=None, crater_projectile_diameters=None, crater_impact_velocities=None, gravity=None, crater_names=None, ray_rotations=None, fe=None, degradation_params=None, ray_params=None, ejecta_soften_factor=None))]
+#[allow(clippy::too_many_arguments)]
+pub fn form_craters_prepared<'py>(
+    py: Python<'py>,
+    hfield_model: PyRef<'py, PyHfieldModel>,
+    craters: Vec<PyBasicMoonCrater>,
+    prepared_jobs: Vec<Option<PyRef<'py, PyPreparedHfieldJob>>>,
+    regions: Vec<Bound<'py, PyAny>>,
+    face_indices: Vec<PyReadonlyArray1<'py, i64>>,
+    node_indices: Vec<PyReadonlyArray1<'py, i64>>,
+    ray_seeds: Vec<Option<u64>>,
+    face_elevation: Bound<'py, PyArray1<f64>>,
+    node_elevation: Bound<'py, PyArray1<f64>>,
+    regolith_thickness: Bound<'py, PyArray1<f64>>,
+    conserve_volume: bool,
+    precomputed: Option<Vec<Option<PyPrecomputedRealMoon<'py>>>>,
+    critical_slope: Option<f64>,
+    regolith_sources: Option<HashMap<String, bool>>,
+    mut composition: Option<PyRefMut<'py, PyCompositionStack>>,
+    crater_ages: Option<Vec<Option<f64>>>,
+    crater_melt_fractions: Option<Vec<f64>>,
+    crater_distances_from_local: Option<Vec<Option<f64>>>,
+    crater_projectile_diameters: Option<Vec<f64>>,
+    crater_impact_velocities: Option<Vec<f64>>,
+    gravity: Option<f64>,
+    crater_names: Option<Vec<Option<String>>>,
+    ray_rotations: Option<Vec<f64>>,
+    fe: Option<f64>,
+    degradation_params: Option<HashMap<String, f64>>,
+    ray_params: Option<HashMap<String, f64>>,
+    ejecta_soften_factor: Option<f64>,
+) -> PyResult<Vec<(f64, Option<f64>)>> {
+    let craters: Vec<BasicMoonCrater> = craters.into_iter().map(Into::into).collect();
+    let n = craters.len();
+    if prepared_jobs.len() != n {
+        return Err(PyValueError::new_err(
+            "craters and prepared_jobs must have the same length",
+        ));
+    }
+    if let Some(ref pre) = precomputed
+        && pre.len() != n
+    {
+        return Err(PyValueError::new_err(
+            "precomputed must have the same length as craters",
+        ));
+    }
+
+    let mut pre_fields: Vec<Option<RealMoonField<'_>>> = Vec::with_capacity(n);
+    for i in 0..n {
+        if prepared_jobs[i].is_none() {
+            let Some(Some(p)) = precomputed.as_ref().map(|v| &v[i]) else {
+                return Err(PyValueError::new_err(format!(
+                    "crater {i} has neither a prepared_job nor precomputed H-field arrays"
+                )));
+            };
+            pre_fields.push(Some(RealMoonField {
+                rim: p.0.as_array(),
+                field: p.1.as_array(),
+                rho_max: p.2,
+                scarp_radius: p.3.as_array(),
+                scarp_height: p.4.as_array(),
+                wall: wall_view(Some(&p.5), Some(&p.6), Some(&p.7))?,
+                min_wavelength_rho: 0.0,
+            }));
+        } else {
+            pre_fields.push(None);
+        }
+    }
+
+    let deg = parse_degradation_params(fe, degradation_params.as_ref())?;
+    let ray = parse_ray_params(ray_params.as_ref())?;
+    let regolith_sources = parse_regolith_sources(regolith_sources.as_ref()).map_err(to_py_err)?;
+    let regions_py: Vec<PyCraterRegion> = regions
+        .iter()
+        .map(PyCraterRegion::from_py)
+        .collect::<PyResult<_>>()?;
+    let views: Vec<CraterRegionView> = regions_py.iter().map(|r| r.as_view()).collect();
+    let fi_views: Vec<_> = face_indices.iter().map(|a| a.as_array()).collect();
+    let ni_views: Vec<_> = node_indices.iter().map(|a| a.as_array()).collect();
+    let events = build_crater_event_infos(
+        &craters,
+        crater_ages.as_deref(),
+        crater_melt_fractions.as_deref(),
+        crater_projectile_diameters.as_deref(),
+        crater_impact_velocities.as_deref(),
+        gravity,
+        crater_distances_from_local.as_deref(),
+        crater_names.as_deref(),
+    );
+
+    let mut face_elevation = face_elevation.readwrite();
+    let mut node_elevation = node_elevation.readwrite();
+    let mut regolith_thickness = regolith_thickness.readwrite();
+    let face_global = face_elevation.as_slice_mut()?;
+    let node_global = node_elevation.as_slice_mut()?;
+    let regolith_global = regolith_thickness.as_slice_mut()?;
+    let comp_ref = composition.as_deref_mut().map(|c| &mut c.inner);
+
+    let job_refs: Vec<Option<&PyPreparedHfieldJob>> =
+        prepared_jobs.iter().map(|j| j.as_deref()).collect();
+    let core_job_refs: Vec<Option<&PreparedHfieldJob>> =
+        job_refs.iter().map(|j| j.map(|pj| &pj.inner)).collect();
+    let hfield_inner = &hfield_model.inner;
+
+    py.detach(|| -> cratermaker_core::Result<Vec<(f64, Option<f64>)>> {
+        let synthesized = hfield_inner.execute_prepared_optional_batch(&core_job_refs)?;
+
+        let empty: [f64; 0] = [];
+        let empty_view = ArrayView1::from(&empty[..]);
+        let mut models = Vec::with_capacity(n);
+        for i in 0..n {
+            if let Some(job) = job_refs[i] {
+                let (ref rim, ref field, rho_max) = *synthesized[i]
+                    .as_ref()
+                    .expect("synthesized present for prepared_job");
+                let wall = match &job.inner {
+                    PreparedHfieldJob::Finish {
+                        wall: Some(drawn), ..
+                    } => Some(WallLevels {
+                        nominal: drawn.nominal.view(),
+                        levels: drawn.levels.view(),
+                        turbulence: drawn.turbulence,
+                        wavelength: drawn.wavelength,
+                        seed: drawn.seed,
+                    }),
+                    _ => None,
+                };
+                models.push(RealMoonModel {
+                    crater: &craters[i],
+                    field: RealMoonField {
+                        rim: rim.view(),
+                        field: field.view(),
+                        rho_max,
+                        scarp_radius: job.scarp_radius.as_ref().map_or(empty_view, |a| a.view()),
+                        scarp_height: job.scarp_height.as_ref().map_or(empty_view, |a| a.view()),
+                        wall,
+                        min_wavelength_rho: 0.0,
+                    },
+                });
+            } else {
+                let pre = pre_fields[i].as_ref().expect("validated precomputed entry");
+                models.push(RealMoonModel {
+                    crater: &craters[i],
+                    field: RealMoonField {
+                        rim: pre.rim.reborrow(),
+                        field: pre.field.reborrow(),
+                        rho_max: pre.rho_max,
+                        scarp_radius: pre.scarp_radius.reborrow(),
+                        scarp_height: pre.scarp_height.reborrow(),
+                        wall: pre.wall.as_ref().map(|w| WallLevels {
+                            nominal: w.nominal.reborrow(),
+                            levels: w.levels.reborrow(),
+                            turbulence: w.turbulence,
+                            wavelength: w.wavelength,
+                            seed: w.seed,
+                        }),
+                        min_wavelength_rho: pre.min_wavelength_rho,
+                    },
+                });
+            }
+        }
+
+        form_craters_batch(
+            &models,
+            &views,
+            &fi_views,
+            &ni_views,
+            &ray_seeds,
+            ray_rotations.as_deref(),
+            face_global,
+            node_global,
+            regolith_global,
+            conserve_volume,
+            critical_slope,
+            regolith_sources,
+            comp_ref,
+            Some(&events),
+            Some(deg),
+            Some(ray),
+            ejecta_soften_factor,
+        )
+    })
+    .map_err(to_py_err)
 }
 
 /// Builds the central peak or peak ring of a realistic lunar crater on a region (see `central_peak.rs`): the peak, less
@@ -559,13 +766,15 @@ fn drawn_wall_to_py<'py>(py: Python<'py>, w: DrawnWallLevels) -> PyDrawnWall<'py
     )
 }
 
-/// Opaque prepared H-field + texture job held in Rust memory until Rayon batch execution.
+/// Opaque prepared H-field + wall + scarp + texture job held in Rust memory until Rayon batch execution.
 #[pyclass(
     name = "PreparedHfieldJob",
     module = "cratermaker.bindings.realmoon_bindings"
 )]
 pub struct PyPreparedHfieldJob {
     inner: PreparedHfieldJob,
+    scarp_radius: Option<Array1<f64>>,
+    scarp_height: Option<Array1<f64>>,
 }
 
 /// Preloaded H-field EOF model stored in Rust for parallel batch drawing + texture finishing.
@@ -574,7 +783,7 @@ pub struct PyPreparedHfieldJob {
     module = "cratermaker.bindings.realmoon_bindings"
 )]
 pub struct PyHfieldModel {
-    inner: HfieldModel,
+    pub(crate) inner: HfieldModel,
 }
 
 #[pymethods]
@@ -666,7 +875,67 @@ impl PyHfieldModel {
             PreparedHfieldJob::Finish { wall, .. } => wall.take().map(|w| drawn_wall_to_py(py, *w)),
             PreparedHfieldJob::Draw { .. } => None,
         };
-        Ok((py_wall, PyPreparedHfieldJob { inner: prepared }))
+        Ok((
+            py_wall,
+            PyPreparedHfieldJob {
+                inner: prepared,
+                scarp_radius: None,
+                scarp_height: None,
+            },
+        ))
+    }
+
+    /// Prepare a crater's complete H-field, stacked wall levels, and multiring scarp outline natively in Rust
+    /// for fused [`form_craters_prepared`] execution without allocating any Python NumPy arrays.
+    #[pyo3(signature = (crater, morphology_type, diameter, lunar_diameter_scale, pix, hfield_seed, fallback_rng, existing_scarp_radius=None, existing_scarp_height=None))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_crater_emplace_job<'py>(
+        &self,
+        py: Python<'py>,
+        crater: PyBasicMoonCrater,
+        morphology_type: &str,
+        diameter: f64,
+        lunar_diameter_scale: f64,
+        pix: f64,
+        hfield_seed: Option<u64>,
+        mut fallback_rng: PyRefMut<'py, PyRng>,
+        existing_scarp_radius: Option<PyReadonlyArray1<'py, f64>>,
+        existing_scarp_height: Option<PyReadonlyArray1<'py, f64>>,
+    ) -> PyResult<PyPreparedHfieldJob> {
+        let crater: BasicMoonCrater = crater.into();
+        let existing_scarp = existing_scarp_radius
+            .zip(existing_scarp_height)
+            .map(|(sr, sh)| (sr.as_array().to_owned(), sh.as_array().to_owned()));
+        let fallback_inner = &mut fallback_rng.inner;
+        let (prepared, scarp_r, scarp_h) = py
+            .detach(|| -> cratermaker_core::Result<_> {
+                let job = self.inner.prepare_crater_job_seeded(
+                    &crater,
+                    morphology_type,
+                    diameter,
+                    lunar_diameter_scale,
+                    pix,
+                    hfield_seed,
+                    fallback_inner,
+                )?;
+                let (sr, sh) = match existing_scarp {
+                    Some(pair) => pair,
+                    None => self.inner.draw_scarp_outline_seeded(
+                        &crater,
+                        crater.has_scarp(),
+                        lunar_diameter_scale,
+                        hfield_seed,
+                        fallback_inner,
+                    )?,
+                };
+                Ok((job, sr, sh))
+            })
+            .map_err(to_py_err)?;
+        Ok(PyPreparedHfieldJob {
+            inner: prepared,
+            scarp_radius: Some(scarp_r),
+            scarp_height: Some(scarp_h),
+        })
     }
 
     /// Execute a batch of prepared crater jobs in parallel across CPU cores via Rayon.

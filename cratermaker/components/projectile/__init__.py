@@ -10,7 +10,6 @@ from cratermaker.bindings import projectile_bindings
 from cratermaker.constants import FloatLike
 from cratermaker.core.base import ComponentBase, import_components
 from cratermaker.core.rng import Rng
-from cratermaker.utils import montecarlo_utils as mc
 from cratermaker.utils.general_utils import (
     format_large_units,
     parameter,
@@ -19,6 +18,34 @@ from cratermaker.utils.general_utils import (
 
 if TYPE_CHECKING:
     from cratermaker.components.target import Target
+
+_TARGET_OVERRIDE_KEYS = frozenset(
+    {
+        "target_radius",
+        "target_diameter",
+        "target_mass",
+        "target_transition_scale_type",
+        "transition_scale_type",
+        "target_material",
+        "target_density",
+        "radius",
+        "diameter",
+        "mass",
+        "material",
+        "density",
+    }
+)
+
+
+def _is_normalized_lonlat(value: Any) -> bool:
+    return (
+        isinstance(value, tuple)
+        and len(value) == 2
+        and type(value[0]) is float
+        and type(value[1]) is float
+        and -180.0 <= value[0] < 180.0
+        and -89.99999 <= value[1] <= 89.99999
+    )
 
 
 class Projectile(ComponentBase):
@@ -86,7 +113,12 @@ class Projectile(ComponentBase):
         object.__setattr__(self, "_angle", None)
         object.__setattr__(self, "_direction", None)
         object.__setattr__(self, "_location", None)
-        object.__setattr__(self, "_target", Target.maker(target, **kwargs))
+        target_obj = (
+            target
+            if isinstance(target, Target) and not (kwargs.keys() & _TARGET_OVERRIDE_KEYS)
+            else Target.maker(target, **kwargs)
+        )
+        object.__setattr__(self, "_target", target_obj)
 
         self.monte_carlo = monte_carlo
         if projectile_mean_velocity is not None:
@@ -226,7 +258,9 @@ class Projectile(ComponentBase):
         from cratermaker.bindings import target_bindings
         from cratermaker.components.target import Target
 
-        target = Target.maker(target, **kwargs)
+        was_instance = isinstance(projectile, Projectile)
+        if not (isinstance(target, Target) and not (kwargs.keys() & _TARGET_OVERRIDE_KEYS)):
+            target = Target.maker(target, **kwargs)
         if projectile is None:
             projectile = target_bindings.default_projectile_model(target.name)
             if projectile is None:
@@ -235,17 +269,26 @@ class Projectile(ComponentBase):
                     "please specify 'projectile' explicitly (e.g., 'asteroids', 'comets', or 'generic')."
                 )
 
-        # if this is a brand new uninstantiated projectile, we need to flag it so that it its properties can be set propertly. Otherwise, it should just pass through as is.
-        isfresh = (
-            isinstance(projectile, str)
-            or projectile_velocity is not None
+        has_overrides = (
+            projectile_velocity is not None
             or projectile_angle is not None
             or projectile_direction is not None
             or projectile_location is not None
             or projectile_density is not None
         )
+        if was_instance:
+            if has_overrides:
+                return projectile.new_projectile(
+                    projectile_velocity=projectile_velocity,
+                    projectile_angle=projectile_angle,
+                    projectile_direction=projectile_direction,
+                    projectile_location=projectile_location,
+                    projectile_density=projectile_density,
+                    **kwargs,
+                )
+            return projectile
 
-        projectile = super().maker(
+        proj = super().maker(
             component=projectile,
             projectile_mean_velocity=projectile_mean_velocity,
             projectile_density=projectile_density,
@@ -260,8 +303,8 @@ class Projectile(ComponentBase):
             rng_state=rng_state,
             **kwargs,
         )
-        if isfresh:
-            return projectile.new_projectile(
+        if type(proj).new_projectile is not Projectile.new_projectile:
+            return proj.new_projectile(
                 projectile_velocity=projectile_velocity,
                 projectile_angle=projectile_angle,
                 projectile_direction=projectile_direction,
@@ -269,8 +312,117 @@ class Projectile(ComponentBase):
                 projectile_density=projectile_density,
                 **kwargs,
             )
+        proj._populate_kinematics(
+            projectile_velocity=projectile_velocity,
+            projectile_angle=projectile_angle,
+            projectile_direction=projectile_direction,
+            projectile_location=projectile_location,
+            projectile_density=projectile_density,
+        )
+        return proj
+
+    def _resolve_kinematics(
+        self,
+        projectile_velocity: FloatLike | None = None,
+        projectile_angle: FloatLike | None = None,
+        projectile_direction: FloatLike | None = None,
+        projectile_location: tuple[float, float] | None = None,
+        projectile_density: FloatLike | None = None,
+    ) -> tuple[float, float, float, tuple[float, float], float]:
+        """Resolve and validate `(velocity, angle, direction, location, density)`, drawing missing fields in 1 FFI call."""
+        vel_opt: float | None = None
+        if projectile_velocity is not None:
+            if not isinstance(projectile_velocity, FloatLike):
+                raise TypeError("projectile_velocity must be a numeric value")
+            vel_opt = float(projectile_velocity)
+            if vel_opt < 0.0:
+                raise ValueError("projectile_velocity must be a positive number")
+
+        ang_opt: float | None = None
+        if projectile_angle is not None:
+            v_ang = projectile_angle.item() if isinstance(projectile_angle, np.ndarray) else projectile_angle
+            if not isinstance(v_ang, FloatLike) or isinstance(v_ang, bool):
+                raise TypeError("projectile_angle must be a numeric value")
+            ang_opt = float(v_ang)
+            if ang_opt < 0.0 or ang_opt > 90.0:
+                raise ValueError("projectile_angle must be between 0 and 90 degrees")
+
+        dir_opt: float | None = None
+        if projectile_direction is not None:
+            v_dir = projectile_direction.item() if isinstance(projectile_direction, np.ndarray) else projectile_direction
+            if not isinstance(v_dir, FloatLike):
+                raise TypeError("projectile_direction must be a numeric value")
+            dir_opt = float(v_dir)
+            if dir_opt < 0.0:
+                raise ValueError("projectile_direction must be a positive number")
+
+        loc_opt: tuple[float, float] | None = None
+        if projectile_location is not None:
+            loc_opt = (
+                projectile_location
+                if _is_normalized_lonlat(projectile_location)
+                else validate_and_normalize_location(projectile_location)
+            )
+
+        if projectile_density is None:
+            dens = float(self._density)
         else:
-            return projectile
+            if not isinstance(projectile_density, FloatLike) or isinstance(projectile_density, bool):
+                raise TypeError("projectile_density must be a numeric value")
+            dens = float(projectile_density)
+            if dens <= 0.0:
+                raise ValueError("projectile_density must be a positive number")
+
+        if self._monte_carlo:
+            if vel_opt is None or ang_opt is None or dir_opt is None or loc_opt is None:
+                vel, ang, direc, loc = projectile_bindings.sample_projectile_kinematics(
+                    self.rng,
+                    float(self._mean_velocity),
+                    float(self._target.escape_velocity),
+                    vel_opt,
+                    ang_opt,
+                    dir_opt,
+                    loc_opt,
+                )
+            else:
+                vel, ang, direc, loc = vel_opt, ang_opt, dir_opt, loc_opt
+        else:
+            vel = float(self._mean_velocity) if vel_opt is None else vel_opt
+            ang = (
+                (self._angle if self._angle is not None else float(projectile_bindings.DEFAULT_NOMINAL_ANGLE))
+                if ang_opt is None
+                else ang_opt
+            )
+            direc = (
+                (self._direction if self._direction is not None else float(projectile_bindings.DEFAULT_NOMINAL_DIRECTION))
+                if dir_opt is None
+                else dir_opt
+            )
+            loc = (self._location if self._location is not None else (0.0, 0.0)) if loc_opt is None else loc_opt
+
+        return vel, ang, direc, loc, dens
+
+    def _populate_kinematics(
+        self,
+        projectile_velocity: FloatLike | None = None,
+        projectile_angle: FloatLike | None = None,
+        projectile_direction: FloatLike | None = None,
+        projectile_location: tuple[float, float] | None = None,
+        projectile_density: FloatLike | None = None,
+    ) -> None:
+        """Populate sampled or nominal kinematics in-place on a freshly constructed Projectile."""
+        vel, ang, direc, loc, dens = self._resolve_kinematics(
+            projectile_velocity=projectile_velocity,
+            projectile_angle=projectile_angle,
+            projectile_direction=projectile_direction,
+            projectile_location=projectile_location,
+            projectile_density=projectile_density,
+        )
+        self._velocity = vel
+        self._angle = ang
+        self._direction = direc
+        self._location = loc
+        self._density = dens
 
     def new_projectile(
         self,
@@ -291,7 +443,7 @@ class Projectile(ComponentBase):
         projectile_angle : float, optional
             The impact projectile_angle in degrees. Default is 45.0 degrees if `monte_carlo` is False.
         projectile_direction : float | None
-            The impact projectile_direction in degrees. Default is 0.0 degrees (due North) if `monte_carlo` is False.
+            The impact projectile_direction in degrees. If None, the projectile_direction will be sampled from a distribution if `monte_carlo` is False.
         projectile_location : tuple[float, float] | None
             The projectile_location of the projectile on the target body in (lon, lat) coordinates. If None, the projectile_location will be sampled from a distribution.
         projectile_density : float | None
@@ -304,58 +456,27 @@ class Projectile(ComponentBase):
         Projectile
             A new Projectile instance with updated properties.
         """
-        if projectile_velocity is None:
-            if self.monte_carlo:
-                projectile_velocity = float(
-                    mc.get_random_velocity(
-                        vmean=self.projectile_mean_velocity,
-                        vescape=self.target.escape_velocity,
-                        rng=self.rng,
-                    )[0]
-                )
-            else:
-                projectile_velocity = self.projectile_mean_velocity
-
-        if projectile_angle is None:
-            if self.monte_carlo:
-                projectile_angle = float(mc.get_random_impact_angle(rng=self.rng)[0])
-            elif self.projectile_angle is not None:
-                projectile_angle = self.projectile_angle
-            else:
-                projectile_angle = float(projectile_bindings.DEFAULT_NOMINAL_ANGLE)
-
-        if projectile_direction is None:
-            if self.monte_carlo:
-                projectile_direction = float(mc.get_random_impact_direction(rng=self.rng)[0])
-            elif self.projectile_direction is not None:
-                projectile_direction = self.projectile_direction
-            else:
-                projectile_direction = float(projectile_bindings.DEFAULT_NOMINAL_DIRECTION)
-
-        if projectile_location is None:
-            if self.monte_carlo:
-                projectile_location = mc.get_random_location(rng=self.rng)[0]
-            elif self.projectile_location is not None:
-                projectile_location = self.projectile_location
-            else:
-                projectile_location = (0, 0)
-
-        if projectile_density is None:
-            projectile_density = self.projectile_density
-
-        # Combine the kwargs with the common_args (simdir, rng, etc.), giving common_args priority
-        kwargs = {**kwargs, **vars(self.common_args)}
-
-        return self.__class__(
+        vel, ang, direc, loc, dens = self._resolve_kinematics(
             projectile_velocity=projectile_velocity,
             projectile_angle=projectile_angle,
             projectile_direction=projectile_direction,
             projectile_location=projectile_location,
             projectile_density=projectile_density,
+        )
+
+        # Combine the kwargs with the common_args (simdir, rng, etc.), giving common_args priority
+        merged_kwargs = {**kwargs, **vars(self.common_args)} if kwargs else vars(self.common_args)
+
+        return self.__class__(
+            projectile_velocity=vel,
+            projectile_angle=ang,
+            projectile_direction=direc,
+            projectile_location=loc,
+            projectile_density=dens,
             projectile_mean_velocity=self.projectile_mean_velocity,
             monte_carlo=self.monte_carlo,
             target=self.target,
-            **kwargs,
+            **merged_kwargs,
         )
 
     @parameter
@@ -469,7 +590,7 @@ class Projectile(ComponentBase):
 
     @projectile_location.setter
     def projectile_location(self, value: tuple[float, float]):
-        self._location = validate_and_normalize_location(value)
+        self._location = value if _is_normalized_lonlat(value) else validate_and_normalize_location(value)
 
     @property
     def location(self) -> tuple[float, float]:

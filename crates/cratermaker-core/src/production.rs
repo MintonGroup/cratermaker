@@ -15,7 +15,10 @@
 //! * [`ProductionModel::kuiper_belt`]: the knee-and-elbow Kuiper Belt projectile distribution (Singer et al., 2019;
 //!   Greenstreet et al., 2019).
 
-use crate::montecarlo::{ProductionTable, population_grids, spanning_diameter_range};
+use crate::montecarlo::{
+    ProductionTable, invert_decreasing_1d, population_grids, spanning_diameter_range,
+};
+use crate::rng::{self, sample_weighted, uniform, weighted_sampler};
 use crate::rootfind::{BRENTQ_MAXITER, BRENTQ_RTOL, BrentqResult, brentq};
 use crate::{CratermakerError, Result};
 use ndarray::Array2;
@@ -257,12 +260,20 @@ pub enum ProductionModel {
         coef: Vec<f64>,
         /// Valid polynomial diameter range `(d_min_km, d_max_km)`.
         d_range_km: (f64, f64),
+        /// Precomputed `(10^P(lo), P'(lo))` lower power-law extrapolation anchor.
+        lo_anchor: (f64, f64),
+        /// Precomputed `(10^P(hi), P'(hi) - 5)` upper power-law extrapolation anchor.
+        hi_anchor: (f64, f64),
         /// Exponential chronology amplitude.
         cexp: f64,
         /// Linear chronology coefficient.
         clin: f64,
         /// Exponential chronology decay constant (Gy).
         tau: f64,
+        /// Precomputed `neukum_n1(cexp, clin, tau, 1.0)` denominator for 1 My normalization.
+        n1_1my: f64,
+        /// Precomputed `flux_multiplier * (1000.0 / chronology(1000.0, 0.0)) * 1e-9` factor for `csfd`.
+        csfd_scale: f64,
         /// Multiplicative flux ratio relative to the reference population.
         flux_multiplier: f64,
         /// Whether `coef` parameterizes projectile R-plot (`true`) or crater CSFD (`false`).
@@ -272,6 +283,14 @@ pub enum ProductionModel {
     Robbins {
         /// `(alpha, beta, gamma, delta)` chronology coefficients.
         coef: [f64; 4],
+        /// Precomputed `robbins_n1(&coef, 1.0)` denominator for 1 My normalization.
+        n1_1my: f64,
+        /// Precomputed `robbins_n1(&coef, 1.0) * 1e-6 / neukum_csfd_1gy(1.0)` factor for `csfd`.
+        csfd_scale: f64,
+        /// Precomputed `(10^P(lo), P'(lo))` lower lunar NPF extrapolation anchor.
+        lo_anchor: (f64, f64),
+        /// Precomputed `(10^P(hi), P'(hi) - 5)` upper lunar NPF extrapolation anchor.
+        hi_anchor: (f64, f64),
     },
     /// Constant-rate power-law size-frequency distribution.
     PowerLaw {
@@ -294,6 +313,10 @@ pub enum ProductionModel {
         p_ec: f64,
         /// Target radius (m).
         target_radius: f64,
+        /// Precomputed `p_ec * nj_15 * 1e6 / (4 * pi * target_radius^2)` flux factor (`m^-2 My^-1`).
+        flux_scale: f64,
+        /// Precomputed `(c15, c5, c30, c63)` piecewise continuity factors.
+        branch_consts: [f64; 4],
     },
     /// Singer et al. (2019) / Greenstreet et al. (2019) Kuiper Belt impactor model.
     KuiperBelt {
@@ -359,14 +382,16 @@ fn lookup<T: Copy>(
         })
 }
 
+/// Evaluate `sum_i coef[i] * x^i` via Horner's rule.
+#[inline]
+fn poly_log10_at_x(coef: &[f64], x: f64) -> f64 {
+    coef.iter().rev().fold(0.0, |acc, &c| acc * x + c)
+}
+
 /// log10 N from a polynomial in log10(D/km).
 #[inline]
 fn poly_log10(coef: &[f64], d_km: f64) -> f64 {
-    let x = d_km.log10();
-    coef.iter()
-        .enumerate()
-        .map(|(i, c)| c * x.powi(i as i32))
-        .sum()
+    poly_log10_at_x(coef, d_km.log10())
 }
 
 /// Neukum's chronology N(D > 1 km) per km² at an age in My: Cexp (exp(t / tau) - 1) + Clin t, with t in Gy.
@@ -379,37 +404,59 @@ fn neukum_n1(cexp: f64, clin: f64, tau: f64, age_my: f64) -> f64 {
 #[inline]
 fn robbins_n1(c: &[f64; 4], age_my: f64) -> f64 {
     let t = age_my * 1e-3;
-    c[0] * ((t / (1.0 / c[1])).exp() - 1.0) + c[2] * t + c[3] * t * t
+    c[0] * ((t * c[1]).exp() - 1.0) + c[2] * t + c[3] * t * t
 }
 
-/// The slope d(log10 N) / d(log10 D) of a polynomial in log10(D/km).
+/// Evaluate `sum_{i >= 1} i * coef[i] * x^(i - 1)` via Horner's rule.
 #[inline]
-fn poly_log10_slope(coef: &[f64], d_km: f64) -> f64 {
-    let x = d_km.log10();
+fn poly_log10_slope_at_x(coef: &[f64], x: f64) -> f64 {
     coef.iter()
         .enumerate()
         .skip(1)
-        .map(|(i, c)| i as f64 * c * x.powi(i as i32 - 1))
-        .sum()
+        .rev()
+        .fold(0.0, |acc, (i, &c)| acc * x + (i as f64) * c)
+}
+
+#[inline]
+fn neukum_anchors(coef: &[f64], (lo, hi): (f64, f64)) -> ((f64, f64), (f64, f64)) {
+    let x_lo = lo.log10();
+    let x_hi = hi.log10();
+    let lo_anchor = (
+        10f64.powf(poly_log10_at_x(coef, x_lo)),
+        poly_log10_slope_at_x(coef, x_lo),
+    );
+    let hi_anchor = (
+        10f64.powf(poly_log10_at_x(coef, x_hi)),
+        poly_log10_slope_at_x(coef, x_hi) - 5.0,
+    );
+    (lo_anchor, hi_anchor)
+}
+
+#[inline]
+fn neukum_csfd_1gy_anchored(
+    coef: &[f64],
+    (lo, hi): (f64, f64),
+    lo_anchor: (f64, f64),
+    hi_anchor: (f64, f64),
+    d_km: f64,
+) -> f64 {
+    if d_km < lo {
+        lo_anchor.0 * (d_km / lo).powf(lo_anchor.1)
+    } else if d_km > hi {
+        hi_anchor.0 * (d_km / hi).powf(hi_anchor.1)
+    } else {
+        10f64.powf(poly_log10(coef, d_km))
+    }
 }
 
 /// The Neukum size distribution at 1 Gy (per km², D in km), extrapolated as power laws outside its valid range.
 ///
 /// Each extrapolation continues the polynomial from the end of the range with the polynomial's value and slope there,
 /// and the upper branch is steepened by 5 to keep anomalously large craters from forming.
+#[cfg_attr(not(test), allow(dead_code))]
 fn neukum_csfd_1gy(coef: &[f64], (lo, hi): (f64, f64), d_km: f64) -> f64 {
-    if d_km < lo {
-        let (a, p) = (10f64.powf(poly_log10(coef, lo)), poly_log10_slope(coef, lo));
-        a * (d_km / lo).powf(p)
-    } else if d_km > hi {
-        let (a, p) = (
-            10f64.powf(poly_log10(coef, hi)),
-            poly_log10_slope(coef, hi) - 5.0,
-        );
-        a * (d_km / hi).powf(p)
-    } else {
-        10f64.powf(poly_log10(coef, d_km))
-    }
+    let (lo_anchor, hi_anchor) = neukum_anchors(coef, (lo, hi));
+    neukum_csfd_1gy_anchored(coef, (lo, hi), lo_anchor, hi_anchor, d_km)
 }
 
 /// The cumulative number larger than `d_km` from an R-plot function, integrated in steps of √2 in diameter up to 10⁶ km.
@@ -469,12 +516,23 @@ impl ProductionModel {
         } else {
             NEUKUM_CEXP_MOON * clin / clin_moon
         };
+        let d_range_km = (d_range_m.0 * 1e-3, d_range_m.1 * 1e-3);
+        let (lo_anchor, hi_anchor) = neukum_anchors(coef, d_range_km);
+        let tau = NEUKUM_TAU;
+        let n1_1my = neukum_n1(cexp, clin, tau, 1.0);
+        let chron_1gy =
+            (neukum_n1(cexp, clin, tau, 1000.0) - neukum_n1(cexp, clin, tau, 0.0)) / n1_1my;
+        let csfd_scale = flux_multiplier * (1000.0 / chron_1gy) * 1e-9;
         Ok(ProductionModel::Neukum {
             coef: coef.to_vec(),
-            d_range_km: (d_range_m.0 * 1e-3, d_range_m.1 * 1e-3),
+            d_range_km,
+            lo_anchor,
+            hi_anchor,
             cexp,
             clin,
-            tau: NEUKUM_TAU,
+            tau,
+            n1_1my,
+            csfd_scale,
             flux_multiplier,
             projectile,
         })
@@ -491,7 +549,18 @@ impl ProductionModel {
     /// The Robbins (2014) lunar chronology with the lunar Neukum size distribution: fit "quadratic" or "linear".
     pub fn robbins(fit: &str) -> Result<Self> {
         let (_, coef) = lookup(&ROBBINS_FITS, fit, "Robbins fit")?;
-        Ok(ProductionModel::Robbins { coef })
+        let range = (10.0e-3, 1000.0);
+        let (lo_anchor, hi_anchor) = neukum_anchors(&NEUKUM_MOON, range);
+        let n1_1my = robbins_n1(&coef, 1.0);
+        let neukum_1km = neukum_csfd_1gy_anchored(&NEUKUM_MOON, range, lo_anchor, hi_anchor, 1.0);
+        let csfd_scale = n1_1my * 1e-6 / neukum_1km;
+        Ok(ProductionModel::Robbins {
+            coef,
+            n1_1my,
+            csfd_scale,
+            lo_anchor,
+            hi_anchor,
+        })
     }
 
     /// A power law N(>D) = n1_coef D^slope per m² per My (D in m), with a constant impact rate.
@@ -527,12 +596,19 @@ impl ProductionModel {
                 "the target radius must be positive".into(),
             ));
         }
+        let c15 = (5.0f64 / 1.5).powf(0.8);
+        let c5 = (1.5f64 / 5.0).powf(1.7);
+        let c30 = c5 * (5.0f64 / 30.0).powf(2.5);
+        let c63 = c30 * (30.0f64 / 6.3).powf(3.2);
+        let flux_scale = p_ec * nj_15 * 1.0e6 / (4.0 * PI * target_radius * target_radius);
         Ok(ProductionModel::Zahnle {
             case,
             decay,
             nj_15,
             p_ec,
             target_radius,
+            flux_scale,
+            branch_consts: [c15, c5, c30, c63],
         })
     }
 
@@ -573,7 +649,7 @@ impl ProductionModel {
     /// Exponential chronology decay time constant `tau = 1 / beta` (Gy) for [`ProductionModel::Robbins`].
     pub fn robbins_tau(&self) -> Option<f64> {
         match self {
-            ProductionModel::Robbins { coef } => Some(1.0 / coef[1]),
+            ProductionModel::Robbins { coef, .. } => Some(1.0 / coef[1]),
             _ => None,
         }
     }
@@ -582,7 +658,7 @@ impl ProductionModel {
     pub fn coefficients(&self) -> Option<&[f64]> {
         match self {
             ProductionModel::Neukum { coef, .. } => Some(coef.as_slice()),
-            ProductionModel::Robbins { coef } => Some(coef.as_slice()),
+            ProductionModel::Robbins { coef, .. } => Some(coef.as_slice()),
             _ => None,
         }
     }
@@ -616,6 +692,7 @@ impl ProductionModel {
                 tau,
                 flux_multiplier,
                 projectile,
+                ..
             } => {
                 out.sfd_coef = Some(coef.clone());
                 out.sfd_range_m = Some((d_range_km.0 * 1.0e3, d_range_km.1 * 1.0e3));
@@ -625,7 +702,7 @@ impl ProductionModel {
                 out.flux_multiplier = Some(*flux_multiplier);
                 out.projectile = Some(*projectile);
             }
-            ProductionModel::Robbins { coef } => {
+            ProductionModel::Robbins { coef, .. } => {
                 out.cexp = Some(coef[0]);
                 out.tau = Some(1.0 / coef[1]);
                 out.clin = Some(coef[2]);
@@ -694,14 +771,18 @@ impl ProductionModel {
     pub fn chronology(&self, time_start: f64, time_end: f64) -> f64 {
         match self {
             ProductionModel::Neukum {
-                cexp, clin, tau, ..
+                cexp,
+                clin,
+                tau,
+                n1_1my,
+                ..
             } => {
                 (neukum_n1(*cexp, *clin, *tau, time_start)
                     - neukum_n1(*cexp, *clin, *tau, time_end))
-                    / neukum_n1(*cexp, *clin, *tau, 1.0)
+                    / n1_1my
             }
-            ProductionModel::Robbins { coef } => {
-                (robbins_n1(coef, time_start) - robbins_n1(coef, time_end)) / robbins_n1(coef, 1.0)
+            ProductionModel::Robbins { coef, n1_1my, .. } => {
+                (robbins_n1(coef, time_start) - robbins_n1(coef, time_end)) / n1_1my
             }
             ProductionModel::PowerLaw { .. } => time_start - time_end,
             ProductionModel::Zahnle { decay, .. } | ProductionModel::KuiperBelt { decay, .. } => {
@@ -724,89 +805,221 @@ impl ProductionModel {
             ProductionModel::Neukum {
                 coef,
                 d_range_km,
-                flux_multiplier,
+                lo_anchor,
+                hi_anchor,
+                csfd_scale,
                 projectile,
                 ..
             } => {
-                // Cratermaker's reference age is 1 My, not 1 Gy: this makes the value at 1 Gy exactly the Neukum value
-                let age_norm = 1000.0 / self.chronology(1000.0, 0.0);
                 let n = if *projectile {
-                    r_to_csfd(|d| neukum_csfd_1gy(coef, *d_range_km, d), d_km)
-                        * NEUKUM_PROJECTILE_RNORM
+                    r_to_csfd(
+                        |d| neukum_csfd_1gy_anchored(coef, *d_range_km, *lo_anchor, *hi_anchor, d),
+                        d_km,
+                    ) * NEUKUM_PROJECTILE_RNORM
                 } else {
-                    neukum_csfd_1gy(coef, *d_range_km, d_km)
+                    neukum_csfd_1gy_anchored(coef, *d_range_km, *lo_anchor, *hi_anchor, d_km)
                 };
-                n * flux_multiplier * age_norm * 1e-9 // from per Gy per km² to per My per m²
+                n * csfd_scale
             }
-            ProductionModel::Robbins { coef } => {
-                // The lunar Neukum shape, normalized to Robbins' N(1 km) at 1 My
-                let range = (10.0e-3, 1000.0);
-                neukum_csfd_1gy(&NEUKUM_MOON, range, d_km)
-                    / neukum_csfd_1gy(&NEUKUM_MOON, range, 1.0)
-                    * robbins_n1(coef, 1.0)
-                    * 1e-6
+            ProductionModel::Robbins {
+                csfd_scale,
+                lo_anchor,
+                hi_anchor,
+                ..
+            } => {
+                neukum_csfd_1gy_anchored(
+                    &NEUKUM_MOON,
+                    (10.0e-3, 1000.0),
+                    *lo_anchor,
+                    *hi_anchor,
+                    d_km,
+                ) * csfd_scale
             }
             ProductionModel::PowerLaw { n1_coef, slope, .. } => n1_coef * diameter.powf(*slope),
             ProductionModel::Zahnle {
                 case,
-                nj_15: nj,
-                p_ec,
-                target_radius,
+                flux_scale,
+                branch_consts: [c15, c5, c30, c63],
                 ..
             } => {
-                let rate_j = match case {
+                let shape = match case {
                     // Eq. 14
                     ZahnleCase::A => {
-                        let c5 = (1.5f64 / 5.0).powf(1.7);
-                        let c30 = c5 * (5.0f64 / 30.0).powf(2.5);
                         if d_km < 1.5 {
-                            nj * (d_km / 1.5).powf(-1.0)
+                            1.5 / d_km
                         } else if d_km < 5.0 {
-                            nj * (d_km / 1.5).powf(-1.7)
+                            (d_km / 1.5).powf(-1.7)
                         } else if d_km < 30.0 {
-                            nj * c5 * (d_km / 5.0).powf(-2.5)
+                            c5 * (d_km / 5.0).powf(-2.5)
                         } else {
-                            nj * c30 * (d_km / 30.0).powf(-3.2)
+                            c30 * (d_km / 30.0).powf(-3.2)
                         }
                     }
                     // Eq. 15
                     ZahnleCase::B => {
-                        let c15 = (5.0f64 / 1.5).powf(0.8);
-                        let c5 = (1.5f64 / 5.0).powf(1.7);
-                        let c30 = c5 * (5.0f64 / 30.0).powf(2.5);
                         if d_km < 1.5 {
-                            nj * c15 * (d_km / 1.5).powf(-1.7)
+                            c15 * (d_km / 1.5).powf(-1.7)
                         } else if d_km < 30.0 {
-                            nj * c5 * (d_km / 5.0).powf(-2.5)
+                            c5 * (d_km / 5.0).powf(-2.5)
                         } else {
-                            nj * c30 * (d_km / 30.0).powf(-3.2)
+                            c30 * (d_km / 30.0).powf(-3.2)
                         }
                     }
                     // Eq. 16
                     ZahnleCase::C => {
-                        let c30 = (1.5f64 / 5.0).powf(1.7) * (5.0f64 / 30.0).powf(2.5);
-                        let c63 = c30 * (30.0f64 / 6.3).powf(3.2);
                         if d_km < 6.3 {
-                            nj * c63 * (d_km / 6.3).powf(-2.5)
+                            c63 * (d_km / 6.3).powf(-2.5)
                         } else {
-                            nj * c30 * (d_km / 30.0).powf(-3.2)
+                            c30 * (d_km / 30.0).powf(-3.2)
                         }
                     }
                 };
-                p_ec * rate_j * 1.0e6 / (4.0 * PI * target_radius * target_radius)
+                flux_scale * shape
             }
             ProductionModel::KuiperBelt { elbow_flux, .. } => {
                 // A continuous broken power law with slopes 0.75 (d <= 2 km), 2.0 (2 < d <= 100 km) and 4.0 (d > 100 km)
-                let knee = elbow_flux * (100.0f64 / 2.0).powf(-2.0);
                 if d_km <= 2.0 {
-                    elbow_flux * (d_km / 2.0).powf(-0.75)
+                    elbow_flux * (d_km * 0.5).powf(-0.75)
                 } else if d_km <= 100.0 {
-                    elbow_flux * (d_km / 2.0).powf(-2.0)
+                    let r = 2.0 / d_km;
+                    elbow_flux * r * r
                 } else {
-                    knee * (d_km / 100.0).powf(-4.0)
+                    let knee = elbow_flux * 4.0e-4;
+                    let r = 100.0 / d_km;
+                    let r2 = r * r;
+                    knee * r2 * r2
                 }
             }
         }
+    }
+
+    /// Differential cumulative density `-dN(>D)/d(ln D)` (`>= 0`, per m²) over the last 1 My.
+    pub fn csfd_dn_dln_d(&self, diameter: f64) -> f64 {
+        if !(diameter > 0.0 && diameter.is_finite()) {
+            return f64::NAN;
+        }
+        match self {
+            ProductionModel::PowerLaw { n1_coef, slope, .. } => {
+                (-slope * n1_coef * diameter.powf(*slope)).max(0.0)
+            }
+            ProductionModel::Neukum {
+                coef,
+                d_range_km,
+                lo_anchor,
+                hi_anchor,
+                csfd_scale,
+                projectile: false,
+                ..
+            } => {
+                let d_km = diameter * 1e-3;
+                let (n_1gy, slope) = if d_km < d_range_km.0 {
+                    (
+                        lo_anchor.0 * (d_km / d_range_km.0).powf(lo_anchor.1),
+                        lo_anchor.1,
+                    )
+                } else if d_km > d_range_km.1 {
+                    (
+                        hi_anchor.0 * (d_km / d_range_km.1).powf(hi_anchor.1),
+                        hi_anchor.1,
+                    )
+                } else {
+                    let x = d_km.log10();
+                    (
+                        10f64.powf(poly_log10_at_x(coef, x)),
+                        poly_log10_slope_at_x(coef, x),
+                    )
+                };
+                (-slope * n_1gy * csfd_scale).max(0.0)
+            }
+            ProductionModel::Robbins {
+                lo_anchor,
+                hi_anchor,
+                csfd_scale,
+                ..
+            } => {
+                let d_km = diameter * 1e-3;
+                let (lo, hi) = (10.0e-3, 1000.0);
+                let (n_1gy, slope) = if d_km < lo {
+                    (lo_anchor.0 * (d_km / lo).powf(lo_anchor.1), lo_anchor.1)
+                } else if d_km > hi {
+                    (hi_anchor.0 * (d_km / hi).powf(hi_anchor.1), hi_anchor.1)
+                } else {
+                    let x = d_km.log10();
+                    (
+                        10f64.powf(poly_log10_at_x(&NEUKUM_MOON, x)),
+                        poly_log10_slope_at_x(&NEUKUM_MOON, x),
+                    )
+                };
+                (-slope * n_1gy * csfd_scale).max(0.0)
+            }
+            ProductionModel::Zahnle { case, .. } => {
+                let d_km = diameter * 1e-3;
+                let slope = match case {
+                    ZahnleCase::A => {
+                        if d_km < 1.5 {
+                            1.0
+                        } else if d_km < 5.0 {
+                            1.7
+                        } else if d_km < 30.0 {
+                            2.5
+                        } else {
+                            3.2
+                        }
+                    }
+                    ZahnleCase::B => {
+                        if d_km < 1.5 {
+                            1.7
+                        } else if d_km < 30.0 {
+                            2.5
+                        } else {
+                            3.2
+                        }
+                    }
+                    ZahnleCase::C => {
+                        if d_km < 6.3 {
+                            2.5
+                        } else {
+                            3.2
+                        }
+                    }
+                };
+                (slope * self.csfd(diameter)).max(0.0)
+            }
+            ProductionModel::KuiperBelt { .. } => {
+                let d_km = diameter * 1e-3;
+                let slope = if d_km <= 2.0 {
+                    0.75
+                } else if d_km <= 100.0 {
+                    2.0
+                } else {
+                    4.0
+                };
+                (slope * self.csfd(diameter)).max(0.0)
+            }
+            ProductionModel::Neukum {
+                projectile: true, ..
+            } => {
+                const H: f64 = 1.0e-4;
+                let lo = self.csfd(diameter * (-H).exp());
+                let hi = self.csfd(diameter * H.exp());
+                ((lo - hi) / (2.0 * H)).max(0.0)
+            }
+        }
+    }
+
+    /// Differential cumulative density `-dN(>D)/d(ln D)` (`>= 0`, per m²) formed between `time_start` and `time_end` (My).
+    #[inline]
+    pub fn dn_dln_d(&self, diameter: f64, time_start: f64, time_end: f64) -> f64 {
+        let base = self.csfd_dn_dln_d(diameter);
+        if base.is_nan() {
+            return f64::NAN;
+        }
+        (base * self.chronology(time_start, time_end)).max(0.0)
+    }
+
+    /// Batch evaluation of [`Self::csfd_dn_dln_d`] over a slice of diameters (m).
+    pub fn csfd_dn_dln_d_slice(&self, diameters: &[f64]) -> Vec<f64> {
+        diameters.iter().map(|&d| self.csfd_dn_dln_d(d)).collect()
     }
 
     /// The cumulative number larger than `diameter` (m) per m² formed between `time_start` and `time_end` (My).
@@ -933,8 +1146,7 @@ impl ProductionModel {
         ProductionTable::new(times, &diameters, cumulative)
     }
 
-    /// Formation times between `time_end` and `time_start` (My) of craters of the given diameters (m), in their order
-    /// ([`ProductionTable::sample_times`]).
+    /// Formation times between `time_end` and `time_start` (My) of craters of the given diameters (m), in their order.
     pub fn sample_times<R: Rng + ?Sized>(
         &self,
         rng: &mut R,
@@ -946,12 +1158,47 @@ impl ProductionModel {
             return Ok(Vec::new());
         }
         let (dmin, dmax) = spanning_diameter_range(diameters)?;
-        self.table(time_start, time_end, dmin, dmax)?
-            .sample_times(rng, diameters)
+        let (times, grid_diameters) = population_grids(time_start, time_end, dmin, dmax)?;
+        let lo = grid_diameters[0];
+        let hi = *grid_diameters.last().unwrap();
+        let c_lo = self.csfd(lo);
+        let c_hi = self.csfd(hi);
+        if !(c_lo.is_finite() && c_hi.is_finite() && c_lo > c_hi) {
+            return Err(CratermakerError::InvalidInput(format!(
+                "no craters of diameter {} form between the times",
+                diameters[0]
+            )));
+        }
+        let chron_weights: Vec<f64> = times
+            .windows(2)
+            .map(|w| self.chronology(w[1], w[0]))
+            .collect();
+        let sampler = weighted_sampler(&chron_weights).map_err(|_| {
+            CratermakerError::InvalidInput(format!(
+                "no craters of diameter {} form between the times",
+                diameters[0]
+            ))
+        })?;
+        diameters
+            .iter()
+            .map(|&d| {
+                if !(d >= lo && d <= hi) {
+                    return Err(CratermakerError::InvalidInput(format!(
+                        "diameter {d} is outside the table ({lo}, {hi})"
+                    )));
+                }
+                let k = sample_weighted(rng, &sampler);
+                Ok(uniform(rng, times[k], times[k + 1]))
+            })
+            .collect()
     }
 
     /// A random population formed on `area` m² between `time_start` and `time_end` (My), with diameters (m) in
     /// `diameter_range` ([`ProductionTable::sample`]). Returns the diameters and times, from oldest to youngest.
+    ///
+    /// Uses a separable 1D fast path: checks the expected Poisson count first (returning immediately with zero
+    /// allocations when `count == 0`) and samples directly from 1D `chronology[1000]` and `csfd[50]` arrays when
+    /// `count > 0`, producing identical RNG draws and diameters to [`ProductionTable::sample`].
     pub fn sample<R: Rng + ?Sized>(
         &self,
         rng: &mut R,
@@ -966,11 +1213,63 @@ impl ProductionModel {
                 "Diameter range invalid: ({dmin}, {dmax})"
             )));
         }
-        if dmax == dmin || time_start <= time_end {
+        if !time_start.is_finite() || !time_end.is_finite() {
+            return Err(CratermakerError::InvalidInput(format!(
+                "time_start ({time_start}) and time_end ({time_end}) must be finite"
+            )));
+        }
+        if !(area >= 0.0 && area.is_finite()) {
+            return Err(CratermakerError::InvalidInput(format!(
+                "area must be finite and non-negative, got {area}"
+            )));
+        }
+        if dmax == dmin || time_start <= time_end || area == 0.0 {
             return Ok((Vec::new(), Vec::new()));
         }
-        self.table(time_start, time_end, dmin, dmax)?
-            .sample(rng, area)
+        let c_min = self.csfd(dmin);
+        let c_max = self.csfd(dmax);
+        let chron_total = self.chronology(time_start, time_end);
+        if !(c_min >= 0.0
+            && c_min.is_finite()
+            && c_max >= 0.0
+            && c_max.is_finite()
+            && chron_total >= 0.0
+            && chron_total.is_finite())
+        {
+            return Err(CratermakerError::InvalidInput(
+                "the cumulative numbers must be finite and non-negative".into(),
+            ));
+        }
+        if c_max > c_min {
+            return Err(CratermakerError::InvalidInput(
+                "the cumulative number must not increase with diameter".into(),
+            ));
+        }
+        let span = c_min - c_max;
+        let expected = span * chron_total * area;
+        let n = rng::poisson(rng, expected)? as usize;
+        if n == 0 {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let (times, diameters) = population_grids(time_start, time_end, dmin, dmax)?;
+        let csfd: Vec<f64> = diameters.iter().map(|&d| self.csfd(d)).collect();
+        let log_d: Vec<f64> = diameters.iter().map(|&d| d.ln()).collect();
+        let weights: Vec<f64> = times
+            .windows(2)
+            .map(|w| span * self.chronology(w[1], w[0]))
+            .collect();
+        let sampler = weighted_sampler(&weights)?;
+        let last = csfd.len() - 1;
+        let mut population: Vec<(f64, f64)> = (0..n)
+            .map(|_| {
+                let k = sample_weighted(rng, &sampler);
+                let target = csfd[last] + rng::random(rng) * (csfd[0] - csfd[last]);
+                let d = invert_decreasing_1d(&log_d, &csfd, target);
+                (d, uniform(rng, times[k], times[k + 1]))
+            })
+            .collect();
+        population.sort_by(|a, b| b.1.total_cmp(&a.1));
+        Ok(population.into_iter().unzip())
     }
 }
 
@@ -1078,5 +1377,49 @@ mod tests {
         let (d, t) = m.sample(&mut rng, 2.0, 0.0, (10.0, 1000.0), 1e6).unwrap();
         assert_eq!(d.len(), t.len());
         assert!(t.windows(2).all(|w| w[0] >= w[1]));
+    }
+
+    #[test]
+    fn dn_dln_d_matches_symmetric_finite_difference_and_separable_sample_matches_table() {
+        let models = [
+            ProductionModel::neukum("Moon").unwrap(),
+            ProductionModel::neukum("Mars").unwrap(),
+            ProductionModel::neukum("Projectile").unwrap(),
+            ProductionModel::robbins("quadratic").unwrap(),
+            ProductionModel::power_law(5.429e-3, -3.155, false).unwrap(),
+            ProductionModel::zahnle("Europa", ZahnleCase::A, true, 0.005, 1.56e6).unwrap(),
+            ProductionModel::kuiper_belt("Pluto", true).unwrap(),
+        ];
+        let h = 1.0e-5_f64;
+        for m in &models {
+            for &d in &[2.0, 50.0, 800.0, 10_000.0, 2.5e6] {
+                let got = m.csfd_dn_dln_d(d);
+                let fd = (m.csfd(d * (-h).exp()) - m.csfd(d * h.exp())).max(0.0) / (2.0 * h);
+                assert!(
+                    (got - fd).abs() <= 1e-7 * fd.max(1e-300),
+                    "{m:?} d={d}: got={got} fd={fd}"
+                );
+                let got_t = m.dn_dln_d(d, 3500.0, 500.0);
+                let fd_t = fd * m.chronology(3500.0, 500.0);
+                assert!(
+                    (got_t - fd_t).abs() <= 1e-7 * fd_t.max(1e-300),
+                    "{m:?} d={d}: got_t={got_t} fd_t={fd_t}"
+                );
+            }
+
+            // Separable 1D sample matches full 2D ProductionTable::sample
+            let mut rng_1d = new_rng(Some(21), 0);
+            let mut rng_2d = new_rng(Some(21), 0);
+            let (d1, t1) = m
+                .sample(&mut rng_1d, 500.0, 0.0, (100.0, 1e4), 1e9)
+                .unwrap();
+            let tbl = m.table(500.0, 0.0, 100.0, 1e4).unwrap();
+            let (d2, t2) = tbl.sample(&mut rng_2d, 1e9).unwrap();
+            assert_eq!(d1.len(), d2.len());
+            for (a, b) in d1.iter().zip(&d2) {
+                assert!((a - b).abs() <= 1e-12 * b.abs(), "{a} vs {b}");
+            }
+            assert_eq!(t1, t2);
+        }
     }
 }

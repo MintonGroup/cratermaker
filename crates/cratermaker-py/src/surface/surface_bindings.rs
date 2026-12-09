@@ -1,11 +1,21 @@
 //! PyO3 bindings for surface diffusion, slope collapse, spherical geodesy, noise, and local region extraction.
 
 use crate::convert::{getattr_optional, to_py_err};
+use crate::surface::grid_bindings::PySurfaceGridHandle;
+use cratermaker_core::surface::diffusion::{DiffusionTopology, apply_diffusion_step_with_topology};
+use cratermaker_core::surface::region::{
+    ExtractedRegionIndices, extract_region_indices_batch, prepare_regions_with_metrics_batch,
+};
+use cratermaker_core::surface::slope::{
+    compute_slope_with_topology, slope_collapse_field_with_topology,
+    slope_collapse_step_with_topology,
+};
 use numpy::ndarray::Array1;
 use numpy::{PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PySlice;
+use std::sync::Arc;
 
 type FloatTriple<'py> = (
     Bound<'py, PyArray1<f64>>,
@@ -36,6 +46,42 @@ type PreparedRegion<'py> = (
     ProjectedCoords<'py>,
     ProjectedCoords<'py>,
 );
+type RegionMetrics<'py> = (
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+);
+type PreparedRegionWithMetrics<'py> = (
+    PyLocalConnectivity<'py>,
+    ProjectedCoords<'py>,
+    ProjectedCoords<'py>,
+    RegionMetrics<'py>,
+);
+
+/// Cached [`DiffusionTopology`] handle reusable across repeated diffusion and slope-collapse calls on a fixed region.
+#[pyclass(
+    name = "DiffusionTopology",
+    module = "cratermaker.bindings.surface_bindings"
+)]
+pub struct PyDiffusionTopology {
+    pub inner: Arc<DiffusionTopology>,
+}
+
+/// Prebuild and cache a [`PyDiffusionTopology`] (incidence CSR, `unit_dt_max`, and lazy gradient stencils) for `region`.
+#[pyfunction]
+pub fn build_diffusion_topology<'py>(
+    py: Python<'py>,
+    region: Bound<'py, PyAny>,
+) -> PyResult<PyDiffusionTopology> {
+    let region_py = PyReadonlyLocalSurface::from_py(&region)?;
+    let region_v = region_py.as_views();
+    let topo = py.detach(|| DiffusionTopology::new(&region_v));
+    Ok(PyDiffusionTopology {
+        inner: Arc::new(topo),
+    })
+}
 
 fn local_connectivity_to_py<'py>(
     py: Python<'py>,
@@ -181,23 +227,57 @@ impl<'py> PyReadonlyLocalSurface<'py> {
 ///
 /// A NumPy array of shape `(n_face,)` giving the change in `face_variable` per face of the local mesh for this update step.
 #[pyfunction]
-#[pyo3(signature = (face_kappa, face_variable, region, composition=None))]
+#[pyo3(signature = (face_kappa, face_variable, region, composition=None, grid_handle=None, radius=None, topology=None))]
+#[allow(clippy::too_many_arguments)]
 pub fn apply_diffusion<'py>(
     py: Python<'py>,
     face_kappa: PyReadonlyArray1<'py, f64>,
     face_variable: PyReadonlyArray1<'py, f64>,
     region: Bound<'py, PyAny>,
     composition: Option<&Bound<'py, crate::subsurface::PyCompositionStack>>,
+    grid_handle: Option<&PySurfaceGridHandle>,
+    radius: Option<f64>,
+    topology: Option<&PyDiffusionTopology>,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-    let region_py = PyReadonlyLocalSurface::from_py(&region)?;
-    let region_v = region_py.as_views();
     let face_kappa_v = face_kappa.as_array();
     let face_variable_v = face_variable.as_array();
     let mut comp_guard = composition.map(|c| c.try_borrow_mut()).transpose()?;
     let comp_ref = comp_guard.as_deref_mut().map(|c| &mut c.inner);
 
-    let result = py
-        .detach(|| {
+    if let (Some(handle), Some(r)) = (grid_handle, radius) {
+        let result = py
+            .detach(|| {
+                let metrics = handle.metrics_for_radius(r);
+                let topo = metrics.topology(&handle.grid);
+                let view = metrics.as_global_view(&handle.grid, face_variable_v);
+                apply_diffusion_step_with_topology(
+                    face_kappa_v,
+                    face_variable_v,
+                    &view,
+                    topo,
+                    comp_ref,
+                )
+            })
+            .map_err(to_py_err)?;
+        return Ok(PyArray1::from_owned_array(py, result));
+    }
+
+    let region_py = PyReadonlyLocalSurface::from_py(&region)?;
+    let region_v = region_py.as_views();
+    let result = if let Some(topo) = topology {
+        let topo_ref = &topo.inner;
+        py.detach(|| {
+            apply_diffusion_step_with_topology(
+                face_kappa_v,
+                face_variable_v,
+                &region_v,
+                topo_ref,
+                comp_ref,
+            )
+        })
+        .map_err(to_py_err)?
+    } else {
+        py.detach(|| {
             cratermaker_core::surface::apply_diffusion_step(
                 face_kappa_v,
                 face_variable_v,
@@ -205,7 +285,8 @@ pub fn apply_diffusion<'py>(
                 comp_ref,
             )
         })
-        .map_err(to_py_err)?;
+        .map_err(to_py_err)?
+    };
 
     Ok(PyArray1::from_owned_array(py, result))
 }
@@ -244,52 +325,119 @@ pub fn compute_azimuthal_gradient<'py>(
 
 /// Computes the square root of the maximum squared slope at each face in a surface mesh.
 #[pyfunction]
+#[pyo3(signature = (region, grid_handle=None, radius=None, topology=None))]
 pub fn compute_slope<'py>(
     py: Python<'py>,
     region: Bound<'py, PyAny>,
+    grid_handle: Option<&PySurfaceGridHandle>,
+    radius: Option<f64>,
+    topology: Option<&PyDiffusionTopology>,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    if let (Some(handle), Some(r)) = (grid_handle, radius) {
+        let face_elev: PyReadonlyArray1<'py, f64> = region.getattr("face_elevation")?.extract()?;
+        let elev_v = face_elev.as_array();
+        let result = py
+            .detach(|| {
+                let metrics = handle.metrics_for_radius(r);
+                let topo = metrics.topology(&handle.grid);
+                let view = metrics.as_global_view(&handle.grid, elev_v);
+                compute_slope_with_topology(&view, Some(topo))
+            })
+            .map_err(to_py_err)?;
+        return Ok(PyArray1::from_owned_array(py, result));
+    }
+
     let region_py = PyReadonlyLocalSurface::from_py(&region)?;
     let region_v = region_py.as_views();
+    let topo_opt = topology.map(|t| &*t.inner);
     let result = py
-        .detach(|| cratermaker_core::surface::compute_slope(&region_v))
+        .detach(|| compute_slope_with_topology(&region_v, topo_opt))
         .map_err(to_py_err)?;
     Ok(PyArray1::from_owned_array(py, result))
 }
 
 /// Collapses slopes steeper than `critical_slope` over a local region, optionally transporting subsurface materials.
 #[pyfunction]
-#[pyo3(signature = (critical_slope, region, composition=None))]
+#[pyo3(signature = (critical_slope, region, composition=None, grid_handle=None, radius=None, topology=None))]
 pub fn slope_collapse<'py>(
     py: Python<'py>,
     critical_slope: f64,
     region: Bound<'py, PyAny>,
     composition: Option<&Bound<'py, crate::subsurface::PyCompositionStack>>,
+    grid_handle: Option<&PySurfaceGridHandle>,
+    radius: Option<f64>,
+    topology: Option<&PyDiffusionTopology>,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-    let region_py = PyReadonlyLocalSurface::from_py(&region)?;
-    let region_v = region_py.as_views();
     let mut comp_guard = composition.map(|c| c.try_borrow_mut()).transpose()?;
     let comp_ref = comp_guard.as_deref_mut().map(|c| &mut c.inner);
-    let result = py
-        .detach(|| {
+
+    if let (Some(handle), Some(r)) = (grid_handle, radius) {
+        let face_elev: PyReadonlyArray1<'py, f64> = region.getattr("face_elevation")?.extract()?;
+        let elev_v = face_elev.as_array();
+        let result = py
+            .detach(|| {
+                let metrics = handle.metrics_for_radius(r);
+                let topo = metrics.topology(&handle.grid);
+                let view = metrics.as_global_view(&handle.grid, elev_v);
+                slope_collapse_step_with_topology(critical_slope, &view, topo, comp_ref)
+            })
+            .map_err(to_py_err)?;
+        return Ok(PyArray1::from_owned_array(py, result));
+    }
+
+    let region_py = PyReadonlyLocalSurface::from_py(&region)?;
+    let region_v = region_py.as_views();
+    let result = if let Some(topo) = topology {
+        let topo_ref = &topo.inner;
+        py.detach(|| {
+            slope_collapse_step_with_topology(critical_slope, &region_v, topo_ref, comp_ref)
+        })
+        .map_err(to_py_err)?
+    } else {
+        py.detach(|| {
             cratermaker_core::surface::slope_collapse_step(critical_slope, &region_v, comp_ref)
         })
-        .map_err(to_py_err)?;
+        .map_err(to_py_err)?
+    };
     Ok(PyArray1::from_owned_array(py, result))
 }
 
 /// Collapses slopes steeper than a per-face critical slope array, returning the change in face elevation.
 #[pyfunction]
+#[pyo3(signature = (critical_slope, region, grid_handle=None, radius=None, topology=None))]
 pub fn slope_collapse_field<'py>(
     py: Python<'py>,
     critical_slope: PyReadonlyArray1<'py, f64>,
     region: Bound<'py, PyAny>,
+    grid_handle: Option<&PySurfaceGridHandle>,
+    radius: Option<f64>,
+    topology: Option<&PyDiffusionTopology>,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let crit_v = critical_slope.as_array();
+    if let (Some(handle), Some(r)) = (grid_handle, radius) {
+        let face_elev: PyReadonlyArray1<'py, f64> = region.getattr("face_elevation")?.extract()?;
+        let elev_v = face_elev.as_array();
+        let result = py
+            .detach(|| {
+                let metrics = handle.metrics_for_radius(r);
+                let topo = metrics.topology(&handle.grid);
+                let view = metrics.as_global_view(&handle.grid, elev_v);
+                slope_collapse_field_with_topology(crit_v, &view, topo)
+            })
+            .map_err(to_py_err)?;
+        return Ok(PyArray1::from_owned_array(py, result));
+    }
+
     let region_py = PyReadonlyLocalSurface::from_py(&region)?;
     let region_v = region_py.as_views();
-    let crit_v = critical_slope.as_array();
-    let result = py
-        .detach(|| cratermaker_core::surface::slope_collapse_field(crit_v, &region_v))
-        .map_err(to_py_err)?;
+    let result = if let Some(topo) = topology {
+        let topo_ref = &topo.inner;
+        py.detach(|| slope_collapse_field_with_topology(crit_v, &region_v, topo_ref))
+            .map_err(to_py_err)?
+    } else {
+        py.detach(|| cratermaker_core::surface::slope_collapse_field(crit_v, &region_v))
+            .map_err(to_py_err)?
+    };
     Ok(PyArray1::from_owned_array(py, result))
 }
 
@@ -885,6 +1033,47 @@ pub fn normalize_coords(lon_deg: f64, lat_deg: f64) -> (f64, f64) {
     cratermaker_core::surface::normalize_coords_deg_one(lon_deg, lat_deg)
 }
 
+/// Convert arrays of `(lon_deg, lat_deg)` (degrees) and `elevation` (m) on a sphere of `surface_radius` (m)
+/// into an `(n, 3)` Cartesian coordinate array `[x, y, z]` (m).
+#[pyfunction]
+#[pyo3(signature = (lon_deg, lat_deg, elevation, surface_radius, extra_offset=None, offset_scale=0.0))]
+pub fn lonlat_elev_to_xyz<'py>(
+    py: Python<'py>,
+    lon_deg: PyReadonlyArray1<'py, f64>,
+    lat_deg: PyReadonlyArray1<'py, f64>,
+    elevation: PyReadonlyArray1<'py, f64>,
+    surface_radius: f64,
+    extra_offset: Option<PyReadonlyArray1<'py, f64>>,
+    offset_scale: f64,
+) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let lon_s = lon_deg.as_slice()?;
+    let lat_s = lat_deg.as_slice()?;
+    let elev_s = elevation.as_slice()?;
+    let off_s = match &extra_offset {
+        Some(a) => Some((a.as_slice()?, offset_scale)),
+        None => None,
+    };
+    let pts = py
+        .detach(|| {
+            cratermaker_core::surface::lonlat_elev_to_xyz(
+                lon_s,
+                lat_s,
+                elev_s,
+                surface_radius,
+                off_s,
+            )
+        })
+        .map_err(to_py_err)?;
+    let n = pts.len();
+    let mut flat = Vec::with_capacity(n * 3);
+    for p in pts {
+        flat.extend_from_slice(&p);
+    }
+    let arr = numpy::ndarray::Array2::from_shape_vec((n, 3), flat)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok(PyArray2::from_owned_array(py, arr))
+}
+
 /// Compute `(lon_min, lon_max, lat_min, lat_max)` in degrees bounding a circular region of `region_radius_m` on `body_radius_m`.
 #[pyfunction]
 pub fn location_extents_deg(
@@ -1032,4 +1221,161 @@ pub fn extract_slice<'py>(
         PyArray1::from_vec(py, selection.local_indices),
         PyArray1::from_vec(py, selection.global_indices),
     ))
+}
+
+/// Expand seed faces into `(face_indices, node_indices, edge_indices)` directly from a [`PySurfaceGridHandle`].
+#[pyfunction]
+pub fn build_region_indices_from_handle<'py>(
+    py: Python<'py>,
+    handle: &PySurfaceGridHandle,
+    seed_faces: PyReadonlyArray1<'py, i64>,
+) -> PyResult<IndexTriple<'py>> {
+    let seed_v = seed_faces.as_array();
+    let (faces, nodes, edges) = py
+        .detach(|| {
+            let global = handle.grid.global_connectivity();
+            cratermaker_core::surface::build_region_indices(seed_v, &global)
+        })
+        .map_err(to_py_err)?;
+    Ok((
+        PyArray1::from_vec(py, faces),
+        PyArray1::from_vec(py, nodes),
+        PyArray1::from_vec(py, edges),
+    ))
+}
+
+/// Build all 6 local connectivity arrays directly from a [`PySurfaceGridHandle`].
+#[pyfunction]
+pub fn build_local_connectivity_from_handle<'py>(
+    py: Python<'py>,
+    handle: &PySurfaceGridHandle,
+    face_indices: PyReadonlyArray1<'py, i64>,
+    node_indices: PyReadonlyArray1<'py, i64>,
+    edge_indices: PyReadonlyArray1<'py, i64>,
+) -> PyResult<PyLocalConnectivity<'py>> {
+    let fi_v = face_indices.as_array();
+    let ni_v = node_indices.as_array();
+    let ei_v = edge_indices.as_array();
+    let local = py
+        .detach(|| {
+            let global = handle.grid.global_connectivity();
+            cratermaker_core::surface::build_local_connectivity(fi_v, ni_v, ei_v, &global)
+        })
+        .map_err(to_py_err)?;
+    Ok(local_connectivity_to_py(py, local))
+}
+
+/// Validate/normalize `locations`, query spherical-cap seed faces on `handle`, and expand buffered
+/// `(face, node, edge)` indices in a single parallel Rust FFI call.
+///
+/// Each element in the returned list is `((norm_lon, norm_lat), kind, indices)` where `kind` is:
+/// - `0`: empty region (`None`)
+/// - `1`: full sphere (`indices` is `None`; caller uses global indices)
+/// - `2`: local subset (`indices` is `Some((face_indices, node_indices, edge_indices))`)
+#[pyfunction]
+#[pyo3(signature = (handle, locations, region_radii, radius, at_least_one_face=false))]
+#[allow(clippy::type_complexity)]
+pub fn extract_region_indices_from_handle<'py>(
+    py: Python<'py>,
+    handle: &PySurfaceGridHandle,
+    locations: Vec<(f64, f64)>,
+    region_radii: Vec<f64>,
+    radius: f64,
+    at_least_one_face: bool,
+) -> PyResult<Vec<((f64, f64), u8, Option<IndexTriple<'py>>)>> {
+    let results = py
+        .detach(|| {
+            let kdtree = handle.face_kdtree();
+            extract_region_indices_batch(
+                &handle.grid,
+                kdtree,
+                &locations,
+                &region_radii,
+                radius,
+                at_least_one_face,
+            )
+        })
+        .map_err(to_py_err)?;
+
+    Ok(results
+        .into_iter()
+        .map(|(loc, res)| match res {
+            ExtractedRegionIndices::Empty => (loc, 0u8, None),
+            ExtractedRegionIndices::Full => (loc, 1u8, None),
+            ExtractedRegionIndices::Local((f, n, e)) => (
+                loc,
+                2u8,
+                Some((
+                    PyArray1::from_vec(py, f),
+                    PyArray1::from_vec(py, n),
+                    PyArray1::from_vec(py, e),
+                )),
+            ),
+        })
+        .collect())
+}
+
+/// Prepare local connectivity, projected distances/bearings, AND sliced geometric metrics
+/// (`face_area`, `face_lon`, `face_lat`, `edge_length`, `edge_face_distance`) for a batch of
+/// regions directly from a [`PySurfaceGridHandle`].
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_regions_from_handle<'py>(
+    py: Python<'py>,
+    handle: &PySurfaceGridHandle,
+    face_indices_list: Vec<PyReadonlyArray1<'py, i64>>,
+    node_indices_list: Vec<PyReadonlyArray1<'py, i64>>,
+    edge_indices_list: Vec<PyReadonlyArray1<'py, i64>>,
+    origins: Vec<(f64, f64)>,
+    radius: f64,
+) -> PyResult<Vec<PreparedRegionWithMetrics<'py>>> {
+    let fi_views: Vec<_> = face_indices_list.iter().map(|a| a.as_array()).collect();
+    let ni_views: Vec<_> = node_indices_list.iter().map(|a| a.as_array()).collect();
+    let ei_views: Vec<_> = edge_indices_list.iter().map(|a| a.as_array()).collect();
+
+    let results = py
+        .detach(|| {
+            let metrics = handle.metrics_for_radius(radius);
+            prepare_regions_with_metrics_batch(
+                &handle.grid,
+                &fi_views,
+                &ni_views,
+                &ei_views,
+                &origins,
+                radius,
+                metrics.face_area_m2.view(),
+                metrics.edge_length_m.view(),
+                metrics.edge_face_distance_m.view(),
+            )
+        })
+        .map_err(to_py_err)?;
+
+    Ok(results
+        .into_iter()
+        .map(|pm| {
+            let r = pm.region;
+            (
+                local_connectivity_to_py(py, r.connectivity),
+                (
+                    PyArray1::from_owned_array(py, r.face_distance),
+                    PyArray1::from_owned_array(py, r.face_bearing),
+                    PyArray1::from_owned_array(py, r.face_proj_x),
+                    PyArray1::from_owned_array(py, r.face_proj_y),
+                ),
+                (
+                    PyArray1::from_owned_array(py, r.node_distance),
+                    PyArray1::from_owned_array(py, r.node_bearing),
+                    PyArray1::from_owned_array(py, r.node_proj_x),
+                    PyArray1::from_owned_array(py, r.node_proj_y),
+                ),
+                (
+                    PyArray1::from_owned_array(py, pm.face_area),
+                    PyArray1::from_owned_array(py, pm.face_lon),
+                    PyArray1::from_owned_array(py, pm.face_lat),
+                    PyArray1::from_owned_array(py, pm.edge_length),
+                    PyArray1::from_owned_array(py, pm.edge_face_distance),
+                ),
+            )
+        })
+        .collect())
 }

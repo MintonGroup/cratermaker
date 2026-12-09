@@ -79,8 +79,10 @@ class PowerLawProduction(ModelProduction):
         str_repr += f"Slope: {self.slope:.3f}\n"
         return str_repr
 
-    @property
-    def _model(self) -> production_bindings.ProductionModel:
+    def _model_cache_key(self) -> tuple[float, float, str]:
+        return (self._N1_coef, self._slope, self._generator_type)
+
+    def _build_model(self) -> production_bindings.ProductionModel:
         """The Rust model: N(>D) = N1_coef * D**slope per m² per My, at a constant impact rate."""
         return production_bindings.ProductionModel.power_law(
             float(self.N1_coef), float(self.slope), self.generator_type == "projectile"
@@ -98,6 +100,7 @@ class PowerLawProduction(ModelProduction):
         if value < 0:
             raise ValueError("N1_coef must be positive")
         self._N1_coef = float(value)
+        self._invalidate_model()
 
     @parameter
     def slope(self) -> float:
@@ -112,3 +115,4 @@ class PowerLawProduction(ModelProduction):
         if val > 0.0:
             val = -val
         self._slope = val
+        self._invalidate_model()

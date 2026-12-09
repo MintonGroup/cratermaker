@@ -5,14 +5,16 @@
 //! 4. **Region Analysis & Quick-Look Log-Log CSFD / R-Plot Canvas**
 //! 5. **Scientific, GIS, VTK, and Matplotlib Script Exports**
 
+use crate::InspectedCraterMorphometry;
 use crate::app::{CratermakerApp, Message, UiThemeChoice};
 use crate::canvases::{CsfdPlotMode, borehole_canvas_widget, csfd_canvas_widget};
 use crate::colormap::Colormap;
 use crate::exporters::{CraterExportFormat, SurfaceExportFormat};
 use crate::viewport::{CapTarget, PolygonTarget, ViewportTool};
+use cratermaker_core::simulation::SimCraterRecord;
 use iced::widget::{
-    Column, Space, button, checkbox, column, container, pick_list, row, scrollable, slider, text,
-    text_input, toggler,
+    Column, Space, button, checkbox, column, container, pick_list, row, rule, scrollable, slider,
+    text, text_input, toggler,
 };
 use iced::{Alignment, Element, Length};
 
@@ -367,54 +369,10 @@ pub fn build_right_sidebar(app: &CratermakerApp) -> Element<'_, Message> {
     }
 
     if let Some(ref c) = v.inspected_crater {
-        let d_km = c.effective_diameter_m() * 1e-3;
-        let d0_km = c.diameter * 1e-3;
-        let depth_str = c
-            .depth
-            .map(|dp| {
-                format!(
-                    "{dp:.0} m (depth/diameter = {:.3})",
-                    dp / c.effective_diameter_m().max(1.0)
-                )
-            })
-            .unwrap_or_else(|| "n/a".into());
-        let kdeg_str = c
-            .degradation_state
-            .map(|k| {
-                if k == 0.0 {
-                    "0 m²".into()
-                } else {
-                    format!("{k:.2e} m²")
-                }
-            })
-            .unwrap_or_else(|| "0 m²".into());
-        let age_str = c
-            .time
-            .map(|t| format!("{t:.1} Ma"))
-            .unwrap_or_else(|| "n/a".into());
-        inspect_sec = inspect_sec.push(
-            container(
-                column![
-                    text(format!(
-                        "Crater #{} ({}) • Age {}",
-                        c.id, c.morphology_type, age_str
-                    ))
-                    .size(11),
-                    text(format!(
-                        "Measured diameter: {d_km:.2} km (initial: {d0_km:.2} km)"
-                    ))
-                    .size(10.5)
-                    .style(text::secondary),
-                    text(format!("Depth: {depth_str} • Degradation: {kdeg_str}"))
-                        .size(10.5)
-                        .style(text::secondary),
-                ]
-                .spacing(2),
-            )
-            .padding([5, 7])
-            .width(Length::Fill)
-            .style(container::rounded_box),
-        );
+        inspect_sec = inspect_sec.push(build_crater_morphometry_card(
+            c,
+            v.inspected_morphometry.as_ref(),
+        ));
     }
 
     if let Some(ref bh) = v.inspected_borehole {
@@ -599,4 +557,337 @@ fn compact_slider<'a>(
     ]
     .spacing(2)
     .into()
+}
+
+const MORPH_LABEL_COL_W: f32 = 88.0;
+const MORPH_ORIG_COL_W: f32 = 66.0;
+
+fn fmt_scalar_compact(v: f64) -> String {
+    let av = v.abs();
+    if av >= 1_000.0 {
+        format!("{v:.0}")
+    } else if av >= 100.0 {
+        format!("{v:.1}")
+    } else if av >= 10.0 {
+        format!("{v:.2}")
+    } else if av >= 1.0 {
+        format!("{v:.3}")
+    } else if av >= 1e-3 || av == 0.0 {
+        format!("{v:.4}")
+    } else {
+        format!("{v:.2e}")
+    }
+}
+
+fn fmt_std_compact(s: f64) -> String {
+    if !(s > 1e-12 && s.is_finite()) {
+        return String::new();
+    }
+    if s >= 100.0 {
+        format!("{s:.0}")
+    } else if s >= 10.0 {
+        format!("{s:.1}")
+    } else if s >= 1.0 {
+        format!("{s:.2}")
+    } else if s >= 0.01 {
+        format!("{s:.3}")
+    } else if s >= 1e-3 {
+        format!("{s:.4}")
+    } else {
+        format!("{s:.1e}")
+    }
+}
+
+fn fmt_pair_len(orig_m: f64, meas_m: f64, std_m: f64) -> (String, String) {
+    let use_km = orig_m.abs().max(meas_m.abs()) >= 10_000.0;
+    let (scale, unit) = if use_km { (1e-3, " km") } else { (1.0, " m") };
+    let o_txt = format!("{}{unit}", fmt_scalar_compact(orig_m * scale));
+    let m_val = fmt_scalar_compact(meas_m * scale);
+    let s_val = fmt_std_compact(std_m * scale);
+    let m_txt = if s_val.is_empty() {
+        format!("{m_val}{unit}")
+    } else {
+        format!("{m_val} ± {s_val}{unit}")
+    };
+    (o_txt, m_txt)
+}
+
+fn fmt_pair_unit(orig: f64, meas: f64, std: f64, unit: &str) -> (String, String) {
+    let o_txt = format!("{}{unit}", fmt_scalar_compact(orig));
+    let m_val = fmt_scalar_compact(meas);
+    let s_val = fmt_std_compact(std);
+    let m_txt = if s_val.is_empty() {
+        format!("{m_val}{unit}")
+    } else {
+        format!("{m_val} ± {s_val}{unit}")
+    };
+    (o_txt, m_txt)
+}
+
+fn morph_table_row<'a>(label: &'a str, orig_txt: String, meas_txt: String) -> Element<'a, Message> {
+    row![
+        text(label)
+            .size(10.0)
+            .width(Length::Fixed(MORPH_LABEL_COL_W))
+            .style(text::secondary),
+        text(orig_txt)
+            .size(10.0)
+            .width(Length::Fixed(MORPH_ORIG_COL_W)),
+        text(meas_txt).size(10.0).width(Length::Fill),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn build_crater_morphometry_card<'a>(
+    c: &SimCraterRecord,
+    morph_opt: Option<&InspectedCraterMorphometry>,
+) -> Element<'a, Message> {
+    let age_str = c
+        .time
+        .map(|t| format!("{t:.1} Ma"))
+        .unwrap_or_else(|| "n/a".into());
+    let kdeg_str = c
+        .degradation_state
+        .map(|k| {
+            if k == 0.0 {
+                "0 m²".into()
+            } else {
+                format!("{k:.2e} m²")
+            }
+        })
+        .unwrap_or_else(|| "0 m²".into());
+    let (lon, lat) = c.effective_lonlat();
+
+    let mut card = column![
+        text(format!(
+            "Crater #{} ({}) • Age {}",
+            c.id, c.morphology_type, age_str
+        ))
+        .size(11),
+        text(format!("Center ({lon:+.2}°, {lat:+.2}°) • Kd = {kdeg_str}"))
+            .size(10.0)
+            .style(text::secondary),
+    ]
+    .spacing(2);
+
+    if let Some(info) = morph_opt
+        && info.crater_id == c.id
+    {
+        let init = &info.initial;
+        let orig_hdr = if info.initial_is_exact {
+            "Original"
+        } else {
+            "Nominal"
+        };
+
+        match &info.measured {
+            Ok(m) => {
+                card = card.push(rule::horizontal(1)).push(
+                    row![
+                        text("Parameter")
+                            .size(10.0)
+                            .width(Length::Fixed(MORPH_LABEL_COL_W))
+                            .style(text::secondary),
+                        text(orig_hdr)
+                            .size(10.0)
+                            .width(Length::Fixed(MORPH_ORIG_COL_W))
+                            .style(text::secondary),
+                        text("Measured (± 1σ)")
+                            .size(10.0)
+                            .width(Length::Fill)
+                            .style(text::secondary),
+                    ]
+                    .spacing(4),
+                );
+
+                let init_depth = (init.rim_height - init.floor_elevation).max(0.0);
+                let init_d_over_d = if init.diameter > 0.0 {
+                    init_depth / init.diameter
+                } else {
+                    0.0
+                };
+
+                let mut rows: Vec<(&str, (String, String))> = vec![
+                    (
+                        "Diameter",
+                        fmt_pair_len(init.diameter, m.diameter, m.diameter_std),
+                    ),
+                    ("Radius", fmt_pair_len(init.radius, m.radius, m.radius_std)),
+                    (
+                        "Rim height",
+                        fmt_pair_len(init.rim_height, m.rim_height, m.rim_height_std),
+                    ),
+                    (
+                        "Floor elev.",
+                        fmt_pair_len(
+                            init.floor_elevation,
+                            m.floor_elevation,
+                            m.floor_elevation_std,
+                        ),
+                    ),
+                    ("Depth", fmt_pair_len(init_depth, m.depth, m.depth_std)),
+                    (
+                        "d / D",
+                        fmt_pair_unit(
+                            init_d_over_d,
+                            m.depth_to_diameter,
+                            m.depth_to_diameter_std,
+                            "",
+                        ),
+                    ),
+                    (
+                        "Floor radius",
+                        fmt_pair_len(init.floor_radius, m.floor_radius, m.floor_radius_std),
+                    ),
+                    (
+                        "Rim width",
+                        fmt_pair_len(init.rim_width, m.rim_width, m.rim_width_std),
+                    ),
+                    (
+                        "Wall curv.",
+                        fmt_pair_unit(
+                            init.wall_curvature,
+                            m.wall_curvature,
+                            m.wall_curvature_std,
+                            "",
+                        ),
+                    ),
+                    (
+                        "Floor blend",
+                        fmt_pair_unit(init.floor_blend, m.floor_blend, m.floor_blend_std, ""),
+                    ),
+                    (
+                        "Ejecta frac.",
+                        fmt_pair_unit(init.frac_ejrim, m.frac_ejrim, m.frac_ejrim_std, ""),
+                    ),
+                    (
+                        "Ejecta exp.",
+                        fmt_pair_unit(init.ejprofile, m.ejprofile, m.ejprofile_std, ""),
+                    ),
+                ];
+
+                if init.peak_height > 0.0 || m.peak_height > 0.0 {
+                    rows.push((
+                        "Peak height",
+                        fmt_pair_len(init.peak_height, m.peak_height, m.peak_height_std),
+                    ));
+                    rows.push((
+                        "Peak width",
+                        fmt_pair_len(init.peak_width, m.peak_width, m.peak_width_std),
+                    ));
+                    if init.peak_ring_radius > 0.0 || m.peak_ring_radius > 0.0 {
+                        rows.push((
+                            "Peak ring R",
+                            fmt_pair_len(
+                                init.peak_ring_radius,
+                                m.peak_ring_radius,
+                                m.peak_ring_radius_std,
+                            ),
+                        ));
+                    }
+                }
+
+                if init.floor_tilt > 0.0 || m.floor_tilt > 0.0 {
+                    rows.push((
+                        "Floor tilt",
+                        fmt_pair_unit(init.floor_tilt, m.floor_tilt, m.floor_tilt_std, "°"),
+                    ));
+                    rows.push((
+                        "Tilt bearing",
+                        fmt_pair_unit(
+                            init.floor_tilt_bearing,
+                            m.floor_tilt_bearing,
+                            m.floor_tilt_bearing_std,
+                            "°",
+                        ),
+                    ));
+                }
+
+                if init.scarp_height > 0.0 || m.scarp_height > 0.0 {
+                    rows.push((
+                        "Scarp radius",
+                        fmt_pair_len(init.scarp_radius, m.scarp_radius, m.scarp_radius_std),
+                    ));
+                    rows.push((
+                        "Scarp height",
+                        fmt_pair_len(init.scarp_height, m.scarp_height, m.scarp_height_std),
+                    ));
+                    rows.push((
+                        "Scarp width",
+                        fmt_pair_len(init.scarp_width, m.scarp_width, m.scarp_width_std),
+                    ));
+                }
+
+                for (lbl, (orig_txt, meas_txt)) in rows {
+                    card = card.push(morph_table_row(lbl, orig_txt, meas_txt));
+                }
+
+                card = card.push(rule::horizontal(1)).push(
+                    text(format!(
+                        "RMS misfit: {} m ({:.2}%) • Faces: {} (tagged: {})",
+                        fmt_scalar_compact(m.rms_misfit),
+                        m.rms_misfit_rel * 100.0,
+                        m.n_faces,
+                        m.n_tagged_faces
+                    ))
+                    .size(9.5)
+                    .style(text::secondary),
+                );
+            }
+            Err(err) => {
+                let d_km = c.effective_diameter_m() * 1e-3;
+                let d0_km = c.diameter * 1e-3;
+                let depth_str = c
+                    .depth
+                    .map(|dp| format!("{dp:.0} m"))
+                    .unwrap_or_else(|| "n/a".into());
+                card = card
+                    .push(
+                        text(format!(
+                            "Diameter: {d_km:.2} km (orig: {d0_km:.2} km) • Depth: {depth_str}"
+                        ))
+                        .size(10.5)
+                        .style(text::secondary),
+                    )
+                    .push(
+                        text(format!("Morphometry fit: {err}"))
+                            .size(9.5)
+                            .style(text::secondary),
+                    );
+            }
+        }
+    } else {
+        let d_km = c.effective_diameter_m() * 1e-3;
+        let d0_km = c.diameter * 1e-3;
+        let depth_str = c
+            .depth
+            .map(|dp| {
+                format!(
+                    "{dp:.0} m (d/D = {:.3})",
+                    dp / c.effective_diameter_m().max(1.0)
+                )
+            })
+            .unwrap_or_else(|| "n/a".into());
+        card = card
+            .push(
+                text(format!(
+                    "Measured diameter: {d_km:.2} km (initial: {d0_km:.2} km)"
+                ))
+                .size(10.5)
+                .style(text::secondary),
+            )
+            .push(
+                text(format!("Depth: {depth_str}"))
+                    .size(10.5)
+                    .style(text::secondary),
+            );
+    }
+
+    container(card)
+        .padding([6, 8])
+        .width(Length::Fill)
+        .style(container::rounded_box)
+        .into()
 }

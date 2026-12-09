@@ -177,6 +177,7 @@ rst_prolog = """
 .. |sim.run| replace:: :py:meth:`Simulation.run() <cratermaker.core.simulation.Simulation.run>`
 .. |sim.populate| replace:: :py:meth:`Simulation.populate() <cratermaker.core.simulation.Simulation.populate>`
 .. |sim.emplace| replace:: :py:meth:`Simulation.emplace() <cratermaker.core.simulation.Simulation.emplace>`
+.. |sim.measure_morphometry| replace:: :py:meth:`Simulation.measure_morphometry() <cratermaker.core.simulation.Simulation.measure_morphometry>`
 .. |sim.show3d| replace:: :py:meth:`Simulation.show3d() <cratermaker.core.simulation.Simulation.show3d>`
 .. |sim.pyvista_plotter| replace:: :py:meth:`Simulation.pyvista_plotter() <cratermaker.core.simulation.Simulation.pyvista_plotter>`
 .. |sim.export| replace:: :py:meth:`Simulation.export() <cratermaker.core.simulation.Simulation.export>`

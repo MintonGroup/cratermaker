@@ -142,6 +142,8 @@ To place 3 craters onto the surface, you could do the following:
     craters = [sim.crater(diameter=d) for d in [100e3, 200e3, 300e3]]
     sim.emplace(craters)
 
+After emplacing craters (or running a simulation), you can measure the full topographic morphometric profile and 1-sigma uncertainties of all saved craters—or of a specific |Crater|—in Rust via |sim.measure_morphometry| (see :ref:`ug-counting` for details).
+
 
 Using the Production component in a Simulation
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

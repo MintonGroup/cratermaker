@@ -1,18 +1,142 @@
 //! Typed Zarr v3 array payloads, schemas, and adaptive XOR delta codecs.
 
-use crate::storage_common::{DEFAULT_SHARD_SIZE, DEFAULT_ZSTD_LEVEL, byte_shuffle, dir_disk_bytes};
+use crate::storage_common::{DEFAULT_SHARD_SIZE, DEFAULT_ZSTD_LEVEL};
 use crate::surface::ragged::RaggedSchema;
 use crate::{CratermakerError, Result};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::Arc;
 use zarrs::array::codec::ZstdCodec;
 use zarrs::array::{Array, ArrayBuilder, DataType, FillValue, data_type};
 use zarrs::group::GroupBuilder;
 use zarrs::storage::ReadableWritableListableStorage;
 
+/// Borrowed slice view corresponding to [`VarData`] for zero-copy FFI saving.
+#[derive(Clone, Copy, Debug)]
+pub enum VarDataRef<'a> {
+    F64(&'a [f64]),
+    F32(&'a [f32]),
+    U64(&'a [u64]),
+    I64(&'a [i64]),
+    U32(&'a [u32]),
+    I32(&'a [i32]),
+    Bool(&'a [u8]),
+}
+
+impl<'a> VarDataRef<'a> {
+    pub fn dtype_str(self) -> &'static str {
+        match self {
+            VarDataRef::F64(_) => "float64",
+            VarDataRef::F32(_) => "float32",
+            VarDataRef::U64(_) => "uint64",
+            VarDataRef::I64(_) => "int64",
+            VarDataRef::U32(_) => "uint32",
+            VarDataRef::I32(_) => "int32",
+            VarDataRef::Bool(_) => "bool",
+        }
+    }
+
+    pub fn itemsize(self) -> usize {
+        match self {
+            VarDataRef::F64(_) | VarDataRef::U64(_) | VarDataRef::I64(_) => 8,
+            VarDataRef::F32(_) | VarDataRef::U32(_) | VarDataRef::I32(_) => 4,
+            VarDataRef::Bool(_) => 1,
+        }
+    }
+
+    pub fn len(self) -> usize {
+        match self {
+            VarDataRef::F64(v) => v.len(),
+            VarDataRef::F32(v) => v.len(),
+            VarDataRef::U64(v) => v.len(),
+            VarDataRef::I64(v) => v.len(),
+            VarDataRef::U32(v) => v.len(),
+            VarDataRef::I32(v) => v.len(),
+            VarDataRef::Bool(v) => v.len(),
+        }
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    fn zarr_data_type(self) -> DataType {
+        match self {
+            VarDataRef::F64(_) => data_type::float64(),
+            VarDataRef::F32(_) => data_type::float32(),
+            VarDataRef::U64(_) => data_type::uint64(),
+            VarDataRef::I64(_) => data_type::int64(),
+            VarDataRef::U32(_) => data_type::uint32(),
+            VarDataRef::I32(_) => data_type::int32(),
+            VarDataRef::Bool(_) => data_type::bool(),
+        }
+    }
+
+    fn zarr_fill_value(self) -> FillValue {
+        match self {
+            VarDataRef::F64(_) => FillValue::from(0.0f64),
+            VarDataRef::F32(_) => FillValue::from(0.0f32),
+            VarDataRef::U64(_) => FillValue::from(0u64),
+            VarDataRef::I64(_) => FillValue::from(0i64),
+            VarDataRef::U32(_) => FillValue::from(0u32),
+            VarDataRef::I32(_) => FillValue::from(0i32),
+            VarDataRef::Bool(_) => FillValue::from(false),
+        }
+    }
+
+    pub fn as_le_bytes(self) -> std::borrow::Cow<'a, [u8]> {
+        #[cfg(target_endian = "little")]
+        {
+            match self {
+                VarDataRef::F64(v) => std::borrow::Cow::Borrowed(bytemuck::cast_slice(v)),
+                VarDataRef::F32(v) => std::borrow::Cow::Borrowed(bytemuck::cast_slice(v)),
+                VarDataRef::U64(v) => std::borrow::Cow::Borrowed(bytemuck::cast_slice(v)),
+                VarDataRef::I64(v) => std::borrow::Cow::Borrowed(bytemuck::cast_slice(v)),
+                VarDataRef::U32(v) => std::borrow::Cow::Borrowed(bytemuck::cast_slice(v)),
+                VarDataRef::I32(v) => std::borrow::Cow::Borrowed(bytemuck::cast_slice(v)),
+                VarDataRef::Bool(v) => std::borrow::Cow::Borrowed(v),
+            }
+        }
+        #[cfg(not(target_endian = "little"))]
+        {
+            std::borrow::Cow::Owned(match self {
+                VarDataRef::F64(v) => v.iter().flat_map(|x| x.to_bits().to_le_bytes()).collect(),
+                VarDataRef::F32(v) => v.iter().flat_map(|x| x.to_bits().to_le_bytes()).collect(),
+                VarDataRef::U64(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
+                VarDataRef::I64(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
+                VarDataRef::U32(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
+                VarDataRef::I32(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
+                VarDataRef::Bool(v) => v.to_vec(),
+            })
+        }
+    }
+
+    pub fn to_owned_data(self) -> VarData {
+        match self {
+            VarDataRef::F64(v) => VarData::F64(v.to_vec()),
+            VarDataRef::F32(v) => VarData::F32(v.to_vec()),
+            VarDataRef::U64(v) => VarData::U64(v.to_vec()),
+            VarDataRef::I64(v) => VarData::I64(v.to_vec()),
+            VarDataRef::U32(v) => VarData::U32(v.to_vec()),
+            VarDataRef::I32(v) => VarData::I32(v.to_vec()),
+            VarDataRef::Bool(v) => VarData::Bool(v.to_vec()),
+        }
+    }
+
+    pub fn bit_eq(self, other: Self) -> bool {
+        self.dtype_str() == other.dtype_str() && self.as_le_bytes() == other.as_le_bytes()
+    }
+}
+
+/// Borrowed variable payload view corresponding to [`VarPayload`].
+#[derive(Clone, Debug)]
+pub struct VarPayloadRef<'a> {
+    pub dims: Vec<String>,
+    pub shape: Vec<usize>,
+    pub attrs: serde_json::Map<String, serde_json::Value>,
+    pub data: VarDataRef<'a>,
+}
 /// Fraction of changed elements at or below which we use `sparse_xor` instead of `dense_xor`.
 pub(super) const SPARSE_THRESHOLD: f64 = 0.25;
 /// Default Zstd compression level (fast + strong compression on byte-shuffled data).
@@ -71,30 +195,6 @@ impl VarData {
         self.len() * self.itemsize()
     }
 
-    fn zarr_data_type(&self) -> DataType {
-        match self {
-            VarData::F64(_) => data_type::float64(),
-            VarData::F32(_) => data_type::float32(),
-            VarData::U64(_) => data_type::uint64(),
-            VarData::I64(_) => data_type::int64(),
-            VarData::U32(_) => data_type::uint32(),
-            VarData::I32(_) => data_type::int32(),
-            VarData::Bool(_) => data_type::bool(),
-        }
-    }
-
-    fn zarr_fill_value(&self) -> FillValue {
-        match self {
-            VarData::F64(_) => FillValue::from(0.0f64),
-            VarData::F32(_) => FillValue::from(0.0f32),
-            VarData::U64(_) => FillValue::from(0u64),
-            VarData::I64(_) => FillValue::from(0i64),
-            VarData::U32(_) => FillValue::from(0u32),
-            VarData::I32(_) => FillValue::from(0i32),
-            VarData::Bool(_) => FillValue::from(false),
-        }
-    }
-
     /// Borrow underlying elements as raw little-endian bytes on little-endian targets (allocating only on big-endian).
     pub fn as_le_bytes(&self) -> std::borrow::Cow<'_, [u8]> {
         #[cfg(target_endian = "little")]
@@ -120,6 +220,33 @@ impl VarData {
                 VarData::I32(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
                 VarData::Bool(v) => v.clone(),
             })
+        }
+    }
+
+    /// Borrow as a [`VarDataRef`].
+    pub fn as_ref(&self) -> VarDataRef<'_> {
+        match self {
+            VarData::F64(v) => VarDataRef::F64(v),
+            VarData::F32(v) => VarDataRef::F32(v),
+            VarData::U64(v) => VarDataRef::U64(v),
+            VarData::I64(v) => VarDataRef::I64(v),
+            VarData::U32(v) => VarDataRef::U32(v),
+            VarData::I32(v) => VarDataRef::I32(v),
+            VarData::Bool(v) => VarDataRef::Bool(v),
+        }
+    }
+
+    /// Borrow underlying elements as mutable little-endian bytes on little-endian targets.
+    #[cfg(target_endian = "little")]
+    pub fn as_le_bytes_mut(&mut self) -> &mut [u8] {
+        match self {
+            VarData::F64(v) => bytemuck::cast_slice_mut(v),
+            VarData::F32(v) => bytemuck::cast_slice_mut(v),
+            VarData::U64(v) => bytemuck::cast_slice_mut(v),
+            VarData::I64(v) => bytemuck::cast_slice_mut(v),
+            VarData::U32(v) => bytemuck::cast_slice_mut(v),
+            VarData::I32(v) => bytemuck::cast_slice_mut(v),
+            VarData::Bool(v) => v.as_mut_slice(),
         }
     }
 
@@ -262,6 +389,17 @@ pub struct VarPayload {
     pub data: VarData,
 }
 
+impl VarPayload {
+    pub fn as_ref(&self) -> VarPayloadRef<'_> {
+        VarPayloadRef {
+            dims: self.dims.clone(),
+            shape: self.shape.clone(),
+            attrs: self.attrs.clone(),
+            data: self.data.as_ref(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct VarSchema {
     pub(super) dims: Vec<String>,
@@ -342,118 +480,220 @@ impl Default for StoreManifest {
     }
 }
 
-pub(super) type ComputedDelta = (DeltaEncoding, usize, VarData, Vec<u32>, Vec<u8>);
+pub(super) type UpdatedDelta = (DeltaEncoding, usize, Vec<u32>, Vec<u8>);
 
-/// Compute XOR delta between `old_data` and `new_data`, optionally applying `precision` tolerance
-/// for floating-point variables without cumulative drift.
+/// Compute XOR delta between `old_data` and `new_data` (optionally applying `precision` tolerance on floats)
+/// and update `old_data` in-place to the new effective reconstructed state!
 ///
-/// Returns `(encoding, nnz, effective_reconstructed_data, sparse_indices, delta_payload_bytes)`.
-pub(super) fn compute_delta(
-    old_data: &VarData,
-    new_data: &VarData,
+/// Checks `nnz == 0` (`Unchanged`) and `SparseXor` **before** allocating any full-mesh byte buffers,
+/// and fuses XOR + byte-shuffle in one pass when `DenseXor` is selected.
+pub(super) fn compute_delta_in_place(
+    old_data: &mut VarData,
+    new_data: VarDataRef<'_>,
     precision: Option<f64>,
-) -> Result<ComputedDelta> {
+) -> Result<UpdatedDelta> {
     if old_data.dtype_str() != new_data.dtype_str() || old_data.len() != new_data.len() {
         return Err(CratermakerError::DimensionMismatch(
             "Variable dtype or length mismatch during delta computation".to_string(),
         ));
     }
     let n = new_data.len();
+    if n == 0 {
+        return Ok((DeltaEncoding::Unchanged, 0, Vec::new(), Vec::new()));
+    }
     let itemsize = new_data.itemsize();
 
-    // Determine effective reconstructed data (quantized if precision is set on floats)
-    let effective_new = match (old_data, new_data, precision) {
-        (VarData::F64(old_v), VarData::F64(new_v), Some(tol)) if tol > 0.0 => {
+    // 1. Identify changed element indices WITHOUT allocating full-mesh `xor_bytes` or `effective_new`.
+    let changed_indices: Vec<u32> = match (&*old_data, new_data, precision) {
+        (VarData::F64(old_v), VarDataRef::F64(new_v), Some(tol)) if tol > 0.0 => {
+            let is_changed = |i: usize| -> Option<u32> {
+                let o = old_v[i];
+                let nv = new_v[i];
+                if nv.is_finite() && o.is_finite() && (nv - o).abs() < tol {
+                    None
+                } else if nv.to_bits() != o.to_bits() {
+                    Some(i as u32)
+                } else {
+                    None
+                }
+            };
+            if n >= 4096 {
+                (0..n).into_par_iter().filter_map(is_changed).collect()
+            } else {
+                (0..n).filter_map(is_changed).collect()
+            }
+        }
+        (VarData::F32(old_v), VarDataRef::F32(new_v), Some(tol)) if tol > 0.0 => {
+            let tolf = tol as f32;
+            let is_changed = |i: usize| -> Option<u32> {
+                let o = old_v[i];
+                let nv = new_v[i];
+                if nv.is_finite() && o.is_finite() && (nv - o).abs() < tolf {
+                    None
+                } else if nv.to_bits() != o.to_bits() {
+                    Some(i as u32)
+                } else {
+                    None
+                }
+            };
+            if n >= 4096 {
+                (0..n).into_par_iter().filter_map(is_changed).collect()
+            } else {
+                (0..n).filter_map(is_changed).collect()
+            }
+        }
+        _ => {
+            let old_bytes = old_data.as_le_bytes();
+            let new_bytes = new_data.as_le_bytes();
+            let ob = old_bytes.as_ref();
+            let nb = new_bytes.as_ref();
+            let is_changed = |i: usize| -> Option<u32> {
+                let off = i * itemsize;
+                if ob[off..off + itemsize] != nb[off..off + itemsize] {
+                    Some(i as u32)
+                } else {
+                    None
+                }
+            };
+            if n >= 4096 {
+                (0..n).into_par_iter().filter_map(is_changed).collect()
+            } else {
+                (0..n).filter_map(is_changed).collect()
+            }
+        }
+    };
+
+    let nnz = changed_indices.len();
+    if nnz == 0 {
+        return Ok((DeltaEncoding::Unchanged, 0, Vec::new(), Vec::new()));
+    }
+
+    // 2. SparseXor fast-path: allocate ONLY `nnz * itemsize` bytes and update `old_data` only at `changed_indices`.
+    if (nnz as f64 / n as f64) <= SPARSE_THRESHOLD {
+        let mut sparse_xor = vec![0u8; nnz * itemsize];
+        #[cfg(target_endian = "little")]
+        {
+            let new_bytes = new_data.as_le_bytes();
+            let nb = new_bytes.as_ref();
+            let ob = old_data.as_le_bytes_mut();
+            for (k, &idx) in changed_indices.iter().enumerate() {
+                let off = (idx as usize) * itemsize;
+                let xoff = k * itemsize;
+                for b in 0..itemsize {
+                    sparse_xor[xoff + b] = ob[off + b] ^ nb[off + b];
+                    ob[off + b] = nb[off + b];
+                }
+            }
+        }
+        #[cfg(not(target_endian = "little"))]
+        {
+            let new_bytes = new_data.as_le_bytes();
+            let mut ob = old_data.to_le_bytes();
+            let nb = new_bytes.as_ref();
+            for (k, &idx) in changed_indices.iter().enumerate() {
+                let off = (idx as usize) * itemsize;
+                let xoff = k * itemsize;
+                for b in 0..itemsize {
+                    sparse_xor[xoff + b] = ob[off + b] ^ nb[off + b];
+                    ob[off + b] = nb[off + b];
+                }
+            }
+            *old_data = VarData::from_le_bytes(new_data.dtype_str(), &ob)?;
+        }
+        return Ok((DeltaEncoding::SparseXor, nnz, changed_indices, sparse_xor));
+    }
+
+    // 3. DenseXor path: fuse XOR + byte-shuffle into a single allocation and update `old_data` in-place.
+    let mut shuffled = vec![0u8; n * itemsize];
+    match (old_data, new_data, precision) {
+        (VarData::F64(old_v), VarDataRef::F64(new_v), Some(tol)) if tol > 0.0 => {
             let eff: Vec<f64> = old_v
                 .par_iter()
                 .zip(new_v.par_iter())
                 .map(|(&o, &nv)| {
-                    if (nv - o).abs() < tol && nv.is_finite() && o.is_finite() {
+                    if nv.is_finite() && o.is_finite() && (nv - o).abs() < tol {
                         o
                     } else {
                         nv
                     }
                 })
                 .collect();
-            VarData::F64(eff)
+            let ob: &[u8] = bytemuck::cast_slice(old_v.as_slice());
+            let nb: &[u8] = bytemuck::cast_slice(eff.as_slice());
+            shuffled
+                .par_chunks_exact_mut(n)
+                .enumerate()
+                .for_each(|(b, plane)| {
+                    for (i, dst) in plane.iter_mut().enumerate() {
+                        let off = i * 8 + b;
+                        *dst = ob[off] ^ nb[off];
+                    }
+                });
+            *old_v = eff;
         }
-        (VarData::F32(old_v), VarData::F32(new_v), Some(tol)) if tol > 0.0 => {
+        (VarData::F32(old_v), VarDataRef::F32(new_v), Some(tol)) if tol > 0.0 => {
             let tolf = tol as f32;
             let eff: Vec<f32> = old_v
                 .par_iter()
                 .zip(new_v.par_iter())
                 .map(|(&o, &nv)| {
-                    if (nv - o).abs() < tolf && nv.is_finite() && o.is_finite() {
+                    if nv.is_finite() && o.is_finite() && (nv - o).abs() < tolf {
                         o
                     } else {
                         nv
                     }
                 })
                 .collect();
-            VarData::F32(eff)
+            let ob: &[u8] = bytemuck::cast_slice(old_v.as_slice());
+            let nb: &[u8] = bytemuck::cast_slice(eff.as_slice());
+            shuffled
+                .par_chunks_exact_mut(n)
+                .enumerate()
+                .for_each(|(b, plane)| {
+                    for (i, dst) in plane.iter_mut().enumerate() {
+                        let off = i * 4 + b;
+                        *dst = ob[off] ^ nb[off];
+                    }
+                });
+            *old_v = eff;
         }
-        _ => new_data.clone(),
-    };
-
-    let old_bytes = old_data.as_le_bytes();
-    let new_bytes = effective_new.as_le_bytes();
-
-    // Compute element-wise XOR bytes and count non-zero elements in parallel
-    let mut xor_bytes = vec![0u8; old_bytes.len()];
-    xor_bytes
-        .par_iter_mut()
-        .zip(old_bytes.par_iter().zip(new_bytes.par_iter()))
-        .for_each(|(dst, (&o, &nv))| *dst = o ^ nv);
-
-    let changed_indices: Vec<u32> = (0..n)
-        .into_par_iter()
-        .filter_map(|i| {
-            let off = i * itemsize;
-            let mut nz = 0u8;
-            for b in 0..itemsize {
-                nz |= xor_bytes[off + b];
+        (old_d, new_r, _) => {
+            {
+                let old_bytes = old_d.as_le_bytes();
+                let new_bytes = new_r.as_le_bytes();
+                let ob = old_bytes.as_ref();
+                let nb = new_bytes.as_ref();
+                if itemsize <= 1 {
+                    shuffled
+                        .par_iter_mut()
+                        .zip(ob.par_iter().zip(nb.par_iter()))
+                        .for_each(|(dst, (&o, &nv))| *dst = o ^ nv);
+                } else {
+                    shuffled
+                        .par_chunks_exact_mut(n)
+                        .enumerate()
+                        .for_each(|(b, plane)| {
+                            for (i, dst) in plane.iter_mut().enumerate() {
+                                let off = i * itemsize + b;
+                                *dst = ob[off] ^ nb[off];
+                            }
+                        });
+                }
             }
-            if nz != 0 { Some(i as u32) } else { None }
-        })
-        .collect();
-
-    let nnz = changed_indices.len();
-    if nnz == 0 {
-        return Ok((
-            DeltaEncoding::Unchanged,
-            0,
-            effective_new,
-            Vec::new(),
-            Vec::new(),
-        ));
+            match (old_d, new_r) {
+                (VarData::F64(dst), VarDataRef::F64(src)) => dst.copy_from_slice(src),
+                (VarData::F32(dst), VarDataRef::F32(src)) => dst.copy_from_slice(src),
+                (VarData::U64(dst), VarDataRef::U64(src)) => dst.copy_from_slice(src),
+                (VarData::I64(dst), VarDataRef::I64(src)) => dst.copy_from_slice(src),
+                (VarData::U32(dst), VarDataRef::U32(src)) => dst.copy_from_slice(src),
+                (VarData::I32(dst), VarDataRef::I32(src)) => dst.copy_from_slice(src),
+                (VarData::Bool(dst), VarDataRef::Bool(src)) => dst.copy_from_slice(src),
+                _ => unreachable!(),
+            }
+        }
     }
 
-    if n > 0 && (nnz as f64 / n as f64) <= SPARSE_THRESHOLD {
-        let mut sparse_xor = vec![0u8; nnz * itemsize];
-        sparse_xor
-            .par_chunks_exact_mut(itemsize)
-            .zip(changed_indices.par_iter())
-            .for_each(|(dst, &idx)| {
-                let off = (idx as usize) * itemsize;
-                dst.copy_from_slice(&xor_bytes[off..off + itemsize]);
-            });
-        Ok((
-            DeltaEncoding::SparseXor,
-            nnz,
-            effective_new,
-            changed_indices,
-            sparse_xor,
-        ))
-    } else {
-        let shuffled = byte_shuffle(&xor_bytes, itemsize);
-        Ok((
-            DeltaEncoding::DenseXor,
-            nnz,
-            effective_new,
-            Vec::new(),
-            shuffled,
-        ))
-    }
+    Ok((DeltaEncoding::DenseXor, nnz, Vec::new(), shuffled))
 }
 
 /// Create (or overwrite the metadata of) a Zarr v3 group at `path`.
@@ -470,17 +710,25 @@ pub(crate) fn ensure_group(store: &ReadableWritableListableStorage, path: &str) 
 }
 
 /// Write `payload` as a single-chunk, Zstd-compressed Zarr v3 array at `path` (with dimension names and
-/// `_ARRAY_DIMENSIONS` for xarray interoperability). Returns the compressed bytes on disk.
+/// `_ARRAY_DIMENSIONS` for xarray interoperability).
 pub(crate) fn write_typed_array(
     store: &ReadableWritableListableStorage,
-    root_dir: &Path,
     path: &str,
     payload: &VarPayload,
-) -> Result<u64> {
+) -> Result<()> {
+    write_typed_array_ref(store, path, &payload.as_ref())
+}
+
+/// Borrowed-slice variant of [`write_typed_array`] avoiding intermediate `Vec` copies.
+pub(crate) fn write_typed_array_ref(
+    store: &ReadableWritableListableStorage,
+    path: &str,
+    payload: &VarPayloadRef<'_>,
+) -> Result<()> {
     let shape_u64: Vec<u64> = payload.shape.iter().map(|&s| s as u64).collect();
     let chunk_shape: Vec<u64> = shape_u64.iter().map(|&s| s.max(1)).collect();
     let mut builder = ArrayBuilder::new(
-        shape_u64.clone(),
+        shape_u64,
         chunk_shape,
         payload.data.zarr_data_type(),
         payload.data.zarr_fill_value(),
@@ -489,7 +737,6 @@ pub(crate) fn write_typed_array(
     builder.dimension_names(Some(payload.dims.clone()));
 
     let mut attrs = payload.attrs.clone();
-    // Also store _ARRAY_DIMENSIONS for xarray / zarr interoperability
     attrs.insert(
         "_ARRAY_DIMENSIONS".to_string(),
         serde_json::json!(payload.dims),
@@ -505,14 +752,14 @@ pub(crate) fn write_typed_array(
 
     if !payload.data.is_empty() {
         let chunk_idx = vec![0u64; payload.shape.len()];
-        match &payload.data {
-            VarData::F64(v) => array.store_chunk(&chunk_idx, v.as_slice()),
-            VarData::F32(v) => array.store_chunk(&chunk_idx, v.as_slice()),
-            VarData::U64(v) => array.store_chunk(&chunk_idx, v.as_slice()),
-            VarData::I64(v) => array.store_chunk(&chunk_idx, v.as_slice()),
-            VarData::U32(v) => array.store_chunk(&chunk_idx, v.as_slice()),
-            VarData::I32(v) => array.store_chunk(&chunk_idx, v.as_slice()),
-            VarData::Bool(v) => {
+        match payload.data {
+            VarDataRef::F64(v) => array.store_chunk(&chunk_idx, v),
+            VarDataRef::F32(v) => array.store_chunk(&chunk_idx, v),
+            VarDataRef::U64(v) => array.store_chunk(&chunk_idx, v),
+            VarDataRef::I64(v) => array.store_chunk(&chunk_idx, v),
+            VarDataRef::U32(v) => array.store_chunk(&chunk_idx, v),
+            VarDataRef::I32(v) => array.store_chunk(&chunk_idx, v),
+            VarDataRef::Bool(v) => {
                 let bv: Vec<bool> = v.iter().map(|&x| x != 0).collect();
                 array.store_chunk(&chunk_idx, bv.as_slice())
             }
@@ -520,10 +767,7 @@ pub(crate) fn write_typed_array(
         .map_err(|e| CratermakerError::Storage(format!("Failed to write chunk for {path}: {e}")))?;
     }
 
-    // Compute compressed chunk size on disk
-    let rel = path.trim_start_matches('/');
-    let disk_dir = root_dir.join(rel);
-    Ok(dir_disk_bytes(&disk_dir))
+    Ok(())
 }
 
 /// Read a single-chunk Zarr v3 array of the given `dtype` and `shape` written by [`write_typed_array`].

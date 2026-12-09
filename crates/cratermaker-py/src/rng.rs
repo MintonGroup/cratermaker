@@ -148,7 +148,22 @@ impl PyRng {
             None => (0, low),
         };
         let r = &mut self.inner;
-        draw_into(py, size, || rng::integer(r, low, high))
+        match size {
+            None => {
+                let val = rng::integer(r, low, high).map_err(to_py_err)?;
+                Ok(val.into_pyobject(py)?.into_any().into_bound())
+            }
+            Some(size) => {
+                let shape = size.shape()?;
+                let n: usize = shape.iter().product();
+                let values = py
+                    .detach(|| rng::integers(r, low, high, n))
+                    .map_err(to_py_err)?;
+                let arr = ArrayD::from_shape_vec(IxDyn(&shape), values)
+                    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+                Ok(arr.into_pyarray(py).into_any())
+            }
+        }
     }
 
     /// Poisson deviates with mean `lam`.
@@ -160,30 +175,50 @@ impl PyRng {
         size: Option<Size>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let r = &mut self.inner;
-        draw_into(py, size, || rng::poisson(r, lam).map(|k| k as i64))
+        match size {
+            None => {
+                let val = rng::poisson(r, lam).map(|k| k as i64).map_err(to_py_err)?;
+                Ok(val.into_pyobject(py)?.into_any().into_bound())
+            }
+            Some(size) => {
+                let shape = size.shape()?;
+                let n: usize = shape.iter().product();
+                let values = py
+                    .detach(|| {
+                        rng::poissons(r, lam, n)
+                            .map(|v| v.into_iter().map(|k| k as i64).collect::<Vec<i64>>())
+                    })
+                    .map_err(to_py_err)?;
+                let arr = ArrayD::from_shape_vec(IxDyn(&shape), values)
+                    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+                Ok(arr.into_pyarray(py).into_any())
+            }
+        }
     }
 
-    /// Indices in `[0, n)`, uniform, or with the probabilities `p` (normalized to sum to 1) if given.
-    #[pyo3(signature = (n, size=None, p=None))]
+    /// Indices in `[0, n)`, with or without replacement, uniform or with probabilities `p` (normalized to sum to 1) if given.
+    #[pyo3(signature = (n, size=None, p=None, replace=true))]
     fn choice_indices<'py>(
         &mut self,
         py: Python<'py>,
         n: usize,
         size: Option<Size>,
         p: Option<PyReadonlyArray1<'py, f64>>,
+        replace: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
         let weights = p.as_ref().map(|arr| arr.as_slice()).transpose()?;
         let r = &mut self.inner;
         match size {
             None => {
-                let v = rng::choice_indices(r, n, 1, weights).map_err(to_py_err)?;
+                let v = rng::choice_indices_with_replace(r, n, 1, replace, weights)
+                    .map_err(to_py_err)?;
                 Ok(v[0].into_pyobject(py)?.into_any().into_bound())
             }
             Some(size) => {
                 let shape = size.shape()?;
                 let count: usize = shape.iter().product();
                 let values = py
-                    .detach(|| rng::choice_indices(r, n, count, weights))
+                    .detach(|| rng::choice_indices_with_replace(r, n, count, replace, weights))
                     .map_err(to_py_err)?;
                 let arr = ArrayD::from_shape_vec(IxDyn(&shape), values)
                     .map_err(|e| PyValueError::new_err(e.to_string()))?;

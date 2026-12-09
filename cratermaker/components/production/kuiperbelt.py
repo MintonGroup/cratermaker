@@ -132,6 +132,7 @@ class KuiperBeltProduction(ModelProduction):
         if key not in lookup:
             raise ValueError(f"Unknown KuiperBeltProduction version {value!r}. Valid versions: {self.valid_versions}")
         self._version = lookup[key]
+        self._invalidate_model()
 
     @parameter
     def chronology_mode(self) -> str:
@@ -146,8 +147,11 @@ class KuiperBeltProduction(ModelProduction):
         if low not in ("constant", "decay"):
             raise ValueError(f"chronology must be 'constant' or 'decay', got {value!r}")
         self._chronology_mode = low
+        self._invalidate_model()
 
-    @property
-    def _model(self) -> production_bindings.ProductionModel:
+    def _model_cache_key(self) -> tuple[str | None, str | None]:
+        return (self._version, self._chronology_mode)
+
+    def _build_model(self) -> production_bindings.ProductionModel:
         """The Rust model: the knee-and-elbow size distribution of this body, at a constant or decaying impact rate."""
         return production_bindings.ProductionModel.kuiper_belt(self.version, self.chronology_mode == "decay")

@@ -174,6 +174,7 @@ class ZahnleProduction(ModelProduction):
         if key not in lookup:
             raise ValueError(f"Unknown ZahnleProduction version {value!r}. Valid versions: {self.valid_versions}")
         self._version = lookup[key]
+        self._invalidate_model()
 
     @parameter
     def case(self) -> str:
@@ -188,6 +189,7 @@ class ZahnleProduction(ModelProduction):
         if upper not in ("A", "B", "C"):
             raise ValueError(f"case must be 'A', 'B', or 'C', got {value!r}")
         self._case = upper
+        self._invalidate_model()
 
     @parameter
     def chronology_mode(self) -> str:
@@ -202,6 +204,7 @@ class ZahnleProduction(ModelProduction):
         if low not in ("decay", "constant"):
             raise ValueError(f"chronology must be 'decay' or 'constant', got {value!r}")
         self._chronology_mode = low
+        self._invalidate_model()
 
     @parameter
     def nj_15(self) -> float:
@@ -213,9 +216,13 @@ class ZahnleProduction(ModelProduction):
         if not isinstance(value, FloatLike) or float(value) <= 0.0:
             raise ValueError("nj_15 must be a positive float")
         self._nj_15 = float(value)
+        self._invalidate_model()
 
-    @property
-    def _model(self) -> production_bindings.ProductionModel:
+    def _model_cache_key(self) -> tuple[str | None, str | None, str | None, float | None, float | None]:
+        tgt = getattr(self, "_target", None)
+        return (self._version, self._case, self._chronology_mode, self._nj_15, None if tgt is None else tgt._radius)
+
+    def _build_model(self) -> production_bindings.ProductionModel:
         """The Rust model: the comet size distribution of this case, scaled to this body, at a decaying or constant impact rate."""
         return production_bindings.ProductionModel.zahnle(
             self.version, self.case, self.chronology_mode == "decay", self.nj_15, float(self.target.radius)

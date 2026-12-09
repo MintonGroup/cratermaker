@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import math
 from abc import abstractmethod
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
@@ -186,6 +187,66 @@ class Scaling(ComponentBase):
         )
         return float(out[0]) if is_scalar else out.reshape(arr.shape)
 
+    def diameter_limit(
+        self,
+        limit: Literal["smallest", "largest"],
+        crater_diameter: FloatLike | None = None,
+        projectile_diameter: FloatLike | None = None,
+        min_crater_d: float = 0.0,
+        max_crater_d: float = math.inf,
+    ) -> float:
+        """
+        Compute the deterministic extreme crater or projectile diameter limit.
+
+        Evaluates extreme grazing/slow vs. vertical/fast impacts without advancing ``self.rng`` or mutating
+        ``self.projectile``.
+        """
+        if (crater_diameter is None) == (projectile_diameter is None):
+            raise ValueError("Must provide exactly one of either crater_diameter or projectile_diameter")
+        if limit not in ("smallest", "largest"):
+            raise ValueError("limit must either be 'smallest' or 'largest'")
+
+        orig_proj = self._projectile
+        orig_mc = self.monte_carlo
+        mean_v = float(orig_proj.mean_velocity)
+        try:
+            self.monte_carlo = False
+            if crater_diameter is None:
+                angle = 1.0 if limit == "smallest" else 90.0
+                vel = mean_v * (0.1 if limit == "smallest" else 10.0)
+                self._projectile = orig_proj.new_projectile(
+                    projectile_angle=angle,
+                    projectile_velocity=vel,
+                    projectile_direction=0.0,
+                    projectile_location=(0.0, 0.0),
+                )
+                self.recompute()
+                fd, _ = self.projectile_to_final(float(projectile_diameter))
+                return float(min(max(float(fd), float(min_crater_d)), float(max_crater_d)))
+
+            if limit == "smallest":
+                angle = 90.0
+                vel = mean_v * 10.0
+                cd = max(float(crater_diameter), float(min_crater_d))
+            else:
+                angle = 1.0
+                vel = mean_v * 0.1
+                cd = min(float(crater_diameter), float(max_crater_d))
+            self._projectile = orig_proj.new_projectile(
+                projectile_angle=angle,
+                projectile_velocity=vel,
+                projectile_direction=0.0,
+                projectile_location=(0.0, 0.0),
+            )
+            self.recompute()
+            return float(self.final_to_projectile(cd))
+        finally:
+            self._projectile = orig_proj
+            self.monte_carlo = orig_mc
+
+    def _invalidate_caches(self) -> None:
+        return
+
     def __str__(self) -> str:
         str_repr = super().__str__()
         str_repr += f"Target: {self.target.name}\n"
@@ -201,9 +262,10 @@ class Scaling(ComponentBase):
     def target(self, value):
         from cratermaker.components.target import Target
 
-        self._target = Target.maker(value, **vars(self.common_args))
+        self._target = value if isinstance(value, Target) else Target.maker(value, **vars(self.common_args))
         if self._projectile is not None:
             self._projectile.target = self._target
+        self._invalidate_caches()
         return
 
     @property
@@ -215,7 +277,11 @@ class Scaling(ComponentBase):
     def projectile(self, value):
         from cratermaker.components.projectile import Projectile
 
-        self._projectile = Projectile.maker(value, target=self.target, **vars(self.common_args))
+        if isinstance(value, Projectile) and value._target is self._target:
+            self._projectile = value
+        else:
+            self._projectile = Projectile.maker(value, target=self.target, **vars(self.common_args))
+        self._invalidate_caches()
         return
 
     @property

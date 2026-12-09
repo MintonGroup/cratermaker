@@ -431,6 +431,32 @@ impl ImpactModel {
             .map(|&s| self.sample(rng, kind, s, &given))
             .collect()
     }
+
+    /// Pure-math extreme crater/projectile diameter limit matching `Simulation._get_diameter_limit`
+    /// without touching an RNG or mutating state.
+    pub fn diameter_limit(
+        &self,
+        limit_smallest: bool,
+        crater_diameter: Option<f64>,
+        projectile_diameter: Option<f64>,
+        min_crater_d: f64,
+        max_crater_d: f64,
+    ) -> Result<f64> {
+        self.final_scaling.diameter_limit(
+            limit_smallest,
+            crater_diameter,
+            projectile_diameter,
+            min_crater_d,
+            max_crater_d,
+            self.k1,
+            self.mu,
+            self.ybar,
+            self.target_density,
+            self.projectile_density,
+            self.gravity,
+            self.mean_velocity,
+        )
+    }
 }
 
 #[cfg(test)]
@@ -521,5 +547,56 @@ mod tests {
             .sample_many(&mut new_rng(Some(9), 0), SizeKind::Final, &sizes)
             .unwrap();
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn diameter_limit_matches_deterministic_extreme_impacts() {
+        let model = moon(false);
+        let mut rng = new_rng(Some(1), 0);
+        let d_small = model
+            .diameter_limit(true, None, Some(100.0), 10.0, 3.4e6)
+            .unwrap();
+        let d_large = model
+            .diameter_limit(false, None, Some(100.0), 10.0, 3.4e6)
+            .unwrap();
+        let exp_small = model
+            .sample(
+                &mut rng,
+                SizeKind::Projectile,
+                100.0,
+                &Given {
+                    velocity: Some(0.1 * model.mean_velocity),
+                    angle: Some(1.0),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .diameter
+            .clamp(10.0, 3.4e6);
+        let exp_large = model
+            .sample(
+                &mut rng,
+                SizeKind::Projectile,
+                100.0,
+                &Given {
+                    velocity: Some(10.0 * model.mean_velocity),
+                    angle: Some(90.0),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .diameter
+            .clamp(10.0, 3.4e6);
+        assert!((d_small - exp_small).abs() <= 1e-12 * exp_small);
+        assert!((d_large - exp_large).abs() <= 1e-12 * exp_large);
+        assert!(d_small < d_large);
+
+        let p_small = model
+            .diameter_limit(true, Some(5_000.0), None, 10.0, 3.4e6)
+            .unwrap();
+        let p_large = model
+            .diameter_limit(false, Some(5_000.0), None, 10.0, 3.4e6)
+            .unwrap();
+        assert!(p_small < p_large);
     }
 }

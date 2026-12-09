@@ -16,7 +16,6 @@ pub mod quasimc;
 pub mod rng;
 pub mod rootfind;
 pub mod scaling;
-#[cfg(feature = "gdal")]
 pub mod simulation;
 pub mod spline;
 pub(crate) mod storage_common;

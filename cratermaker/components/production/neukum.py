@@ -142,6 +142,7 @@ class NeukumProduction(ModelProduction):
             self._generator_type = "projectile"
         else:
             self._generator_type = "crater"
+        self._invalidate_model()
 
     @parameter
     def flux_multiplier(self) -> float:
@@ -156,14 +157,18 @@ class NeukumProduction(ModelProduction):
     def flux_multiplier(self, value: float | None) -> None:
         if value is None:
             self._flux_multiplier = None
+            self._invalidate_model()
             return
         val = float(value)
         if val <= 0.0:
             raise ValueError("flux_multiplier must be positive")
         self._flux_multiplier = val
+        self._invalidate_model()
 
-    @property
-    def _model(self) -> production_bindings.ProductionModel:
+    def _model_cache_key(self) -> tuple[str | None, float]:
+        return (self._version, self.flux_multiplier)
+
+    def _build_model(self) -> production_bindings.ProductionModel:
         """The Rust model of this version of the Neukum production function."""
         return production_bindings.ProductionModel.neukum(self.version, self.flux_multiplier)
 
@@ -180,19 +185,19 @@ class NeukumProduction(ModelProduction):
     @property
     def Clin(self) -> float:
         """The linear coefficient of the chronology function (N(1 km) per km² per Gy)."""
-        return self._model.parameters["Clin"]
+        return self._model_parameters["Clin"]
 
     @property
     def Cexp(self) -> float:
         """The exponential coefficient of the chronology function (N(1 km) per km²)."""
-        return self._model.parameters["Cexp"]
+        return self._model_parameters["Cexp"]
 
     @property
     def tau(self) -> float:
         """The time constant of the exponential term of the chronology function (Gy)."""
-        return self._model.parameters["tau"]
+        return self._model_parameters["tau"]
 
     @property
     def sfd_range(self) -> tuple[float, float]:
         """The range of diameters (m) over which the polynomial size distribution is valid; it is extrapolated outside it."""
-        return self._model.parameters["sfd_range"]
+        return self._model_parameters["sfd_range"]

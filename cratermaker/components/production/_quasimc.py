@@ -2,17 +2,82 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from cratermaker.bindings import production_bindings
-from cratermaker.components.crater import Crater
+from cratermaker.bindings import production_bindings, rng_bindings
+from cratermaker.components.crater import _CRATER_ID_FIELDS, Crater
 from cratermaker.constants import _DSTD, PairOfFloats
 from cratermaker.utils.general_utils import format_large_units, parameter
+
+
+def _clone_craters_with_times(
+    crater_cls: type[Crater],
+    craters: Sequence[Crater],
+    times: Sequence[float],
+    common_kwargs: dict[str, Any],
+) -> list[Crater]:
+    """
+    Assign emplacement ``times`` onto ``craters`` with batched ID hashing.
+
+    Craters already of ``crater_cls`` are cloned in-memory with a single vectorized ``crater_ids`` hash pass,
+    avoiding redundant ``Crater.maker`` calls; base craters needing class upgrade are converted once via
+    ``crater_cls.maker``.
+    """
+    n = len(craters)
+    if n == 0:
+        return []
+
+    fast_idx: list[int] = []
+    for i, c in enumerate(craters):
+        if isinstance(c, crater_cls):
+            fast_idx.append(i)
+
+    fast_ids: dict[int, np.uint64] = {}
+    if fast_idx:
+        n_fields = len(_CRATER_ID_FIELDS)
+        id_mat = np.full((len(fast_idx), n_fields), np.nan, dtype=np.float64)
+        for row, idx in enumerate(fast_idx):
+            fx = craters[idx]._fixed
+            t_val = float(times[idx])
+            loc = fx.location
+            for col, fname in enumerate(_CRATER_ID_FIELDS):
+                if fname == "time":
+                    id_mat[row, col] = t_val
+                elif fname == "longitude":
+                    if loc is not None:
+                        id_mat[row, col] = float(loc[0])
+                elif fname == "latitude":
+                    if loc is not None:
+                        id_mat[row, col] = float(loc[1])
+                else:
+                    val = getattr(fx, fname, None)
+                    if val is not None:
+                        id_mat[row, col] = float(val)
+        computed_ids = rng_bindings.crater_ids(id_mat)
+        for row, idx in enumerate(fast_idx):
+            fast_ids[idx] = np.uint64(computed_ids[row])
+
+    out: list[Crater] = []
+    for i, (c, t) in enumerate(zip(craters, times, strict=True)):
+        t_f = float(t)
+        if i in fast_ids:
+            cloned = object.__new__(type(c))
+            for k, v in c.__dict__.items():
+                if k not in ("_fixed", "_var"):
+                    object.__setattr__(cloned, k, v)
+            object.__setattr__(cloned, "_fixed", replace(c._fixed, id=fast_ids[i], time=t_f))
+            object.__setattr__(cloned, "_var", copy.copy(c._var))
+            out.append(cloned)
+        else:
+            out.append(crater_cls.maker(crater=c, time=t_f, **common_kwargs))
+    return out
 
 
 def _protected_zone_mask(
@@ -100,8 +165,14 @@ class _ProductionQuasiMCMixin:
                     time_start=time_start,
                     time_end=time_end,
                 )
-                for c, t in zip(untimed_craters, time_vals, strict=True):
-                    rnglist.append(self.Crater.maker(crater=c, time=t, **vars(self.common_args)))
+                rnglist.extend(
+                    _clone_craters_with_times(
+                        self.Crater,
+                        untimed_craters,
+                        time_vals.tolist(),
+                        vars(self.common_args),
+                    )
+                )
 
         if self.quasimc_craters is None:
             rnglist.sort(key=lambda c: c.diameter)
@@ -210,10 +281,10 @@ class _ProductionQuasiMCMixin:
                 lambda n: float(self.age_from_D_N(diameter=_DSTD, cumulative_number_density=n)),
             )
 
-        processed: list[Crater] = []
+        t_list = times.tolist()
+        processed = _clone_craters_with_times(self.Crater, valid_craters, t_list, vars(self.common_args))
         smallest_diameter = self.diameter_range[1]
-        for c, t in zip(valid_craters, times.tolist(), strict=True):
-            processed.append(self.Crater.maker(crater=c, time=float(t), **vars(self.common_args)))
+        for c in valid_craters:
             if self.generator_type == "crater":
                 smallest_diameter = min(smallest_diameter, c.diameter)
             else:
@@ -257,5 +328,15 @@ class _ProductionQuasiMCMixin:
             self._quasimc_craters = []
         elif not isinstance(value, list) or not all(isinstance(c, Crater) for c in value):
             raise TypeError("quasimc_craters must be a list of Crater objects")
+        elif value is self._quasimc_craters and all(c.time is not None for c in value):
+            # Class-upgrade pass (e.g. Simulation attaching MorphologyCrater) on already-solved QuasiMC craters:
+            # preserve existing stochastic ages and only convert craters that are not yet instances of `self.Crater`.
+            crater_cls = self.Crater
+            if all(isinstance(c, crater_cls) for c in value):
+                return
+            common = vars(self.common_args)
+            self._quasimc_craters = [
+                c if isinstance(c, crater_cls) else crater_cls.maker(crater=c, **common) for c in value
+            ]
         else:
             self._quasimc_craters = self._process_quasimc_craters(value)

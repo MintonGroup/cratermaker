@@ -152,6 +152,62 @@ impl PyProductionModel {
         Ok(d)
     }
 
+    /// Scalar fast-path for [`Self::csfd`] avoiding NumPy array marshaling.
+    fn csfd_scalar(&self, diameter: f64) -> f64 {
+        self.inner.csfd(diameter)
+    }
+
+    /// Scalar fast-path for [`Self::chronology`] avoiding NumPy array marshaling.
+    fn chronology_scalar(&self, time_start: f64, time_end: f64) -> f64 {
+        self.inner.chronology(time_start, time_end)
+    }
+
+    /// Scalar fast-path for `csfd(diameter) * chronology(time_start, time_end)`.
+    fn function_scalar(&self, diameter: f64, time_start: f64, time_end: f64) -> f64 {
+        self.inner.function(diameter, time_start, time_end)
+    }
+
+    /// Scalar differential density `-dN(>D)/d(ln D)` (`m^-2`) over 1 My.
+    fn csfd_dn_dln_d_scalar(&self, diameter: f64) -> f64 {
+        self.inner.csfd_dn_dln_d(diameter)
+    }
+
+    /// Vector differential density `-dN(>D)/d(ln D)` (`m^-2`) over 1 My.
+    fn csfd_dn_dln_d<'py>(
+        &self,
+        py: Python<'py>,
+        diameter: PyReadonlyArray1<'py, f64>,
+    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+        let d = diameter.as_slice()?;
+        let inner = &self.inner;
+        let out = py.detach(|| inner.csfd_dn_dln_d_slice(d));
+        Ok(out.into_pyarray(py))
+    }
+
+    /// Scalar differential density `-dN(>D)/d(ln D)` (`m^-2`) between `time_start` and `time_end` (My).
+    fn dn_dln_d_scalar(&self, diameter: f64, time_start: f64, time_end: f64) -> f64 {
+        self.inner.dn_dln_d(diameter, time_start, time_end)
+    }
+
+    /// Scalar fast-path for [`Self::age_from_d_n`].
+    fn age_from_d_n_scalar(&self, diameter: f64, cumulative_number_density: f64) -> PyResult<f64> {
+        self.inner
+            .age_from_d_n(diameter, cumulative_number_density)
+            .map_err(to_py_err)
+    }
+
+    /// Scalar fast-path for [`Self::d_from_n_age`].
+    fn d_from_n_age_scalar(
+        &self,
+        cumulative_number_density: f64,
+        time_start: f64,
+        time_end: f64,
+    ) -> PyResult<f64> {
+        self.inner
+            .d_from_n_age(cumulative_number_density, time_start, time_end)
+            .map_err(to_py_err)
+    }
+
     /// The cumulative number larger than each diameter (m) per m² formed in the last 1 My.
     fn csfd<'py>(
         &self,

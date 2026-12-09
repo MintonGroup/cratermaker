@@ -23,7 +23,10 @@ use canvases::{
     BoreholeViewData, CsfdPlotMode, CsfdStats, compute_region_csfd, extract_borehole_from_sim,
 };
 use colormap::Colormap;
+use cratermaker_core::counting::MeasuredMorphometry;
 use cratermaker_core::gis::geodesic_ellipse_lonlat;
+use cratermaker_core::morphology::basicmoon::BasicMoonCrater;
+use cratermaker_core::scaling::LUNAR_TRANSITION_DIAMETER;
 use cratermaker_core::simulation::polygon::point_in_spherical_polygon;
 use cratermaker_core::simulation::{
     ManualCraterSpec, PopulateSpec, ProtectedZoneSpec, RegionShape, RunScheduleSpec,
@@ -343,6 +346,19 @@ pub struct InspectedPoint {
     pub scalar_val: f32,
 }
 
+/// Original vs. measured full morphometric parameters for the currently inspected/selected crater.
+#[derive(Clone, Debug)]
+pub struct InspectedCraterMorphometry {
+    /// Crater 64-bit identifier.
+    pub crater_id: u64,
+    /// Original morphometric parameters at formation (or nominal scaling fallback).
+    pub initial: BasicMoonCrater,
+    /// `true` when `initial` was stored at formation / in `catalog_*.parquet`, `false` if nominal.
+    pub initial_is_exact: bool,
+    /// Fitted morphometric parameters and $1\sigma$ uncertainties measured from current topography.
+    pub measured: Result<MeasuredMorphometry, String>,
+}
+
 /// Settings for sampling a raster onto the mesh, edited in the left sidebar; the source, layer
 /// name, long name and units are text inputs kept in the form buffers.
 #[derive(Clone, Debug)]
@@ -413,6 +429,7 @@ pub struct ViewerState {
 
     pub inspected_point: Option<InspectedPoint>,
     pub inspected_crater: Option<SimCraterRecord>,
+    pub inspected_morphometry: Option<InspectedCraterMorphometry>,
     pub inspected_borehole: Option<BoreholeViewData>,
 
     /// Explicit local-view cap override (separate from `Draw Cap` selection so drawing a cap never
@@ -516,6 +533,7 @@ impl ViewerState {
             csfd_stats: init_csfd,
             inspected_point: None,
             inspected_crater: None,
+            inspected_morphometry: None,
             inspected_borehole: None,
             local_view_cap_override: None,
             user_caps: Vec::new(),
@@ -619,8 +637,11 @@ impl ViewerState {
 
     /// Build a fast, self-contained pure-Rust multi-interval Moon simulation (`--demo-sim`).
     pub fn initialize_demo_simulation(&mut self) -> Result<(), String> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static DEMO_SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = DEMO_SEQ.fetch_add(1, Ordering::Relaxed);
         let demo_dir =
-            std::env::temp_dir().join(format!("cratermaker_gui_demo_{}", std::process::id()));
+            std::env::temp_dir().join(format!("cratermaker_gui_demo_{}_{seq}", std::process::id()));
         let sim = Simulation::create_showcase_demo(demo_dir).map_err(|e| e.to_string())?;
         self.attach_simulation(Box::new(sim));
         self.camera
@@ -649,6 +670,8 @@ impl ViewerState {
         {
             self.inspected_borehole = extract_borehole_from_sim(s, pt.face_idx);
         }
+        self.sync_selection_side_effects();
+        self.refresh_inspected_morphometry();
         self.rebuild_all();
     }
 
@@ -661,8 +684,32 @@ impl ViewerState {
             self.scene.sync_from_simulation(sim, self.sensing_depth_m);
         }
         self.rebuild_all();
-        if let Some(pt) = self.inspected_point {
+        let has_selected_crater = self
+            .selected_items
+            .iter()
+            .any(|s| matches!(s, SelectedItem::Crater(_)));
+        if has_selected_crater {
+            if let Some(pt) = self.inspected_point
+                && let Some(ref s) = self.sim
+            {
+                let elev = s
+                    .face_elevation_slice()
+                    .get(pt.face_idx)
+                    .copied()
+                    .unwrap_or(0.0);
+                let sc = self.scene.scalar_at_face(pt.face_idx);
+                self.inspected_point = Some(InspectedPoint {
+                    elevation_m: elev,
+                    scalar_val: sc,
+                    ..pt
+                });
+                self.inspected_borehole = extract_borehole_from_sim(s, pt.face_idx);
+            }
+            self.sync_selection_side_effects();
+        } else if let Some(pt) = self.inspected_point {
             self.inspect_lonlat(pt.lon_deg, pt.lat_deg);
+        } else {
+            self.refresh_inspected_morphometry();
         }
     }
 
@@ -681,6 +728,7 @@ impl ViewerState {
         self.cached_emplaced_craters.clear();
         self.inspected_point = None;
         self.inspected_crater = None;
+        self.inspected_morphometry = None;
         self.inspected_borehole = None;
         self.local_view_cap_override = None;
         self.user_caps.clear();
@@ -793,6 +841,7 @@ impl ViewerState {
         self.cached_emplaced_craters.clear();
         self.inspected_point = None;
         self.inspected_crater = None;
+        self.inspected_morphometry = None;
         self.inspected_borehole = None;
         self.scene = scene;
         self.config.target.name = self.scene.body_name.clone();
@@ -841,6 +890,7 @@ impl ViewerState {
         self.cached_emplaced_craters.clear();
         self.inspected_point = None;
         self.inspected_crater = None;
+        self.inspected_morphometry = None;
         self.inspected_borehole = None;
         self.scene = scene;
         self.apply_scene_defaults();
@@ -1289,6 +1339,7 @@ impl ViewerState {
             }
         }
         if self.scene.set_interval_index(idx).is_ok() {
+            self.refresh_inspected_morphometry();
             self.rebuild_all();
         }
     }
@@ -1353,6 +1404,21 @@ impl ViewerState {
         self.rebuild_all();
     }
 
+    /// Clear all selected items (and clear `inspected_crater` if a crater was selected).
+    pub fn clear_selection(&mut self) {
+        let had_crater = self
+            .selected_items
+            .iter()
+            .any(|s| matches!(s, SelectedItem::Crater(_)));
+        self.selected_items.clear();
+        if had_crater {
+            self.inspected_crater = None;
+            self.inspected_morphometry = None;
+        }
+        self.rebuild_overlays();
+        self.refresh_status_text();
+    }
+
     /// Active spherical cap used for Local ENU projection (`local_view_cap_override` overrides `scene.native_local_cap`).
     pub fn active_region_cap(&self) -> Option<RegionCap> {
         self.local_view_cap_override.or(self.scene.native_local_cap)
@@ -1413,17 +1479,10 @@ impl ViewerState {
             chosen = Some(SelectedItem::Borehole);
         }
 
-        // Helper: minimum pixel distance from `(x, y)` to a projected geodesic circle boundary
-        let dist_to_cap_ring = |cap: RegionCap| -> f32 {
-            let (lons, lats) = geodesic_ellipse_lonlat(
-                cap.lon_deg,
-                cap.lat_deg,
-                cap.radius_m,
-                cap.radius_m,
-                0.0,
-                r0,
-                CAP_RING_PICK_SEGMENTS,
-            );
+        // Helper: minimum pixel distance from `(x, y)` to a projected geodesic ellipse boundary
+        let dist_to_ellipse_ring = |lon: f64, lat: f64, a_m: f64, b_m: f64, ori_deg: f64| -> f32 {
+            let (lons, lats) =
+                geodesic_ellipse_lonlat(lon, lat, a_m, b_m, ori_deg, r0, CAP_RING_PICK_SEGMENTS);
             let pts: Vec<Option<(f32, f32)>> = lons
                 .into_iter()
                 .zip(lats)
@@ -1437,8 +1496,11 @@ impl ViewerState {
             }
             best
         };
+        let dist_to_cap_ring = |cap: RegionCap| -> f32 {
+            dist_to_ellipse_ring(cap.lon_deg, cap.lat_deg, cap.radius_m, cap.radius_m, 0.0)
+        };
 
-        // 2. Check boundary rings of UserCaps, ProtectedZones, MaterialDeposits, and NativeLocalCap
+        // 2. Check boundary rings of UserCaps, ProtectedZones, MaterialDeposits, Crater circles, and NativeLocalCap
         if chosen.is_none() {
             let mut best_ring = ring_tol_px;
             for (i, &cap) in self.user_caps.iter().enumerate() {
@@ -1477,6 +1539,42 @@ impl ViewerState {
                     }
                 }
             }
+            let min_d_m = (self.overlay_settings.min_observed_diam_km.max(0.0) as f64) * 1_000.0;
+            if self.overlay_settings.show_observed_craters {
+                for c in self.cached_observed_craters.iter().take(2_500) {
+                    let diam = c.effective_diameter_m();
+                    if diam < min_d_m {
+                        continue;
+                    }
+                    let (clon, clat) = c.effective_lonlat();
+                    let sma = c.measured_semimajor_axis.unwrap_or(0.5 * diam);
+                    let smi = c.measured_semiminor_axis.unwrap_or(0.5 * diam);
+                    let ori = c.measured_orientation.unwrap_or(c.orientation);
+                    let d = dist_to_ellipse_ring(clon, clat, sma, smi, ori);
+                    if d < best_ring {
+                        best_ring = d;
+                        chosen = Some(SelectedItem::Crater(c.id));
+                    }
+                }
+            }
+            if self.overlay_settings.show_emplaced_craters {
+                for c in self.cached_emplaced_craters.iter().take(1_500) {
+                    if c.diameter < min_d_m {
+                        continue;
+                    }
+                    let d = dist_to_ellipse_ring(
+                        c.longitude,
+                        c.latitude,
+                        c.semimajor_axis,
+                        c.semiminor_axis,
+                        c.orientation,
+                    );
+                    if d < best_ring {
+                        best_ring = d;
+                        chosen = Some(SelectedItem::Crater(c.id));
+                    }
+                }
+            }
             if self.camera.mode == ViewMode::Global
                 && let Some(ncap) = self.scene.native_local_cap
             {
@@ -1510,21 +1608,44 @@ impl ViewerState {
 
         // 4. Geodesic interior hit-testing on the 3D surface at `(lon, lat)`
         if let Some((lon, lat)) = self.pick_viewport_lonlat(x, y, w, h) {
-            self.inspect_lonlat_without_clearing_selection(lon, lat);
+            self.inspect_lonlat_inner(lon, lat, false);
 
             if chosen.is_none() {
                 // Find tightest enclosing object (smallest radius/extent wins so nested items are selectable!)
                 let mut best_extent_m = f64::INFINITY;
+                let min_d_m =
+                    (self.overlay_settings.min_observed_diam_km.max(0.0) as f64) * 1_000.0;
 
-                for c in &self.cached_observed_craters {
-                    let (clon, clat) = c.effective_lonlat();
-                    let rad = 0.5 * c.effective_diameter_m();
-                    if spherical_distance_m((lon, lat), (clon, clat), r0)
-                        <= rad * CRATER_HIT_RADIUS_SCALE
-                        && rad < best_extent_m
-                    {
-                        best_extent_m = rad;
-                        chosen = Some(SelectedItem::Crater(c.id));
+                if self.overlay_settings.show_observed_craters {
+                    for c in &self.cached_observed_craters {
+                        let diam = c.effective_diameter_m();
+                        if diam < min_d_m {
+                            continue;
+                        }
+                        let (clon, clat) = c.effective_lonlat();
+                        let rad = 0.5 * diam;
+                        if spherical_distance_m((lon, lat), (clon, clat), r0)
+                            <= rad * CRATER_HIT_RADIUS_SCALE
+                            && rad < best_extent_m
+                        {
+                            best_extent_m = rad;
+                            chosen = Some(SelectedItem::Crater(c.id));
+                        }
+                    }
+                }
+                if self.overlay_settings.show_emplaced_craters {
+                    for c in &self.cached_emplaced_craters {
+                        if c.diameter < min_d_m {
+                            continue;
+                        }
+                        let rad = 0.5 * c.diameter;
+                        if spherical_distance_m((lon, lat), (c.longitude, c.latitude), r0)
+                            <= rad * CRATER_HIT_RADIUS_SCALE
+                            && rad < best_extent_m
+                        {
+                            best_extent_m = rad;
+                            chosen = Some(SelectedItem::Crater(c.id));
+                        }
                     }
                 }
                 for (i, &cap) in self.user_caps.iter().enumerate() {
@@ -1608,6 +1729,8 @@ impl ViewerState {
                 }
             }
             self.sync_selection_side_effects();
+        } else {
+            self.refresh_inspected_morphometry();
         }
         self.rebuild_all();
         if let Some(summary) = self.selection_summary() {
@@ -1738,16 +1861,31 @@ impl ViewerState {
         }
 
         let min_d_m = (self.overlay_settings.min_observed_diam_km.max(0.0) as f64) * 1_000.0;
-        for c in &self.cached_observed_craters {
-            if c.effective_diameter_m() < min_d_m {
-                continue;
+        if self.overlay_settings.show_observed_craters {
+            for c in &self.cached_observed_craters {
+                if c.effective_diameter_m() < min_d_m {
+                    continue;
+                }
+                let (clon, clat) = c.effective_lonlat();
+                if self
+                    .project_point_screen(clon, clat, w, h)
+                    .is_some_and(in_box)
+                {
+                    push_unique(&mut hits_list, SelectedItem::Crater(c.id));
+                }
             }
-            let (clon, clat) = c.effective_lonlat();
-            if self
-                .project_point_screen(clon, clat, w, h)
-                .is_some_and(in_box)
-            {
-                push_unique(&mut hits_list, SelectedItem::Crater(c.id));
+        }
+        if self.overlay_settings.show_emplaced_craters {
+            for c in &self.cached_emplaced_craters {
+                if c.diameter < min_d_m {
+                    continue;
+                }
+                if self
+                    .project_point_screen(c.longitude, c.latitude, w, h)
+                    .is_some_and(in_box)
+                {
+                    push_unique(&mut hits_list, SelectedItem::Crater(c.id));
+                }
             }
         }
 
@@ -1796,16 +1934,60 @@ impl ViewerState {
                     }
                 }
                 SelectedItem::Crater(id) => {
-                    if let Some(c) = self.cached_observed_craters.iter().find(|c| c.id == id) {
+                    if let Some(c) = self
+                        .cached_observed_craters
+                        .iter()
+                        .find(|c| c.id == id)
+                        .or_else(|| self.cached_emplaced_craters.iter().find(|c| c.id == id))
+                        .or_else(|| self.sim.as_ref().and_then(|s| s.catalog_craters.get(&id)))
+                    {
                         self.inspected_crater = Some(c.clone());
                     }
                 }
                 _ => {}
             }
         }
+        self.refresh_inspected_morphometry();
+    }
+
+    fn refresh_inspected_morphometry(&mut self) {
+        let Some(ref cur) = self.inspected_crater else {
+            self.inspected_morphometry = None;
+            return;
+        };
+        let mut rec = cur.clone();
+        if rec.initial_morphometry.is_none()
+            && let Some(ref sim) = self.sim
+            && let Some(cat) = sim.catalog_craters.get(&rec.id)
+        {
+            rec.initial_morphometry = cat.initial_morphometry;
+        }
+        let dtr = self
+            .sim
+            .as_ref()
+            .map_or(LUNAR_TRANSITION_DIAMETER, |s| s.transition_diameter());
+        let (initial, initial_is_exact) = rec.initial_or_nominal_morphometry(dtr);
+        let measured = if let Some(ref sim) = self.sim {
+            sim.measure_crater_morphometry(&rec)
+                .map_err(|e| e.to_string())
+        } else if let Some(res) = self.scene.measure_crater_morphometry(&rec, dtr) {
+            res
+        } else {
+            Err("Mesh connectivity unavailable for static scene.".to_string())
+        };
+        self.inspected_morphometry = Some(InspectedCraterMorphometry {
+            crater_id: rec.id,
+            initial,
+            initial_is_exact,
+            measured,
+        });
     }
 
     fn inspect_lonlat_without_clearing_selection(&mut self, lon_deg: f64, lat_deg: f64) {
+        self.inspect_lonlat_inner(lon_deg, lat_deg, true);
+    }
+
+    fn inspect_lonlat_inner(&mut self, lon_deg: f64, lat_deg: f64, compute_morph: bool) {
         let r0 = self.scene.body_radius_m.max(1.0);
         if let Some(ref sim) = self.sim {
             let idx = sim
@@ -1833,21 +2015,48 @@ impl ViewerState {
             self.inspected_borehole = None;
         }
 
+        let min_d_m = (self.overlay_settings.min_observed_diam_km.max(0.0) as f64) * 1_000.0;
         let mut best_crater: Option<SimCraterRecord> = None;
-        for c in &self.cached_observed_craters {
-            let (clon, clat) = c.effective_lonlat();
-            let rad = 0.5 * c.effective_diameter_m();
-            let dist = spherical_distance_m((lon_deg, lat_deg), (clon, clat), r0);
-            if dist <= rad * CRATER_INSPECT_RADIUS_SCALE {
-                let replace = best_crater
-                    .as_ref()
-                    .is_none_or(|prev| c.effective_diameter_m() < prev.effective_diameter_m());
-                if replace {
-                    best_crater = Some(c.clone());
+        if self.overlay_settings.show_observed_craters {
+            for c in &self.cached_observed_craters {
+                let diam = c.effective_diameter_m();
+                if diam < min_d_m {
+                    continue;
+                }
+                let (clon, clat) = c.effective_lonlat();
+                let rad = 0.5 * diam;
+                let dist = spherical_distance_m((lon_deg, lat_deg), (clon, clat), r0);
+                if dist <= rad * CRATER_INSPECT_RADIUS_SCALE {
+                    let replace = best_crater
+                        .as_ref()
+                        .is_none_or(|prev| diam < prev.effective_diameter_m());
+                    if replace {
+                        best_crater = Some(c.clone());
+                    }
+                }
+            }
+        }
+        if self.overlay_settings.show_emplaced_craters {
+            for c in &self.cached_emplaced_craters {
+                if c.diameter < min_d_m {
+                    continue;
+                }
+                let rad = 0.5 * c.diameter;
+                let dist = spherical_distance_m((lon_deg, lat_deg), (c.longitude, c.latitude), r0);
+                if dist <= rad * CRATER_INSPECT_RADIUS_SCALE {
+                    let replace = best_crater
+                        .as_ref()
+                        .is_none_or(|prev| c.diameter < prev.effective_diameter_m());
+                    if replace {
+                        best_crater = Some(c.clone());
+                    }
                 }
             }
         }
         self.inspected_crater = best_crater;
+        if compute_morph {
+            self.refresh_inspected_morphometry();
+        }
     }
 
     /// Inspect surface face, nearest observed crater, and 1D borehole column at `(lon_deg, lat_deg)`.
@@ -2700,5 +2909,89 @@ mod tests {
         assert_eq!(returned_sim.config.interval, 0);
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn selecting_crater_circle_computes_exact_initial_and_measured_morphometry() {
+        let opts = CliOptions {
+            demo_sim: true,
+            width: 1280,
+            height: 800,
+            ..CliOptions::default()
+        };
+        let mut state = ViewerState::from_cli(&opts).expect("demo sim viewer state");
+        let target_crater = state
+            .cached_observed_craters
+            .iter()
+            .max_by(|a, b| {
+                a.effective_diameter_m()
+                    .total_cmp(&b.effective_diameter_m())
+            })
+            .cloned()
+            .expect("at least one observed crater");
+
+        let (clon, clat) = target_crater.effective_lonlat();
+        state.camera.focus_global_on(clon, clat);
+        state.rebuild_all();
+
+        // Click directly on the rendered crater circle rim
+        let sma = target_crater
+            .measured_semimajor_axis
+            .unwrap_or(0.5 * target_crater.effective_diameter_m());
+        let smi = target_crater
+            .measured_semiminor_axis
+            .unwrap_or(0.5 * target_crater.effective_diameter_m());
+        let ori = target_crater
+            .measured_orientation
+            .unwrap_or(target_crater.orientation);
+        let (lons, lats) = geodesic_ellipse_lonlat(
+            clon,
+            clat,
+            sma,
+            smi,
+            ori,
+            state.scene.body_radius_m,
+            CAP_RING_PICK_SEGMENTS,
+        );
+        let (px, py) = lons
+            .into_iter()
+            .zip(lats)
+            .find_map(|(lo, la)| state.project_point_screen(lo, la, 1280.0, 800.0))
+            .expect("projected rim point on screen");
+
+        state.select_at_screen(px, py, 1280.0, 800.0, false);
+        assert_eq!(
+            state.selected_items,
+            vec![SelectedItem::Crater(target_crater.id)]
+        );
+        assert_eq!(
+            state.inspected_crater.as_ref().map(|c| c.id),
+            Some(target_crater.id)
+        );
+        let info = state
+            .inspected_morphometry
+            .as_ref()
+            .expect("inspected_morphometry populated on circle click");
+        assert_eq!(info.crater_id, target_crater.id);
+        assert!(
+            info.initial_is_exact,
+            "initial morphometry must be exact stored values"
+        );
+        let meas = info
+            .measured
+            .as_ref()
+            .expect("morphometry fit must succeed on demo basin");
+        assert!(meas.diameter > 0.0 && meas.rim_height > 0.0 && meas.floor_elevation < 0.0);
+
+        // Verify Parquet catalog roundtrip preserves exact `initial_morphometry`
+        let sim_dir = state.sim.as_ref().unwrap().config.sim_dir.clone();
+        let reopened = Simulation::open(&sim_dir).expect("reopen demo sim");
+        let rec_reopened = reopened
+            .catalog_craters
+            .get(&target_crater.id)
+            .expect("crater in reopened catalog");
+        assert!(rec_reopened.initial_morphometry.is_some());
+
+        let _ = fs::remove_dir_all(&sim_dir);
     }
 }

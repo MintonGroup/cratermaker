@@ -63,6 +63,7 @@ class DepthCount(Counting):
         object.__setattr__(self, "_d_over_D_cutoff", float(counting_bindings.D_OVER_D_CUTOFF))
         object.__setattr__(self, "_Kv1", None)
         object.__setattr__(self, "_gamma", float(getattr(basicmoon_bindings, "DEFAULT_DEG_GAMMA", 2.0)))
+        object.__setattr__(self, "_cached_model_entry", None)
         if d_over_D_cutoff is not None:
             self.d_over_D_cutoff = d_over_D_cutoff
         if Kv1 is not None:
@@ -132,38 +133,54 @@ class DepthCount(Counting):
         self, Kv1: float | None = None, gamma: float | None = None, d_over_D_cutoff: float | None = None
     ) -> counting_bindings.DepthCountModel:
         """The Rust depth-to-diameter model with this counting model's settings, or the ones given."""
-        return counting_bindings.DepthCountModel(
-            d_over_d_cutoff=float(self.d_over_D_cutoff if d_over_D_cutoff is None else d_over_D_cutoff),
-            gamma=float(self.gamma if gamma is None else gamma),
-            kv1=self.Kv1 if Kv1 is None else float(Kv1),
-            transition_diameter=self._transition_diameter(),
+        cutoff = float(self._d_over_D_cutoff if d_over_D_cutoff is None else d_over_D_cutoff)
+        gam = float(self._gamma if gamma is None else gamma)
+        kv = self._Kv1 if Kv1 is None else float(Kv1)
+        dtr = self._transition_diameter()
+        key = (cutoff, gam, kv, dtr)
+        cached = self._cached_model_entry
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        model = counting_bindings.DepthCountModel(
+            d_over_d_cutoff=cutoff,
+            gamma=gam,
+            kv1=kv,
+            transition_diameter=dtr,
         )
+        if Kv1 is None and gamma is None and d_over_D_cutoff is None:
+            object.__setattr__(self, "_cached_model_entry", (key, model))
+        return model
+
+    def _rust_tally_model(self, **kwargs: Any) -> counting_bindings.DepthCountModel | None:
+        """Return the native Rust ``DepthCountModel`` unless a Python subclass overrides recognition methods."""
+        if (
+            type(self).measure_degradation_state is not DepthCount.measure_degradation_state
+            or type(self).visibility_function is not DepthCount.visibility_function
+        ):
+            return None
+        return self._model(**{k: kwargs.get(k) for k in ("Kv1", "gamma", "d_over_D_cutoff")})
 
     def _degradation_and_visibility(
         self, craters: Sequence[Crater], relief: NDArray[np.float64], **kwargs: Any
     ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         """The degradation states and visibility thresholds of many craters at once (see `Counting.tally`)."""
-        if (
-            type(self).measure_degradation_state is not DepthCount.measure_degradation_state
-            or type(self).visibility_function is not DepthCount.visibility_function
-        ):
+        model = self._rust_tally_model(**kwargs)
+        if model is None:
             return super()._degradation_and_visibility(craters, relief, **kwargs)
         diameters, initial, codes = _crater_arrays(craters)
-        model = self._model(**{k: kwargs.get(k) for k in ("Kv1", "gamma", "d_over_D_cutoff")})
-        measured_d_over_D = np.asarray(relief, dtype=np.float64) / np.array([c.measured_diameter for c in craters])
+        measured_d_over_D = np.fromiter(
+            (float(rel) / float(c.measured_diameter) for rel, c in zip(relief, craters, strict=True)),
+            dtype=np.float64,
+            count=len(craters),
+        )
         kd, kv = model.degradation_and_visibility(diameters, measured_d_over_D, initial, codes)
         for crater, k in zip(craters, kd, strict=True):
             crater._var._degradation_state = float(k)
         return kd, kv
 
     def _one(self, crater: Crater, **kwargs: Any) -> tuple[float, float]:
-        """The degradation state and visibility threshold of one crater."""
-        measured = getattr(crater, "measured_depth_to_diameter", None)
-        diameters, initial, codes = _crater_arrays([crater])
-        kd, kv = self._model(**kwargs).degradation_and_visibility(
-            diameters, np.array([np.nan if measured is None else measured]), initial, codes
-        )
-        return float(kd[0]), float(kv[0])
+        """The degradation state and visibility threshold of one crater evaluated directly in Rust."""
+        return self._model(**kwargs).evaluate_one(crater)
 
     def measure_degradation_state(self, crater: Crater, **kwargs: Any) -> float:
         """

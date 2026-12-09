@@ -11,7 +11,7 @@
 
 mod codec;
 
-pub use codec::{VarData, VarPayload};
+pub use codec::{VarData, VarDataRef, VarPayload, VarPayloadRef};
 pub(crate) use codec::{ensure_group, read_typed_array, write_typed_array};
 
 use crate::storage_common::{
@@ -22,7 +22,7 @@ use crate::surface::ragged::{RaggedCol, RaggedCsr, RaggedDtype, RaggedFaceData, 
 use crate::{CratermakerError, Result};
 use codec::{
     DeltaEncoding, DeltaVarMeta, RaggedDatasetMeta, RaggedShardEntry, ShardEntry, StoreManifest,
-    VarSchema, ZSTD_LEVEL, compute_delta,
+    VarSchema, ZSTD_LEVEL, compute_delta_in_place, write_typed_array_ref,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -34,17 +34,77 @@ use zarrs::filesystem::FilesystemStore;
 use zarrs::group::GroupBuilder;
 use zarrs::storage::ReadableWritableListableStorage;
 
+/// Zero-clone input source for ragged per-face persistence in [`SurfaceStore`].
+#[derive(Clone, Copy)]
+pub enum RaggedInput<'a> {
+    FaceData(&'a RaggedFaceData),
+    Composition(&'a crate::subsurface::CompositionStack),
+}
+
+impl RaggedInput<'_> {
+    fn meta_and_mode(self) -> (RaggedDatasetMeta, bool) {
+        match self {
+            RaggedInput::FaceData(r) => (
+                RaggedDatasetMeta {
+                    schema: r.schema(),
+                    n_face: r.n_face(),
+                    attrs: r.attrs().clone(),
+                },
+                false,
+            ),
+            RaggedInput::Composition(c) => {
+                let has_ages = c.has_any_ages();
+                (
+                    RaggedDatasetMeta {
+                        schema: c.ragged_schema(&[], has_ages),
+                        n_face: c.n_face,
+                        attrs: c.metadata_attrs(),
+                    },
+                    has_ages,
+                )
+            }
+        }
+    }
+
+    fn face_hashes(self, has_ages: bool) -> Vec<u128> {
+        match self {
+            RaggedInput::FaceData(r) => r.face_hashes(),
+            RaggedInput::Composition(c) => c.ragged_face_hashes(&[], has_ages),
+        }
+    }
+
+    fn to_full_csr(self, has_ages: bool) -> Result<RaggedCsr> {
+        match self {
+            RaggedInput::FaceData(r) => r.to_csr(None),
+            RaggedInput::Composition(c) => {
+                Ok(c.to_csr_with_mode(&[], serde_json::Map::new(), has_ages))
+            }
+        }
+    }
+
+    fn to_subset_csr(self, indices: &[usize], has_ages: bool) -> Result<RaggedCsr> {
+        match self {
+            RaggedInput::FaceData(r) => r.to_csr(Some(indices)),
+            RaggedInput::Composition(c) => {
+                c.to_csr_subset(indices, &[], serde_json::Map::new(), has_ages)
+            }
+        }
+    }
+}
+
 /// Pure-Rust Zarr v3 sharded surface store.
 pub struct SurfaceStore {
     root_dir: PathBuf,
     store: ReadableWritableListableStorage,
     manifest: StoreManifest,
+    /// In-memory cache of static variables to skip redundant rewrites after interval 0.
+    last_static: HashMap<String, VarData>,
     /// In-memory cache of the last saved interval's reconstructed state (for fast O(N) diffing).
     last_interval: Option<i64>,
     last_reconstructed: HashMap<String, VarData>,
-    /// In-memory cache of the last saved ragged state for sparse per-face diffing.
+    /// In-memory cache of per-face 128-bit hashes for sparse ragged diffing without deep-cloning stacks.
     last_ragged_interval: Option<i64>,
-    last_ragged: BTreeMap<String, RaggedFaceData>,
+    last_ragged_hashes: BTreeMap<String, Vec<u128>>,
 }
 
 impl SurfaceStore {
@@ -91,10 +151,11 @@ impl SurfaceStore {
             root_dir,
             store,
             manifest,
+            last_static: HashMap::new(),
             last_interval: None,
             last_reconstructed: HashMap::new(),
             last_ragged_interval: None,
-            last_ragged: BTreeMap::new(),
+            last_ragged_hashes: BTreeMap::new(),
         })
     }
 
@@ -114,15 +175,19 @@ impl SurfaceStore {
         ensure_group(&self.store, path)
     }
 
-    fn write_typed_array(&self, path: &str, payload: &VarPayload) -> Result<u64> {
-        write_typed_array(&self.store, &self.root_dir, path, payload)
+    fn write_typed_array(&self, path: &str, payload: &VarPayload) -> Result<()> {
+        write_typed_array(&self.store, path, payload)
+    }
+
+    fn write_typed_array_ref(&self, path: &str, payload: &VarPayloadRef<'_>) -> Result<()> {
+        write_typed_array_ref(&self.store, path, payload)
     }
 
     fn read_typed_array(&self, path: &str, schema: &VarSchema) -> Result<VarData> {
         read_typed_array(&self.store, path, &schema.dtype, &schema.shape)
     }
 
-    fn write_u8_array(&self, path: &str, shape: &[u64], data: &[u8]) -> Result<u64> {
+    fn write_u8_array(&self, path: &str, shape: &[u64], data: &[u8]) -> Result<()> {
         let chunk_shape: Vec<u64> = shape.iter().map(|&s| s.max(1)).collect();
         let mut builder = ArrayBuilder::new(
             shape.to_vec(),
@@ -143,8 +208,7 @@ impl SurfaceStore {
                 CratermakerError::Storage(format!("Failed to store u8 chunk {path}: {e}"))
             })?;
         }
-        let disk_dir = self.root_dir.join(path.trim_start_matches('/'));
-        Ok(dir_disk_bytes(&disk_dir))
+        Ok(())
     }
 
     fn read_u8_array(&self, path: &str, ndim: usize) -> Result<Vec<u8>> {
@@ -157,7 +221,7 @@ impl SurfaceStore {
             .map_err(|e| CratermakerError::Storage(format!("Failed to read u8 chunk {path}: {e}")))
     }
 
-    fn write_u32_array(&self, path: &str, data: &[u32]) -> Result<u64> {
+    fn write_u32_array(&self, path: &str, data: &[u32]) -> Result<()> {
         let shape = vec![data.len() as u64];
         let chunk_shape = vec![(data.len() as u64).max(1)];
         let mut builder = ArrayBuilder::new(
@@ -178,8 +242,7 @@ impl SurfaceStore {
                 CratermakerError::Storage(format!("Failed to store u32 chunk {path}: {e}"))
             })?;
         }
-        let disk_dir = self.root_dir.join(path.trim_start_matches('/'));
-        Ok(dir_disk_bytes(&disk_dir))
+        Ok(())
     }
 
     fn read_u32_array(&self, path: &str) -> Result<Vec<u32>> {
@@ -191,26 +254,64 @@ impl SurfaceStore {
             .map_err(|e| CratermakerError::Storage(format!("Failed to read u32 chunk {path}: {e}")))
     }
 
-    /// Save static variables (e.g. `is_local_face`, `is_local_node`) once in `/static/`.
+    /// Save static variables (e.g. `is_local_face`, `is_local_node`) once in `/static/`,
+    /// skipping unchanged static variables on subsequent intervals.
     pub fn save_static(&mut self, vars: &BTreeMap<String, VarPayload>) -> Result<()> {
+        let refs: BTreeMap<&str, VarPayloadRef<'_>> =
+            vars.iter().map(|(k, v)| (k.as_str(), v.as_ref())).collect();
+        self.save_static_borrowed(&refs)
+    }
+
+    /// Zero-copy borrowed-slice variant of [`Self::save_static`].
+    pub fn save_static_borrowed(&mut self, vars: &BTreeMap<&str, VarPayloadRef<'_>>) -> Result<()> {
         if vars.is_empty() {
             return Ok(());
         }
-        self.ensure_group("/static")?;
-        for (name, payload) in vars {
+        let mut any_written = false;
+        let mut group_ensured = false;
+        for (&name, payload) in vars {
+            let dtype_str = payload.data.dtype_str();
+            if let Some(existing) = self.manifest.static_vars.get(name)
+                && existing.dtype == dtype_str
+                && existing.shape == payload.shape
+                && existing.dims == payload.dims
+                && existing.attrs == payload.attrs
+            {
+                if !self.last_static.contains_key(name) {
+                    let path = format!("/static/{name}");
+                    if let Ok(loaded) = self.read_typed_array(&path, existing) {
+                        self.last_static.insert(name.to_string(), loaded);
+                    }
+                }
+                if let Some(cached) = self.last_static.get(name)
+                    && cached.as_ref().bit_eq(payload.data)
+                {
+                    continue;
+                }
+            }
+            if !group_ensured {
+                self.ensure_group("/static")?;
+                group_ensured = true;
+            }
             let path = format!("/static/{name}");
-            self.write_typed_array(&path, payload)?;
+            self.write_typed_array_ref(&path, payload)?;
+            self.last_static
+                .insert(name.to_string(), payload.data.to_owned_data());
             self.manifest.static_vars.insert(
-                name.clone(),
+                name.to_string(),
                 VarSchema {
                     dims: payload.dims.clone(),
                     shape: payload.shape.clone(),
-                    dtype: payload.data.dtype_str().to_string(),
+                    dtype: dtype_str.to_string(),
                     attrs: payload.attrs.clone(),
                 },
             );
+            any_written = true;
         }
-        self.save_manifest()
+        if any_written {
+            self.save_manifest()?;
+        }
+        Ok(())
     }
 
     /// Load static variables (or a subset of them).
@@ -318,7 +419,7 @@ impl SurfaceStore {
         }
         self.manifest.ragged_shards = new_rshards;
         self.last_ragged_interval = None;
-        self.last_ragged.clear();
+        self.last_ragged_hashes.clear();
         Ok(())
     }
 
@@ -327,6 +428,18 @@ impl SurfaceStore {
         &mut self,
         interval: i64,
         vars: &BTreeMap<String, VarPayload>,
+        time_variables: &BTreeMap<String, f64>,
+    ) -> Result<bool> {
+        let refs: BTreeMap<&str, VarPayloadRef<'_>> =
+            vars.iter().map(|(k, v)| (k.as_str(), v.as_ref())).collect();
+        self.save_interval_borrowed(interval, &refs, time_variables)
+    }
+
+    /// Zero-copy borrowed-slice variant of [`Self::save_interval`].
+    pub fn save_interval_borrowed(
+        &mut self,
+        interval: i64,
+        vars: &BTreeMap<&str, VarPayloadRef<'_>>,
         time_variables: &BTreeMap<String, f64>,
     ) -> Result<bool> {
         // If overwriting or rewinding to an existing/earlier interval, truncate cleanly first
@@ -348,9 +461,9 @@ impl SurfaceStore {
 
         let new_schema: BTreeMap<String, VarSchema> = vars
             .iter()
-            .map(|(k, v)| {
+            .map(|(&k, v)| {
                 (
-                    k.clone(),
+                    k.to_string(),
                     VarSchema {
                         dims: v.dims.clone(),
                         shape: v.shape.clone(),
@@ -405,11 +518,17 @@ impl SurfaceStore {
             self.ensure_group(&kf_path)?;
             self.ensure_group(&deltas_path)?;
 
-            let mut kf_bytes = 0u64;
-            for (name, payload) in vars {
+            for (&name, payload) in vars {
                 let arr_path = format!("{kf_path}/{name}");
-                kf_bytes += self.write_typed_array(&arr_path, payload)?;
+                self.write_typed_array_ref(&arr_path, payload)?;
             }
+            let kf_bytes = dir_disk_bytes(
+                &self
+                    .root_dir
+                    .join("shards")
+                    .join(&shard_name)
+                    .join("keyframe"),
+            );
 
             self.manifest.shards.push(ShardEntry {
                 shard_name,
@@ -423,41 +542,44 @@ impl SurfaceStore {
 
             self.last_reconstructed = vars
                 .iter()
-                .map(|(k, v)| (k.clone(), v.data.clone()))
+                .map(|(&k, v)| (k.to_string(), v.data.to_owned_data()))
                 .collect();
             self.last_interval = Some(interval);
         } else {
             let shard_name = self.manifest.shards.last().unwrap().shard_name.clone();
             let delta_group = format!("/shards/{shard_name}/deltas/{interval:06}");
-            self.ensure_group(&delta_group)?;
 
             let mut delta_meta_map = BTreeMap::new();
-            let mut next_reconstructed = HashMap::with_capacity(vars.len());
-            let mut step_bytes = 0u64;
+            let mut created_delta_group = false;
 
-            for (name, payload) in vars {
-                let old_data = self.last_reconstructed.get(name).ok_or_else(|| {
+            for (&name, payload) in vars {
+                let mut old_data = self.last_reconstructed.remove(name).ok_or_else(|| {
                     CratermakerError::DataCorruption(format!(
                         "Missing cached state for variable {name}"
                     ))
                 })?;
-                let (enc, nnz, eff_new, indices, delta_bytes) =
-                    compute_delta(old_data, &payload.data, precision)?;
+                let (enc, nnz, indices, delta_bytes) =
+                    compute_delta_in_place(&mut old_data, payload.data, precision)?;
+                self.last_reconstructed.insert(name.to_string(), old_data);
                 let itemsize = payload.data.itemsize();
 
                 match enc {
                     DeltaEncoding::Unchanged => {}
                     DeltaEncoding::SparseXor => {
+                        if !created_delta_group {
+                            self.ensure_group(&delta_group)?;
+                            created_delta_group = true;
+                        }
                         let idx_path = format!("{delta_group}/{name}__idx");
                         let xor_path = format!("{delta_group}/{name}__xor");
-                        step_bytes += self.write_u32_array(&idx_path, &indices)?;
-                        step_bytes += self.write_u8_array(
-                            &xor_path,
-                            &[delta_bytes.len() as u64],
-                            &delta_bytes,
-                        )?;
+                        self.write_u32_array(&idx_path, &indices)?;
+                        self.write_u8_array(&xor_path, &[delta_bytes.len() as u64], &delta_bytes)?;
                     }
                     DeltaEncoding::DenseXor => {
+                        if !created_delta_group {
+                            self.ensure_group(&delta_group)?;
+                            created_delta_group = true;
+                        }
                         let xor_path = format!("{delta_group}/{name}__xor_shuf");
                         let n_elems = payload.data.len() as u64;
                         let shape = if itemsize > 1 {
@@ -465,27 +587,38 @@ impl SurfaceStore {
                         } else {
                             vec![n_elems]
                         };
-                        step_bytes += self.write_u8_array(&xor_path, &shape, &delta_bytes)?;
+                        self.write_u8_array(&xor_path, &shape, &delta_bytes)?;
                     }
                 }
 
                 delta_meta_map.insert(
-                    name.clone(),
+                    name.to_string(),
                     DeltaVarMeta {
                         encoding: enc,
                         nnz,
                         itemsize,
                     },
                 );
-                next_reconstructed.insert(name.clone(), eff_new);
             }
+
+            let step_bytes = if created_delta_group {
+                dir_disk_bytes(
+                    &self
+                        .root_dir
+                        .join("shards")
+                        .join(&shard_name)
+                        .join("deltas")
+                        .join(format!("{interval:06}")),
+                )
+            } else {
+                0
+            };
 
             let active = self.manifest.shards.last_mut().unwrap();
             active.intervals.push(interval);
             active.cum_delta_bytes += step_bytes;
             active.deltas.insert(interval, delta_meta_map);
 
-            self.last_reconstructed = next_reconstructed;
             self.last_interval = Some(interval);
         }
 
@@ -496,8 +629,8 @@ impl SurfaceStore {
                 let _ = fs::remove_dir_all(&latest_dir);
             }
             self.ensure_group("/latest")?;
-            for (name, payload) in vars {
-                self.write_typed_array(&format!("/latest/{name}"), payload)?;
+            for (&name, payload) in vars {
+                self.write_typed_array_ref(&format!("/latest/{name}"), payload)?;
             }
             self.manifest.has_latest_exact = true;
         } else {
@@ -578,10 +711,9 @@ impl SurfaceStore {
             return Ok(out);
         }
 
-        // Load requested variables from the shard's keyframe
+        // Load requested variables from the shard's keyframe and mutate them in-place across deltas
         let kf_prefix = format!("/shards/{}/keyframe", shard.shard_name);
-        let mut byte_buffers: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-        let mut selected_schemas: BTreeMap<String, &VarSchema> = BTreeMap::new();
+        let mut loaded_vars: BTreeMap<String, (&VarSchema, VarData)> = BTreeMap::new();
 
         for (name, schema) in &shard.schema {
             if let Some(filter) = var_names
@@ -590,11 +722,10 @@ impl SurfaceStore {
                 continue;
             }
             let data = self.read_typed_array(&format!("{kf_prefix}/{name}"), schema)?;
-            byte_buffers.insert(name.clone(), data.to_le_bytes());
-            selected_schemas.insert(name.clone(), schema);
+            loaded_vars.insert(name.clone(), (schema, data));
         }
 
-        // Replay deltas 1..=pos only for the requested variables
+        // Replay deltas 1..=pos directly in-place on the typed buffers
         for &step_iv in &shard.intervals[1..=pos] {
             let delta_group = format!("/shards/{}/deltas/{step_iv:06}", shard.shard_name);
             let dmap = shard.deltas.get(&step_iv).ok_or_else(|| {
@@ -602,20 +733,18 @@ impl SurfaceStore {
                     "Missing delta metadata for interval {step_iv}"
                 ))
             })?;
-            for (name, buf) in &mut byte_buffers {
+            for (name, (schema, data)) in &mut loaded_vars {
                 let dmeta = dmap.get(name).ok_or_else(|| {
                     CratermakerError::DataCorruption(format!(
                         "Missing delta var {name} at interval {step_iv}"
                     ))
                 })?;
-                self.apply_delta_to_bytes(&delta_group, name, dmeta, buf)?;
+                self.apply_delta_to_var_data(&delta_group, name, &schema.dtype, dmeta, data)?;
             }
         }
 
         let mut out = BTreeMap::new();
-        for (name, buf) in byte_buffers {
-            let schema = selected_schemas[&name];
-            let data = VarData::from_le_bytes(&schema.dtype, &buf)?;
+        for (name, (schema, data)) in loaded_vars {
             out.insert(
                 name,
                 VarPayload {
@@ -627,6 +756,31 @@ impl SurfaceStore {
             );
         }
         Ok(out)
+    }
+
+    fn apply_delta_to_var_data(
+        &self,
+        delta_group: &str,
+        name: &str,
+        dtype: &str,
+        dmeta: &DeltaVarMeta,
+        data: &mut VarData,
+    ) -> Result<()> {
+        if matches!(dmeta.encoding, DeltaEncoding::Unchanged) {
+            return Ok(());
+        }
+        #[cfg(target_endian = "little")]
+        {
+            let _ = dtype;
+            self.apply_delta_to_bytes(delta_group, name, dmeta, data.as_le_bytes_mut())
+        }
+        #[cfg(not(target_endian = "little"))]
+        {
+            let mut buf = data.to_le_bytes();
+            self.apply_delta_to_bytes(delta_group, name, dmeta, &mut buf)?;
+            *data = VarData::from_le_bytes(dtype, &buf)?;
+            Ok(())
+        }
     }
 
     fn apply_delta_to_bytes(
@@ -711,14 +865,19 @@ impl SurfaceStore {
                     continue;
                 }
                 if let Some(cur_payload) = current_state.get(name) {
-                    let mut buf = cur_payload.data.to_le_bytes();
                     let dmeta = dmap.get(name).ok_or_else(|| {
                         CratermakerError::DataCorruption(format!(
                             "Missing delta var {name} at interval {delta_iv}"
                         ))
                     })?;
-                    self.apply_delta_to_bytes(&delta_group, name, dmeta, &mut buf)?;
-                    let data = VarData::from_le_bytes(&schema.dtype, &buf)?;
+                    let mut data = cur_payload.data.clone();
+                    self.apply_delta_to_var_data(
+                        &delta_group,
+                        name,
+                        &schema.dtype,
+                        dmeta,
+                        &mut data,
+                    )?;
                     out.insert(
                         name.clone(),
                         VarPayload {
@@ -749,19 +908,20 @@ impl SurfaceStore {
 
     // ---- Ragged per-face dataset persistence (`ragged_shards/`) ----
 
-    fn write_ragged_col(&self, path: &str, col: &RaggedCol) -> Result<u64> {
+    fn write_ragged_col_owned(&self, path: &str, col: RaggedCol) -> Result<()> {
+        let len = col.len();
         let data = match col {
-            RaggedCol::F64(v) => VarData::F64(v.clone()),
-            RaggedCol::F32(v) => VarData::F32(v.clone()),
-            RaggedCol::U64(v) => VarData::U64(v.clone()),
-            RaggedCol::I64(v) => VarData::I64(v.clone()),
-            RaggedCol::U32(v) => VarData::U32(v.clone()),
-            RaggedCol::I32(v) => VarData::I32(v.clone()),
-            RaggedCol::Bool(v) => VarData::Bool(v.clone()),
+            RaggedCol::F64(v) => VarData::F64(v),
+            RaggedCol::F32(v) => VarData::F32(v),
+            RaggedCol::U64(v) => VarData::U64(v),
+            RaggedCol::I64(v) => VarData::I64(v),
+            RaggedCol::U32(v) => VarData::U32(v),
+            RaggedCol::I32(v) => VarData::I32(v),
+            RaggedCol::Bool(v) => VarData::Bool(v),
         };
         let payload = VarPayload {
             dims: vec!["n_elem".to_string()],
-            shape: vec![col.len()],
+            shape: vec![len],
             attrs: serde_json::Map::new(),
             data,
         };
@@ -794,22 +954,22 @@ impl SurfaceStore {
         })
     }
 
-    fn write_ragged_csr(&self, group_path: &str, csr: &RaggedCsr) -> Result<()> {
+    fn write_ragged_csr_owned(&self, group_path: &str, csr: RaggedCsr) -> Result<()> {
         self.ensure_group(group_path)?;
-        self.write_ragged_col(
+        self.write_ragged_col_owned(
             &format!("{group_path}/outer_offsets"),
-            &RaggedCol::U64(csr.outer_offsets.clone()),
+            RaggedCol::U64(csr.outer_offsets),
         )?;
-        for (k, col) in &csr.outer_cols {
-            self.write_ragged_col(&format!("{group_path}/outer__{k}"), col)?;
+        for (k, col) in csr.outer_cols {
+            self.write_ragged_col_owned(&format!("{group_path}/outer__{k}"), col)?;
         }
-        if let Some(ioff) = &csr.inner_offsets {
-            self.write_ragged_col(
+        if let Some(ioff) = csr.inner_offsets {
+            self.write_ragged_col_owned(
                 &format!("{group_path}/inner_offsets"),
-                &RaggedCol::U64(ioff.clone()),
+                RaggedCol::U64(ioff),
             )?;
-            for (k, col) in &csr.inner_cols {
-                self.write_ragged_col(&format!("{group_path}/inner__{k}"), col)?;
+            for (k, col) in csr.inner_cols {
+                self.write_ragged_col_owned(&format!("{group_path}/inner__{k}"), col)?;
             }
         }
         Ok(())
@@ -881,7 +1041,21 @@ impl SurfaceStore {
         interval: i64,
         ragged_map: &BTreeMap<String, RaggedFaceData>,
     ) -> Result<()> {
-        if ragged_map.is_empty() {
+        let inputs: BTreeMap<&str, RaggedInput<'_>> = ragged_map
+            .iter()
+            .map(|(k, v)| (k.as_str(), RaggedInput::FaceData(v)))
+            .collect();
+        self.save_ragged_inputs(interval, &inputs)
+    }
+
+    /// Save borrowed [`RaggedInput`] datasets (`&RaggedFaceData` and/or live `&CompositionStack`) directly
+    /// without cloning `RaggedFaceData` or materializing per-face `BTreeMap`s.
+    pub fn save_ragged_inputs(
+        &mut self,
+        interval: i64,
+        inputs: &BTreeMap<&str, RaggedInput<'_>>,
+    ) -> Result<()> {
+        if inputs.is_empty() {
             return Ok(());
         }
         // If overwriting/rewinding an earlier ragged interval, truncate cleanly
@@ -896,7 +1070,7 @@ impl SurfaceStore {
             self.truncate_ragged_from(interval)?;
         }
 
-        // Warm cache on reopen
+        // Warm per-face hash cache on reopen
         if self.last_ragged_interval.is_none()
             && let Some(last_iv) = self
                 .manifest
@@ -906,23 +1080,20 @@ impl SurfaceStore {
                 .copied()
         {
             let loaded = self.load_ragged_interval(last_iv, None)?;
-            self.last_ragged = loaded;
+            self.last_ragged_hashes = loaded
+                .into_iter()
+                .map(|(k, v)| (k, v.face_hashes()))
+                .collect();
             self.last_ragged_interval = Some(last_iv);
         }
 
-        let new_datasets: BTreeMap<String, RaggedDatasetMeta> = ragged_map
-            .iter()
-            .map(|(k, v)| {
-                (
-                    k.clone(),
-                    RaggedDatasetMeta {
-                        schema: v.schema(),
-                        n_face: v.n_face(),
-                        attrs: v.attrs().clone(),
-                    },
-                )
-            })
-            .collect();
+        let mut new_datasets: BTreeMap<String, RaggedDatasetMeta> = BTreeMap::new();
+        let mut modes: BTreeMap<&str, bool> = BTreeMap::new();
+        for (&name, &inp) in inputs {
+            let (meta, has_ages) = inp.meta_and_mode();
+            new_datasets.insert(name.to_string(), meta);
+            modes.insert(name, has_ages);
+        }
 
         let mut need_new_shard =
             self.manifest.ragged_shards.is_empty() || self.last_ragged_interval.is_none();
@@ -949,6 +1120,8 @@ impl SurfaceStore {
             }
         }
 
+        let mut next_hashes: BTreeMap<String, Vec<u128>> = BTreeMap::new();
+
         if need_new_shard {
             self.ensure_group("/ragged_shards")?;
             let shard_name = format!("ragged_shard_{interval:06}");
@@ -959,9 +1132,11 @@ impl SurfaceStore {
             self.ensure_group(&kf_path)?;
             self.ensure_group(&deltas_path)?;
 
-            for (name, rdata) in ragged_map {
-                let csr = rdata.to_csr(None)?;
-                self.write_ragged_csr(&format!("{kf_path}/{name}"), &csr)?;
+            for (&name, &inp) in inputs {
+                let has_ages = modes[name];
+                let csr = inp.to_full_csr(has_ages)?;
+                self.write_ragged_csr_owned(&format!("{kf_path}/{name}"), csr)?;
+                next_hashes.insert(name.to_string(), inp.face_hashes(has_ages));
             }
 
             self.manifest.ragged_shards.push(RaggedShardEntry {
@@ -983,14 +1158,28 @@ impl SurfaceStore {
             let mut delta_counts = BTreeMap::new();
             let mut created_delta_group = false;
 
-            for (name, rdata) in ragged_map {
-                let prev = self.last_ragged.get(name).ok_or_else(|| {
+            for (&name, &inp) in inputs {
+                let has_ages = modes[name];
+                let prev_hashes = self.last_ragged_hashes.get(name).ok_or_else(|| {
                     CratermakerError::DataCorruption(format!(
-                        "Missing cached ragged dataset '{name}'"
+                        "Missing cached ragged hashes for dataset '{name}'"
                     ))
                 })?;
-                let changed = rdata.diff_faces(prev)?;
-                delta_counts.insert(name.clone(), changed.len());
+                let cur_hashes = inp.face_hashes(has_ages);
+                if cur_hashes.len() != prev_hashes.len() {
+                    return Err(CratermakerError::DimensionMismatch(format!(
+                        "Ragged dataset '{name}' face count changed ({} vs {})",
+                        cur_hashes.len(),
+                        prev_hashes.len()
+                    )));
+                }
+                let changed: Vec<u32> = cur_hashes
+                    .iter()
+                    .zip(prev_hashes.iter())
+                    .enumerate()
+                    .filter_map(|(i, (a, b))| (a != b).then_some(i as u32))
+                    .collect();
+                delta_counts.insert(name.to_string(), changed.len());
                 if !changed.is_empty() {
                     if !created_delta_group {
                         self.ensure_group(&delta_group)?;
@@ -1000,21 +1189,22 @@ impl SurfaceStore {
                     self.ensure_group(&var_grp)?;
                     self.write_u32_array(&format!("{var_grp}/face_ids"), &changed)?;
                     let idx_usize: Vec<usize> = changed.iter().map(|&x| x as usize).collect();
-                    let patch_csr = rdata.to_csr(Some(&idx_usize))?;
-                    self.write_ragged_csr(&format!("{var_grp}/patch"), &patch_csr)?;
+                    let patch_csr = inp.to_subset_csr(&idx_usize, has_ages)?;
+                    self.write_ragged_csr_owned(&format!("{var_grp}/patch"), patch_csr)?;
                 }
+                next_hashes.insert(name.to_string(), cur_hashes);
             }
 
             let active = self.manifest.ragged_shards.last_mut().unwrap();
             active.intervals.push(interval);
             active.deltas.insert(interval, delta_counts);
-            // Refresh attrs (e.g. if a PopulationRegistry grew during the run)
+            // Refresh attrs (e.g. if a PopulationRegistry or age_bin_config grew during the run)
             for (k, nd) in new_datasets {
                 active.datasets.insert(k, nd);
             }
         }
 
-        self.last_ragged = ragged_map.clone();
+        self.last_ragged_hashes = next_hashes;
         self.last_ragged_interval = Some(interval);
         self.save_manifest()
     }
@@ -1419,6 +1609,93 @@ mod tests {
             .unwrap();
         assert_eq!(reloaded2["crater_id"].to_csr(None).unwrap(), cid_history[2]);
         assert!(store2.load_ragged_interval(4, None).unwrap().is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_direct_composition_stack_ragged_stream_and_hash_parity() {
+        use crate::subsurface::composition::{AgeEntry, CompositionStack, MaterialSpec};
+
+        let dir = temp_store_dir("comp_stream");
+        let mut store = SurfaceStore::open_or_create(&dir, Some(3), None).unwrap();
+
+        let n = 32usize;
+        let mut stack = CompositionStack::new(n);
+        stack
+            .add_material(MaterialSpec::new("anorthosite"))
+            .unwrap();
+        let mut glass = MaterialSpec::new("impact glass");
+        glass.track_age = true;
+        stack.add_material(glass).unwrap();
+        stack.set_basement_uniform("anorthosite", 0.0).unwrap();
+        stack.set_age_bins(3000.0, 0.0, 100.0).unwrap();
+
+        let mut init = vec![0.0_f64; n];
+        init[2] = 5.0;
+        init[10] = 12.0;
+        stack.add_initial_layer("anorthosite", &init, 1.0).unwrap();
+
+        // Interval 0: Record mode (no age bins populated yet)
+        let csr0 = stack.to_csr(&[], serde_json::Map::new());
+        let rdata0 = RaggedFaceData::from_csr(&csr0).unwrap();
+        assert_eq!(rdata0.face_hashes(), stack.ragged_face_hashes(&[], false));
+
+        let mut inputs0 = BTreeMap::new();
+        inputs0.insert("subsurface_composition", RaggedInput::Composition(&stack));
+        store.save_ragged_inputs(0, &inputs0).unwrap();
+
+        // Interval 1: Sparse delta on face 5 only (still Record mode)
+        stack.columns[5].push(3.5, &[1.0, 0.0], 1.0, 1e-3, 1e-4, 64);
+        let mut inputs1 = BTreeMap::new();
+        inputs1.insert("subsurface_composition", RaggedInput::Composition(&stack));
+        store.save_ragged_inputs(1, &inputs1).unwrap();
+
+        // Interval 2: Add age-tracked glass on face 7 -> automatically opens new NestedRecord shard
+        stack.columns[7].push_with_ages(
+            2.0,
+            &[0.8, 0.2],
+            1.0,
+            &[AgeEntry::new(1, 3, 0.2)],
+            1e-3,
+            1e-4,
+            64,
+        );
+        let csr2 = stack.to_csr(&[], serde_json::Map::new());
+        let rdata2 = RaggedFaceData::from_csr(&csr2).unwrap();
+        assert_eq!(rdata2.face_hashes(), stack.ragged_face_hashes(&[], true));
+        let mut inputs2 = BTreeMap::new();
+        inputs2.insert("subsurface_composition", RaggedInput::Composition(&stack));
+        store.save_ragged_inputs(2, &inputs2).unwrap();
+
+        // Reopen store from disk (warming hashes from disk) and save Interval 3 delta!
+        let mut reopened = SurfaceStore::open_or_create(&dir, Some(3), None).unwrap();
+        stack.columns[10].push_with_ages(
+            1.0,
+            &[0.5, 0.5],
+            1.0,
+            &[AgeEntry::new(1, 1, 0.5)],
+            1e-3,
+            1e-4,
+            64,
+        );
+        let mut inputs3 = BTreeMap::new();
+        inputs3.insert("subsurface_composition", RaggedInput::Composition(&stack));
+        reopened.save_ragged_inputs(3, &inputs3).unwrap();
+
+        let loaded3 = reopened.load_ragged_interval(3, None).unwrap();
+        let restored =
+            CompositionStack::from_ragged_face_data(&loaded3["subsurface_composition"]).unwrap();
+        assert_eq!(
+            restored.regolith_thickness(0.5, None).unwrap(),
+            stack.regolith_thickness(0.5, None).unwrap()
+        );
+        assert_eq!(
+            restored
+                .age_distribution("impact glass", 5.0, None)
+                .unwrap(),
+            stack.age_distribution("impact glass", 5.0, None).unwrap()
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

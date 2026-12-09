@@ -738,3 +738,50 @@ pub fn rmax_with_degradation(
     }
     Ok(r_ext)
 }
+
+/// Compute `(crater_rmax, ejecta_rmax)` for a slice of craters in one call, parallelizing via Rayon
+/// when the batch is large.
+pub fn rmax_pair_batch(
+    craters: &[BasicMoonCrater],
+    minimum_thickness: f64,
+    ejecta_truncation: Option<f64>,
+    max_surface_distance: f64,
+    min_face_area: Option<f64>,
+    deg_params: &DegradationParams,
+) -> Result<(Array1<f64>, Array1<f64>)> {
+    let eval_one = |c: &BasicMoonCrater| -> Result<(f64, f64)> {
+        let lower = c.radius * 1.0001;
+        let upper = match ejecta_truncation {
+            Some(trunc) => trunc * c.radius,
+            None => max_surface_distance,
+        };
+        let cr = rmax(c, minimum_thickness, false, lower, upper)?;
+        let er = rmax_with_degradation(
+            c,
+            minimum_thickness,
+            true,
+            lower,
+            upper,
+            min_face_area,
+            deg_params,
+        )?;
+        Ok((cr, er))
+    };
+    let n = craters.len();
+    let pairs: Vec<(f64, f64)> = if n < 32 {
+        craters.iter().map(eval_one).collect::<Result<_>>()?
+    } else {
+        craters
+            .par_iter()
+            .with_min_len(16)
+            .map(eval_one)
+            .collect::<Result<_>>()?
+    };
+    let mut crater_out = Vec::with_capacity(n);
+    let mut ejecta_out = Vec::with_capacity(n);
+    for (cr, er) in pairs {
+        crater_out.push(cr);
+        ejecta_out.push(er);
+    }
+    Ok((Array1::from_vec(crater_out), Array1::from_vec(ejecta_out)))
+}

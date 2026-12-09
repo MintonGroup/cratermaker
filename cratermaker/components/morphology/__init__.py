@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from cratermaker.bindings import basicmoon_bindings, counting_bindings
+from cratermaker.bindings import basicmoon_bindings
 from cratermaker.components.crater import Crater, CraterFixed, CraterVariable
 from cratermaker.constants import PairOfFloats
 from cratermaker.utils.general_utils import format_large_units
@@ -101,6 +101,7 @@ class MorphologyCraterVariable(CraterVariable):
         object.__setattr__(self, "_affected_face_indices", None)
         object.__setattr__(self, "_affected_node_indices", None)
         object.__setattr__(self, "_ejecta_rmax", None)
+        object.__setattr__(self, "_crater_rmax", None)
         object.__setattr__(self, "_emplaceable", None)
         object.__setattr__(self, "_Crater", None)
         object.__setattr__(self, "_frac_ejrim", None)
@@ -302,12 +303,16 @@ class MorphologyCrater(Crater):
             If True, skip complex data types when creating the dictionary representation. This is useful when serializing the object for saving to a file, as it removes complex data types that may not be serializable. Default is False.
         """
         if skip_complex_data:
-            ignore_keys += (
+            ignore_keys = (
+                *ignore_keys,
                 "morphology",
                 "affected_face_indices",
                 "affected_node_indices",
                 "ejecta_region",
                 "crater_region",
+                "hfield",
+                "wall",
+                "scarp_outline",
             )
         dict_repr = super().as_dict(ignore_keys=ignore_keys, skip_complex_data=skip_complex_data, **kwargs)
         return dict_repr
@@ -318,10 +323,14 @@ class MorphologyCrater(Crater):
 
         This is useful for storing a lightweight representation, as it removes complex data types that can be recomputed from the fixed properties and the morphology model when needed. The morphology model is not removed, so that the complex data can be recomputed if needed.
         """
-        self._var._affected_face_indices = None
-        self._var._affected_node_indices = None
-        self._var._ejecta_region = None
-        self._var._crater_region = None
+        var = self._var
+        var._affected_face_indices = None
+        var._affected_node_indices = None
+        var._ejecta_region = None
+        var._crater_region = None
+        for attr in ("_hfield", "_wall", "_scarp_outline", "_hfield_pending"):
+            if hasattr(var, attr):
+                object.__setattr__(var, attr, None)
         return
 
     @property
@@ -330,6 +339,17 @@ class MorphologyCrater(Crater):
         if self._var._face_index is None and self._has_initialized_surface_data:
             self._var._face_index = self.morphology.surface.find_nearest_face(self.location)
         return self._var._face_index
+
+    @property
+    def crater_rmax(self) -> float | None:
+        """The maximum radius of the raised crater rim region where the profile exceeds `smallest_length`."""
+        if getattr(self._var, "_crater_rmax", None) is None and self._has_initialized_surface_data:
+            object.__setattr__(
+                self._var,
+                "_crater_rmax",
+                self.morphology.rmax(self, minimum_thickness=self.morphology.surface.smallest_length, feature="crater"),
+            )
+        return getattr(self._var, "_crater_rmax", None)
 
     @property
     def ejecta_rmax(self) -> float | None:
@@ -375,12 +395,17 @@ class MorphologyCrater(Crater):
             # The region holds the crater's profile and its ejecta (which normally reach the threshold at the same radius; the ejecta
             # reaches farther where the rim is all ejecta and too low for the profile to reach it, which would leave the ejecta
             # outside the faces the crater is formed on)
-            minimum_thickness = self.morphology.surface.smallest_length
-            region_radius = max(
-                self.morphology.rmax(self, minimum_thickness=minimum_thickness, feature="crater"),
-                self.morphology.rmax(self, minimum_thickness=minimum_thickness, feature="ejecta"),
-            )
-            self._var._crater_region = self.morphology.surface.extract_region(location=self.location, region_radius=region_radius)
+            if getattr(self._var, "_crater_rmax", None) is None and self._var._ejecta_rmax is None:
+                cr_list, er_list = self.morphology._rmax_pair_batch(
+                    [self], minimum_thickness=self.morphology.surface.smallest_length
+                )
+                object.__setattr__(self._var, "_crater_rmax", float(cr_list[0]))
+                self._var._ejecta_rmax = float(er_list[0])
+            region_radius = max(self.crater_rmax, self.ejecta_rmax)
+            reg = self.morphology.surface.extract_region(location=self.location, region_radius=region_radius)
+            self._var._crater_region = reg
+            if reg is not None and self._var._ejecta_rmax is not None:
+                self._var._ejecta_rmax = max(self._var._ejecta_rmax, reg.radius)
         return self._var._crater_region
 
     @property
@@ -416,6 +441,7 @@ class MorphologyCrater(Crater):
         self.remove_complex_data()
         self._var._face_index = None
         self._var._ejecta_rmax = None
+        object.__setattr__(self._var, "_crater_rmax", None)
         self._var._emplaceable = None
         self._var._measured_rim_height = None
         self._var._measured_floor_elevation = None
@@ -428,14 +454,8 @@ class MorphologyCrater(Crater):
             self._var._emplaceable = self.crater_region is not None or self.ejecta_region is not None
         return self._var._emplaceable
 
-    def _measure_rim_and_floor(self) -> tuple[float, float] | None:
-        """
-        Measure the rim crest and floor of the crater from the surface (see `counting_bindings.tally_craters`).
-
-        Sets the measured radius (that of the rim crest, which moves outward as the crater degrades), rim height and floor
-        elevation, relative to the crater's reference plane, and returns `(rim_height, floor_elevation)` (NaN if the crater
-        could not be measured), or None if the crater is not on a surface.
-        """
+    def _ensure_fast_morphometry(self) -> tuple[float, float] | None:
+        """Populate fast rim/floor morphometry via ``self.measure_morphometry(fast=True, update_crater=True)``."""
         if getattr(self._var, "_tally_cached", False):
             return self._var._measured_rim_height, self._var._measured_floor_elevation
         if not self._has_initialized_surface_data:
@@ -444,71 +464,47 @@ class MorphologyCrater(Crater):
             return None
 
         surface = self.morphology.surface
-        if surface.uxds is not None and "crater_id" in surface.ragged:
-            counting = self.morphology.counting
-            active_faces = None
-            tags_complete = False
-            if counting is not None and hasattr(counting, "_tagged_faces"):
-                active_faces = counting._tagged_faces.get(self.id)
-                if active_faces is not None:
-                    tags_complete = True
-            if active_faces is None and not surface.is_global and hasattr(surface, "local") and surface.local is not None:
-                if counting is None or not (counting.count_superdomain or getattr(counting, "_has_superdomain_tags", False)):
-                    active_faces = np.ascontiguousarray(surface.local.face_indices, dtype=np.int64)
-                    tags_complete = True
-
-            mlon, mlat = self.measured_location
-            cid_offsets, cid_cols, *_ = surface.ragged["crater_id"].to_csr()
-            tally = counting_bindings.tally_craters(
-                ids=np.array([self.id], dtype=np.uint64),
-                lons=np.array([mlon], dtype=np.float64),
-                lats=np.array([mlat], dtype=np.float64),
-                radii=np.array([self.radius], dtype=np.float64),
-                multiring=np.array([self.morphology_type == "multiring"], dtype=bool),
-                face_elevation=np.ascontiguousarray(surface.uxds.variables["face_elevation"].data, dtype=np.float64),
-                face_area=np.ascontiguousarray(surface.face_area, dtype=np.float64),
-                face_lon=np.ascontiguousarray(surface.face_lon, dtype=np.float64),
-                face_lat=np.ascontiguousarray(surface.face_lat, dtype=np.float64),
-                face_face_connectivity=surface._global_connectivity_args["face_face_connectivity"],
-                crater_id_offsets=np.ascontiguousarray(cid_offsets, dtype=np.uint64),
-                crater_id_values=np.ascontiguousarray(cid_cols["values"], dtype=np.uint64),
-                surface_radius=float(surface.radius),
-                active_faces=active_faces,
-                tags_complete_in_active=tags_complete,
+        has_tags = surface.uxds is not None and "crater_id" in surface.ragged
+        counting = self.morphology.counting
+        count_super = bool(
+            counting is not None
+            and (counting.count_superdomain or getattr(counting, "_has_superdomain_tags", False))
+        )
+        try:
+            m = self.measure_morphometry(
+                surface=surface,
+                fast=True,
+                update_crater=True,
+                require_tags=has_tags,
+                count_superdomain=count_super,
             )
-            radius, rim_h, floor_h = (float(tally[k][0]) for k in ("radius", "rim_height", "floor_elevation"))
-        else:
-            region = surface.extract_region(location=self.measured_location, region_radius=2.0 * self.radius)
-            if region is None:
+        except (ValueError, KeyError):
+            if not has_tags:
                 return None
-            region.compute_desloped_face_elevation(reference_radius=2.0 * self.radius)
-            radius, rim_h, floor_h = counting_bindings.measure_crater(region, self)
-        if np.isfinite(radius):
-            self._var.measured_radius = radius
-        self._var._measured_rim_height = rim_h
-        self._var._measured_floor_elevation = floor_h
-        return rim_h, floor_h
+            self._var._measured_rim_height = float("nan")
+            self._var._measured_floor_elevation = float("nan")
+            return float("nan"), float("nan")
+        else:
+            return m.rim_height, m.floor_elevation
 
     @property
     def measured_rim_height(self) -> float | None:
-        """The measured height of the rim crest above the crater's reference plane, from the surface around the crater (see `_measure_rim_and_floor`)."""
-        res = self._measure_rim_and_floor()
+        """The measured height of the rim crest above the crater's reference plane (via ``measure_morphometry(fast=True)``)."""
+        res = self._ensure_fast_morphometry()
         return None if res is None else res[0]
 
     @property
     def measured_floor_elevation(self) -> float | None:
-        """The measured elevation of the floor relative to the crater's reference plane, from the surface around the crater (see `_measure_rim_and_floor`)."""
-        res = self._measure_rim_and_floor()
+        """The measured elevation of the floor relative to the crater's reference plane (via ``measure_morphometry(fast=True)``)."""
+        res = self._ensure_fast_morphometry()
         return None if res is None else res[1]
 
     @property
     def measured_depth_to_diameter(self) -> float | None:
         """
-        The measured depth to diameter ratio of the crater.
-
-        This is `measured_rim_height` - `measured_floor_elevation` over `measured_diameter` (the diameter of the rim crest).
+        The measured depth to diameter ratio of the crater (`(measured_rim_height - measured_floor_elevation) / measured_diameter`).
         """
-        res = self._measure_rim_and_floor()
+        res = self._ensure_fast_morphometry()
         if res is None:
             return None
         rim_height, floor_elevation = res
@@ -956,6 +952,17 @@ class Morphology(ComponentBase):
         feature: str = "ejecta",
     ) -> float: ...
 
+    def _rmax_pair_batch(
+        self,
+        craters: list[Crater],
+        minimum_thickness: FloatLike,
+    ) -> tuple[list[float], list[float]]:
+        """Compute `(crater_rmax, ejecta_rmax)` for each crater in `craters`."""
+        return (
+            [float(self.rmax(c, minimum_thickness=minimum_thickness, feature="crater")) for c in craters],
+            [float(self.rmax(c, minimum_thickness=minimum_thickness, feature="ejecta")) for c in craters],
+        )
+
     @staticmethod
     @abstractmethod
     def overlap_function(
@@ -1235,8 +1242,46 @@ class Morphology(ComponentBase):
             list of Crater
                 The next batch of craters that can be processed simultaneously without overlap.
             """
+            # Batch-evaluate `(crater_rmax, ejecta_rmax)` for a 256-crater lookahead window whenever any crater in the
+            # active 32-crater region-extraction window still needs its radial extents.
+            front_needs_rmax = False
+            for idx_q, c in enumerate(self._queue):
+                if idx_q >= 32:
+                    break
+                if (
+                    getattr(c, "_has_initialized_surface_data", False)
+                    and c._var._crater_region is None
+                    and c._var._emplaceable is None
+                    and (getattr(c._var, "_crater_rmax", None) is None or c._var._ejecta_rmax is None)
+                ):
+                    front_needs_rmax = True
+                    break
+            if front_needs_rmax:
+                need_rmax: list[Crater] = []
+                morph_for_rmax = None
+                for idx_q, c in enumerate(self._queue):
+                    if idx_q >= 256:
+                        break
+                    if (
+                        getattr(c, "_has_initialized_surface_data", False)
+                        and c._var._crater_region is None
+                        and c._var._emplaceable is None
+                        and (getattr(c._var, "_crater_rmax", None) is None or c._var._ejecta_rmax is None)
+                    ):
+                        if morph_for_rmax is None:
+                            morph_for_rmax = c.morphology
+                        elif c.morphology is not morph_for_rmax:
+                            break
+                        need_rmax.append(c)
+                if need_rmax and morph_for_rmax is not None:
+                    min_t = morph_for_rmax.surface.smallest_length
+                    cr_list, er_list = morph_for_rmax._rmax_pair_batch(need_rmax, minimum_thickness=min_t)
+                    for c, cr, er in zip(need_rmax, cr_list, er_list, strict=True):
+                        object.__setattr__(c._var, "_crater_rmax", float(cr))
+                        c._var._ejecta_rmax = float(er)
+
             # Pre-extract crater_region in parallel via Rust Rayon for a small lookahead window at the front of the queue.
-            if len(self._queue) >= 4:
+            if len(self._queue) >= 2:
                 to_extract: list[Crater] = []
                 locs: list[tuple[float, float]] = []
                 radii: list[float] = []
@@ -1252,11 +1297,9 @@ class Morphology(ComponentBase):
                         morph = c.morphology
                         if surface is None:
                             surface = morph.surface
-                        min_t = surface.smallest_length
-                        rad = max(
-                            morph.rmax(c, minimum_thickness=min_t, feature="crater"),
-                            morph.rmax(c, minimum_thickness=min_t, feature="ejecta"),
-                        )
+                        elif morph.surface is not surface:
+                            break
+                        rad = max(c.crater_rmax, c.ejecta_rmax)
                         to_extract.append(c)
                         locs.append(c.location)
                         radii.append(float(rad))
@@ -1266,6 +1309,8 @@ class Morphology(ComponentBase):
                         c._var._crater_region = reg
                         if reg is None:
                             c._var._emplaceable = False
+                        elif c._var._ejecta_rmax is not None:
+                            c._var._ejecta_rmax = max(c._var._ejecta_rmax, reg.radius)
 
             # Drop any leading non-emplaceable craters immediately
             while self._queue and not self._queue[0].emplaceable:

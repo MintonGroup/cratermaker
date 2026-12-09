@@ -19,6 +19,12 @@ pub const P_1SIGMA_UPPER_0: f64 = 0.6826894921370859;
 /// Melosh (1989) geometric crater saturation coefficient (`N(>D) = 1.54 D^-2`).
 pub const MELOSH_GEOM_SATURATION_COEF: f64 = 1.54;
 
+/// Radius-normalized geometric saturation coefficient `N(>r) * r^2 = 1.54 / 4 = 0.385` (Melosh 1989; Minton et al. 2019).
+pub const NEQ1_GEOM_SATURATION_COEF: f64 = 0.25 * MELOSH_GEOM_SATURATION_COEF;
+
+/// Hartmann (1984) empirical equilibrium fraction of geometric saturation (`0.10`; Minton et al. 2019).
+pub const HARTMANN_EQUILIBRIUM_FACTOR: f64 = 0.10;
+
 /// Default number of face-tag layers used for crater counting.
 pub const COUNTING_N_LAYER: usize = 8;
 
@@ -419,7 +425,8 @@ pub struct SfdData {
     pub n_craters: usize,
 }
 
-fn clean_diameters(diameters: &[f64], d_min: Option<f64>, d_max: Option<f64>) -> Vec<f64> {
+/// Filter finite positive crater diameters in `[d_min, d_max]`.
+pub fn clean_diameters(diameters: &[f64], d_min: Option<f64>, d_max: Option<f64>) -> Vec<f64> {
     diameters
         .iter()
         .copied()
@@ -430,6 +437,80 @@ fn clean_diameters(diameters: &[f64], d_min: Option<f64>, d_max: Option<f64>) ->
                 && d_max.is_none_or(|hi| d <= hi)
         })
         .collect()
+}
+
+/// Extract crater diameters in meters from columnar arrays (`radius`, `diameter`, or `semimajor_axis`),
+/// optionally coalescing non-NaN measured equivalents (`measured_radius`, `measured_diameter`, or `measured_semimajor_axis`)
+/// and filtering to finite positive values within `[d_min, d_max]`.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_diameters_from_columns(
+    radius: Option<&[f64]>,
+    diameter: Option<&[f64]>,
+    semimajor_axis: Option<&[f64]>,
+    measured_radius: Option<&[f64]>,
+    measured_diameter: Option<&[f64]>,
+    measured_semimajor_axis: Option<&[f64]>,
+    use_measured_properties: bool,
+    filter_bounds: bool,
+    d_min: Option<f64>,
+    d_max: Option<f64>,
+) -> Result<Vec<f64>> {
+    let mut out: Vec<f64> = if let Some(r) = radius {
+        r.iter().map(|&v| 2.0 * v).collect()
+    } else if let Some(d) = diameter {
+        d.to_vec()
+    } else if let Some(a) = semimajor_axis {
+        a.iter().map(|&v| 2.0 * v).collect()
+    } else {
+        return Ok(Vec::new());
+    };
+    let n = out.len();
+
+    if use_measured_properties {
+        if let Some(mr) = measured_radius {
+            if mr.len() != n {
+                return Err(CratermakerError::DimensionMismatch(
+                    "measured_radius length mismatch".into(),
+                ));
+            }
+            for i in 0..n {
+                let dm = 2.0 * mr[i];
+                if !dm.is_nan() {
+                    out[i] = dm;
+                }
+            }
+        } else if let Some(md) = measured_diameter {
+            if md.len() != n {
+                return Err(CratermakerError::DimensionMismatch(
+                    "measured_diameter length mismatch".into(),
+                ));
+            }
+            for i in 0..n {
+                let dm = md[i];
+                if !dm.is_nan() {
+                    out[i] = dm;
+                }
+            }
+        } else if let Some(ma) = measured_semimajor_axis {
+            if ma.len() != n {
+                return Err(CratermakerError::DimensionMismatch(
+                    "measured_semimajor_axis length mismatch".into(),
+                ));
+            }
+            for i in 0..n {
+                let dm = 2.0 * ma[i];
+                if !dm.is_nan() {
+                    out[i] = dm;
+                }
+            }
+        }
+    }
+
+    if filter_bounds {
+        Ok(clean_diameters(&out, d_min, d_max))
+    } else {
+        Ok(out)
+    }
 }
 
 /// Histogram counts over monotonically increasing bin edges where the final bin is right-inclusive.
@@ -1162,6 +1243,28 @@ pub fn geometric_saturation_sfd(diameters: &[f64], presentation: Presentation) -
     }
 }
 
+/// Evaluate an equilibrium SFD curve (`f_geometric * geometric_saturation_sfd`) in `presentation`.
+pub fn equilibrium_sfd_curve(
+    diameters: &[f64],
+    presentation: Presentation,
+    f_geometric: f64,
+) -> Vec<f64> {
+    let mut vals = geometric_saturation_sfd(diameters, presentation);
+    for v in &mut vals {
+        *v *= f_geometric;
+    }
+    vals
+}
+
+/// Compute shifted stencil evaluation diameters `(d * exp(-eps), d * exp(eps))` for [`cumulative_stencil_to_presentation`].
+pub fn cumulative_stencil_grid(diameters: &[f64], eps: f64) -> (Vec<f64>, Vec<f64>) {
+    let f_lo = (-eps).exp();
+    let f_hi = eps.exp();
+    let d_lo = diameters.iter().map(|&d| d * f_lo).collect();
+    let d_hi = diameters.iter().map(|&d| d * f_hi).collect();
+    (d_lo, d_hi)
+}
+
 /// Convert cumulative production evaluations `(n_cum, n_lo, n_hi)` at `(d, d * exp(-eps), d * exp(eps))`
 /// into any SFD presentation.
 pub fn cumulative_stencil_to_presentation(
@@ -1208,6 +1311,21 @@ pub fn r_to_csfd_quadrature_nodes(d_start: f64, d_lim: f64) -> (Vec<f64>, Vec<f6
         d = next;
     }
     (mids, widths)
+}
+
+/// Integrate `R(D) / D^3` over `sqrt(2)`-spaced quadrature nodes `(mids, widths)`.
+pub fn r_to_csfd_integrate(mids: &[f64], widths: &[f64], r_vals: &[f64]) -> Result<f64> {
+    if mids.len() != widths.len() || r_vals.len() != mids.len() {
+        return Err(CratermakerError::DimensionMismatch(
+            "mids, widths, and r_vals must have the same length".into(),
+        ));
+    }
+    let mut acc = 0.0_f64;
+    for i in 0..mids.len() {
+        let m = mids[i];
+        acc += (r_vals[i] / (m * m * m)) * widths[i];
+    }
+    Ok(acc)
 }
 
 /// Presentation mode for [`compute_sfd_summary`].

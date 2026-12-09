@@ -371,6 +371,30 @@ impl PyCompositionStack {
         Ok(PyArray1::from_owned_array(py, arr))
     }
 
+    /// Contiguous surficial regolith thickness (m) on a subset of faces `face_indices`.
+    #[pyo3(signature = (threshold, face_indices))]
+    pub fn regolith_thickness_subset<'py>(
+        &self,
+        py: Python<'py>,
+        threshold: f64,
+        face_indices: PyReadonlyArray1<'py, i64>,
+    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+        let fi = extract_usize_indices(&face_indices)?;
+        if let Some(&bad) = fi.iter().find(|&&idx| idx >= self.inner.n_face) {
+            return Err(pyo3::exceptions::PyIndexError::new_err(format!(
+                "face index {bad} out of bounds for n_face={}",
+                self.inner.n_face
+            )));
+        }
+        let inner = &self.inner;
+        let out = if fi.len() >= 1024 {
+            py.detach(|| inner.regolith_thickness_subset(threshold, &fi))
+        } else {
+            inner.regolith_thickness_subset(threshold, &fi)
+        };
+        Ok(PyArray1::from_vec(py, out))
+    }
+
     /// Total fragmented thickness (m) integrated across all explicit layers.
     #[pyo3(signature = (face_indices=None))]
     pub fn fragmented_thickness<'py>(
@@ -745,6 +769,27 @@ impl PyCompositionStack {
             PyArray1::from_vec(py, ages),
             PyArray1::from_vec(py, rel_prob),
         ))
+    }
+
+    /// Pack directly into CSR arrays `(outer_offsets, outer_cols, inner_offsets, inner_cols, awkward_form_json, attrs)`
+    /// without constructing an intermediate [`PyRaggedFaceData`].
+    #[pyo3(signature = (face_indices=None))]
+    pub fn to_csr<'py>(
+        &self,
+        py: Python<'py>,
+        face_indices: Option<PyReadonlyArray1<'py, i64>>,
+    ) -> PyResult<Bound<'py, pyo3::types::PyTuple>> {
+        let fi = extract_opt_usize_indices(&face_indices)?;
+        let inner = &self.inner;
+        let csr = py
+            .detach(|| match fi.as_deref() {
+                None => Ok(inner.to_csr(&[], serde_json::Map::new())),
+                Some(indices) => {
+                    inner.to_csr_subset(indices, &[], serde_json::Map::new(), inner.has_any_ages())
+                }
+            })
+            .map_err(to_py_err)?;
+        crate::surface::ragged_bindings::csr_to_py_tuple(py, csr)
     }
 
     /// Serialize this stack into a [`PyRaggedFaceData`] container for Zarr persistence.

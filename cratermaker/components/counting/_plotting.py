@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from cratermaker.bindings import surface_bindings
 from cratermaker.constants import FloatLike
 
 if TYPE_CHECKING:
@@ -59,10 +60,14 @@ def _ring_polydata(rings_lonlat: list[NDArray], surface: Surface | LocalSurface)
     lonlat = np.concatenate(rings_lonlat)
     nodes = surface.find_nearest_nodes(lonlat[:, 0], lonlat[:, 1])
     faces = surface.find_nearest_faces(lonlat[:, 0], lonlat[:, 1])
-    elevation = np.asarray(surface.node_elevation)[nodes] + 0.1 * np.asarray(surface.face_size)[faces]
-    lon, lat = np.deg2rad(lonlat[:, 0]), np.deg2rad(lonlat[:, 1])
-    r = surface.radius + elevation
-    xyz = np.column_stack([r * np.cos(lat) * np.cos(lon), r * np.cos(lat) * np.sin(lon), r * np.sin(lat)])
+    xyz = surface_bindings.lonlat_elev_to_xyz(
+        np.ascontiguousarray(lonlat[:, 0], dtype=np.float64),
+        np.ascontiguousarray(lonlat[:, 1], dtype=np.float64),
+        np.ascontiguousarray(np.asarray(surface.node_elevation, dtype=np.float64)[nodes]),
+        float(surface.radius),
+        extra_offset=np.ascontiguousarray(np.asarray(surface.face_size, dtype=np.float64)[faces]),
+        offset_scale=0.1,
+    )
 
     points = vtkPoints()
     lines = vtkCellArray()

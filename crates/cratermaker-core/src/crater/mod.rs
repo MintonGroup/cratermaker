@@ -1,7 +1,7 @@
 //! Core crater geometry and metadata structure.
 
 /// Core parameters and measured attributes of a single impact crater.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Crater {
     /// Deterministic 64-bit crater identifier ([`crater_id`]).
     pub id: u64,

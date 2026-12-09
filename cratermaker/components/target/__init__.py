@@ -82,6 +82,8 @@ class Target(ComponentBase):
         object.__setattr__(self, "_transition_scale_type", None)
         object.__setattr__(self, "_material", None)
         object.__setattr__(self, "_density", None)
+        object.__setattr__(self, "_gravity", None)
+        object.__setattr__(self, "_escape_velocity", None)
 
         from cratermaker.utils.general_utils import coerce_density, coerce_length, coerce_mass
 
@@ -269,6 +271,8 @@ class Target(ComponentBase):
         if value is not None and value <= 0:
             raise ValueError("Radius must be positive")
         self._radius = float(value)
+        self._gravity = None
+        self._escape_velocity = None
         self._user_defined.add("target_radius")
 
     @property
@@ -314,6 +318,8 @@ class Target(ComponentBase):
         if value is not None and value <= 0:
             raise ValueError("Mass must be positive")
         self._mass = float(value)
+        self._gravity = None
+        self._escape_velocity = None
         self._user_defined.add("target_mass")
 
     @property
@@ -430,12 +436,20 @@ class Target(ComponentBase):
     @property
     def escape_velocity(self) -> float:
         """The escape velocity for the target body in m/s."""
-        return target_bindings.escape_velocity(float(self.mass), float(self.radius))
+        cached = getattr(self, "_escape_velocity", None)
+        if cached is None and self._mass is not None and self._radius is not None:
+            cached = target_bindings.escape_velocity(float(self._mass), float(self._radius))
+            self._escape_velocity = cached
+        return cached
 
     @property
     def gravity(self) -> float | None:
         """The gravitational acceleration at the surface of the target body in m/s²."""
-        return target_bindings.surface_gravity(float(self.mass), float(self.radius))
+        cached = getattr(self, "_gravity", None)
+        if cached is None and self._mass is not None and self._radius is not None:
+            cached = target_bindings.surface_gravity(float(self._mass), float(self._radius))
+            self._gravity = cached
+        return cached
 
 
 import_components(__name__, __path__)

@@ -88,6 +88,7 @@ pub(crate) fn dir_disk_bytes(dir: &Path) -> u64 {
 }
 
 /// Byte-shuffle: transpose `[n_elems, itemsize]` -> `[itemsize, n_elems]` in parallel.
+#[allow(dead_code)]
 pub(crate) fn byte_shuffle(bytes: &[u8], itemsize: usize) -> Vec<u8> {
     if itemsize <= 1 || bytes.is_empty() {
         return bytes.to_vec();

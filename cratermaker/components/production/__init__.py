@@ -24,6 +24,13 @@ from cratermaker.core.base import ComponentBase, import_components
 from cratermaker.core.rng import Rng
 from cratermaker.utils.general_utils import format_large_units, parameter
 
+_SCALAR_NUM = (int, float, np.floating, np.integer)
+
+
+def _is_real_scalar(x: Any) -> bool:
+    """Return True if ``x`` is a real Python or NumPy numeric scalar (excluding ``bool``)."""
+    return isinstance(x, _SCALAR_NUM) and not isinstance(x, bool)
+
 
 def _elementwise(func, *args: ArrayLike) -> FloatLike | NDArray[np.float64]:
     """
@@ -457,12 +464,39 @@ class Production(_ProductionQuasiMCMixin, ComponentBase):
         """
         if age is not None:
             time_start = age
+        if _is_real_scalar(diameter) and _is_real_scalar(time_start) and (time_end is None or _is_real_scalar(time_end)):
+            if validate_inputs:
+                time_start, time_end = self._validate_age(time_start, time_end)
+                if diameter < 0:
+                    raise ValueError("All values in 'diameter' must be non-negative")
+            elif time_end is None:
+                time_end = 0.0
+            model = self._rust_model
+            if model is not None and not kwargs:
+                return np.float64(model.function_scalar(float(diameter), float(time_start), float(time_end)))
+
         if validate_inputs:
             time_start, time_end = self._validate_age(time_start, time_end)
             diameter, _ = self._validate_csfd(diameter=diameter)
 
         if time_end is None:
             time_end = 0.0
+        if (
+            not kwargs
+            and isinstance(diameter, np.ndarray)
+            and diameter.ndim == 1
+            and _is_real_scalar(time_start)
+            and _is_real_scalar(time_end)
+        ):
+            model = self._rust_model
+            if model is not None:
+                d_arr = (
+                    diameter
+                    if (diameter.dtype == np.float64 and diameter.flags.c_contiguous)
+                    else np.ascontiguousarray(diameter, dtype=np.float64)
+                )
+                return model.csfd(d_arr) * model.chronology_scalar(float(time_start), float(time_end))
+
         diameter = np.asarray(diameter, dtype=np.float64)
         time_start = np.asarray(time_start, dtype=np.float64)
         time_end = np.asarray(time_end, dtype=np.float64)
@@ -649,6 +683,8 @@ class Production(_ProductionQuasiMCMixin, ComponentBase):
             )
         model = self._rust_model
         if model is not None:
+            if _is_real_scalar(diameter) and _is_real_scalar(cumulative_number_density):
+                return model.age_from_d_n_scalar(float(diameter), float(cumulative_number_density))
             return _elementwise(model.age_from_d_n, diameter, cumulative_number_density)
 
         def _root_func(t, d, n):
@@ -710,11 +746,14 @@ class Production(_ProductionQuasiMCMixin, ComponentBase):
             time_start, time_end = self._validate_age(time_start, time_end)
         model = self._rust_model
         if model is not None:
+            te_arg = 0.0 if time_end is None else time_end
+            if _is_real_scalar(cumulative_number_density) and _is_real_scalar(time_start) and _is_real_scalar(te_arg):
+                return model.d_from_n_age_scalar(float(cumulative_number_density), float(time_start), float(te_arg))
             return _elementwise(
                 model.d_from_n_age,
                 cumulative_number_density,
                 time_start,
-                0.0 if time_end is None else time_end,
+                te_arg,
             )
 
         def _root_func(d, n, time_start, time_end):
@@ -795,6 +834,15 @@ class Production(_ProductionQuasiMCMixin, ComponentBase):
         """
         if diameter is None and cumulative_number_density is None:
             raise ValueError("Either the 'diameter' or 'cumulative_number_density' must be provided")
+
+        if (diameter is None or _is_real_scalar(diameter)) and (
+            cumulative_number_density is None or _is_real_scalar(cumulative_number_density)
+        ):
+            if diameter is not None and diameter < 0:
+                raise ValueError("All values in 'diameter' must be non-negative")
+            if cumulative_number_density is not None and cumulative_number_density < 0:
+                raise ValueError("All values in 'cumulative_number_density' must be non-negative")
+            return diameter, cumulative_number_density
 
         # Convert inputs to numpy arrays for uniform processing
         if diameter is not None:
@@ -1038,22 +1086,23 @@ class Production(_ProductionQuasiMCMixin, ComponentBase):
         ValueError
             If the the start age is greater than the end age or the age variable is not a scalar or a sequence of 2 values.
         """
-        if np.isscalar(time_start):
+        vt_lo, vt_hi = self.valid_time
+        if _is_real_scalar(time_start) or np.isscalar(time_start):
             if not isinstance(time_start, FloatLike):
                 raise TypeError("time_start must be a numeric value (float or int)")
             if time_end is None:
                 time_end = 0.0
-            elif not np.isscalar(time_end) or not isinstance(time_end, FloatLike):
+            elif not (_is_real_scalar(time_end) or np.isscalar(time_end)) or not isinstance(time_end, FloatLike):
                 raise TypeError("time_end must be a numeric value (float or int)")
             if time_start < time_end:
                 raise ValueError("time_start must be greater than the time_end")
-            if self.valid_time[0] is not None and time_start < self.valid_time[0]:
+            if vt_lo is not None and time_start < vt_lo:
                 raise ValueError(
-                    f"time_start must be greater than the minimum valid time {self.valid_time[0]} (it is units of My before present)"
+                    f"time_start must be greater than the minimum valid time {vt_lo} (it is units of My before present)"
                 )
-            if self.valid_time[1] is not None and time_start > self.valid_time[1]:
+            if vt_hi is not None and time_start > vt_hi:
                 raise ValueError(
-                    f"time_start must be less than the maximum valid time {self.valid_time[1]} (it is in units of My before present)"
+                    f"time_start must be less than the maximum valid time {vt_hi} (it is in units of My before present)"
                 )
         else:
             if isinstance(time_start, (list, tuple)):
@@ -1076,15 +1125,15 @@ class Production(_ProductionQuasiMCMixin, ComponentBase):
             if np.any(time_start < time_end):
                 raise ValueError("time_start must be greater than the time_end")
 
-            if self.valid_time[0] is not None:
-                if np.any(time_start < self.valid_time[0]) or np.any(time_end < self.valid_time[0]):
+            if vt_lo is not None:
+                if np.any(time_start < vt_lo) or np.any(time_end < vt_lo):
                     raise ValueError(
-                        f"time_start must be greater than the minimum valid age {self.valid_time[0]} (it is in units of My before present)"
+                        f"time_start must be greater than the minimum valid age {vt_lo} (it is in units of My before present)"
                     )
-            if self.valid_time[1] is not None:
-                if np.any(time_start > self.valid_time[1]) or np.any(time_end > self.valid_time[1]):
+            if vt_hi is not None:
+                if np.any(time_start > vt_hi) or np.any(time_end > vt_hi):
                     raise ValueError(
-                        f"time_start must be less than the maximum valid age {self.valid_time[1]} (it is in units of My before present)"
+                        f"time_start must be less than the maximum valid age {vt_hi} (it is in units of My before present)"
                     )
 
         return time_start, time_end
@@ -1313,16 +1362,54 @@ class ModelProduction(Production):
     """
     A production function computed by a Rust model (``production_bindings.ProductionModel``).
 
-    The built-in production functions derive from this class: each builds its model from its parameters in the
-    :py:attr:`_model` property, and the size distribution, chronology, sampling and age and diameter inversions are all
-    computed by the model.
+    The built-in production functions derive from this class: each builds its model from its parameters in
+    :py:meth:`_build_model` (cached per parameter state in :py:attr:`_model`), and the size distribution, chronology,
+    sampling and age and diameter inversions are all computed by the model.
     """
 
-    @property
     @abstractmethod
-    def _model(self) -> production_bindings.ProductionModel:
-        """The Rust model built from this production function's parameters."""
+    def _build_model(self) -> production_bindings.ProductionModel:
+        """Construct the Rust model from this production function's parameters."""
         ...
+
+    def _model_cache_key(self) -> Any:
+        return None
+
+    def _invalidate_model(self) -> None:
+        object.__setattr__(self, "_cached_model", None)
+        object.__setattr__(self, "_cached_model_key", None)
+        object.__setattr__(self, "_cached_parameters", None)
+        object.__setattr__(self, "_cached_valid_time", None)
+
+    @property
+    def _model(self) -> production_bindings.ProductionModel:
+        """The cached Rust model built from this production function's parameters."""
+        key = self._model_cache_key()
+        cached = getattr(self, "_cached_model", None)
+        if cached is None or getattr(self, "_cached_model_key", None) != key:
+            cached = self._build_model()
+            object.__setattr__(self, "_cached_model", cached)
+            object.__setattr__(self, "_cached_model_key", key)
+            object.__setattr__(self, "_cached_parameters", None)
+            object.__setattr__(self, "_cached_valid_time", cached.valid_time)
+        return cached
+
+    @property
+    def _model_parameters(self) -> dict[str, Any]:
+        model = self._model
+        params = getattr(self, "_cached_parameters", None)
+        if params is None:
+            params = model.parameters
+            object.__setattr__(self, "_cached_parameters", params)
+        return params
+
+    @property
+    def valid_time(self) -> tuple[float | None, float | None]:
+        vt = getattr(self, "_cached_valid_time", None)
+        if vt is not None and getattr(self, "_cached_model", None) is not None:
+            if getattr(self, "_cached_model_key", None) == self._model_cache_key():
+                return vt
+        return self._model.valid_time
 
     @property
     def _rust_model(self) -> production_bindings.ProductionModel | None:
@@ -1343,12 +1430,20 @@ class ModelProduction(Production):
         return None
 
     def _csfd(self, diameter: FloatLike | ArrayLike, **kwargs: Any) -> FloatLike | ArrayLike:
-        return _elementwise(self._model.csfd, diameter)
+        model = self._model
+        if _is_real_scalar(diameter):
+            return model.csfd_scalar(float(diameter))
+        if isinstance(diameter, np.ndarray) and diameter.ndim == 1 and diameter.dtype == np.float64 and diameter.flags.c_contiguous:
+            return model.csfd(diameter)
+        return _elementwise(model.csfd, diameter)
 
     def _chronology(
         self, time_start: FloatLike | ArrayLike, time_end: FloatLike | ArrayLike, **kwargs: Any
     ) -> FloatLike | ArrayLike:
-        return _elementwise(self._model.chronology, time_start, time_end)
+        model = self._model
+        if _is_real_scalar(time_start) and _is_real_scalar(time_end):
+            return model.chronology_scalar(float(time_start), float(time_end))
+        return _elementwise(model.chronology, time_start, time_end)
 
 
 import_components(__name__, __path__)

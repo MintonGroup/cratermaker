@@ -138,7 +138,8 @@ class RealMoonCrater(BasicMoonCrater):
         seed); all empty for other craters.
         """
         _ = self.hfield
-        return getattr(self._var, "_wall", _NO_WALL)
+        wall = getattr(self._var, "_wall", None)
+        return _NO_WALL if wall is None else wall
 
     @property
     def scarp_outline(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
@@ -324,44 +325,60 @@ class RealMoonMorphology(BasicMoonMorphology):
             self.rng,
         )
 
+    def _build_emplace_job(self, crater: RealMoonCrater) -> realmoon_bindings.PreparedHfieldJob:
+        """Prepare the H-field, wall levels, and scarp outline natively in Rust without Python array allocations."""
+        pix = self._resolve_crater_pix(crater)
+        seed = getattr(crater, "hfield_seed", None)
+        hfield_seed = None if seed is None else int(seed)
+        existing_scarp = getattr(crater._var, "_scarp_outline", None)
+        return self._rust_hfield_model.prepare_crater_emplace_job(
+            crater,
+            str(crater.morphology_type),
+            float(crater.diameter),
+            self._lunar_diameter_scale(),
+            pix,
+            hfield_seed,
+            self.rng,
+            existing_scarp_radius=None if existing_scarp is None else existing_scarp[0],
+            existing_scarp_height=None if existing_scarp is None else existing_scarp[1],
+        )
+
     def _prepare_crater(self, crater: RealMoonCrater) -> None:
-        """Prepare the rim outline and field inputs before the ray seed, deferring texture finishing to batch Rayon execution."""
+        """Prepare the rim outline, wall, and scarp inputs in Rust before the ray seed, deferring synthesis to fused batch execution."""
         super()._prepare_crater(crater)
-        if getattr(crater._var, "_hfield", None) is None and getattr(crater._var, "_hfield_pending", None) is None:
-            object.__setattr__(crater._var, "_hfield_pending", self._build_hfield_job(crater))
-        _ = crater.scarp_outline
+        if getattr(crater._var, "_hfield", None) is None:
+            if getattr(crater._var, "_hfield_pending", None) is None:
+                object.__setattr__(crater._var, "_hfield_pending", self._build_emplace_job(crater))
+        else:
+            _ = crater.scarp_outline
 
     def _finalize_prepared_craters(self, craters: list[RealMoonCrater]) -> None:
-        """Run all pending H-field draw + `finish_texture` jobs in parallel across CPU cores via Rust Rayon."""
-        pending_craters: list[RealMoonCrater] = []
-        pending_jobs: list[realmoon_bindings.PreparedHfieldJob] = []
-        for crater in craters:
-            pending = getattr(crater._var, "_hfield_pending", None)
-            if pending is not None:
-                pending_craters.append(crater)
-                pending_jobs.append(pending)
-        if pending_jobs:
-            results = self._rust_hfield_model.execute_prepared_batch(pending_jobs)
-            for crater, res in zip(pending_craters, results, strict=True):
-                object.__setattr__(crater._var, "_hfield", res)
-                object.__setattr__(crater._var, "_hfield_pending", None)
+        """Defer H-field synthesis to fused Rust `form_craters_prepared` execution so multi-MB fields stay in Rust."""
+        return
 
     def _form_craters_binding(self, craters: list[RealMoonCrater], **kwargs: Any):
-        data = [crater.hfield for crater in craters]
-        scarps = [crater.scarp_outline for crater in craters]
-        walls = [crater.wall for crater in craters]
-        return realmoon_bindings.form_craters(
-            craters=craters,
-            rims=[d[0] for d in data],
-            fields=[d[1] for d in data],
-            scarp_radii=[s[0] for s in scarps],
-            scarp_heights=[s[1] for s in scarps],
-            wall_nominals=[w[0] for w in walls],
-            wall_levels=[w[1] for w in walls],
-            wall_params=[w[2] for w in walls],
-            rho_max=[d[2] for d in data],
-            **kwargs,
-        )
+        prepared_jobs = [getattr(crater._var, "_hfield_pending", None) for crater in craters]
+        if all(job is not None for job in prepared_jobs):
+            precomputed = None
+        else:
+            precomputed = [
+                None
+                if job is not None
+                else (*crater.hfield, *crater.scarp_outline, *crater.wall)
+                for crater, job in zip(craters, prepared_jobs, strict=True)
+            ]
+        try:
+            return realmoon_bindings.form_craters_prepared(
+                hfield_model=self._rust_hfield_model,
+                craters=craters,
+                prepared_jobs=prepared_jobs,
+                precomputed=precomputed,
+                **kwargs,
+            )
+        finally:
+            for crater in craters:
+                if getattr(crater._var, "_hfield_pending", None) is not None:
+                    object.__setattr__(crater._var, "_hfield_pending", None)
 
     def crater_profile(
         self,

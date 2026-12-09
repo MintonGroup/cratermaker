@@ -11,7 +11,7 @@ use cratermaker_core::morphology::basicmoon::{
 };
 use cratermaker_core::morphology::form_crater::{BasicMoonModel, build_crater_event_infos};
 use numpy::ndarray::{Array2, ArrayView1};
-use numpy::{PyArray1, PyArray2, PyReadonlyArray1};
+use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -325,8 +325,14 @@ pub fn deg_kd1(fe: Option<f64>, degradation_params: Option<HashMap<String, f64>>
 }
 
 type ArrayPair<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
+type ArrayTriple<'py> = (
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+);
 
-/// Return `(diameters, weights)` quadrature nodes for integrating subpixel crater degradation over `[dc_min, dc_max]`.
+/// Return `(diameters, weights)` quadrature nodes for integrating subpixel crater degradation over `[dc_min, dc_max]`,
+/// where `weights` (`m^5`) must be dotted with differential `-dN(>D)/dD` (`m^-3`).
 #[pyfunction]
 #[pyo3(signature = (dc_min, dc_max, fe=None, degradation_params=None))]
 pub fn subpixel_degradation_quadrature<'py>(
@@ -345,6 +351,31 @@ pub fn subpixel_degradation_quadrature<'py>(
     Ok((
         PyArray1::from_owned_array(py, diameters),
         PyArray1::from_owned_array(py, wt_kernel),
+    ))
+}
+
+/// Return `(d_lo, d_hi, wt_diff)` central log-difference quadrature nodes over `[dc_min, dc_max]`
+/// so `sum_i wt_diff[i] * max(F(d_lo[i]) - F(d_hi[i]), 0.0)` integrates subpixel degradation (`m^2`)
+/// from any cumulative SFD `F(D)` (`m^-2`).
+#[pyfunction]
+#[pyo3(signature = (dc_min, dc_max, fe=None, degradation_params=None))]
+pub fn subpixel_degradation_log_diff_quadrature<'py>(
+    py: Python<'py>,
+    dc_min: f64,
+    dc_max: f64,
+    fe: Option<f64>,
+    degradation_params: Option<HashMap<String, f64>>,
+) -> PyResult<ArrayTriple<'py>> {
+    let params =
+        super::form_crater_bindings::parse_degradation_params(fe, degradation_params.as_ref())?;
+    let (d_lo, d_hi, wt_diff) =
+        cratermaker_core::morphology::basicmoon::subpixel_degradation_log_diff_quadrature_with_params(
+            dc_min, dc_max, &params,
+        );
+    Ok((
+        PyArray1::from_owned_array(py, d_lo),
+        PyArray1::from_owned_array(py, d_hi),
+        PyArray1::from_owned_array(py, wt_diff),
     ))
 }
 
@@ -431,9 +462,10 @@ pub fn sample_basicmoon_morphometry(
 /// New craters of the given sizes (m) and kind ("diameter", "transient_diameter" or "projectile_diameter"), drawn one after
 /// the other from `rng` as if each were made alone (see `cratermaker_core::morphology::morphometry::sample_new_craters`).
 ///
-/// Returns a dict of arrays: those of `ImpactModel.sample`, "morphometry" (an (n, 16) array with the columns of
-/// `morphometry_parameter_names`) and, with `realmoon`, those of `realmoon_bindings.sample_realmoon_peak`.
+/// When `locations` (`(n, 2)` `(lon, lat)` degrees) and `times` (`(n,)` My) are also provided, normalizes `(lon, lat)`
+/// with pole-margin validation and computes 64-bit `id` hashes in the same Rust pass (`"id"`, `"longitude"`, `"latitude"`).
 #[pyfunction]
+#[pyo3(signature = (rng, impact_model, kind, sizes, valid_d_min, valid_d_max, conserve_volume, peak_in_profile, ejecta_truncation, realmoon, locations=None, times=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn sample_new_craters<'py>(
     py: Python<'py>,
@@ -447,6 +479,8 @@ pub fn sample_new_craters<'py>(
     peak_in_profile: bool,
     ejecta_truncation: f64,
     realmoon: bool,
+    locations: Option<PyReadonlyArray2<'py, f64>>,
+    times: Option<PyReadonlyArray1<'py, f64>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let kind = SizeKind::parse(kind).map_err(crate::convert::to_py_err)?;
     let model = impact_model.inner;
@@ -460,10 +494,97 @@ pub fn sample_new_craters<'py>(
         transition_diameter: model.final_scaling.transition_nominal,
     };
     let sizes = sizes.as_slice()?;
+    let n = sizes.len();
+    let loc_view = match locations.as_ref() {
+        Some(locs) => {
+            let v = locs.as_array();
+            if v.shape() != [n, 2] {
+                return Err(PyValueError::new_err(format!(
+                    "locations must have shape ({n}, 2), got {:?}",
+                    v.shape()
+                )));
+            }
+            Some(v)
+        }
+        None => None,
+    };
+    let times_view = match times.as_ref() {
+        Some(ts) => {
+            let v = ts.as_array();
+            if v.len() != n {
+                return Err(PyValueError::new_err(format!(
+                    "times must have length {n}, got {}",
+                    v.len()
+                )));
+            }
+            Some(v)
+        }
+        None => None,
+    };
+
+    // Validate locations BEFORE mutating `rng` so invalid coordinates fail cleanly just like Python did.
+    const POLE_MARGIN: f64 = 1.0e-5;
+    let norm_locs: Option<(Vec<f64>, Vec<f64>)> = if let Some(lv) = loc_view {
+        let mut lons = Vec::with_capacity(n);
+        let mut lats = Vec::with_capacity(n);
+        for i in 0..n {
+            let lon = lv[[i, 0]];
+            let mut lat = lv[[i, 1]];
+            if !lon.is_finite() || !lat.is_finite() {
+                return Err(PyValueError::new_err(format!(
+                    "location must be finite, got (lon, lat) = ({lon}, {lat})"
+                )));
+            }
+            if lat.abs() > 90.0 {
+                return Err(PyValueError::new_err(format!(
+                    "latitude {lat} is beyond +/-90 degrees: locations are (longitude, latitude), check that they are not swapped"
+                )));
+            }
+            if lat.abs() > 90.0 - POLE_MARGIN {
+                lat = lat.signum() * (90.0 - POLE_MARGIN);
+            }
+            let (nlon, nlat) = cratermaker_core::surface::normalize_coords_deg_one(lon, lat);
+            lons.push(nlon);
+            lats.push(nlat);
+        }
+        Some((lons, lats))
+    } else {
+        None
+    };
+
     let rng = &mut rng.inner;
-    let craters = py
-        .detach(|| basicmoon::sample_new_craters(rng, &model, kind, sizes, &settings, realmoon))
+    let (craters, ids_opt) = py
+        .detach(|| -> cratermaker_core::Result<_> {
+            let sampled =
+                basicmoon::sample_new_craters(rng, &model, kind, sizes, &settings, realmoon)?;
+            let ids = if let (Some((lons, lats)), Some(tv)) = (norm_locs.as_ref(), times_view) {
+                let mut ids_vec = Vec::with_capacity(n);
+                for (i, c) in sampled.iter().enumerate() {
+                    let radius = 0.5 * c.impact.diameter;
+                    let t = tv[i];
+                    let fields: [Option<f64>; 11] = [
+                        (!t.is_nan()).then_some(t),
+                        Some(radius),
+                        Some(c.impact.angle),
+                        Some(lons[i]),
+                        Some(lats[i]),
+                        Some(c.impact.direction),
+                        Some(c.impact.transient_diameter),
+                        Some(c.impact.projectile_diameter),
+                        Some(c.impact.velocity),
+                        Some(c.impact.projectile_mass),
+                        Some(radius),
+                    ];
+                    ids_vec.push(cratermaker_core::crater::crater_id(&fields));
+                }
+                Some(ids_vec)
+            } else {
+                None
+            };
+            Ok((sampled, ids))
+        })
         .map_err(crate::convert::to_py_err)?;
+
     let impacts: Vec<_> = craters.iter().map(|c| c.impact).collect();
     let d = impact_columns(py, &impacts)?;
     let mut morphometry = Array2::<f64>::zeros((
@@ -478,6 +599,13 @@ pub fn sample_new_craters<'py>(
     if realmoon {
         let peaks: Vec<_> = craters.iter().filter_map(|c| c.peak).collect();
         crate::morphology::realmoon_bindings::set_peak_columns(py, &d, &peaks)?;
+    }
+    if let Some((lons, lats)) = norm_locs {
+        d.set_item("longitude", PyArray1::from_vec(py, lons))?;
+        d.set_item("latitude", PyArray1::from_vec(py, lats))?;
+    }
+    if let Some(ids) = ids_opt {
+        d.set_item("id", PyArray1::from_vec(py, ids))?;
     }
     Ok(d)
 }
@@ -662,6 +790,41 @@ pub fn rmax(
         )
     })
     .map_err(crate::convert::to_py_err)
+}
+
+/// Vectorized batch evaluation of `(crater_rmax, ejecta_rmax)` across a list of craters in a single FFI call.
+#[pyfunction]
+#[pyo3(signature = (craters, minimum_thickness, max_surface_distance, ejecta_truncation=None, min_face_area=None, fe=None, degradation_params=None))]
+#[allow(clippy::too_many_arguments)]
+pub fn rmax_batch<'py>(
+    py: Python<'py>,
+    craters: Vec<PyBasicMoonCrater>,
+    minimum_thickness: f64,
+    max_surface_distance: f64,
+    ejecta_truncation: Option<f64>,
+    min_face_area: Option<f64>,
+    fe: Option<f64>,
+    degradation_params: Option<HashMap<String, f64>>,
+) -> PyResult<ArrayPair<'py>> {
+    let craters: Vec<BasicMoonCrater> = craters.into_iter().map(Into::into).collect();
+    let deg =
+        super::form_crater_bindings::parse_degradation_params(fe, degradation_params.as_ref())?;
+    let (cr_arr, er_arr) = py
+        .detach(|| {
+            cratermaker_core::morphology::basicmoon::rmax_pair_batch(
+                &craters,
+                minimum_thickness,
+                ejecta_truncation,
+                max_surface_distance,
+                min_face_area,
+                &deg,
+            )
+        })
+        .map_err(crate::convert::to_py_err)?;
+    Ok((
+        PyArray1::from_owned_array(py, cr_arr),
+        PyArray1::from_owned_array(py, er_arr),
+    ))
 }
 
 /// Solves for the volume-conserving `(frac_ejrim, ejprofile)` pair in one Rust call.

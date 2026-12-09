@@ -258,6 +258,22 @@ impl SphericalKDTree {
                 .collect()
         }
     }
+
+    /// Query spherical-cap point indices for a batch of `(lon_deg, lat_deg, angle_rad)` requests,
+    /// parallelizing across Rayon workers when `queries.len() >= 32`.
+    pub fn query_radii_batch(&self, queries: &[(f64, f64, f64)]) -> Vec<Vec<i64>> {
+        if queries.len() < 32 {
+            queries
+                .iter()
+                .map(|&(lo, la, ang)| self.query_radius(lo, la, ang))
+                .collect()
+        } else {
+            queries
+                .par_iter()
+                .map(|&(lo, la, ang)| self.query_radius(lo, la, ang))
+                .collect()
+        }
+    }
 }
 
 #[cfg(test)]

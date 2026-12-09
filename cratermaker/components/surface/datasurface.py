@@ -393,22 +393,44 @@ class DataSurface(HiResLocalSurface):
         # DEM data can come from one of two sources. If we are in the middle of building the surface as part of _generate_face_distribution, then the local DEM data should be stored in the _local_dem_data attribute.
         # If this is not set but we already have a grid generated and stored in the uxgrid attribute, then we need to check if a matching DEM file exists on disk. If neither of these sources are avaailable, then we need to regrid.
         if not regrid and self._local_dem_data is None:
-            if not (self.output_dir / self._dem_output_file).exists():
+            dem_path = self.output_dir / self._dem_output_file
+            if not dem_path.exists():
                 regrid = True
-            elif self.uxgrid is not None:
+            elif self.grid_file.exists():
                 from cratermaker.utils.general_utils import default_netcdf_engine
 
-                with xr.open_dataset(self.output_dir / self._dem_output_file, engine=default_netcdf_engine()) as ds:
-                    if (
-                        "face_elevation" not in ds
-                        or "node_elevation" not in ds
-                        or ds.face_elevation.shape[-1] != self.n_face
-                        or ds.node_elevation.shape[-1] != self.n_node
+                try:
+                    grid_attrs = surface_bindings.read_grid_attrs(self.grid_file)
+                    exp_nf = int(grid_attrs.get("n_face", 0))
+                    exp_nn = int(grid_attrs.get("n_node", 0))
+                    with xr.open_dataset(dem_path, engine=default_netcdf_engine()) as ds:
+                        if (
+                            "face_elevation" not in ds
+                            or "node_elevation" not in ds
+                            or ds.face_elevation.shape[-1] != exp_nf
+                            or ds.node_elevation.shape[-1] != exp_nn
+                        ):
+                            print(f"DEM datafile {self._dem_output_file} does not match current grid. Regridding needed.")
+                            regrid = True
+                except Exception:
+                    regrid = True
+
+                # On reset/overwrite, if the grid ID matches, also verify stored local-region closure so a
+                # corrupted regions/local cache cannot leave coarse global DEM samples on local nodes/faces.
+                allow_leg = bool(kwargs.get("allow_legacy", False)) and not bool(kwargs.get("reset", False))
+                if not regrid and not allow_leg and self._check_same_grid(allow_legacy=False):
+                    region = surface_bindings.load_grid_region(self.grid_file, "local")
+                    if region is None or not self._get_grid_handle().is_region_valid(
+                        np.ascontiguousarray(region["face_indices"], dtype=np.int64),
+                        np.ascontiguousarray(region["node_indices"], dtype=np.int64),
+                        np.ascontiguousarray(region["edge_indices"], dtype=np.int64),
                     ):
-                        print(f"DEM datafile {self._dem_output_file} does not match current grid. Regridding needed.")
                         regrid = True
 
-        return super()._regrid_if_needed(regrid=regrid, **kwargs)
+        did_regrid = super()._regrid_if_needed(regrid=regrid, **kwargs)
+        if did_regrid:
+            (self.output_dir / self._dem_output_file).unlink(missing_ok=True)
+        return did_regrid
 
     def _add_local_dem_elevation(self):
         """
@@ -597,4 +619,13 @@ class DataSurface(HiResLocalSurface):
         The variables used to generate the hash.
 
         """
-        return super(HiResLocalSurface, self)._hashvars + [self.local_radius, self.local_location, self._dem_file_list]
+        slope = f"{self.superdomain_function_slope:.12g}" if self.superdomain_scale_factor is not None else None
+        exponent = f"{self.superdomain_function_exponent:.12g}" if self.superdomain_scale_factor is not None else None
+        return super(HiResLocalSurface, self)._hashvars + [
+            self.local_radius,
+            self.local_location,
+            self._dem_file_list,
+            self.superdomain_scale_factor,
+            slope,
+            exponent,
+        ]

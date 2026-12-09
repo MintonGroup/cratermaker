@@ -28,7 +28,12 @@ if TYPE_CHECKING:
     from vtk import vtkUnstructuredGrid
 
 from cratermaker.bindings import montecarlo_bindings, surface_bindings
-from cratermaker.components.surface._grid import convert_legacy_grid_file, load_uxgrid, save_grid
+from cratermaker.components.surface._grid import (
+    convert_legacy_grid_file,
+    load_uxgrid,
+    save_grid,
+    uxgrid_from_arrays,
+)
 from cratermaker.components.target import Target
 from cratermaker.constants import _SMALLFAC, _VSMALL, FloatLike, PairOfFloats
 from cratermaker.core.base import ComponentBase, CratermakerBase, import_components
@@ -142,9 +147,101 @@ def _resolve_variable_name(name: str, uxds: UxDataset | None = None, *, stacklev
     return canonical
 
 
+# Grid-builder geometry/topology version tag stamped into Surface._id (single source of truth in Rust).
+# Bump GRID_BUILDER_VERSION in crates/cratermaker-core/src/surface/grid.rs whenever mesh point distribution,
+# Voronoi node merging, connectivity ordering, or region extraction changes.
+_GRID_BUILDER_VERSION: str = surface_bindings.GRID_BUILDER_VERSION
+
 # The number of values that depend only on a mesh (the pixel-to-face maps of rasters, the duals of meshes) kept by a surface
 # (see LocalSurface._surface_cache_get)
 _SURFACE_CACHE_SIZE = 6
+
+_SUBSURFACE_RAGGED_KEY = "subsurface_composition"
+
+
+class _RaggedDict(dict):
+    """Dictionary of per-face ``RaggedFaceData`` that lazily materializes ``'subsurface_composition'`` on Python read."""
+
+    __slots__ = ("_surface",)
+
+    def __init__(self, surface: Surface) -> None:
+        super().__init__()
+        self._surface = surface
+
+    def _live_comp_model(self) -> Any | None:
+        comp = self._surface.__dict__.get("_live_composition")
+        if comp is not None and comp.n_materials > 0:
+            return comp
+        return None
+
+    def _ensure_comp_materialized(self) -> None:
+        if not dict.__contains__(self, _SUBSURFACE_RAGGED_KEY):
+            comp = self._live_comp_model()
+            if comp is not None:
+                dict.__setitem__(self, _SUBSURFACE_RAGGED_KEY, comp._stack.to_ragged())
+
+    def __contains__(self, key: object) -> bool:
+        if dict.__contains__(self, key):
+            return True
+        return key == _SUBSURFACE_RAGGED_KEY and self._live_comp_model() is not None
+
+    def __getitem__(self, key: str) -> Any:
+        if key == _SUBSURFACE_RAGGED_KEY and not dict.__contains__(self, key):
+            comp = self._live_comp_model()
+            if comp is not None:
+                val = comp._stack.to_ragged()
+                dict.__setitem__(self, key, val)
+                return val
+        return dict.__getitem__(self, key)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        if key == _SUBSURFACE_RAGGED_KEY and not dict.__contains__(self, key):
+            comp = self._live_comp_model()
+            if comp is not None:
+                val = comp._stack.to_ragged()
+                dict.__setitem__(self, key, val)
+                return val
+        return dict.get(self, key, default)
+
+    def pop(self, key: str, *args: Any) -> Any:
+        if key == _SUBSURFACE_RAGGED_KEY and not dict.__contains__(self, key):
+            comp = self._live_comp_model()
+            if comp is not None:
+                object.__setattr__(self._surface, "_live_composition", None)
+                return comp._stack.to_ragged()
+        if key == _SUBSURFACE_RAGGED_KEY:
+            object.__setattr__(self._surface, "_live_composition", None)
+        return dict.pop(self, key, *args)
+
+    def clear(self) -> None:
+        object.__setattr__(self._surface, "_live_composition", None)
+        dict.clear(self)
+
+    def __len__(self) -> int:
+        n = dict.__len__(self)
+        if not dict.__contains__(self, _SUBSURFACE_RAGGED_KEY) and self._live_comp_model() is not None:
+            return n + 1
+        return n
+
+    def __bool__(self) -> bool:
+        return dict.__len__(self) > 0 or self._live_comp_model() is not None
+
+    def __iter__(self):
+        yield from dict.__iter__(self)
+        if not dict.__contains__(self, _SUBSURFACE_RAGGED_KEY) and self._live_comp_model() is not None:
+            yield _SUBSURFACE_RAGGED_KEY
+
+    def keys(self):
+        self._ensure_comp_materialized()
+        return dict.keys(self)
+
+    def values(self):
+        self._ensure_comp_materialized()
+        return dict.values(self)
+
+    def items(self):
+        self._ensure_comp_materialized()
+        return dict.items(self)
 
 
 class Surface(ComponentBase):
@@ -236,7 +333,11 @@ class Surface(ComponentBase):
         object.__setattr__(self, "_shard_size", kwargs.pop("shard_size", 50))
         object.__setattr__(self, "_storage_precision", kwargs.pop("storage_precision", None))
         object.__setattr__(self, "_surface_store", None)
-        object.__setattr__(self, "_ragged", {})
+        object.__setattr__(self, "_grid_handle", None)
+        object.__setattr__(self, "_cached_uxgrid", None)
+        object.__setattr__(self, "_static_vars_synced", False)
+        object.__setattr__(self, "_live_composition", None)
+        object.__setattr__(self, "_ragged", _RaggedDict(self))
 
         self._output_file_pattern = [
             f"{self._output_file_prefix}*.{self._output_file_extension}",
@@ -360,6 +461,7 @@ class Surface(ComponentBase):
         """
         super().reset(**kwargs)
         object.__setattr__(self, "_surface_store", None)
+        object.__setattr__(self, "_static_vars_synced", False)
         self._ragged.clear()
         if self.zarr_store_path.exists():
             shutil.rmtree(self.zarr_store_path, ignore_errors=True)
@@ -416,6 +518,18 @@ class Surface(ComponentBase):
         object.__setattr__(self, "_global_connectivity_args_cache", (sources, args))
         return args
 
+    def _get_grid_handle(self) -> surface_bindings.SurfaceGridHandle:
+        """Return the persistent Rust ``SurfaceGridHandle`` for this surface, building it lazily if needed."""
+        handle = self.__dict__.get("_grid_handle")
+        if handle is None or handle.n_face != self.n_face:
+            handle = surface_bindings.SurfaceGridHandle(
+                np.ascontiguousarray(self.node_lon, dtype=np.float64),
+                np.ascontiguousarray(self.node_lat, dtype=np.float64),
+                np.ascontiguousarray(self.face_node_connectivity, dtype=np.int64),
+            )
+            object.__setattr__(self, "_grid_handle", handle)
+        return handle
+
     def _region_indices(self, seed_faces: ArrayLike) -> tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.int64]]:
         """
         Determine the face, node, and edge indices of a local region from a set of seed faces.
@@ -434,20 +548,24 @@ class Surface(ComponentBase):
         tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.int64]]
             The face, node, and edge indices of the region.
         """
-        return surface_bindings.build_region_indices(
-            seed_faces=np.ascontiguousarray(np.ravel(seed_faces), dtype=np.int64),
-            **self._global_connectivity_args,
+        return surface_bindings.build_region_indices_from_handle(
+            self._get_grid_handle(),
+            np.ascontiguousarray(np.ravel(seed_faces), dtype=np.int64),
         )
 
     def _prepare_regions_batch(self, regions: list[LocalSurface]) -> None:
-        """Precompute local connectivity and face/node distances, bearings, and projections for a batch of ``LocalSurface`` views in parallel via Rust Rayon."""
+        """Precompute local connectivity, projected distances/bearings, and sliced geometric metrics in parallel via Rust Rayon."""
         todo: list[LocalSurface] = []
         fi_list: list[NDArray[np.int64]] = []
         ni_list: list[NDArray[np.int64]] = []
         ei_list: list[NDArray[np.int64]] = []
         origins: list[tuple[float, float]] = []
         for reg in regions:
-            if reg._location is None or (reg._face_edge_connectivity is not None and reg._face_distance is not None):
+            if reg._location is None or (
+                reg._face_edge_connectivity is not None
+                and reg._face_distance is not None
+                and reg._face_area is not None
+            ):
                 continue
             fi, ni, ei = reg.face_indices, reg.node_indices, reg.edge_indices
             if not all(isinstance(idx, np.ndarray) and idx.dtype.kind in "iu" for idx in (fi, ni, ei)):
@@ -457,21 +575,17 @@ class Surface(ComponentBase):
             ni_list.append(np.ascontiguousarray(ni.ravel(), dtype=np.int64))
             ei_list.append(np.ascontiguousarray(ei.ravel(), dtype=np.int64))
             origins.append((float(reg._location[0]), float(reg._location[1])))
-        if len(todo) < 2:
+        if not todo:
             return
-        results = surface_bindings.prepare_regions_batch(
-            face_indices_list=fi_list,
-            node_indices_list=ni_list,
-            edge_indices_list=ei_list,
-            origins=origins,
-            face_lon=np.ascontiguousarray(self.face_lon, dtype=np.float64),
-            face_lat=np.ascontiguousarray(self.face_lat, dtype=np.float64),
-            node_lon=np.ascontiguousarray(self.node_lon, dtype=np.float64),
-            node_lat=np.ascontiguousarray(self.node_lat, dtype=np.float64),
-            radius=float(self.radius),
-            **self._global_connectivity_args,
+        results = surface_bindings.prepare_regions_from_handle(
+            self._get_grid_handle(),
+            fi_list,
+            ni_list,
+            ei_list,
+            origins,
+            float(self.radius),
         )
-        for reg, (conn, f_dist, n_dist) in zip(todo, results, strict=True):
+        for reg, (conn, f_dist, n_dist, metrics) in zip(todo, results, strict=True):
             (
                 reg._face_edge_connectivity,
                 reg._face_node_connectivity,
@@ -482,6 +596,7 @@ class Surface(ComponentBase):
             ) = conn
             reg._face_distance, reg._face_bearing, reg._face_proj_x, reg._face_proj_y = f_dist
             reg._node_distance, reg._node_bearing, reg._node_proj_x, reg._node_proj_y = n_dist
+            reg._face_area, reg._face_lon, reg._face_lat, reg._edge_length, reg._edge_face_distance = metrics
 
     def _extract_regions_batch(
         self,
@@ -489,53 +604,47 @@ class Surface(ComponentBase):
         region_radii: list[float],
     ) -> list[LocalSurface | None]:
         """
-        Extract a batch of ``LocalSurface`` views in parallel using Rust ``build_region_indices_batch``.
+        Extract a batch of ``LocalSurface`` views in parallel in a single Rust FFI call on ``SurfaceGridHandle``.
         """
         n = len(locations)
         if n == 0:
             return []
-        kdtree = self._get_face_kdtree()
-        inv_r = 1.0 / float(self.radius)
+        loc_pairs = [(float(loc[0]), float(loc[1])) for loc in locations]
+        rad_floats = [float(r) for r in region_radii]
+        extracted = surface_bindings.extract_region_indices_from_handle(
+            self._get_grid_handle(),
+            loc_pairs,
+            rad_floats,
+            float(self.radius),
+            False,
+        )
         out: list[LocalSurface | None] = [None] * n
-        seed_indices: list[int] = []
-        seed_faces_list: list[NDArray[np.int64]] = []
-        common = vars(self.common_args)
-
-        for i in range(n):
-            loc = validate_and_normalize_location(locations[i])
-            rad = float(region_radii[i])
-            ang = rad * inv_r
-            if ang >= np.pi:
+        full_fi: NDArray[np.int64] | None = None
+        full_ni: NDArray[np.int64] | None = None
+        full_ei: NDArray[np.int64] | None = None
+        for i, (loc, kind, indices) in enumerate(extracted):
+            if kind == 2 and indices is not None:
+                fi, ni, ei = indices
                 out[i] = LocalSurface(
-                    surface=self,
-                    face_indices=self.face_indices,
-                    node_indices=self.node_indices,
-                    edge_indices=self.edge_indices,
-                    location=loc,
-                    region_radius=rad,
-                    **common,
-                )
-            else:
-                sf = kdtree.query_radius(float(loc[0]), float(loc[1]), ang)
-                if len(sf) > 0:
-                    seed_indices.append(i)
-                    seed_faces_list.append(np.ascontiguousarray(sf, dtype=np.int64))
-
-        if seed_faces_list:
-            expanded = surface_bindings.build_region_indices_batch(
-                seed_faces_list=seed_faces_list,
-                **self._global_connectivity_args,
-            )
-            for idx, (fi, ni, ei) in zip(seed_indices, expanded, strict=True):
-                loc = validate_and_normalize_location(locations[idx])
-                out[idx] = LocalSurface(
                     surface=self,
                     face_indices=fi,
                     node_indices=ni,
                     edge_indices=ei,
                     location=loc,
-                    region_radius=float(region_radii[idx]),
-                    **common,
+                    region_radius=rad_floats[i],
+                )
+            elif kind == 1:
+                if full_fi is None:
+                    full_fi = self.face_indices
+                    full_ni = self.node_indices
+                    full_ei = self.edge_indices
+                out[i] = LocalSurface(
+                    surface=self,
+                    face_indices=full_fi,
+                    node_indices=full_ni,
+                    edge_indices=full_ei,
+                    location=loc,
+                    region_radius=rad_floats[i],
                 )
         return out
 
@@ -566,37 +675,35 @@ class Surface(ComponentBase):
             A LocalSurface object containing a view of the regional grid.
 
         """
-        region_angle_rad = float(region_radius / self.radius)
         if len(location) == 1:
             location = location.item()
-        location = validate_and_normalize_location(location)
+        if not isinstance(location, tuple | list | np.ndarray) or len(location) != 2:
+            location = validate_and_normalize_location(location)
 
-        if region_angle_rad < np.pi:
-            face_indices = self._get_face_kdtree().query_radius(float(location[0]), float(location[1]), region_angle_rad)
-            if len(face_indices) == 0:
-                if at_least_one_face:
-                    nearest_face = self.find_nearest_face(location)
-                    face_indices = np.array([nearest_face], dtype=np.int64)
-                else:
-                    return None
-
-            # Select the edges of these faces, then add a buffer of every face connected to them (needed for diffusion
-            # calculations), and finally all nodes attached to the buffered faces
-            face_indices, node_indices, edge_indices = self._region_indices(face_indices)
-
-        else:  # This is the entire surface
+        rad_f = float(region_radius)
+        loc_norm, kind, indices = surface_bindings.extract_region_indices_from_handle(
+            self._get_grid_handle(),
+            [(float(location[0]), float(location[1]))],
+            [rad_f],
+            float(self.radius),
+            bool(at_least_one_face),
+        )[0]
+        if kind == 0:
+            return None
+        if kind == 2 and indices is not None:
+            face_indices, node_indices, edge_indices = indices
+        else:
             face_indices = self.face_indices
-            edge_indices = self.edge_indices
             node_indices = self.node_indices
+            edge_indices = self.edge_indices
 
         return LocalSurface(
             surface=self,
             face_indices=face_indices,
             node_indices=node_indices,
             edge_indices=edge_indices,
-            location=location,
+            location=loc_norm,
             region_radius=region_radius,
-            **vars(self.common_args),
         )
 
     def add_data(
@@ -959,7 +1066,7 @@ class Surface(ComponentBase):
         location = validate_and_normalize_location(location)
         if len(location) == 1:
             location = location.item()
-        return int(self._get_node_kdtree().query_nearest(float(location[0]), float(location[1])))
+        return int(self._get_grid_handle().query_nearest_node(float(location[0]), float(location[1])))
 
     def find_nearest_face(self, location):
         """
@@ -980,7 +1087,7 @@ class Surface(ComponentBase):
         location = validate_and_normalize_location(location)
         if len(location) == 1:
             location = location.item()
-        return int(self._get_face_kdtree().query_nearest(float(location[0]), float(location[1])))
+        return int(self._get_grid_handle().query_nearest_face(float(location[0]), float(location[1])))
 
     def find_nearest_nodes(self, lon: ArrayLike, lat: ArrayLike) -> NDArray[np.int64]:
         """
@@ -993,7 +1100,7 @@ class Surface(ComponentBase):
             lon_arr = np.ascontiguousarray(np.broadcast_to(lon_arr, orig_shape))
         if lat_arr.shape != orig_shape:
             lat_arr = np.ascontiguousarray(np.broadcast_to(lat_arr, orig_shape))
-        out = self._get_node_kdtree().query_nearest_many(lon_arr.ravel(), lat_arr.ravel())
+        out = self._get_grid_handle().query_nearest_nodes(lon_arr.ravel(), lat_arr.ravel())
         return out.reshape(orig_shape) if orig_shape else out.item()
 
     def find_nearest_faces(self, lon: ArrayLike, lat: ArrayLike) -> NDArray[np.int64]:
@@ -1007,7 +1114,7 @@ class Surface(ComponentBase):
             lon_arr = np.ascontiguousarray(np.broadcast_to(lon_arr, orig_shape))
         if lat_arr.shape != orig_shape:
             lat_arr = np.ascontiguousarray(np.broadcast_to(lat_arr, orig_shape))
-        out = self._get_face_kdtree().query_nearest_many(lon_arr.ravel(), lat_arr.ravel())
+        out = self._get_grid_handle().query_nearest_faces(lon_arr.ravel(), lat_arr.ravel())
         return out.reshape(orig_shape) if orig_shape else out.item()
 
     def interpolate_node_elevation_from_faces(self) -> None:
@@ -1566,22 +1673,43 @@ class Surface(ComponentBase):
         face_node_connectivity : NDArray
             Indices of the nodes of each face, counter-clockwise, padded with ``INT_FILL_VALUE``.
         """
-        save_grid(self.grid_file, node_lon, node_lat, face_node_connectivity, self._id)
+        lon_c = np.ascontiguousarray(node_lon, dtype=np.float64)
+        lat_c = np.ascontiguousarray(node_lat, dtype=np.float64)
+        fnc_c = np.ascontiguousarray(face_node_connectivity, dtype=np.int64)
+        grid_id = self._id
+        save_grid(self.grid_file, lon_c, lat_c, fnc_c, grid_id)
         if not self._is_same_grid:
             raise ValueError("Grid file does not match the expected parameters.")
-        grid = surface_bindings.build_surface_grid(
-            np.ascontiguousarray(node_lon, dtype=np.float64),
-            np.ascontiguousarray(node_lat, dtype=np.float64),
-            np.ascontiguousarray(face_node_connectivity, dtype=np.int64),
-        )
+        grid, handle = surface_bindings.build_surface_grid_with_handle(lon_c, lat_c, fnc_c)
+        attrs: dict[str, Any] = {
+            "cratermaker_format": "grid-v1",
+            "n_face": int(grid["n_face"]),
+            "n_node": int(grid["n_node"]),
+        }
+        if grid_id is not None:
+            attrs["_id"] = grid_id
+        uxgrid = uxgrid_from_arrays(grid, attrs)
+        zarr_meta = self.grid_file / "zarr.json"
+        mtime_ns = zarr_meta.stat().st_mtime_ns if zarr_meta.exists() else None
+        object.__setattr__(self, "_grid_handle", handle)
+        object.__setattr__(self, "_cached_uxgrid", (str(self.grid_file), mtime_ns, uxgrid))
         self._compute_face_size(grid["face_areas"])
         return
 
     def _load_uxgrid(self) -> uxr.Grid:
-        """Load the grid store as a UXarray Grid, with all geometry and connectivity derived in Rust."""
+        """Load the grid store as a UXarray Grid, reusing the in-memory build when already up to date."""
         if not self.grid_file.exists():
             raise ValueError(f"No grid file found at {self.grid_file}.")
-        return load_uxgrid(self.grid_file)
+        zarr_meta = self.grid_file / "zarr.json"
+        mtime_ns = zarr_meta.stat().st_mtime_ns if zarr_meta.exists() else None
+        cached = self.__dict__.get("_cached_uxgrid")
+        if cached is not None and cached[0] == str(self.grid_file) and cached[1] == mtime_ns:
+            return cached[2]
+        arrays, attrs, handle = surface_bindings.load_surface_grid_with_handle(self.grid_file)
+        uxgrid = uxgrid_from_arrays(arrays, attrs)
+        object.__setattr__(self, "_grid_handle", handle)
+        object.__setattr__(self, "_cached_uxgrid", (str(self.grid_file), mtime_ns, uxgrid))
+        return uxgrid
 
     def _generate_grid(self, **kwargs: Any) -> None:
         """
@@ -1702,6 +1830,9 @@ class Surface(ComponentBase):
             if self.zarr_store_path.exists():
                 shutil.rmtree(self.zarr_store_path, ignore_errors=True)
             object.__setattr__(self, "_surface_store", None)
+            object.__setattr__(self, "_static_vars_synced", False)
+            object.__setattr__(self, "_grid_handle", None)
+            object.__setattr__(self, "_cached_uxgrid", None)
             self._generate_grid(**kwargs)
 
         return regrid
@@ -1713,7 +1844,10 @@ class Surface(ComponentBase):
 
     def _full(self) -> LocalSurface:
         return LocalSurface(
-            self, face_indices=slice(None), node_indices=slice(None), edge_indices=slice(None), **vars(self.common_args)
+            self,
+            face_indices=slice(None),
+            node_indices=slice(None),
+            edge_indices=slice(None),
         )
 
     def _has_zarr_store(self) -> bool:
@@ -1734,6 +1868,7 @@ class Surface(ComponentBase):
             storage_precision=self._storage_precision,
         )
         object.__setattr__(self, "_surface_store", store)
+        object.__setattr__(self, "_static_vars_synced", False)
         return store
 
     def get_saved_interval_numbers(self) -> tuple[list[int] | None, ...] | None:
@@ -1765,7 +1900,13 @@ class Surface(ComponentBase):
         return super().get_time_variables(interval=interval, **kwargs)
 
     def _save_data(
-        self, ds: xr.Dataset | xr.DataArray, interval: int = 0, filename: Path | None = None, reset: bool = False, **kwargs: Any
+        self,
+        ds: xr.Dataset | xr.DataArray,
+        interval: int = 0,
+        filename: Path | None = None,
+        reset: bool = False,
+        time_variables: dict[str, Any] | None = None,
+        **kwargs: Any,
     ) -> None:
         """
         Save the data to the specified directory.
@@ -1777,21 +1918,29 @@ class Surface(ComponentBase):
             ds = ds.to_dataset()
 
         if filename is None:
-            ds_squeezed = ds.isel(interval=0) if "interval" in ds.dims else ds
-            time_variables: dict[str, float] = {}
+            has_interval_dim = "interval" in ds.dims
+            ds_squeezed = ds.isel(interval=0) if has_interval_dim else ds
+            tv_out: dict[str, float] = {}
+            if time_variables is not None:
+                for tk, tv in time_variables.items():
+                    tv_out[str(tk)] = float(np.asarray(tv).ravel()[0]) if not isinstance(tv, int | float) else float(tv)
             static_vars: dict[str, tuple[list[str], NDArray, dict[str, Any]]] = {}
             dynamic_vars: dict[str, tuple[list[str], NDArray, dict[str, Any]]] = {}
+            skip_static = bool(self.__dict__.get("_static_vars_synced", False))
 
+            squeezed_vars = ds_squeezed.variables
             for name in ds.data_vars:
-                da = ds[name]
-                if da.dims == ("interval",):
-                    val = np.asarray(da.values).ravel()[0]
-                    time_variables[name] = float(val)
+                v_orig = ds.variables[name]
+                v_sq = squeezed_vars[name]
+                if v_sq.dims == () or (has_interval_dim and v_orig.dims == ("interval",)):
+                    if name not in tv_out:
+                        tv_out[name] = float(np.asarray(v_orig.data).ravel()[0])
                     continue
-                da_val = ds_squeezed[name]
-                arr = np.ascontiguousarray(da_val.values)
-                dims = list(da_val.dims)
-                attrs = dict(da_val.attrs)
+                if name in _STATIC_VAR_NAMES and skip_static:
+                    continue
+                arr = np.ascontiguousarray(v_sq.data)
+                dims = list(v_sq.dims)
+                attrs = dict(v_sq.attrs)
                 if name in _STATIC_VAR_NAMES:
                     static_vars[name] = (dims, arr, attrs)
                 else:
@@ -1800,9 +1949,12 @@ class Surface(ComponentBase):
             store = self._get_surface_store(create=True)
             if static_vars:
                 store.save_static(static_vars)
-            store.save_interval(int(interval), dynamic_vars, time_variables)
-            if self._ragged:
-                store.save_ragged_interval(int(interval), self._ragged)
+                object.__setattr__(self, "_static_vars_synced", True)
+            store.save_interval(int(interval), dynamic_vars, tv_out)
+            comp_model = self._ragged._live_comp_model() if isinstance(self._ragged, _RaggedDict) else None
+            comp_stack = comp_model._stack if comp_model is not None else None
+            if dict.__len__(self._ragged) > 0 or comp_stack is not None:
+                store.save_ragged_interval(int(interval), self._ragged, composition=comp_stack)
             return
 
         # Explicit custom filename -> write standalone NetCDF4 file
@@ -1903,6 +2055,8 @@ class Surface(ComponentBase):
         uxda = UxDataArray(data=data, dims=dims, attrs=attrs, name=name, uxgrid=uxgrid, **kwargs)
 
         self._uxds[name] = uxda
+        if name in _STATIC_VAR_NAMES:
+            object.__setattr__(self, "_static_vars_synced", False)
 
         if save_to_file:
             self._save_data(uxda, interval=interval, **kwargs)
@@ -1977,8 +2131,7 @@ class Surface(ComponentBase):
         The hash id of the grid. This is used for determining if the grid needs to be regridded.
         """
         combined = ":".join(str(v) for v in self._hashvars)
-        # The version of the grid geometry (2026.11.1: coincident nodes merged via surface_bindings.merge_coincident_nodes)
-        combined += ":v2026.11.1"
+        combined += f":{_GRID_BUILDER_VERSION}"
         hash_object = hashlib.sha256(combined.encode())
         return hash_object.hexdigest()
 
@@ -2310,12 +2463,7 @@ class Surface(ComponentBase):
     def edge_face_distance(self) -> NDArray[np.float64]:
         """Distances between the centers of the faces that saddle each edge in meters."""
         if self._edge_face_distance is None:
-            self._edge_face_distance = surface_bindings.compute_edge_distances(
-                edge_connectivity=self.edge_face_connectivity,
-                lon=np.radians(self.face_lon),
-                lat=np.radians(self.face_lat),
-                radius=self.radius,
-            )
+            self._edge_face_distance = self._get_grid_handle().edge_face_distance(float(self.radius))
         return self._edge_face_distance
 
     @property
@@ -2328,12 +2476,7 @@ class Surface(ComponentBase):
         This is computed as the distance between the nodes that define the edge
         """
         if self._edge_lengths is None:
-            self._edge_lengths = surface_bindings.compute_edge_distances(
-                edge_connectivity=self.edge_node_connectivity,
-                lon=np.radians(self.node_lon),
-                lat=np.radians(self.node_lat),
-                radius=self.radius,
-            )
+            self._edge_lengths = self._get_grid_handle().edge_length(float(self.radius))
         return self._edge_lengths
 
     @property
@@ -2566,6 +2709,27 @@ class Surface(ComponentBase):
         Returns a list of the data variables currently being stored on the nodes.
         """
         return self._full().node_variables
+
+    def measure_morphometry(self, crater: Any, **kwargs: Any):
+        """
+        Measure morphometric parameters for a ``Crater`` or sequence of ``Crater`` objects on this surface.
+
+        Parameters
+        ----------
+        crater : Crater or Sequence[Crater]
+            Crater object (or sequence of craters) specifying the center ``location`` and initial morphometry guess.
+        **kwargs : Any
+            Options forwarded to :py:meth:`~cratermaker.components.counting.Counting.measure_morphometry`
+            (e.g. ``fast``, ``fit_range``, ``plane_annulus``, ``n_radial_bins``, ``warp_to_rim``, ``use_tags``,
+            ``fit_vars``, ``update_crater``).
+
+        Returns
+        -------
+        MeasuredMorphometry or MeasuredMorphometryBatch
+        """
+        from cratermaker.components.counting._morphometry import measure_surface_morphometry
+
+        return measure_surface_morphometry(self, crater, **kwargs)
 
 
 

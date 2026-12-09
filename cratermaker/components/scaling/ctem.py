@@ -75,6 +75,7 @@ class CTEMScaling(MonteCarloScaling):
             **kwargs,
         )
         object.__setattr__(self, "_monte_carlo", False)
+        self._invalidate_caches()
         self.recompute()  # Recreate this with MC turned off
 
     def _final_scaling_model(self) -> scaling_bindings.FinalScaling:

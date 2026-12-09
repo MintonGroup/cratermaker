@@ -15,6 +15,8 @@ class counting_bindings:
     COUNTING_N_LAYER: int
     MIN_FACE_FOR_COUNTING: int
     MELOSH_GEOM_SATURATION_COEF: float
+    NEQ1_GEOM_SATURATION_COEF: float
+    HARTMANN_EQUILIBRIUM_FACTOR: float
     DEFAULT_SHARD_SIZE: int
     DEFAULT_SASH_N_POINTS: int
     DEFAULT_SASH_BINS_PER_DECADE: float
@@ -42,6 +44,7 @@ class counting_bindings:
             initial_d_over_d: NDArray[np.float64],
             morphology: NDArray[np.int8],
         ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+        def evaluate_one(self, crater: Any) -> tuple[float, float]: ...
 
     class CountingStore:
         def __init__(self, store_dir: str, shard_size: int | None = 50) -> None: ...
@@ -53,6 +56,14 @@ class counting_bindings:
             time_variables: dict[str, float] | None = None,
             flush: bool = True,
         ) -> None: ...
+        def save_craters_interval(
+            self,
+            interval: int,
+            observed: Any = None,
+            emplaced: Any = None,
+            time_variables: dict[str, float] | None = None,
+            flush: bool = True,
+        ) -> bool: ...
         def flush(self) -> None: ...
         def get_saved_interval_numbers(self) -> tuple[list[int], list[int]]: ...
         def get_time_variables(self, interval: int | None = None) -> dict[int, dict[str, float]]: ...
@@ -60,16 +71,101 @@ class counting_bindings:
         def load_observed(
             self,
             interval: int,
+            columns: Sequence[str] | None = None,
         ) -> tuple[NDArray[np.uint64], dict[str, Any]]: ...
         def load_emplaced(
             self,
             interval: int,
+            columns: Sequence[str] | None = None,
         ) -> tuple[NDArray[np.uint64], dict[str, Any]]: ...
 
     @staticmethod
-    def measure_crater(region: Any, crater: Any) -> tuple[float, float, float]: ...
+    def craters_to_table(
+        craters: Any,
+    ) -> tuple[NDArray[np.uint64], dict[str, Any]] | None: ...
+
+    @staticmethod
+    def measure_morphometry_region(
+        region: Any,
+        crater: Any,
+        *,
+        fast: bool = False,
+        fit_range: tuple[float, float] = (0.0, 2.5),
+        plane_annulus: tuple[float, float] = (2.4, 3.0),
+        n_radial_bins: int = 200,
+        warp_to_rim: bool = True,
+        tare_ejecta_in_plane: bool = True,
+        use_tags: bool = True,
+        require_tags: bool = False,
+        fit_rim: bool = True,
+        fit_vars: Sequence[str] | None = None,
+        update_crater: bool = False,
+        transition_diameter: float = ...,
+    ) -> dict[str, Any]: ...
+    @staticmethod
+    def measure_morphometry_single(
+        crater: Any,
+        seed_face: int,
+        face_elevation: NDArray[np.float64],
+        face_area: NDArray[np.float64],
+        face_lon: NDArray[np.float64],
+        face_lat: NDArray[np.float64],
+        face_face_connectivity: NDArray[np.int64],
+        surface_radius: float,
+        *,
+        crater_tags: surface_bindings.RaggedFaceData | None = None,
+        allowed_faces: Any = None,
+        fast: bool = False,
+        fit_range: tuple[float, float] = (0.0, 2.5),
+        plane_annulus: tuple[float, float] = (2.4, 3.0),
+        n_radial_bins: int = 200,
+        warp_to_rim: bool = True,
+        tare_ejecta_in_plane: bool = True,
+        use_tags: bool = True,
+        require_tags: bool = False,
+        fit_rim: bool = True,
+        fit_vars: Sequence[str] | None = None,
+        update_crater: bool = False,
+        transition_diameter: float = ...,
+    ) -> dict[str, Any]: ...
+    @staticmethod
+    def measure_morphometry_batch(
+        craters: Sequence[Any],
+        face_elevation: NDArray[np.float64],
+        face_area: NDArray[np.float64],
+        face_lon: NDArray[np.float64],
+        face_lat: NDArray[np.float64],
+        face_face_connectivity: NDArray[np.int64],
+        surface_radius: float,
+        *,
+        crater_tags: surface_bindings.RaggedFaceData | None = None,
+        crater_id_offsets: NDArray[np.uint64] | None = None,
+        crater_id_values: NDArray[np.uint64] | None = None,
+        allowed_faces: Any = None,
+        seed_faces: NDArray[np.int64] | None = None,
+        fast: bool = False,
+        fit_range: tuple[float, float] = (0.0, 2.5),
+        plane_annulus: tuple[float, float] = (2.4, 3.0),
+        n_radial_bins: int = 200,
+        warp_to_rim: bool = True,
+        tare_ejecta_in_plane: bool = True,
+        use_tags: bool = True,
+        require_tags: bool = False,
+        fit_rim: bool = True,
+        fit_vars: Sequence[str] | None = None,
+        update_crater: bool = False,
+        transition_diameter: float = ...,
+    ) -> list[dict[str, Any] | None]: ...
     @staticmethod
     def tally_craters(*args: Any, **kwargs: Any) -> dict[str, Any]: ...
+    @staticmethod
+    def run_tally(*args: Any, **kwargs: Any) -> tuple[list[int], NDArray[np.float64], list[int]] | None: ...
+    @staticmethod
+    def remove_crater_ids(*args: Any, **kwargs: Any) -> None: ...
+    @staticmethod
+    def tag_and_cookie_cut_crater(*args: Any, **kwargs: Any) -> bool: ...
+    @staticmethod
+    def tag_and_cookie_cut_craters_batch(*args: Any, **kwargs: Any) -> int: ...
     @staticmethod
     def completeness_diameter(min_face_area: float) -> float: ...
     @staticmethod
@@ -116,8 +212,46 @@ class counting_bindings:
         d_start: float,
         d_lim: float,
     ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+    @staticmethod
+    def r_to_csfd_integrate(
+        mids: NDArray[np.float64],
+        widths: NDArray[np.float64],
+        r_vals: NDArray[np.float64],
+    ) -> float: ...
+    @staticmethod
+    def cumulative_stencil_grid(
+        diameters: NDArray[np.float64],
+        eps: float = 1e-4,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+    @staticmethod
+    def equilibrium_sfd(
+        diameters: NDArray[np.float64],
+        presentation: str = "cumulative",
+        model: str | float | None = None,
+    ) -> tuple[NDArray[np.float64], str]: ...
+    @staticmethod
+    def clean_diameters(
+        diameters: NDArray[np.float64],
+        d_min: float | None = None,
+        d_max: float | None = None,
+    ) -> NDArray[np.float64]: ...
+    @staticmethod
+    def resolve_diameters_from_columns(*args: Any, **kwargs: Any) -> NDArray[np.float64]: ...
+    @staticmethod
+    def filter_diameters_in_cap(
+        diameters: NDArray[np.float64],
+        lons_deg: NDArray[np.float64],
+        lats_deg: NDArray[np.float64],
+        center_lon_deg: float,
+        center_lat_deg: float,
+        max_radius_m: float,
+        surface_radius_m: float,
+    ) -> NDArray[np.float64]: ...
+    @staticmethod
+    def coalesce_crater_export_columns(*args: Any, **kwargs: Any) -> dict[str, NDArray[np.float64]]: ...
 
 class basicmoon_bindings:
+    SUBPIXEL_DC_MIN_M: float
     DEFAULT_CRITICAL_SLOPE_ANGLE: float
     VALID_DIAMETER_MIN: float
     VALID_DIAMETER_MAX: float
@@ -180,6 +314,13 @@ class basicmoon_bindings:
         degradation_params: dict[str, float] | None = None,
     ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
     @staticmethod
+    def subpixel_degradation_log_diff_quadrature(
+        dc_min: float,
+        dc_max: float,
+        fe: float | None = None,
+        degradation_params: dict[str, float] | None = None,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]: ...
+    @staticmethod
     def morphometry_parameter_names() -> list[str]: ...
     @staticmethod
     def sample_basicmoon_morphometry(*args: Any, **kwargs: Any) -> list[float]: ...
@@ -210,6 +351,16 @@ class basicmoon_bindings:
         degradation_params: dict[str, float] | None = None,
     ) -> float: ...
     @staticmethod
+    def rmax_batch(
+        craters: Sequence[Any],
+        minimum_thickness: float,
+        ejecta_truncation: float | None,
+        max_radius: float,
+        min_face_area: float | None = None,
+        fe: float | None = None,
+        degradation_params: dict[str, float] | None = None,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+    @staticmethod
     def expand_bin_kdiff(
         n_face: int,
         bin_indices: Sequence[NDArray[np.int64]],
@@ -217,6 +368,8 @@ class basicmoon_bindings:
     ) -> NDArray[np.float64]: ...
     @staticmethod
     def form_craters(*args: Any, **kwargs: Any) -> list[tuple[float, float | None]]: ...
+    @staticmethod
+    def form_craters_prepared(*args: Any, **kwargs: Any) -> list[tuple[float, float | None]]: ...
     class OverlapReservationTracker:
         def __init__(self) -> None: ...
         def begin_batch(self) -> None: ...
@@ -243,6 +396,17 @@ class realmoon_bindings:
             eigenvector: NDArray[np.float32],
             variance: NDArray[np.float64],
         ) -> realmoon_bindings.HfieldModel: ...
+        def prepare_crater_emplace_job(
+            self,
+            crater: Any,
+            morphology_type: str,
+            diameter: float,
+            lunar_diameter_scale: float,
+            pix: float,
+            has_scarp: bool,
+            hfield_seed: int | None,
+            fallback_rng: Any,
+        ) -> realmoon_bindings.PreparedHfieldJob: ...
         def prepare_crater_job(
             self,
             crater: Any,
@@ -308,6 +472,8 @@ class realmoon_bindings:
     def finish_textures_batch(jobs: Sequence[dict[str, Any]]) -> list[NDArray[np.float64]]: ...
     @staticmethod
     def form_craters(*args: Any, **kwargs: Any) -> list[tuple[float, float | None]]: ...
+    @staticmethod
+    def form_craters_prepared(*args: Any, **kwargs: Any) -> list[tuple[float, float | None]]: ...
     @staticmethod
     def realmoon_profile(*args: Any, **kwargs: Any) -> NDArray[np.float64]: ...
     @staticmethod
@@ -536,6 +702,7 @@ class rng_bindings:
             self,
             n: int,
             size: int | Sequence[int] | None = None,
+            replace: bool = True,
             p: NDArray[np.float64] | None = None,
         ) -> Any: ...
 
@@ -565,6 +732,21 @@ class scaling_bindings:
             transition_scale_type: str,
             multiring_transition: float | None = None,
         ) -> scaling_bindings.FinalScaling: ...
+        def diameter_limit(
+            self,
+            smallest: bool,
+            k1: float,
+            mu: float,
+            ybar: float,
+            target_density: float,
+            gravity: float,
+            projectile_density: float,
+            mean_velocity: float,
+            crater_diameter: float | None = None,
+            projectile_diameter: float | None = None,
+            min_crater_d: float = 0.0,
+            max_crater_d: float = ...,
+        ) -> float: ...
         def nominal_final_to_projectile(
             self,
             final_diameters: NDArray[np.float64],
@@ -595,6 +777,14 @@ class scaling_bindings:
 
     class ImpactModel:
         def __init__(self, *args: Any, **kwargs: Any) -> None: ...
+        def diameter_limit(
+            self,
+            smallest: bool,
+            crater_diameter: float | None = None,
+            projectile_diameter: float | None = None,
+            min_crater_d: float = 0.0,
+            max_crater_d: float = ...,
+        ) -> float: ...
         def sample(self, rng: Any, kind: str, sizes: NDArray[np.float64]) -> dict[str, Any]: ...
         def sample_one(
             self,
@@ -808,7 +998,55 @@ class subsurface_bindings:
 
 class surface_bindings:
     HIRESLOCAL_PIX_THRESHOLD_FACTOR: float
+    GRID_BUILDER_VERSION: str
     DEFAULT_SHARD_SIZE: int
+
+    class DiffusionTopology: ...
+
+    class SurfaceGridHandle:
+        def __init__(
+            self,
+            node_lon: NDArray[np.float64],
+            node_lat: NDArray[np.float64],
+            face_node_connectivity: NDArray[np.int64],
+        ) -> None: ...
+        @property
+        def n_node(self) -> int: ...
+        @property
+        def n_face(self) -> int: ...
+        @property
+        def n_edge(self) -> int: ...
+        def face_area(self, radius: float) -> NDArray[np.float64]: ...
+        def edge_length(self, radius: float) -> NDArray[np.float64]: ...
+        def edge_face_distance(self, radius: float) -> NDArray[np.float64]: ...
+        def query_nearest_face(self, lon_deg: float, lat_deg: float) -> int: ...
+        def query_nearest_faces(
+            self,
+            lons_deg: NDArray[np.float64],
+            lats_deg: NDArray[np.float64],
+        ) -> NDArray[np.int64]: ...
+        def query_nearest_node(self, lon_deg: float, lat_deg: float) -> int: ...
+        def query_nearest_nodes(
+            self,
+            lons_deg: NDArray[np.float64],
+            lats_deg: NDArray[np.float64],
+        ) -> NDArray[np.int64]: ...
+        def query_face_radius(
+            self,
+            lon_deg: float,
+            lat_deg: float,
+            angle_rad: float,
+        ) -> NDArray[np.int64]: ...
+        def query_radii_batch(
+            self,
+            queries: Sequence[tuple[float, float, float]],
+        ) -> list[NDArray[np.int64]]: ...
+        def is_region_valid(
+            self,
+            face_indices: NDArray[np.int64],
+            node_indices: NDArray[np.int64],
+            edge_indices: NDArray[np.int64],
+        ) -> bool: ...
 
     class SphericalKDTree:
         def __init__(
@@ -864,12 +1102,18 @@ class surface_bindings:
         def set_attr(self, key: str, value: Any) -> None: ...
         def face_lengths(self) -> NDArray[np.uint64]: ...
         def total_outer_len(self) -> int: ...
+        def memory_bytes(self) -> int: ...
         def clear(self) -> None: ...
         def push_u64(self, face_indices: NDArray[np.int64], tag: int) -> None: ...
         def remove_u64(
             self,
             remove_ids: NDArray[np.uint64],
             face_indices: NDArray[np.int64] | None = None,
+        ) -> None: ...
+        def remove_u64_face_lists(
+            self,
+            remove_ids: NDArray[np.uint64],
+            face_lists: Sequence[NDArray[np.int64]],
         ) -> None: ...
         def unique_u64(
             self,
@@ -935,6 +1179,13 @@ class surface_bindings:
         ) -> dict[str, Any]: ...
         def truncate_from(self, interval: int) -> None: ...
         def save_ragged_interval(self, interval: int, ragged_dict: dict[str, Any]) -> None: ...
+        def save_composition_interval(
+            self,
+            interval: int,
+            key: str,
+            composition: subsurface_bindings.CompositionStack,
+            ragged_dict: dict[str, Any] | None = None,
+        ) -> None: ...
         def list_ragged_names(self, interval: int) -> list[str]: ...
         def load_ragged_interval(
             self,
@@ -945,9 +1196,17 @@ class surface_bindings:
     @staticmethod
     def build_surface_grid(*args: Any, **kwargs: Any) -> dict[str, Any]: ...
     @staticmethod
+    def build_surface_grid_with_handle(
+        *args: Any, **kwargs: Any
+    ) -> tuple[dict[str, Any], surface_bindings.SurfaceGridHandle]: ...
+    @staticmethod
     def save_grid_store(*args: Any, **kwargs: Any) -> None: ...
     @staticmethod
     def load_surface_grid(path: str | Path) -> tuple[dict[str, Any], dict[str, Any]]: ...
+    @staticmethod
+    def load_surface_grid_with_handle(
+        path: str | Path,
+    ) -> tuple[dict[str, Any], dict[str, Any], surface_bindings.SurfaceGridHandle]: ...
     @staticmethod
     def read_grid_attrs(path: str | Path) -> dict[str, Any]: ...
     @staticmethod
@@ -1094,13 +1353,23 @@ class surface_bindings:
     @staticmethod
     def apply_diffusion(*args: Any, **kwargs: Any) -> NDArray[np.float64]: ...
     @staticmethod
+    def build_diffusion_topology(region: Any) -> surface_bindings.DiffusionTopology: ...
+    @staticmethod
     def build_local_connectivity(*args: Any, **kwargs: Any) -> Any: ...
     @staticmethod
+    def build_local_connectivity_from_handle(*args: Any, **kwargs: Any) -> Any: ...
+    @staticmethod
     def build_region_indices(*args: Any, **kwargs: Any) -> tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.int64]]: ...
+    @staticmethod
+    def build_region_indices_from_handle(*args: Any, **kwargs: Any) -> tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.int64]]: ...
+    @staticmethod
+    def extract_region_indices_from_handle(*args: Any, **kwargs: Any) -> Any: ...
     @staticmethod
     def build_region_indices_batch(*args: Any, **kwargs: Any) -> list[tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.int64]]]: ...
     @staticmethod
     def prepare_regions_batch(*args: Any, **kwargs: Any) -> list[Any]: ...
+    @staticmethod
+    def prepare_regions_from_handle(*args: Any, **kwargs: Any) -> list[Any]: ...
     @staticmethod
     def compute_distances(*args: Any, **kwargs: Any) -> NDArray[np.float64]: ...
     @staticmethod
@@ -1131,6 +1400,15 @@ class surface_bindings:
     def slope_collapse_field(*args: Any, **kwargs: Any) -> NDArray[np.float64]: ...
     @staticmethod
     def turbulence_noise(*args: Any, **kwargs: Any) -> NDArray[np.float64]: ...
+    @staticmethod
+    def lonlat_elev_to_xyz(
+        lon_deg: NDArray[np.float64],
+        lat_deg: NDArray[np.float64],
+        elevation: NDArray[np.float64],
+        surface_radius: float,
+        extra_offset: NDArray[np.float64] | None = None,
+        offset_scale: float = 0.0,
+    ) -> NDArray[np.float64]: ...
 
 class target_bindings:
     GRAVITATIONAL_CONSTANT: float
@@ -1175,3 +1453,26 @@ class projectile_bindings:
     def asteroid_velocities() -> dict[str, float]: ...
     @staticmethod
     def comet_velocities() -> dict[str, float]: ...
+    @staticmethod
+    def sample_projectile_kinematics(*args: Any, **kwargs: Any) -> tuple[float, float, float]: ...
+
+class simulation_bindings:
+    class EmplacedBatch:
+        def __len__(self) -> int: ...
+        def __bool__(self) -> bool: ...
+        def extend(self, other: simulation_bindings.EmplacedBatch) -> None: ...
+        def ids(self) -> NDArray[np.uint64]: ...
+        def diameters_lons_lats(
+            self,
+        ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]: ...
+        def materialize(
+            self,
+            morphology: Any,
+            reuse_observed: dict[int, Any] | None = None,
+        ) -> list[Any]: ...
+
+    @staticmethod
+    def populate_and_emplace_native(
+        *args: Any,
+        **kwargs: Any,
+    ) -> tuple[simulation_bindings.EmplacedBatch | None, list[Any] | None, bool]: ...

@@ -606,14 +606,10 @@ class HiResLocalSurface(Surface):
         # Writing a new grid store drops its regions, so a stored local region always belongs to the current grid
         region = surface_bindings.load_grid_region(self.grid_file, _LOCAL_REGION_NAME)
         if region is not None:
-            face_indices = region["face_indices"]
-            node_indices = region["node_indices"]
-            edge_indices = region["edge_indices"]
-            in_bounds = all(
-                idx.size > 0 and int(idx.min()) >= 0 and int(idx.max()) < n
-                for idx, n in ((face_indices, self.n_face), (node_indices, self.n_node), (edge_indices, self.n_edge))
-            )
-            if in_bounds:
+            face_indices = np.ascontiguousarray(region["face_indices"], dtype=np.int64)
+            node_indices = np.ascontiguousarray(region["node_indices"], dtype=np.int64)
+            edge_indices = np.ascontiguousarray(region["edge_indices"], dtype=np.int64)
+            if self._get_grid_handle().is_region_valid(face_indices, node_indices, edge_indices):
                 self._local = LocalHiResLocalSurface(
                     surface=self,
                     face_indices=face_indices,

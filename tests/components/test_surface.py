@@ -1228,6 +1228,117 @@ class TestOfflineDataSurfaceAndComposer(unittest.TestCase):
             mask = (ico.face_lon > 5.0) & (ico.face_lon < 175.0) & (np.abs(ico.face_lat) < 80.0)
             np.testing.assert_allclose(got[mask], ico_expected[mask], atol=40.0)
 
+    def test_grid_version_bump_and_local_region_closure_guards(self):
+        from cratermaker import Simulation
+        from cratermaker.components.surface._grid import save_grid
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            tmp_p = Path(tmp)
+
+            # 1. HiResLocalSurface self-heals an incomplete regions/local cache (missing corner nodes)
+            hires_dir = tmp_p / "hires"
+            surf = Surface(
+                "hireslocal",
+                local_location=(0.0, 0.0),
+                local_radius=20e3,
+                resolution=5e3,
+                superdomain_scale_factor=20.0,
+                sim_dir=hires_dir,
+                reset=True,
+            )
+            full_nodes = np.asarray(surf.local.node_indices).copy()
+            self.assertGreater(len(full_nodes), 15)
+            # Corrupt regions/local by dropping the last 5 local nodes while staying in-bounds
+            surface_bindings.save_grid_region(
+                surf.grid_file,
+                "local",
+                np.ascontiguousarray(surf.local.face_indices, dtype=np.int64),
+                np.ascontiguousarray(full_nodes[:-5], dtype=np.int64),
+                np.ascontiguousarray(surf.local.edge_indices, dtype=np.int64),
+                {"location": [0.0, 0.0], "region_radius": 20e3},
+            )
+            self.assertFalse(
+                surf._get_grid_handle().is_region_valid(
+                    np.ascontiguousarray(surf.local.face_indices, dtype=np.int64),
+                    np.ascontiguousarray(full_nodes[:-5], dtype=np.int64),
+                    np.ascontiguousarray(surf.local.edge_indices, dtype=np.int64),
+                )
+            )
+            reloaded = Surface(
+                "hireslocal",
+                local_location=(0.0, 0.0),
+                local_radius=20e3,
+                resolution=5e3,
+                superdomain_scale_factor=20.0,
+                sim_dir=hires_dir,
+                reset=False,
+            )
+            np.testing.assert_array_equal(reloaded.local.node_indices, full_nodes)
+
+            # 2. DataSurface rebuilds grid.zarr + dem_data.nc when GRID_BUILDER_VERSION (_id) or regions/local is stale,
+            #    while Simulation.load (allow_legacy=True, reset=False) still opens archived runs without regridding.
+            dem_path = self._write_synthetic_dem(tmp_p / "synthetic_moon.tif")
+            ds_dir = tmp_p / "ds_sim"
+            sim = Simulation(
+                sim_dir=ds_dir,
+                surface="datasurface",
+                local_location=(45.0, 10.0),
+                local_radius=150e3,
+                resolution=25e3,
+                dem_file_list=[str(dem_path)],
+                superdomain_dem_file=str(dem_path),
+                overwrite=True,
+            )
+            current_id = sim.surface._id
+            self.assertTrue(surface_bindings.GRID_BUILDER_VERSION.startswith("v2026."))
+
+            # Stamp a legacy _id onto grid.zarr to simulate an older GRID_BUILDER_VERSION cache
+            save_grid(
+                sim.surface.grid_file,
+                sim.surface.node_lon,
+                sim.surface.node_lat,
+                sim.surface.face_node_connectivity,
+                "legacy_v2026_11_1_id",
+            )
+            surface_bindings.save_grid_region(
+                sim.surface.grid_file,
+                "local",
+                np.ascontiguousarray(sim.surface.local.face_indices, dtype=np.int64),
+                np.ascontiguousarray(sim.surface.local.node_indices, dtype=np.int64),
+                np.ascontiguousarray(sim.surface.local.edge_indices, dtype=np.int64),
+                {"location": [45.0, 10.0], "region_radius": 150e3},
+            )
+
+            # Archived read-only load preserves legacy _id without regridding
+            loaded_arch = Simulation.load(ds_dir)
+            self.assertEqual(
+                surface_bindings.read_grid_attrs(loaded_arch.surface.grid_file)["_id"],
+                "legacy_v2026_11_1_id",
+            )
+
+            # Re-running with overwrite=True detects the stale version _id and rebuilds cleanly
+            rebuilt_sim = Simulation(
+                sim_dir=ds_dir,
+                surface="datasurface",
+                local_location=(45.0, 10.0),
+                local_radius=150e3,
+                resolution=25e3,
+                dem_file_list=[str(dem_path)],
+                superdomain_dem_file=str(dem_path),
+                overwrite=True,
+            )
+            self.assertEqual(
+                surface_bindings.read_grid_attrs(rebuilt_sim.surface.grid_file)["_id"],
+                current_id,
+            )
+            self.assertTrue(
+                rebuilt_sim.surface._get_grid_handle().is_region_valid(
+                    np.ascontiguousarray(rebuilt_sim.surface.local.face_indices, dtype=np.int64),
+                    np.ascontiguousarray(rebuilt_sim.surface.local.node_indices, dtype=np.int64),
+                    np.ascontiguousarray(rebuilt_sim.surface.local.edge_indices, dtype=np.int64),
+                )
+            )
+
     @pytest.mark.network
     def test_datasurface_remote_pds_dem(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
