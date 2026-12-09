@@ -74,11 +74,36 @@ where
     let done_pair = (Mutex::new(false), Condvar::new());
     let mut sig_err: Option<PyErr> = None;
 
+    #[cfg(target_os = "macos")]
+    let parent_qos = {
+        unsafe extern "C" {
+            fn qos_class_self() -> u32;
+        }
+        // SAFETY: `qos_class_self` has no preconditions and returns the current thread's Mach QoS class.
+        unsafe { qos_class_self() }
+    };
+
     let res: std::thread::Result<cratermaker_core::Result<T>> = py.detach(|| {
         std::thread::scope(|s| {
             let (lock, cvar) = &done_pair;
             let cancel_ref = &cancel;
             let handle = s.spawn(move || {
+                #[cfg(target_os = "macos")]
+                {
+                    unsafe extern "C" {
+                        fn pthread_set_qos_class_self_np(
+                            qos_class: u32,
+                            relative_priority: i32,
+                        ) -> i32;
+                    }
+                    // SAFETY: Inherit the calling Python thread's QoS class so Apple Silicon schedules sequential
+                    // coordination on P-cores identically to direct main-thread execution.
+                    if parent_qos != 0 {
+                        unsafe {
+                            let _ = pthread_set_qos_class_self_np(parent_qos, 0);
+                        }
+                    }
+                }
                 struct NotifyOnDrop<'a>(&'a Mutex<bool>, &'a Condvar);
                 impl Drop for NotifyOnDrop<'_> {
                     fn drop(&mut self) {
