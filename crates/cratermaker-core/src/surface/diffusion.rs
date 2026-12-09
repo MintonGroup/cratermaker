@@ -1,10 +1,11 @@
 //! Explicit finite-volume topographic diffusion and active-edge solver.
 
-use super::geodesy::extract_edge_faces;
+use super::geodesy::{compute_one_bearing, extract_edge_faces};
 use super::{EdgeTransfer, LocalSurfaceView, extract_usize_face_indices};
 use crate::{ArrayResult, Result, check_cancelled};
 use ndarray::prelude::*;
 use rayon::prelude::*;
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 
 pub(super) fn edge_volumes_to_transfers(
@@ -69,12 +70,13 @@ pub fn apply_diffusion_step_cancellable(
     composition: Option<&mut crate::subsurface::CompositionStack>,
     cancel: Option<&AtomicBool>,
 ) -> ArrayResult {
+    let mut topology = None;
     if let Some(comp) = composition {
         let (delta, transfers) = apply_diffusion_with_topology_cancellable(
             face_kappa,
             face_variable,
             region,
-            &mut None,
+            &mut topology,
             true,
             cancel,
         )?;
@@ -91,7 +93,58 @@ pub fn apply_diffusion_step_cancellable(
             face_kappa,
             face_variable,
             region,
-            &mut None,
+            &mut topology,
+            false,
+            cancel,
+        )?;
+        Ok(delta)
+    }
+}
+
+/// Apply one explicit diffusion step reusing a prebuilt [`DiffusionTopology`].
+pub fn apply_diffusion_step_with_topology(
+    face_kappa: ArrayView1<'_, f64>,
+    face_variable: ArrayView1<'_, f64>,
+    region: &LocalSurfaceView<'_>,
+    topology: &DiffusionTopology,
+    composition: Option<&mut crate::subsurface::CompositionStack>,
+) -> ArrayResult {
+    apply_diffusion_step_with_topology_cancellable(
+        face_kappa,
+        face_variable,
+        region,
+        topology,
+        composition,
+        None,
+    )
+}
+
+/// Cancellable variant of [`apply_diffusion_step_with_topology`].
+pub fn apply_diffusion_step_with_topology_cancellable(
+    face_kappa: ArrayView1<'_, f64>,
+    face_variable: ArrayView1<'_, f64>,
+    region: &LocalSurfaceView<'_>,
+    topology: &DiffusionTopology,
+    composition: Option<&mut crate::subsurface::CompositionStack>,
+    cancel: Option<&AtomicBool>,
+) -> ArrayResult {
+    if let Some(comp) = composition {
+        let (delta, transfers) =
+            apply_diffusion_core(face_kappa, face_variable, region, || topology, true, cancel)?;
+        if comp.n_materials() > 0 && !transfers.is_empty() {
+            let indices = region
+                .face_indices
+                .map(extract_usize_face_indices)
+                .transpose()?;
+            comp.apply_lateral_transport_subset(indices.as_deref(), region.face_area, &transfers);
+        }
+        Ok(delta)
+    } else {
+        let (delta, _) = apply_diffusion_core(
+            face_kappa,
+            face_variable,
+            region,
+            || topology,
             false,
             cancel,
         )?;
@@ -103,7 +156,18 @@ pub fn apply_diffusion_step_cancellable(
 /// fork/join overhead dominating the run time. This only affects scheduling, not results.
 pub(super) const DIFFUSION_MIN_PAR_LEN: usize = 2048;
 
-/// Edge-to-face and face-to-edge incidence of a region, used by the diffusion update.
+/// Precomputed directional-gradient half-edge stencil entry `(neighbor_face, w_zonal, w_meridional)`.
+///
+/// The weighted 2×2 least-squares directional-derivative solve at face `f` is a static linear
+/// operator of `(h[neighbor] - h[f])` across the interior edges incident on `f`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct GradHalfEdge {
+    pub(super) neighbor: usize,
+    pub(super) w_zonal: f64,
+    pub(super) w_meridional: f64,
+}
+
+/// Edge-to-face and face-to-edge incidence of a region, used by the diffusion and slope-collapse solvers.
 ///
 /// The face-to-edge lists are stored in CSR form, and each face's list is in increasing edge order (and, for the same edge,
 /// the first face of the edge before the second). This is the same order in which the original edge-wise scatter added flux
@@ -112,15 +176,211 @@ pub struct DiffusionTopology {
     /// The two faces of each edge: [first, second]
     pub(super) edge_faces: Vec<[usize; 2]>,
     /// incidence[offsets[f]..offsets[f + 1]] are the incidences of face f
-    offsets: Vec<usize>,
+    pub(super) offsets: Vec<usize>,
     /// (edge index, true if the face is the second face of the edge)
     incidence: Vec<(usize, bool)>,
+    /// Lazily precomputed linear least-squares gradient weights `(w_zonal, w_meridional)` per half-edge.
+    grad_stencils: OnceLock<Vec<GradHalfEdge>>,
+    /// Lazily cached maximum stable explicit step (`dt_max`) for unit diffusivity `kappa = 1`.
+    unit_dt_max: OnceLock<f64>,
+}
+
+fn fill_face_grad_stencil(
+    f: usize,
+    inc_slice: &[(usize, bool)],
+    out_slice: &mut [GradHalfEdge],
+    edge_faces: &[[usize; 2]],
+    region: &LocalSurfaceView<'_>,
+) {
+    let lon_f_rad = region.face_lon[f].to_radians();
+    let lat_f_rad = region.face_lat[f].to_radians();
+    let mut weight_sum = 0.0_f64;
+    let (mut m_zz, mut m_zm, mut m_mm) = (0.0_f64, 0.0_f64, 0.0_f64);
+    let mut n_neighbors = 0usize;
+
+    for (&(e, is_second), dst) in inc_slice.iter().zip(out_slice.iter_mut()) {
+        let other = edge_faces[e][usize::from(!is_second)];
+        let distance = region.edge_face_distance[e];
+        let length = region.edge_length[e];
+        if !(distance > 0.0 && distance.is_finite() && length > 0.0 && length.is_finite()) {
+            *dst = GradHalfEdge {
+                neighbor: other,
+                w_zonal: 0.0,
+                w_meridional: 0.0,
+            };
+            continue;
+        }
+        n_neighbors += 1;
+        let theta = compute_one_bearing(
+            lon_f_rad,
+            lat_f_rad,
+            region.face_lon[other].to_radians(),
+            region.face_lat[other].to_radians(),
+        );
+        let (dir_zonal, dir_meridional) = theta.sin_cos();
+        m_zz += length * dir_zonal * dir_zonal;
+        m_zm += length * dir_zonal * dir_meridional;
+        m_mm += length * dir_meridional * dir_meridional;
+        weight_sum += length;
+        let l_over_d = length / distance;
+        *dst = GradHalfEdge {
+            neighbor: other,
+            w_zonal: l_over_d * dir_zonal,
+            w_meridional: l_over_d * dir_meridional,
+        };
+    }
+
+    if n_neighbors == 0 || weight_sum <= 0.0 {
+        for dst in out_slice.iter_mut() {
+            dst.w_zonal = 0.0;
+            dst.w_meridional = 0.0;
+        }
+        return;
+    }
+
+    let det = m_zz * m_mm - m_zm * m_zm;
+    if n_neighbors >= 2 && det > 1e-3 * weight_sum * weight_sum {
+        for dst in out_slice.iter_mut() {
+            let (ak, bk) = (dst.w_zonal, dst.w_meridional);
+            dst.w_zonal = (m_mm * ak - m_zm * bk) / det;
+            dst.w_meridional = (m_zz * bk - m_zm * ak) / det;
+        }
+        return;
+    }
+
+    // Rank-1 fallback for boundary or nearly collinear neighbor configurations
+    let diff = m_zz - m_mm;
+    let disc = (diff * diff + 4.0 * m_zm * m_zm).sqrt();
+    let lambda_max = 0.5 * (weight_sum + disc);
+    if lambda_max > 0.0 {
+        let (vx, vy) = if m_zz >= m_mm {
+            let ux = 0.5 * (diff + disc);
+            let uy = m_zm;
+            let n = ux.hypot(uy);
+            if n > 0.0 {
+                (ux / n, uy / n)
+            } else {
+                (1.0, 0.0)
+            }
+        } else {
+            let ux = m_zm;
+            let uy = 0.5 * (-diff + disc);
+            let n = ux.hypot(uy);
+            if n > 0.0 {
+                (ux / n, uy / n)
+            } else {
+                (0.0, 1.0)
+            }
+        };
+        for dst in out_slice.iter_mut() {
+            let proj = (dst.w_zonal * vx + dst.w_meridional * vy) / lambda_max;
+            dst.w_zonal = proj * vx;
+            dst.w_meridional = proj * vy;
+        }
+    } else {
+        for dst in out_slice.iter_mut() {
+            dst.w_zonal = 0.0;
+            dst.w_meridional = 0.0;
+        }
+    }
 }
 
 impl DiffusionTopology {
     /// The edges of face `f` as `(edge index, true if the face is the second face of the edge)`, in increasing edge order.
+    #[inline]
     pub(super) fn incidence_of(&self, f: usize) -> &[(usize, bool)] {
         &self.incidence[self.offsets[f]..self.offsets[f + 1]]
+    }
+
+    /// Return (building once if needed) the precomputed linear gradient stencils parallel to `incidence`.
+    pub(super) fn grad_stencils(&self, region: &LocalSurfaceView<'_>) -> &[GradHalfEdge] {
+        self.grad_stencils.get_or_init(|| {
+            let n_faces = self.offsets.len().saturating_sub(1);
+            let total = self.incidence.len();
+            if n_faces < DIFFUSION_MIN_PAR_LEN {
+                let mut out = vec![
+                    GradHalfEdge {
+                        neighbor: 0,
+                        w_zonal: 0.0,
+                        w_meridional: 0.0,
+                    };
+                    total
+                ];
+                for f in 0..n_faces {
+                    let s = self.offsets[f];
+                    let e = self.offsets[f + 1];
+                    fill_face_grad_stencil(
+                        f,
+                        &self.incidence[s..e],
+                        &mut out[s..e],
+                        &self.edge_faces,
+                        region,
+                    );
+                }
+                out
+            } else {
+                const CHUNK_FACES: usize = 1024;
+                let n_chunks = n_faces.div_ceil(CHUNK_FACES);
+                let chunks: Vec<Vec<GradHalfEdge>> = (0..n_chunks)
+                    .into_par_iter()
+                    .map(|ci| {
+                        let f_start = ci * CHUNK_FACES;
+                        let f_end = (f_start + CHUNK_FACES).min(n_faces);
+                        let off_start = self.offsets[f_start];
+                        let off_end = self.offsets[f_end];
+                        let mut buf = vec![
+                            GradHalfEdge {
+                                neighbor: 0,
+                                w_zonal: 0.0,
+                                w_meridional: 0.0,
+                            };
+                            off_end - off_start
+                        ];
+                        for f in f_start..f_end {
+                            let s = self.offsets[f];
+                            let e = self.offsets[f + 1];
+                            fill_face_grad_stencil(
+                                f,
+                                &self.incidence[s..e],
+                                &mut buf[(s - off_start)..(e - off_start)],
+                                &self.edge_faces,
+                                region,
+                            );
+                        }
+                        buf
+                    })
+                    .collect();
+                let mut out = Vec::with_capacity(total);
+                for c in chunks {
+                    out.extend_from_slice(&c);
+                }
+                out
+            }
+        })
+    }
+
+    /// Return (computing once if needed) the stable explicit `dt_max` for uniform `kappa = 1.0`.
+    pub(super) fn unit_dt_max(&self, region: &LocalSurfaceView<'_>) -> f64 {
+        *self.unit_dt_max.get_or_init(|| {
+            let mut inverse_dt_sum = vec![0.0_f64; region.n_face];
+            for (e, &[f1, f2]) in self.edge_faces.iter().enumerate() {
+                if f1 == usize::MAX {
+                    continue;
+                }
+                let distance = region.edge_face_distance[e];
+                let length = region.edge_length[e];
+                if distance > 0.0 {
+                    let two_l_over_d = 2.0 * length / distance;
+                    inverse_dt_sum[f1] += two_l_over_d / region.face_area[f1];
+                    inverse_dt_sum[f2] += two_l_over_d / region.face_area[f2];
+                }
+            }
+            inverse_dt_sum
+                .into_iter()
+                .filter(|&x| x > 0.0)
+                .map(|x| 1.0 / x)
+                .fold(f64::INFINITY, f64::min)
+        })
     }
 
     pub fn new(region: &LocalSurfaceView<'_>) -> Self {
@@ -134,7 +394,8 @@ impl DiffusionTopology {
             else {
                 continue;
             };
-            if region.edge_face_distance[e] <= 0.0 {
+            let d = region.edge_face_distance[e];
+            if !(d > 0.0 && d.is_finite()) {
                 continue;
             }
             *slot = [f1, f2];
@@ -161,6 +422,8 @@ impl DiffusionTopology {
             edge_faces,
             offsets,
             incidence,
+            grad_stencils: OnceLock::new(),
+            unit_dt_max: OnceLock::new(),
         }
     }
 }
@@ -222,6 +485,27 @@ pub(crate) fn apply_diffusion_with_topology_cancellable(
     record_transfers: bool,
     cancel: Option<&AtomicBool>,
 ) -> Result<(Array1<f64>, Vec<EdgeTransfer>)> {
+    apply_diffusion_core(
+        face_kappa,
+        face_variable,
+        region,
+        || topology.get_or_insert_with(|| DiffusionTopology::new(region)),
+        record_transfers,
+        cancel,
+    )
+}
+
+fn apply_diffusion_core<'t, F>(
+    face_kappa: ArrayView1<'_, f64>,
+    face_variable: ArrayView1<'_, f64>,
+    region: &LocalSurfaceView<'_>,
+    get_topology: F,
+    record_transfers: bool,
+    cancel: Option<&AtomicBool>,
+) -> Result<(Array1<f64>, Vec<EdgeTransfer>)>
+where
+    F: FnOnce() -> &'t DiffusionTopology,
+{
     check_cancelled(cancel)?;
     let n_face = region.n_face;
     let mut face_delta = Array1::<f64>::zeros(n_face);
@@ -246,7 +530,7 @@ pub(crate) fn apply_diffusion_with_topology_cancellable(
         return Ok((face_delta, Vec::new()));
     }
 
-    let topology = topology.get_or_insert_with(|| DiffusionTopology::new(region));
+    let topology = get_topology();
     let edge_faces = &topology.edge_faces;
 
     // Sparse fast path: when diffusivity is localized to at most half the region's faces, restrict all CFL substeps to the

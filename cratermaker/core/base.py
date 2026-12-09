@@ -50,8 +50,8 @@ class CommonArgs:
     """The random number generator object."""
     rng_seed: int | None
     """The random number seed."""
-    rng_state: dict | None
-    """The current state of the random number generator."""
+    rng_state: dict | None = None
+    """Optional RNG state override (left ``None`` in ``CratermakerBase.common_args`` because ``rng`` is shared directly)."""
     ask_overwrite: bool = False
     """Flag indicating whether to prompt the user before overwriting a file."""
 
@@ -105,7 +105,6 @@ class CratermakerBase:
             object.__setattr__(self, "_user_defined", set())
         object.__setattr__(self, "_rng", None)
         object.__setattr__(self, "_rng_seed", None)
-        object.__setattr__(self, "_rng_state", None)
         object.__setattr__(self, "_simdir", None)
         object.__setattr__(self, "_temp_dir", None)
         object.__setattr__(self, "_output_dir_name", None)
@@ -127,7 +126,8 @@ class CratermakerBase:
             self.seed = rng_seed
         else:
             self._rng_seed = None
-        self.rng, self.rng_state = _rng_init(rng=rng, rng_seed=rng_seed, rng_state=rng_state)
+        object.__setattr__(self, "_rng", _resolve_rng(rng=rng, rng_seed=rng_seed, rng_state=rng_state))
+        self._user_defined.add("rng_state")
 
         super().__init__()
 
@@ -864,7 +864,11 @@ class CratermakerBase:
 
     @rng.setter
     def rng(self, value):
-        self._rng, _ = _rng_init(rng=value, rng_seed=self.rng_seed, rng_state=self.rng_state)
+        self._rng = _resolve_rng(rng=value, rng_seed=self.rng_seed)
+
+    @property
+    def _rng_state(self) -> dict | None:
+        return self._rng.state if self._rng is not None else None
 
     @parameter
     def rng_state(self):
@@ -885,9 +889,8 @@ class CratermakerBase:
             if not isinstance(value, dict):
                 raise ValueError("rng_state must be a dictionary.")
             self.rng.state = value
-            self._rng_state = self.rng.state
-        else:
-            _, self._rng_state = _rng_init(rng=self.rng, rng_seed=self.rng_seed, rng_state=value)
+        elif value is not None:
+            self._rng = _resolve_rng(rng=None, rng_seed=self.rng_seed, rng_state=value)
 
     @property
     def common_args(self) -> CommonArgs:
@@ -895,7 +898,6 @@ class CratermakerBase:
             simdir=self.simdir,
             rng=self.rng,
             rng_seed=self.rng_seed,
-            rng_state=self.rng_state,
             ask_overwrite=self.ask_overwrite,
         )
 
@@ -1037,6 +1039,34 @@ def import_components(package_name: str, package_path: list[str], *, skip_privat
         importlib.import_module(f"{package_name}.{module_name}")
 
 
+def _resolve_rng(
+    rng: Rng | None = None,
+    seed: int | None = None,
+    rng_seed: int | None = None,
+    rng_state: dict | None = None,
+) -> Rng:
+    """Resolve or construct an :class:`Rng` without eagerly serializing ``rng.state``."""
+    if seed is not None and rng_seed is not None and seed != rng_seed:
+        raise ValueError("Specify only one of 'seed' or 'rng_seed', not both.")
+    effective_seed = seed if seed is not None else rng_seed
+    if rng is not None:
+        if not isinstance(rng, Rng):
+            raise ValueError(f"rng must be a cratermaker.Rng instance, not {type(rng).__name__}.")
+        return rng
+    try:
+        rng = Rng(seed=None if effective_seed is None else int(effective_seed))
+    except (OverflowError, TypeError, ValueError) as e:
+        raise ValueError("Invalid rng_seed provided: it must be an integer in [0, 2**64).") from e
+    if rng_state is not None:
+        if not isinstance(rng_state, dict):
+            raise ValueError("rng_state must be a dictionary.")
+        try:
+            rng.state = rng_state
+        except Exception as e:
+            raise ValueError(f"Invalid rng_state provided: {e}") from e
+    return rng
+
+
 def _rng_init(
     rng: Rng | None = None,
     seed: int | None = None,
@@ -1071,25 +1101,8 @@ def _rng_init(
     - If both seed/rng_seed and rng_state are provided, rng_state takes precedence.
     - If neither rng nor seed/rng_seed is provided, a new RNG is seeded from operating-system entropy.
     """
-    if seed is not None and rng_seed is not None and seed != rng_seed:
-        raise ValueError("Specify only one of 'seed' or 'rng_seed', not both.")
-    effective_seed = seed if seed is not None else rng_seed
-    if rng is not None:
-        if not isinstance(rng, Rng):
-            raise ValueError(f"rng must be a cratermaker.Rng instance, not {type(rng).__name__}.")
-    else:
-        try:
-            rng = Rng(seed=None if effective_seed is None else int(effective_seed))
-        except (OverflowError, TypeError, ValueError) as e:
-            raise ValueError("Invalid rng_seed provided: it must be an integer in [0, 2**64).") from e
-        if rng_state is not None:
-            if not isinstance(rng_state, dict):
-                raise ValueError("rng_state must be a dictionary.")
-            try:
-                rng.state = rng_state
-            except Exception as e:
-                raise ValueError(f"Invalid rng_state provided: {e}") from e
-    return rng, rng.state
+    resolved = _resolve_rng(rng=rng, seed=seed, rng_seed=rng_seed, rng_state=rng_state)
+    return resolved, resolved.state
 
 
 def _convert_for_yaml(obj):
@@ -1119,8 +1132,8 @@ _COMMON_CONFIG_KEYS: frozenset[str] = frozenset(
 
 
 def _to_config(obj, remove_common_args: bool = False, **kwargs: Any) -> dict[str, Any]:
-    config = _convert_for_yaml({name: getattr(obj, name) for name in obj._user_defined if hasattr(obj, name)})
-    if remove_common_args:
-        drop_keys = _COMMON_CONFIG_KEYS | set(obj.common_args.__dict__)
-        config = {key: value for key, value in config.items() if key not in drop_keys}
+    drop_keys = (_COMMON_CONFIG_KEYS | set(obj.common_args.__dict__)) if remove_common_args else frozenset()
+    config = _convert_for_yaml(
+        {name: getattr(obj, name) for name in obj._user_defined if name not in drop_keys and hasattr(obj, name)}
+    )
     return {key: value for key, value in config.items() if value is not None}

@@ -293,6 +293,45 @@ impl PyFinalScaling {
             .map_err(to_py_err)?;
         Ok(out.into_pyarray(py))
     }
+
+    /// Pure-math extreme crater or projectile diameter bound (`monte_carlo = false`).
+    #[pyo3(signature = (
+        limit_smallest, crater_diameter=None, projectile_diameter=None, min_crater_d=0.0, max_crater_d=f64::INFINITY,
+        *, k1, mu, ybar, target_density, projectile_density, gravity, mean_velocity
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn diameter_limit(
+        &self,
+        limit_smallest: bool,
+        crater_diameter: Option<f64>,
+        projectile_diameter: Option<f64>,
+        min_crater_d: f64,
+        max_crater_d: f64,
+        k1: f64,
+        mu: f64,
+        ybar: f64,
+        target_density: f64,
+        projectile_density: f64,
+        gravity: f64,
+        mean_velocity: f64,
+    ) -> PyResult<f64> {
+        self.inner
+            .diameter_limit(
+                limit_smallest,
+                crater_diameter,
+                projectile_diameter,
+                min_crater_d,
+                max_crater_d,
+                k1,
+                mu,
+                ybar,
+                target_density,
+                projectile_density,
+                gravity,
+                mean_velocity,
+            )
+            .map_err(to_py_err)
+    }
 }
 
 /// The projectiles, target and scaling relationships of a crater population (see `cratermaker_core::impact`).
@@ -433,5 +472,26 @@ impl PyImpactModel {
             .sample(&mut rng.inner, kind, size, &given)
             .map_err(to_py_err)?;
         impact_dict(py, &impact)
+    }
+
+    /// Pure-math extreme crater or projectile diameter bound (`monte_carlo = false`) without RNG draws or state mutation.
+    #[pyo3(signature = (limit_smallest, crater_diameter=None, projectile_diameter=None, min_crater_d=0.0, max_crater_d=f64::INFINITY))]
+    fn diameter_limit(
+        &self,
+        limit_smallest: bool,
+        crater_diameter: Option<f64>,
+        projectile_diameter: Option<f64>,
+        min_crater_d: f64,
+        max_crater_d: f64,
+    ) -> PyResult<f64> {
+        self.inner
+            .diameter_limit(
+                limit_smallest,
+                crater_diameter,
+                projectile_diameter,
+                min_crater_d,
+                max_crater_d,
+            )
+            .map_err(to_py_err)
     }
 }

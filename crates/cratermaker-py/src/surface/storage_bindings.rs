@@ -3,15 +3,192 @@
 use crate::convert::{
     attrs_from_py, attrs_to_py, extract_time_variables, time_variables_to_py, to_py_err,
 };
+use crate::subsurface::PyCompositionStack;
 use crate::surface::ragged_bindings::PyRaggedFaceData;
 use cratermaker_core::DEFAULT_SHARD_SIZE;
-use cratermaker_core::surface::storage::{SurfaceStore, VarData, VarPayload};
+use cratermaker_core::surface::storage::{
+    RaggedInput, SurfaceStore, VarData, VarDataRef, VarPayload, VarPayloadRef,
+};
 use numpy::ndarray::{ArrayD, IxDyn};
-use numpy::{PyArrayDyn, PyReadonlyArrayDyn};
+use numpy::{PyArrayDyn, PyReadonlyArrayDyn, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 use std::collections::BTreeMap;
+
+/// Keeps a NumPy array guard (when C-contiguous) or fallback owned `VarData` alive on the caller stack
+/// while `VarPayloadRef` borrows its slice across `py.detach`.
+enum VarGuard<'py> {
+    F64(PyReadonlyArrayDyn<'py, f64>),
+    F32(PyReadonlyArrayDyn<'py, f32>),
+    U64(PyReadonlyArrayDyn<'py, u64>),
+    I64(PyReadonlyArrayDyn<'py, i64>),
+    U32(PyReadonlyArrayDyn<'py, u32>),
+    I32(PyReadonlyArrayDyn<'py, i32>),
+    Owned(VarData),
+}
+
+impl<'py> VarGuard<'py> {
+    fn as_data_ref(&self) -> VarDataRef<'_> {
+        match self {
+            VarGuard::F64(a) => VarDataRef::F64(a.as_slice().expect("checked contiguous")),
+            VarGuard::F32(a) => VarDataRef::F32(a.as_slice().expect("checked contiguous")),
+            VarGuard::U64(a) => VarDataRef::U64(a.as_slice().expect("checked contiguous")),
+            VarGuard::I64(a) => VarDataRef::I64(a.as_slice().expect("checked contiguous")),
+            VarGuard::U32(a) => VarDataRef::U32(a.as_slice().expect("checked contiguous")),
+            VarGuard::I32(a) => VarDataRef::I32(a.as_slice().expect("checked contiguous")),
+            VarGuard::Owned(d) => d.as_ref(),
+        }
+    }
+}
+
+struct ExtractedEntry<'py> {
+    name: String,
+    dims: Vec<String>,
+    shape: Vec<usize>,
+    attrs: serde_json::Map<String, serde_json::Value>,
+    guard: VarGuard<'py>,
+}
+
+fn extract_var_guard<'py>(obj: &Bound<'py, PyAny>) -> PyResult<(Vec<usize>, VarGuard<'py>)> {
+    if let Ok(arr) = obj.extract::<PyReadonlyArrayDyn<'py, f64>>() {
+        let shape = arr.shape().to_vec();
+        if arr.as_slice().is_ok() {
+            return Ok((shape, VarGuard::F64(arr)));
+        }
+        let a = arr.as_array();
+        let std = a.as_standard_layout();
+        return Ok((
+            shape,
+            VarGuard::Owned(VarData::F64(std.iter().copied().collect())),
+        ));
+    }
+    if let Ok(arr) = obj.extract::<PyReadonlyArrayDyn<'py, f32>>() {
+        let shape = arr.shape().to_vec();
+        if arr.as_slice().is_ok() {
+            return Ok((shape, VarGuard::F32(arr)));
+        }
+        let a = arr.as_array();
+        let std = a.as_standard_layout();
+        return Ok((
+            shape,
+            VarGuard::Owned(VarData::F32(std.iter().copied().collect())),
+        ));
+    }
+    if let Ok(arr) = obj.extract::<PyReadonlyArrayDyn<'py, u64>>() {
+        let shape = arr.shape().to_vec();
+        if arr.as_slice().is_ok() {
+            return Ok((shape, VarGuard::U64(arr)));
+        }
+        let a = arr.as_array();
+        let std = a.as_standard_layout();
+        return Ok((
+            shape,
+            VarGuard::Owned(VarData::U64(std.iter().copied().collect())),
+        ));
+    }
+    if let Ok(arr) = obj.extract::<PyReadonlyArrayDyn<'py, i64>>() {
+        let shape = arr.shape().to_vec();
+        if arr.as_slice().is_ok() {
+            return Ok((shape, VarGuard::I64(arr)));
+        }
+        let a = arr.as_array();
+        let std = a.as_standard_layout();
+        return Ok((
+            shape,
+            VarGuard::Owned(VarData::I64(std.iter().copied().collect())),
+        ));
+    }
+    if let Ok(arr) = obj.extract::<PyReadonlyArrayDyn<'py, u32>>() {
+        let shape = arr.shape().to_vec();
+        if arr.as_slice().is_ok() {
+            return Ok((shape, VarGuard::U32(arr)));
+        }
+        let a = arr.as_array();
+        let std = a.as_standard_layout();
+        return Ok((
+            shape,
+            VarGuard::Owned(VarData::U32(std.iter().copied().collect())),
+        ));
+    }
+    if let Ok(arr) = obj.extract::<PyReadonlyArrayDyn<'py, i32>>() {
+        let shape = arr.shape().to_vec();
+        if arr.as_slice().is_ok() {
+            return Ok((shape, VarGuard::I32(arr)));
+        }
+        let a = arr.as_array();
+        let std = a.as_standard_layout();
+        return Ok((
+            shape,
+            VarGuard::Owned(VarData::I32(std.iter().copied().collect())),
+        ));
+    }
+    if let Ok(arr) = obj.extract::<PyReadonlyArrayDyn<'py, bool>>() {
+        let a = arr.as_array();
+        let shape = a.shape().to_vec();
+        if let Ok(s) = arr.as_slice() {
+            // bool is 1 byte (`0` or `1`) in NumPy; convert in a linear pass
+            return Ok((
+                shape,
+                VarGuard::Owned(VarData::Bool(s.iter().map(|&b| u8::from(b)).collect())),
+            ));
+        }
+        let std = a.as_standard_layout();
+        return Ok((
+            shape,
+            VarGuard::Owned(VarData::Bool(std.iter().map(|&b| u8::from(b)).collect())),
+        ));
+    }
+    Err(PyErr::new::<PyTypeError, _>(
+        "Unsupported numpy array dtype for SurfaceStore (supported: float64, float32, uint64, int64, uint32, int32, bool)",
+    ))
+}
+
+fn extract_borrowed_entries<'py>(
+    vars_dict: &Bound<'py, PyDict>,
+) -> PyResult<Vec<ExtractedEntry<'py>>> {
+    let mut out = Vec::with_capacity(vars_dict.len());
+    for (k, v) in vars_dict.iter() {
+        let name: String = k.extract()?;
+        let tup = v.cast::<PyTuple>()?;
+        if tup.len() != 3 {
+            return Err(PyErr::new::<PyValueError, _>(
+                "Each variable entry must be a 3-tuple: (dims, array, attrs)",
+            ));
+        }
+        let dims: Vec<String> = tup.get_item(0)?.extract()?;
+        let arr_obj = tup.get_item(1)?;
+        let attrs_obj = tup.get_item(2)?;
+        let (shape, guard) = extract_var_guard(&arr_obj)?;
+        let attrs = attrs_from_py(attrs_obj.cast::<PyDict>().ok());
+        out.push(ExtractedEntry {
+            name,
+            dims,
+            shape,
+            attrs,
+            guard,
+        });
+    }
+    Ok(out)
+}
+
+fn entries_to_payload_refs<'a>(
+    entries: &'a [ExtractedEntry<'_>],
+) -> BTreeMap<&'a str, VarPayloadRef<'a>> {
+    let mut out = BTreeMap::new();
+    for e in entries {
+        out.insert(
+            e.name.as_str(),
+            VarPayloadRef {
+                dims: e.dims.clone(),
+                shape: e.shape.clone(),
+                attrs: e.attrs.clone(),
+                data: e.guard.as_data_ref(),
+            },
+        );
+    }
+    out
+}
 
 fn extract_var_data(obj: &Bound<'_, PyAny>) -> PyResult<(Vec<usize>, VarData)> {
     if let Ok(arr) = obj.extract::<PyReadonlyArrayDyn<'_, f64>>() {
@@ -181,10 +358,12 @@ impl PySurfaceStore {
 
     /// Persist static (time-invariant) surface variables in the store.
     pub fn save_static(&mut self, py: Python<'_>, vars: &Bound<'_, PyDict>) -> PyResult<()> {
-        let payloads = py_dict_to_payloads(vars)?;
+        let entries = extract_borrowed_entries(vars)?;
+        let payload_refs = entries_to_payload_refs(&entries);
         let inner = &mut self.inner;
-        py.detach(|| inner.save_static(&payloads))
-            .map_err(to_py_err)
+        let res = py.detach(|| inner.save_static_borrowed(&payload_refs));
+        drop(entries);
+        res.map_err(to_py_err)
     }
 
     /// Persist dynamic surface variables for `interval`, returning `true` if a new keyframe was written.
@@ -196,11 +375,13 @@ impl PySurfaceStore {
         vars: &Bound<'_, PyDict>,
         time_variables: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<bool> {
-        let payloads = py_dict_to_payloads(vars)?;
+        let entries = extract_borrowed_entries(vars)?;
+        let payload_refs = entries_to_payload_refs(&entries);
         let tv_map = extract_time_variables(time_variables)?;
         let inner = &mut self.inner;
-        py.detach(|| inner.save_interval(interval, &payloads, &tv_map))
-            .map_err(to_py_err)
+        let res = py.detach(|| inner.save_interval_borrowed(interval, &payload_refs, &tv_map));
+        drop(entries);
+        res.map_err(to_py_err)
     }
 
     /// Load dynamic (and optionally static) surface variables at `interval`.
@@ -259,22 +440,47 @@ impl PySurfaceStore {
             .map_err(to_py_err)
     }
 
-    /// Persist named [`PyRaggedFaceData`] entries at `interval`.
+    /// Persist named [`PyRaggedFaceData`] entries (plus an optional live [`PyCompositionStack`]) at `interval`
+    /// without deep-cloning ragged columns on the GIL thread.
+    #[pyo3(signature = (interval, ragged_dict, composition=None, composition_name="subsurface_composition"))]
     pub fn save_ragged_interval(
         &mut self,
         py: Python<'_>,
         interval: i64,
         ragged_dict: &Bound<'_, PyDict>,
+        composition: Option<&Bound<'_, PyCompositionStack>>,
+        composition_name: &str,
     ) -> PyResult<()> {
-        let mut map = BTreeMap::new();
+        let comp_guard = composition.map(|c| c.try_borrow()).transpose()?;
+        let has_live_comp = comp_guard
+            .as_ref()
+            .is_some_and(|c| c.inner.n_materials() > 0);
+        let mut guards: Vec<(String, PyRef<'_, PyRaggedFaceData>)> =
+            Vec::with_capacity(ragged_dict.len());
         for (k, v) in ragged_dict.iter() {
             let name: String = k.extract()?;
+            if composition.is_some() && name == composition_name {
+                // Handled directly via `composition` (or omitted when `n_materials == 0`)
+                continue;
+            }
             let py_r: PyRef<'_, PyRaggedFaceData> = v.extract()?;
-            map.insert(name, py_r.inner.clone());
+            guards.push((name, py_r));
         }
+
+        let mut inputs: BTreeMap<&str, RaggedInput<'_>> = BTreeMap::new();
+        for (name, py_r) in &guards {
+            inputs.insert(name.as_str(), RaggedInput::FaceData(&py_r.inner));
+        }
+        if has_live_comp && let Some(ref c) = comp_guard {
+            inputs.insert(composition_name, RaggedInput::Composition(&c.inner));
+        }
+
         let inner = &mut self.inner;
-        py.detach(|| inner.save_ragged_interval(interval, &map))
-            .map_err(to_py_err)
+        let res = py.detach(|| inner.save_ragged_inputs(interval, &inputs));
+        drop(inputs);
+        drop(guards);
+        drop(comp_guard);
+        res.map_err(to_py_err)
     }
 
     /// List all ragged variable names persisted at `interval`.

@@ -36,6 +36,13 @@ pub const INT_FILL_VALUE: i64 = i64::MIN;
 /// Format tag stored in the root attributes of `grid.zarr`.
 pub const GRID_FORMAT: &str = "grid-v1";
 
+/// Grid-builder geometry/topology version tag stamped into `Surface._id` (and `grid.zarr` metadata).
+///
+/// **Standard practice**: bump this tag whenever spherical point distribution, Voronoi node merging,
+/// connectivity ordering, or local-region extraction logic changes so cached `grid.zarr` stores are
+/// automatically regenerated on `reset=True` / `overwrite=True`.
+pub const GRID_BUILDER_VERSION: &str = "v2026.12.2";
+
 /// |z| above which a unit vector is treated as a pole when converting to longitude/latitude (UXarray's `ERROR_TOLERANCE`).
 const POLE_TOLERANCE: f64 = 1.0e-8;
 
@@ -414,6 +421,186 @@ impl SurfaceGrid {
             topology.face_node_connectivity,
         )
     }
+
+    /// Borrow all six connectivity arrays and counts as a [`crate::surface::GlobalConnectivity`].
+    #[inline]
+    pub fn global_connectivity(&self) -> crate::surface::GlobalConnectivity<'_> {
+        crate::surface::GlobalConnectivity {
+            face_edge: self.face_edge_connectivity.view(),
+            face_node: self.face_node_connectivity.view(),
+            face_face: self.face_face_connectivity.view(),
+            node_face: self.node_face_connectivity.view(),
+            edge_face: self.edge_face_connectivity.view(),
+            edge_node: self.edge_node_connectivity.view(),
+            n_face: self.n_face,
+            n_node: self.n_node,
+            n_edge: self.n_edge,
+            fill_value: INT_FILL_VALUE,
+        }
+    }
+
+    /// Compute physical face areas (`m^2`) for a sphere of `radius_m`.
+    pub fn compute_face_area_m2(&self, radius_m: f64) -> Array1<f64> {
+        let r2 = radius_m * radius_m;
+        self.face_area.mapv(|a| a * r2)
+    }
+
+    /// Compute physical edge lengths (`m`) between the two nodes of each edge on a sphere of `radius_m`.
+    pub fn compute_edge_length_m(&self, radius_m: f64) -> Array1<f64> {
+        let n_node = self.n_node;
+        let enc = self.edge_node_connectivity.view();
+        let lon = &self.node_lon;
+        let lat = &self.node_lat;
+        let out: Vec<f64> = (0..self.n_edge)
+            .into_par_iter()
+            .with_min_len(512)
+            .map(|e| {
+                let row = enc.row(e);
+                let o1 = row[0];
+                let o2 = row[1];
+                if o1 < 0 || o2 < 0 {
+                    0.0
+                } else {
+                    let (u1, u2) = (o1 as usize, o2 as usize);
+                    if u1 < n_node && u2 < n_node {
+                        crate::surface::geodesy::spherical_distance_m(
+                            (lon[u1], lat[u1]),
+                            (lon[u2], lat[u2]),
+                            radius_m,
+                        )
+                    } else {
+                        0.0
+                    }
+                }
+            })
+            .collect();
+        Array1::from_vec(out)
+    }
+
+    /// Compute physical face-centroid distances (`m`) across each edge on a sphere of `radius_m`.
+    pub fn compute_edge_face_distance_m(&self, radius_m: f64) -> Array1<f64> {
+        let n_face = self.n_face;
+        let efc = self.edge_face_connectivity.view();
+        let lon = &self.face_lon;
+        let lat = &self.face_lat;
+        let out: Vec<f64> = (0..self.n_edge)
+            .into_par_iter()
+            .with_min_len(512)
+            .map(|e| {
+                let row = efc.row(e);
+                let o1 = row[0];
+                let o2 = row[1];
+                if o1 < 0 || o2 < 0 {
+                    0.0
+                } else {
+                    let (u1, u2) = (o1 as usize, o2 as usize);
+                    if u1 < n_face && u2 < n_face {
+                        crate::surface::geodesy::spherical_distance_m(
+                            (lon[u1], lat[u1]),
+                            (lon[u2], lat[u2]),
+                            radius_m,
+                        )
+                    } else {
+                        0.0
+                    }
+                }
+            })
+            .collect();
+        Array1::from_vec(out)
+    }
+
+    /// Build a 3D unit-sphere KD-tree over the grid's face centroids.
+    pub fn build_face_kdtree(&self) -> crate::surface::kdtree::SphericalKDTree {
+        crate::surface::kdtree::SphericalKDTree::from_xyz(
+            self.face_x.as_slice().expect("contiguous face_x"),
+            self.face_y.as_slice().expect("contiguous face_y"),
+            self.face_z.as_slice().expect("contiguous face_z"),
+            1.0,
+        )
+    }
+
+    /// Build a 3D unit-sphere KD-tree over the grid's nodes.
+    pub fn build_node_kdtree(&self) -> crate::surface::kdtree::SphericalKDTree {
+        crate::surface::kdtree::SphericalKDTree::from_xyz(
+            self.node_x.as_slice().expect("contiguous node_x"),
+            self.node_y.as_slice().expect("contiguous node_y"),
+            self.node_z.as_slice().expect("contiguous node_z"),
+            1.0,
+        )
+    }
+
+    /// Verify that a `(face_indices, node_indices, edge_indices)` subset is non-empty, strictly sorted,
+    /// in-bounds, and topologically closed on `self` (every corner node of every region face, and both
+    /// endpoint nodes and incident faces of every region edge, are included in the region).
+    pub fn is_region_valid(
+        &self,
+        face_indices: &[i64],
+        node_indices: &[i64],
+        edge_indices: &[i64],
+    ) -> bool {
+        fn sorted_in_bounds(idx: &[i64], limit: usize) -> bool {
+            let Some(&last) = idx.last() else {
+                return false;
+            };
+            if idx[0] < 0 || (last as usize) >= limit {
+                return false;
+            }
+            idx.windows(2).all(|w| w[0] < w[1])
+        }
+        if !sorted_in_bounds(face_indices, self.n_face)
+            || !sorted_in_bounds(node_indices, self.n_node)
+            || !sorted_in_bounds(edge_indices, self.n_edge)
+        {
+            return false;
+        }
+        let mut has_node = vec![false; self.n_node];
+        for &ni in node_indices {
+            has_node[ni as usize] = true;
+        }
+        let mut has_face = vec![false; self.n_face];
+        for &fi in face_indices {
+            let f = fi as usize;
+            has_face[f] = true;
+            for &nv in self.face_node_connectivity.row(f) {
+                if nv == INT_FILL_VALUE {
+                    break;
+                }
+                if nv < 0 || (nv as usize) >= self.n_node || !has_node[nv as usize] {
+                    return false;
+                }
+            }
+        }
+        for &ei in edge_indices {
+            let e = ei as usize;
+            for &nv in self.edge_node_connectivity.row(e) {
+                if nv < 0 || (nv as usize) >= self.n_node || !has_node[nv as usize] {
+                    return false;
+                }
+            }
+            for &fv in self.edge_face_connectivity.row(e) {
+                if fv != INT_FILL_VALUE
+                    && (fv < 0 || (fv as usize) >= self.n_face || !has_face[fv as usize])
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+impl GridRegion {
+    /// Return `true` if `self` is sorted, in-bounds, and topologically closed on `grid`.
+    pub fn is_valid_for(&self, grid: &SurfaceGrid) -> bool {
+        let (Some(fi), Some(ni), Some(ei)) = (
+            self.face_indices.as_slice(),
+            self.node_indices.as_slice(),
+            self.edge_indices.as_slice(),
+        ) else {
+            return false;
+        };
+        grid.is_region_valid(fi, ni, ei)
+    }
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -541,7 +728,7 @@ pub fn write_grid_store(
             VarData::I64(fnc),
         ),
     ] {
-        write_typed_array(&store, &tmp, &format!("/{name}"), &p)?;
+        write_typed_array(&store, &format!("/{name}"), &p)?;
     }
     drop(store);
 
@@ -635,7 +822,7 @@ pub fn write_grid_region(path: &Path, name: &str, region: &GridRegion) -> Result
         ("edge_indices", "n_edge", &region.edge_indices),
     ] {
         let (_, p) = payload(var, &[dim], &[data.len()], VarData::I64(data.to_vec()));
-        write_typed_array(&store, path, &format!("{group_path}/{var}"), &p)?;
+        write_typed_array(&store, &format!("{group_path}/{var}"), &p)?;
     }
     Ok(())
 }
@@ -836,5 +1023,26 @@ mod tests {
         write_grid_store(&path, lon.view(), lat.view(), fnc.view(), &attrs).unwrap();
         assert!(read_grid_region(&path, "local").unwrap().is_none());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn region_validity_detects_missing_nodes_and_unsorted_indices() {
+        let m = build_icosphere_voronoi(2, F);
+        let fnc = Array2::from_shape_vec((m.n_face, 6), m.face_node_connectivity).unwrap();
+        let g = SurfaceGrid::from_topology(Array1::from(m.node_lon), Array1::from(m.node_lat), fnc)
+            .unwrap();
+        let gconn = g.global_connectivity();
+        let (fi, ni, ei) = crate::surface::build_region_indices_slice(&[0, 1, 2], &gconn).unwrap();
+        assert!(g.is_region_valid(&fi, &ni, &ei));
+
+        // Dropping even one referenced corner node must fail closure
+        let mut ni_missing = ni.clone();
+        ni_missing.pop();
+        assert!(!g.is_region_valid(&fi, &ni_missing, &ei));
+
+        // Unsorted or duplicate indices must fail validation
+        let mut fi_unsorted = fi.clone();
+        fi_unsorted.swap(0, 1);
+        assert!(!g.is_region_valid(&fi_unsorted, &ni, &ei));
     }
 }

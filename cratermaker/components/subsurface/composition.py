@@ -1121,7 +1121,7 @@ class CompositionModel:
             reg = self.regolith_thickness(threshold=threshold, superdomain=True)
             uxds = getattr(self._surface, "uxds", None)
             if uxds is not None and "regolith_thickness" in uxds:
-                uxds["regolith_thickness"].data[:] = reg
+                uxds.variables["regolith_thickness"].data[:] = reg
             else:
                 self._surface.add_data(
                     data=reg,
@@ -1131,23 +1131,49 @@ class CompositionModel:
                     overwrite=True,
                 )
 
+    def sync_regolith_region(self, region: LocalSurface, *, threshold: float = 0.5) -> None:
+        """Update ``surface.uxds['regolith_thickness']`` only on the faces of ``region``."""
+        if self.n_materials <= 0:
+            return
+        uxds = getattr(self._surface, "uxds", None)
+        if uxds is None or "regolith_thickness" not in uxds or getattr(region, "_is_identity_global_view", False):
+            self.sync_regolith_to_surface(threshold=threshold)
+            return
+        idx = self._region_face_indices(region)
+        if idx.size == 0:
+            return
+        sub = self._stack.regolith_thickness_subset(float(threshold), idx)
+        uxds.variables["regolith_thickness"].data[idx] = sub
+
     def sync_to_surface(self) -> None:
-        """Pack current composition stacks into ``surface.ragged['subsurface_composition']`` and sync ``regolith_thickness``."""
+        """Register live composition stack for zero-copy ``SurfaceStore`` saving and sync ``regolith_thickness``."""
+        ragged = getattr(self._surface, "_ragged", None)
+        if isinstance(ragged, dict):
+            dict.pop(ragged, _RAGGED_KEY, None)
         if self.n_materials > 0:
-            self._surface.add_ragged_data(_RAGGED_KEY, data=self._stack.to_ragged())
+            object.__setattr__(self._surface, "_live_composition", self)
             self.sync_regolith_to_surface()
+        else:
+            object.__setattr__(self._surface, "_live_composition", None)
 
     def load_from_surface(self) -> bool:
         """Restore composition stacks from ``surface.ragged['subsurface_composition']`` if present."""
-        if _RAGGED_KEY in self._surface.ragged:
-            self._stack = subsurface_bindings.CompositionStack.from_ragged(self._surface.get_ragged(_RAGGED_KEY))
-            self._secondary_mixing_factor = float(self._stack.secondary_mixing_factor)
-            if self._secondary_mixing_factor > 0.0:
-                self._mixing_mode = "hybrid"
-            elif self._mixing_mode != "primary_only":
-                self._mixing_mode = "none"
-            return True
-        return False
+        ragged = self._surface.ragged
+        if isinstance(ragged, dict) and dict.__contains__(ragged, _RAGGED_KEY):
+            rdata = dict.pop(ragged, _RAGGED_KEY)
+        elif _RAGGED_KEY in ragged:
+            rdata = self._surface.get_ragged(_RAGGED_KEY)
+        else:
+            return False
+
+        self._stack = subsurface_bindings.CompositionStack.from_ragged(rdata)
+        object.__setattr__(self._surface, "_live_composition", self if self.n_materials > 0 else None)
+        self._secondary_mixing_factor = float(self._stack.secondary_mixing_factor)
+        if self._secondary_mixing_factor > 0.0:
+            self._mixing_mode = "hybrid"
+        elif self._mixing_mode != "primary_only":
+            self._mixing_mode = "none"
+        return True
 
     def _region_face_indices(self, region: LocalSurface) -> NDArray[np.int64]:
         fi = region.face_indices

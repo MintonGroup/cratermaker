@@ -923,6 +923,7 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
         ) as pbar:
             for i in range(initial_interval, ninterval):
                 self.counting._emplaced = []
+                object.__setattr__(self.counting, "_pending_emplaced_batch", None)
                 if is_time_interval:
                     time = max(time_start - i * time_interval, 0.0)
                     current_time_end = max(time_start - (i + 1) * time_interval, 0.0)
@@ -931,7 +932,7 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
                     time_str = format_large_units(time, quantity="time")
                     elapsed_str = format_large_units(self.elapsed_time, quantity="time")
                     pbar.set_description(f"Current: {time_str} bp; Elapsed: {elapsed_str}")
-                    self.populate(time_start=time, time_end=current_time_end, **kwargs)
+                    self.populate(time_start=time, time_end=current_time_end, _return_craters=False, **kwargs)
                 else:
                     current_diameter_number = (
                         diameter_number[0],
@@ -944,6 +945,7 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
                     self.populate(
                         diameter_number=current_diameter_number,
                         diameter_number_end=current_diameter_number_end,
+                        _return_craters=False,
                         **kwargs,
                     )
                     current_diameter_number_density = (
@@ -1090,6 +1092,8 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
         elif self.production.generator_type not in ["crater", "projectile"]:
             raise RuntimeError(f"Invalid production function type {self.production.generator_type}")
 
+        return_craters = bool(kwargs.pop("_return_craters", True))
+
         arguments = {
             "age": coerce_time(age),
             "time_start": coerce_time(time_start),
@@ -1110,6 +1114,18 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
         diameter_number = arguments.pop("diameter_number", None)
         diameter_number_end = arguments.pop("diameter_number_end", None)
 
+        native_res = self._try_populate_native(
+            time_start=time_start,
+            time_end=time_end,
+            diameter_number=diameter_number,
+            diameter_number_end=diameter_number_end,
+            emplace=emplace,
+            return_craters=return_craters,
+            kwargs=kwargs,
+        )
+        if native_res is not None:
+            return native_res
+
         from_projectile = self.production.generator_type == "projectile"
         diam_key = "projectile_diameter" if from_projectile else "diameter"
         if from_projectile:
@@ -1119,24 +1135,29 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
             diam_max = self.largest_crater
             diam_min = self.smallest_crater
 
-        # Loop over each face in the mesh to build up a population of craters in this interval. This is done because faces may
-        # not all have the same surface area, the range of crater sizes that can be formed on each face may be different.
-        impact_diameters = []
-        impact_times = []
-        impact_locations = []
+        # Loop over each face bin in the mesh to build up a population of craters in this interval.
+        impact_diameters_chunks: list[np.ndarray] = []
+        impact_times_chunks: list[np.ndarray] = []
+        impact_lon_chunks: list[np.ndarray] = []
+        impact_lat_chunks: list[np.ndarray] = []
+
+        face_lon_all = self.surface.face_lon
+        face_lat_all = self.surface.face_lat
+        face_area_all = self.surface.face_area
+        is_uniform_spatial = type(self.production).spatial_weight is Production.spatial_weight
 
         # Process each bin
         for i, face_indices in enumerate(self.surface.face_bin_indices):
-            # Weight each face's area by the relative production rate at its location. The weighted area sets both the expected
-            # number of craters in the bin and the probability that any given face is hit.
-            weight = self.production.spatial_weight(
-                self.surface.face_lon[face_indices], self.surface.face_lat[face_indices], **kwargs
-            )
-            weighted_face_area = self.surface.face_area[face_indices] * weight
-            total_bin_area = weighted_face_area.sum()
+            if is_uniform_spatial:
+                weighted_face_area = face_area_all[face_indices]
+            else:
+                weight = self.production.spatial_weight(
+                    face_lon_all[face_indices], face_lat_all[face_indices], **kwargs
+                )
+                weighted_face_area = face_area_all[face_indices] * weight
+            total_bin_area = float(weighted_face_area.sum())
             if total_bin_area <= 0.0:
                 continue
-            area_ratio = total_bin_area / self.surface.area
             smallest_crater = self.surface.face_bin_min_sizes[i]
 
             if from_projectile:
@@ -1148,39 +1169,60 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
             if bin_diam_min >= diam_max:
                 continue
 
-            diameter_number_local = (diameter_number[0], diameter_number[1] * area_ratio) if diameter_number is not None else None
-
-            if diameter_number_end is not None:
-                diameter_number_end_local = (
-                    diameter_number_end[0],
-                    diameter_number_end[1] * area_ratio,
+            if time_start is not None and time_end is not None:
+                diameters, times = self.production.sample(
+                    time_start=time_start,
+                    time_end=time_end,
+                    diameter_range=(bin_diam_min, diam_max),
+                    area=total_bin_area,
+                    **kwargs,
                 )
             else:
-                diameter_number_end_local = None
-
-            diameters, times = self.production.sample(
-                diameter_number=diameter_number_local,
-                diameter_number_end=diameter_number_end_local,
-                diameter_range=(bin_diam_min, diam_max),
-                area=total_bin_area,
-                **kwargs,
-            )
+                area_ratio = total_bin_area / self.surface.area
+                diameter_number_local = (
+                    (diameter_number[0], diameter_number[1] * area_ratio) if diameter_number is not None else None
+                )
+                diameter_number_end_local = (
+                    (diameter_number_end[0], diameter_number_end[1] * area_ratio) if diameter_number_end is not None else None
+                )
+                diameters, times = self.production.sample(
+                    diameter_number=diameter_number_local,
+                    diameter_number_end=diameter_number_end_local,
+                    diameter_range=(bin_diam_min, diam_max),
+                    area=total_bin_area,
+                    **kwargs,
+                )
             if diameters.size > 0:
-                impact_diameters.extend(diameters.tolist())
-                impact_times.extend(times.tolist())
+                impact_diameters_chunks.append(np.asarray(diameters, dtype=np.float64))
+                impact_times_chunks.append(np.asarray(times, dtype=np.float64))
 
                 # Get the relative probability of impact onto any particular face then get the locations of the impacts
                 p = weighted_face_area / total_bin_area
-                face_indices = self.rng.choice(face_indices, size=diameters.shape, p=p)
-                locations = self.surface.get_random_location_on_face(face_indices)
-                impact_locations.extend(np.array(locations).T.tolist())
+                sampled_faces = self.rng.choice(face_indices, size=diameters.shape, p=p)
+                loc_struct = self.surface.get_random_location_on_face(sampled_faces)
+                if isinstance(loc_struct, np.ndarray) and loc_struct.dtype.names is not None:
+                    impact_lon_chunks.append(np.asarray(loc_struct["lon"], dtype=np.float64).ravel())
+                    impact_lat_chunks.append(np.asarray(loc_struct["lat"], dtype=np.float64).ravel())
+                else:
+                    loc_arr = np.asarray(loc_struct, dtype=np.float64)
+                    if loc_arr.ndim == 2 and loc_arr.shape[0] == 2 and loc_arr.shape[1] == diameters.size:
+                        impact_lon_chunks.append(loc_arr[0])
+                        impact_lat_chunks.append(loc_arr[1])
+                    else:
+                        loc_arr = loc_arr.reshape(-1, 2)
+                        impact_lon_chunks.append(loc_arr[:, 0])
+                        impact_lat_chunks.append(loc_arr[:, 1])
 
         # Filter stochastic Monte Carlo impacts against any active protected zones before merging quasimc craters
         craterlist = []
-        if len(impact_diameters) > 0:
-            impact_diameters = np.asarray(impact_diameters)
-            impact_times = np.asarray(impact_times)
-            impact_locations = np.array(impact_locations)
+        if impact_diameters_chunks:
+            impact_diameters = (
+                impact_diameters_chunks[0] if len(impact_diameters_chunks) == 1 else np.concatenate(impact_diameters_chunks)
+            )
+            impact_times = impact_times_chunks[0] if len(impact_times_chunks) == 1 else np.concatenate(impact_times_chunks)
+            lons_cat = impact_lon_chunks[0] if len(impact_lon_chunks) == 1 else np.concatenate(impact_lon_chunks)
+            lats_cat = impact_lat_chunks[0] if len(impact_lat_chunks) == 1 else np.concatenate(impact_lat_chunks)
+            impact_locations = np.column_stack((lons_cat, lats_cat))
             if self._protected_zones and not from_projectile:
                 blocked = _protected_zone_mask(
                     diameters=impact_diameters,
@@ -1285,6 +1327,292 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
                 )
                 self.morphology.apply_subpixel_degradation(**kwargs)
             return []
+
+    def _try_populate_native(
+        self,
+        *,
+        time_start: float | None,
+        time_end: float | None,
+        diameter_number: PairOfFloats | None,
+        diameter_number_end: PairOfFloats | None,
+        emplace: bool,
+        return_craters: bool,
+        kwargs: dict[str, Any],
+    ) -> list[Crater] | None:
+        """Execute ``populate`` + ``emplace`` + ``Counting`` in a single native Rust call when eligible."""
+        from cratermaker.bindings import simulation_bindings
+        from cratermaker.components.counting.depthcount import DepthCount
+        from cratermaker.components.crater import _TALLY_LONG_NAME
+        from cratermaker.components.morphology.basicmoon import BasicMoonMorphology
+        from cratermaker.components.morphology.realmoon import RealMoonMorphology
+
+        if not hasattr(simulation_bindings, "populate_and_emplace_native"):
+            return None
+
+        morph = self.morphology
+        prod = self.production
+        surf = self.surface
+        cnt = self.counting
+
+        if morph is None or type(morph) not in (BasicMoonMorphology, RealMoonMorphology):
+            return None
+        if any(
+            k in morph.__dict__
+            for k in (
+                "compute_subpixel_degradation",
+                "apply_subpixel_degradation",
+                "form_craters",
+                "form_crater",
+                "emplace",
+                "make_craters",
+                "rmax",
+                "degradation_function",
+                "overlap_function",
+            )
+        ):
+            return None
+        if morph._has_crater_maker_overrides(kwargs):
+            return None
+        impact_model = morph._new_crater_model()
+        if impact_model is None:
+            return None
+
+        rust_prod = prod._rust_model
+        if rust_prod is None or type(prod).spatial_weight is not Production.spatial_weight:
+            return None
+        if any(k in prod.__dict__ for k in ("spatial_weight", "sample", "function", "chronology", "quasimc_merge")):
+            return None
+        if prod.rng is not self.rng or morph.rng is not self.rng:
+            return None
+
+        if surf is None or surf.uxds is None:
+            return None
+        if any(k in surf.__dict__ for k in ("get_random_location_on_face", "extract_region", "apply_diffusion")):
+            return None
+
+        has_quasimc = bool(self.do_quasimc)
+        qmc_seq = None
+        if has_quasimc:
+            qmc_raw = getattr(prod, "_quasimc_craters", None)
+            if not isinstance(qmc_raw, list) or not qmc_raw:
+                return None
+            crater_cls = morph._CraterType
+            if not all(c.time is not None and type(c) is crater_cls for c in qmc_raw):
+                return None
+            qmc_seq = qmc_raw
+
+        if emplace:
+            if type(self).emplace is not Simulation.emplace or "emplace" in self.__dict__:
+                return None
+            if morph._queue_manager is not None and bool(morph._queue_manager._queue):
+                return None
+            kdiff_prev = getattr(morph, "_Kdiff_bins", None)
+            if kdiff_prev is not None and bool(np.any(kdiff_prev > 0.0)):
+                return None
+            subsurface = getattr(surf, "_subsurface", None)
+            comp_obj = getattr(subsurface, "_composition", None) if subsurface is not None else None
+            if comp_obj is not None and "apply_subpixel_poisson_mixing" in comp_obj.__dict__:
+                return None
+            if cnt is not None:
+                if type(cnt) is not DepthCount:
+                    return None
+                if any(k in cnt.__dict__ for k in ("add", "add_batch", "tally", "remove", "remove_many")):
+                    return None
+                if morph.save_observed and cnt._rust_tally_model(**kwargs) is None:
+                    return None
+
+        t_start = float(time_start) if time_start is not None else None
+        t_end = float(time_end) if time_end is not None else None
+        if t_start is None and diameter_number is not None and surf.area > 0:
+            t_start = float(prod.age_from_D_N(diameter_number[0], diameter_number[1] / surf.area, validate_inputs=False))
+        if t_end is None and diameter_number_end is not None and surf.area > 0:
+            if diameter_number_end[1] > 0:
+                t_end = max(
+                    float(
+                        prod.age_from_D_N(
+                            diameter_number_end[0],
+                            diameter_number_end[1] / surf.area,
+                            validate_inputs=False,
+                        )
+                    ),
+                    0.0,
+                )
+            else:
+                t_end = 0.0
+        if t_start is None or t_end is None:
+            return None
+
+        from_projectile = prod.generator_type == "projectile"
+        smallest_crater_m = float(self.smallest_crater)
+        largest_crater_m = float(self.largest_crater)
+        smallest_proj_m = float(self.smallest_projectile) if from_projectile else None
+        largest_proj_m = float(self.largest_projectile) if from_projectile else None
+        min_crater_d, max_crater_d = (
+            float(self.max_crater_diameter_range[0]),
+            float(self.max_crater_diameter_range[1]),
+        )
+
+        # Ensure writable C-contiguous float64 surface buffers exist
+        if "regolith_thickness" not in surf.uxds.data_vars:
+            if "ejecta_thickness" in surf.uxds.data_vars:
+                surf._uxds = surf._uxds.rename({"ejecta_thickness": "regolith_thickness"})
+                if surf._uxds["regolith_thickness"].attrs.get("long_name") == "ejecta thickness":
+                    surf._uxds["regolith_thickness"].attrs["long_name"] = "regolith thickness"
+            else:
+                surf._add_new_data("regolith_thickness", long_name="regolith thickness", units="m", data=0.0, isfacedata=True)
+
+        variables = surf.uxds.variables
+        for vname in ("face_elevation", "node_elevation", "regolith_thickness"):
+            arr = variables[vname].data
+            if not (isinstance(arr, np.ndarray) and arr.dtype == np.float64 and arr.flags.c_contiguous and arr.flags.writeable):
+                variables[vname].data = np.ascontiguousarray(arr, dtype=np.float64)
+
+        comp_stack = None
+        poisson_plan = None
+        cid_rdata = None
+        depth_model = None
+        obs_dict = None
+        tf_dict = None
+        is_local_face = None
+        local_fi = None
+        prune_fi = None
+        has_super_tags = False
+        save_obs = False
+        save_emp = False
+        count_super = False
+
+        if emplace:
+            self.is_new = False
+            subsurface = getattr(surf, "_subsurface", None)
+            comp_obj = getattr(subsurface, "_composition", None) if subsurface is not None else None
+            if comp_obj is not None and comp_obj.n_materials > 0:
+                comp_stack = comp_obj._stack
+                if morph.do_subpixel_degradation:
+                    poisson_plan, _ = comp_obj._get_poisson_mixing_cache(
+                        production=prod,
+                        degradation_function=None,
+                        fe=morph.fe,
+                        scaling=self.scaling,
+                        degradation_params=morph._degradation_params_dict(),
+                    )
+
+            if cnt is not None and (morph.save_observed or morph.save_emplaced):
+                save_obs = bool(morph.save_observed)
+                save_emp = bool(morph.save_emplaced)
+                count_super = bool(cnt.count_superdomain)
+                has_super_tags = bool(getattr(cnt, "_has_superdomain_tags", False))
+                if "crater_id" not in surf.ragged:
+                    surf.add_tag(name="crater_id", long_name=_TALLY_LONG_NAME, tag=None, n_layer=cnt.n_layer)
+                cid_rdata = surf.ragged["crater_id"]
+                _, _, _, is_local_face, _, _ = cnt._get_mesh_cache(count_super)
+                if not surf.is_global and hasattr(surf, "local") and surf.local is not None:
+                    lfi_raw = surf.local.face_indices
+                    local_fi = (
+                        np.arange(surf.n_face, dtype=np.int64)[lfi_raw]
+                        if isinstance(lfi_raw, slice)
+                        else np.ascontiguousarray(lfi_raw, dtype=np.int64)
+                    )
+                prune_raw = cnt._prune_faces_arg()
+                if prune_raw is not None:
+                    prune_fi = (
+                        np.arange(surf.n_face, dtype=np.int64)[prune_raw]
+                        if isinstance(prune_raw, slice)
+                        else np.ascontiguousarray(prune_raw, dtype=np.int64)
+                    )
+                if save_obs:
+                    depth_model = cnt._rust_tally_model(**kwargs)
+                    obs_dict = cnt._observed
+                    tf_dict = cnt._tagged_faces
+
+        zones = None
+        if self._protected_zones:
+            zones = [
+                {
+                    "location": (float(z["location"][0]), float(z["location"][1])),
+                    "radius": float(z["radius"]),
+                    "max_diameter": float(z.get("max_diameter", 0.0)),
+                    "standoff_radii": float(z.get("standoff_radii", 0.0)),
+                    "time_start": None if z.get("time_start") is None else float(z["time_start"]),
+                    "time_end": None if z.get("time_end") is None else float(z["time_end"]),
+                }
+                for z in self._protected_zones
+            ]
+
+        is_realmoon = type(morph) is RealMoonMorphology
+        hfield_model = morph._rust_hfield_model if is_realmoon else None
+        hfield_pix = float(morph._hfield_pix) if (is_realmoon and morph._hfield_pix is not None) else None
+        conserve_vol = bool(kwargs.get("conserve_volume", morph.conserve_volume))
+        crit_slope = float(np.tan(np.deg2rad(morph._CRITICAL_SLOPE_ANGLE))) if morph.do_slope_collapse else None
+        ej_trunc = None if morph._ejecta_truncation_radii == float("inf") else float(morph._ejecta_truncation_radii)
+        local_loc = getattr(surf, "local_location", None)
+        if local_loc is not None:
+            local_loc = (float(local_loc[0]), float(local_loc[1]))
+
+        emplaced_batch, craters_list, new_has_super = simulation_bindings.populate_and_emplace_native(
+            self.rng,
+            surf._get_grid_handle(),
+            rust_prod,
+            impact_model,
+            morph,
+            variables["face_elevation"].data,
+            variables["node_elevation"].data,
+            variables["regolith_thickness"].data,
+            float(surf.radius),
+            t_start,
+            t_end,
+            smallest_crater_m,
+            largest_crater_m,
+            smallest_proj_m,
+            largest_proj_m,
+            min_crater_d,
+            max_crater_d,
+            float(morph.valid_diameter_range[0]),
+            float(morph.valid_diameter_range[1]),
+            conserve_vol,
+            bool(type(morph).peak_in_profile),
+            ej_trunc,
+            bool(morph.dorays),
+            crit_slope,
+            bool(morph.do_subpixel_degradation),
+            morph.regolith_sources,
+            float(morph.fe),
+            morph._degradation_params_dict(),
+            morph._ray_params_dict(),
+            float(morph.ejecta_soften_factor),
+            hfield_model=hfield_model,
+            hfield_pix=hfield_pix,
+            composition=comp_stack,
+            poisson_plan=poisson_plan,
+            crater_tags=cid_rdata,
+            depth_model=depth_model,
+            observed_dict=obs_dict,
+            tagged_faces_dict=tf_dict,
+            save_observed=save_obs,
+            save_emplaced=save_emp,
+            count_superdomain=count_super,
+            has_superdomain_tags=has_super_tags,
+            is_local_face=is_local_face,
+            local_face_indices=local_fi,
+            prune_faces=prune_fi,
+            local_location=local_loc,
+            protected_zones=zones,
+            quasimc_craters=qmc_seq,
+            has_quasimc=has_quasimc,
+            emplace=emplace,
+            return_craters=return_craters,
+        )
+
+        if emplace and cnt is not None:
+            cnt._has_superdomain_tags = bool(new_has_super)
+            if emplaced_batch is not None and len(emplaced_batch) > 0:
+                if cnt._emplaced:
+                    cnt._emplaced.extend(emplaced_batch.materialize(morph, cnt._observed))
+                elif cnt._pending_emplaced_batch is not None:
+                    cnt._pending_emplaced_batch.extend(emplaced_batch)
+                else:
+                    object.__setattr__(cnt, "_pending_emplaced_batch", emplaced_batch)
+
+        return list(craters_list) if craters_list is not None else []
 
     def emplace(self, craters: list[Crater] | Crater | None = None, **kwargs: Any) -> list[Crater]:
         """
@@ -1641,7 +1969,20 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
         float
             The smallest crater diameter given a projectile diameter or the smallest projectile diameter given a crater diameter
         """
-        scaling = Scaling.maker(self.scaling)
+        scaling = self.scaling if isinstance(self.scaling, Scaling) else Scaling.maker(self.scaling)
+        if hasattr(scaling, "diameter_limit") and self.Crater.maker.__func__ in (
+            Crater.maker.__func__,
+            getattr(self.morphology._CraterType, "maker", Crater.maker).__func__ if self.morphology is not None else Crater.maker.__func__,
+        ):
+            return float(
+                scaling.diameter_limit(
+                    limit,
+                    crater_diameter=crater_diameter,
+                    projectile_diameter=projectile_diameter,
+                    min_crater_d=self.max_crater_diameter_range[0],
+                    max_crater_d=self.max_crater_diameter_range[1],
+                )
+            )
         if (crater_diameter is None and projectile_diameter is None) or (
             crater_diameter is not None and projectile_diameter is not None
         ):

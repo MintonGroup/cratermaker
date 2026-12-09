@@ -91,7 +91,7 @@ We emplace a :math:`D = 40` km complex lunar crater with a central peak and a ti
     Generated 107501 points in the local region.
     Generated 47037 points in the superdomain region.
 
-    [<cratermaker.components.morphology.basicmoon.BasicMoonCrater object at 0x12cf06b10>]
+    [<cratermaker.components.morphology.basicmoon.BasicMoonCrater object at 0x146975b20>]
 
 
 
@@ -137,28 +137,28 @@ Calling ``sim.measure_morphometry()`` evaluates every saved crater in parallel i
  .. code-block:: none
 
     morphology_type     diameter  rim_height  rim_height_std  floor_elevation       depth  peak_height  floor_tilt
-            complex 40033.161381  926.358706        1.081148     -2148.056725 3074.415431   777.516048    1.581724
-             simple  8520.012900 1498.271295      154.977206      -613.492948 2111.764242     0.000000    0.000000
+            complex 40033.135018  926.362976        1.082830     -2148.055231 3074.418207   777.514672     1.58169
+             simple  8528.073059 1499.730758      154.983516      -611.560592 2111.291350     0.000000     0.00000
 
     Detailed complex crater fit (Mode 1, tagged):
     <MeasuredMorphometry>
       Crater ID:        12494084687896864550
       Location:         (0.0000°, 0.0000°)
       Morphology type:  complex
-      Diameter:         40,033.161 ± 15.238 m
-      Radius:           20,016.581 ± 7.619 m
-      Rim height:       926.359 ± 1.081 m
-      Rim width:        2,582.322 ± 38.843 m
-      Floor elevation:  -2,148.057 ± 0.513 m
-      Floor radius:     13,941.535 ± 29.983 m
-      Depth:            3,074.415 ± 1.169 m (d/D = 0.0768 ± 0.0000)
-      Wall curvature:   0.1060 ± 0.0137
-      Floor blend:      0.8426 ± 0.0162
-      Ejecta rim frac:  0.3618 ± 0.0096
-      Ejecta exponent:  -3.3622 ± 0.0493
-      Peak / ring:      h = 777.516 ± 1.643 m, w = 1,700.837 m, r_ring = 0.000 m
+      Diameter:         40,033.135 ± 15.255 m
+      Radius:           20,016.568 ± 7.627 m
+      Rim height:       926.363 ± 1.083 m
+      Rim width:        2,582.793 ± 38.902 m
+      Floor elevation:  -2,148.055 ± 0.513 m
+      Floor radius:     13,941.427 ± 29.967 m
+      Depth:            3,074.418 ± 1.170 m (d/D = 0.0768 ± 0.0000)
+      Wall curvature:   0.1059 ± 0.0138
+      Floor blend:      0.8425 ± 0.0162
+      Ejecta rim frac:  0.3620 ± 0.0096
+      Ejecta exponent:  -3.3629 ± 0.0494
+      Peak / ring:      h = 777.515 ± 1.646 m, w = 1,700.832 m, r_ring = 0.000 m
       Floor tilt:       1.5817° ± 0.0070° towards 59.62°
-      Fit diagnostics:  RMS = 1.3079 m (0.043% depth), plane_rms = 0.1967 m, n_faces = 92369 (tagged: 23781)
+      Fit diagnostics:  RMS = 1.3100 m (0.043% depth), plane_rms = 0.1972 m, n_faces = 92369 (tagged: 23781)
 
 
 
@@ -242,7 +242,7 @@ Plot the hillshaded topography alongside the measured radial profile fit
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 1.582 seconds)
+   **Total running time of the script:** (0 minutes 1.265 seconds)
 
 
 .. _sphx_glr_download_auto_examples_05-counting_5.2-measure-morphometry.py:

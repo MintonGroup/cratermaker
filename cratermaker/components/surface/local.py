@@ -18,9 +18,12 @@ if TYPE_CHECKING:
 
 from cratermaker.bindings import basicmoon_bindings, surface_bindings
 from cratermaker.components.surface import (
+    _STATIC_VAR_NAMES,
+    _SUBSURFACE_RAGGED_KEY,
     _VARIABLE_ALIASES,
     Surface,
     _is_raster_source,
+    _RaggedDict,
     _resolve_variable_name,
     _unique_indices,
 )
@@ -68,6 +71,108 @@ class LocalSurface(_LocalSurfaceExportMixin, _LocalSurfaceRasterMixin, _LocalSur
         region_radius: FloatLike | None = None,
         **kwargs: Any,
     ):
+        # Fast-path for standard LocalSurface / LocalHiResLocalSurface instantiation on an initialized Surface:
+        # avoids Surface.maker, Path.mkdir/resolve syscalls, _warn_deprecated stack inspection, and rng.state serialization.
+        if (
+            isinstance(surface, Surface)
+            and "sim_dir" not in kwargs
+            and "seed" not in kwargs
+            and kwargs.get("simdir", surface._simdir) is surface._simdir
+            and kwargs.get("rng", surface._rng) is surface._rng
+            and kwargs.get("rng_seed", surface._rng_seed) == surface._rng_seed
+            and (kwargs.get("rng_state") is None or surface._rng is not None)
+        ):
+            ask_ow = kwargs.get("ask_overwrite")
+            if ask_ow is None:
+                ask_ow_bool = bool(surface._ask_overwrite)
+            elif isinstance(ask_ow, bool):
+                ask_ow_bool = ask_ow
+            else:
+                raise TypeError("ask_overwrite must be a bool")
+
+            if location is not None:
+                if (
+                    type(location) is tuple
+                    and len(location) == 2
+                    and type(location[0]) is float
+                    and type(location[1]) is float
+                    and -180.0 <= location[0] < 180.0
+                    and -89.99999 <= location[1] <= 89.99999
+                ):
+                    loc_norm = location
+                else:
+                    loc_norm = validate_and_normalize_location(location)
+                out_prefix = "local_surface"
+                grid_prefix = "local_grid"
+                out_pattern = ["local_surface*.nc", "local_grid.nc"]
+                reg_rad = region_radius
+            else:
+                loc_norm = None
+                out_prefix = surface._output_file_prefix
+                grid_prefix = surface._grid_file_prefix
+                out_pattern = surface._output_file_pattern
+                reg_rad = surface.radius
+
+            d = self.__dict__
+            if "_user_defined" not in d:
+                d["_user_defined"] = set()
+            d.update(
+                _surface=surface,
+                _rng=surface._rng,
+                _rng_seed=surface._rng_seed,
+                _rng_state=None,
+                _simdir=surface._simdir,
+                _temp_dir=None,
+                _output_dir_name=surface._output_dir_name,
+                _legacy_output_dir_name=getattr(surface, "_legacy_output_dir_name", None),
+                _output_file_pattern=out_pattern,
+                _output_file_prefix=out_prefix,
+                _grid_file_prefix=grid_prefix,
+                _output_file_extension="nc",
+                _output_image_file_extension="png",
+                _plot_dir_name="plots",
+                _export_dir_name="exports",
+                _ask_overwrite=ask_ow_bool,
+                _save_actions=[],
+                _driver_to_extension_map={},
+                _uxds=None,
+                _uxgrid=None,
+                _face_indices=face_indices,
+                _node_indices=node_indices,
+                _edge_indices=edge_indices,
+                _region_radius=reg_rad,
+                _location=loc_norm,
+                _area=None,
+                _n_edge=None,
+                _n_face=None,
+                _n_node=None,
+                _face_distance=None,
+                _node_distance=None,
+                _face_bearing=None,
+                _node_bearing=None,
+                _face_area=None,
+                _face_lon=None,
+                _face_lat=None,
+                _edge_length=None,
+                _edge_face_distance=None,
+                _diffusion_topology=None,
+                _edge_face_connectivity=None,
+                _edge_node_connectivity=None,
+                _face_edge_connectivity=None,
+                _face_node_connectivity=None,
+                _face_face_connectivity=None,
+                _node_face_connectivity=None,
+                _crs=None,
+                _from_surface=None,
+                _to_surface=None,
+                _face_proj_x=None,
+                _face_proj_y=None,
+                _node_proj_x=None,
+                _node_proj_y=None,
+                _desloped_face_elevation=None,
+            )
+            return
+
         object.__setattr__(self, "_surface", Surface.maker(surface))
         super().__init__(**{**kwargs, "simdir": self.surface.simdir})
 
@@ -86,6 +191,12 @@ class LocalSurface(_LocalSurfaceExportMixin, _LocalSurfaceRasterMixin, _LocalSur
         object.__setattr__(self, "_node_distance", None)
         object.__setattr__(self, "_face_bearing", None)
         object.__setattr__(self, "_node_bearing", None)
+        object.__setattr__(self, "_face_area", None)
+        object.__setattr__(self, "_face_lon", None)
+        object.__setattr__(self, "_face_lat", None)
+        object.__setattr__(self, "_edge_length", None)
+        object.__setattr__(self, "_edge_face_distance", None)
+        object.__setattr__(self, "_diffusion_topology", None)
         object.__setattr__(self, "_edge_face_connectivity", None)
         object.__setattr__(self, "_edge_node_connectivity", None)
         object.__setattr__(self, "_face_edge_connectivity", None)
@@ -156,11 +267,14 @@ class LocalSurface(_LocalSurfaceExportMixin, _LocalSurfaceRasterMixin, _LocalSur
                 arr = uxds.variables[resolved].data
                 if arr.ndim >= 1:
                     if arr.shape[0] == self.surface.n_face:
-                        return arr[self.face_indices, ...]
+                        fi = self.face_indices
+                        return arr if isinstance(fi, slice) and fi == slice(None) else arr[fi, ...]
                     elif arr.shape[0] == self.surface.n_node:
-                        return arr[self.node_indices, ...]
+                        ni = self.node_indices
+                        return arr if isinstance(ni, slice) and ni == slice(None) else arr[ni, ...]
                     elif arr.shape[0] == self.surface.n_edge:
-                        return arr[self.edge_indices, ...]
+                        ei = self.edge_indices
+                        return arr if isinstance(ei, slice) and ei == slice(None) else arr[ei, ...]
                     else:
                         raise AttributeError(
                             f"Cannot match attribute {name!r} with shape {arr.shape} to face, node, or edge data of the surface"
@@ -209,6 +323,8 @@ class LocalSurface(_LocalSurfaceExportMixin, _LocalSurfaceRasterMixin, _LocalSur
 
         """
         name = _resolve_variable_name(name, self.surface.uxds)
+        if name in _STATIC_VAR_NAMES:
+            object.__setattr__(self.surface, "_static_vars_synced", False)
         if _is_raster_source(data):
             with self.data_composer() as composer:
                 composer.add_data(
@@ -343,6 +459,15 @@ class LocalSurface(_LocalSurfaceExportMixin, _LocalSurfaceRasterMixin, _LocalSur
 
     def get_ragged_csr(self, name: str) -> dict[str, Any]:
         """Return a CSR view of ragged dataset ``name`` sliced to this local surface's faces."""
+        ragged = self.surface._ragged
+        if (
+            name == _SUBSURFACE_RAGGED_KEY
+            and isinstance(ragged, _RaggedDict)
+            and not dict.__contains__(ragged, name)
+        ):
+            comp = ragged._live_comp_model()
+            if comp is not None:
+                return comp._stack.to_csr(self._face_index_array())
         return self.surface.get_ragged(name).to_csr(self._face_index_array())
 
     def get_ragged_awkward(self, name: str) -> Any:
@@ -441,6 +566,22 @@ class LocalSurface(_LocalSurfaceExportMixin, _LocalSurfaceRasterMixin, _LocalSur
         full_data[self.face_indices, :] = sorted_data
         return
 
+    @property
+    def _is_identity_global_view(self) -> bool:
+        """True if this view spans all faces of the parent surface in unmodified global order."""
+        fi = self._face_indices
+        if isinstance(fi, slice) and fi == slice(None):
+            return True
+        return isinstance(fi, np.ndarray) and fi is self.surface._face_indices
+
+    def _get_diffusion_topology(self):
+        """Return (lazily building once) a cached Rust ``DiffusionTopology`` for this local region."""
+        topo = self.__dict__.get("_diffusion_topology")
+        if topo is None:
+            topo = surface_bindings.build_diffusion_topology(self)
+            object.__setattr__(self, "_diffusion_topology", topo)
+        return topo
+
     def apply_diffusion(self, kdiff: FloatLike | NDArray, track_regolith: bool = True) -> None:
         """
         Apply diffusion to the surface.
@@ -456,16 +597,19 @@ class LocalSurface(_LocalSurfaceExportMixin, _LocalSurfaceRasterMixin, _LocalSur
 
         """
         if np.isscalar(kdiff):
-            kdiff = np.full(self.n_face, kdiff)
-        elif kdiff.size != self.n_face:
-            raise ValueError("kdiff must be a scalar or an array with the same size as the number of faces in the grid")
-        if np.any(kdiff < 0.0):
-            raise ValueError("kdiff must be greater than 0.0")
-        kdiff = np.asarray(kdiff, dtype=np.float64)
-        kdiffmax = np.max(kdiff)
-
-        if abs(kdiffmax) < _VSMALL:
-            return
+            if float(kdiff) < 0.0:
+                raise ValueError("kdiff must be greater than 0.0")
+            if abs(float(kdiff)) < _VSMALL:
+                return
+            kdiff = np.full(self.n_face, float(kdiff), dtype=np.float64)
+        else:
+            kdiff = np.asarray(kdiff, dtype=np.float64)
+            if kdiff.size != self.n_face:
+                raise ValueError("kdiff must be a scalar or an array with the same size as the number of faces in the grid")
+            if np.any(kdiff < 0.0):
+                raise ValueError("kdiff must be greater than 0.0")
+            if abs(float(np.max(kdiff))) < _VSMALL:
+                return
 
         subsurface = getattr(self.surface, "_subsurface", None)
         comp_stack = (
@@ -473,15 +617,26 @@ class LocalSurface(_LocalSurfaceExportMixin, _LocalSurfaceRasterMixin, _LocalSur
             if subsurface is not None and subsurface.composition is not None and subsurface.composition.n_materials > 0
             else None
         )
-        delta_face_elevation = surface_bindings.apply_diffusion(
-            face_kappa=kdiff,
-            face_variable=self.face_elevation,
-            region=self,
-            composition=comp_stack,
-        )
+        if self._is_identity_global_view:
+            delta_face_elevation = surface_bindings.apply_diffusion(
+                face_kappa=kdiff,
+                face_variable=self.face_elevation,
+                region=self,
+                composition=comp_stack,
+                grid_handle=self.surface._get_grid_handle(),
+                radius=float(self.surface.radius),
+            )
+        else:
+            delta_face_elevation = surface_bindings.apply_diffusion(
+                face_kappa=kdiff,
+                face_variable=self.face_elevation,
+                region=self,
+                composition=comp_stack,
+                topology=self._get_diffusion_topology(),
+            )
         self.update_elevation(delta_face_elevation)
         if comp_stack is not None:
-            subsurface.composition.sync_regolith_to_surface()
+            subsurface.composition.sync_regolith_region(self)
         elif track_regolith:
             self.add_data(
                 name="regolith_thickness",
@@ -509,7 +664,7 @@ class LocalSurface(_LocalSurfaceExportMixin, _LocalSurfaceRasterMixin, _LocalSur
             If True, add the slope-collapse elevation change to ``regolith_thickness``. Default is True.
         """
         try:
-            critical_slope = np.tan(np.deg2rad(critical_slope_angle))
+            critical_slope = float(np.tan(np.deg2rad(critical_slope_angle)))
         except ValueError as e:
             raise ValueError("critical_slope_angle must be between 0 and 90 degrees") from e
 
@@ -519,14 +674,24 @@ class LocalSurface(_LocalSurfaceExportMixin, _LocalSurfaceRasterMixin, _LocalSur
             if subsurface is not None and subsurface.composition is not None and subsurface.composition.n_materials > 0
             else None
         )
-        delta_face_elevation = surface_bindings.slope_collapse(
-            critical_slope=critical_slope,
-            region=self,
-            composition=comp_stack,
-        )
+        if self._is_identity_global_view:
+            delta_face_elevation = surface_bindings.slope_collapse(
+                critical_slope=critical_slope,
+                region=self,
+                composition=comp_stack,
+                grid_handle=self.surface._get_grid_handle(),
+                radius=float(self.surface.radius),
+            )
+        else:
+            delta_face_elevation = surface_bindings.slope_collapse(
+                critical_slope=critical_slope,
+                region=self,
+                composition=comp_stack,
+                topology=self._get_diffusion_topology(),
+            )
         self.update_elevation(delta_face_elevation)
         if comp_stack is not None:
-            subsurface.composition.sync_regolith_to_surface()
+            subsurface.composition.sync_regolith_region(self)
         elif track_regolith:
             self.add_data(
                 name="regolith_thickness",
@@ -542,7 +707,17 @@ class LocalSurface(_LocalSurfaceExportMixin, _LocalSurfaceRasterMixin, _LocalSur
         """
         Compute the slope of the surface and stores it as a new variable "face_slope".
         """
-        slope = surface_bindings.compute_slope(region=self)
+        if self._is_identity_global_view:
+            slope = surface_bindings.compute_slope(
+                region=self,
+                grid_handle=self.surface._get_grid_handle(),
+                radius=float(self.surface.radius),
+            )
+        else:
+            slope = surface_bindings.compute_slope(
+                region=self,
+                topology=self._get_diffusion_topology(),
+            )
         self.add_data(name="face_slope", long_name="face slope", units="deg", data=np.rad2deg(np.arctan(slope)), overwrite=True)
         return
 
@@ -1139,22 +1314,29 @@ class LocalSurface(_LocalSurfaceExportMixin, _LocalSurfaceRasterMixin, _LocalSur
             raise TypeError("time_variables must be a dictionary")
 
         # Sort any layers that we might have before saving
-        for var in self.uxds.data_vars:
-            if "layer" in self.uxds[var].dims:
+        uxds = self.uxds
+        for var in uxds.data_vars:
+            if "layer" in uxds.variables[var].dims:
                 self.sort_tags(name=var)
 
-        self.uxds.close()
-
-        ds = self.uxds.expand_dims(dim="interval").assign_coords({"interval": [interval]})
-        if time_variables is not None:
-            for k, v in time_variables.items():
-                ds[k] = xr.DataArray(data=[v], name=k, dims=["interval"], coords={"interval": [interval]})
-
-        self.surface._save_data(
-            ds,
-            interval=interval,
-            filename=filename,
-        )
+        if filename is None:
+            self.surface._save_data(
+                uxds,
+                interval=interval,
+                filename=None,
+                time_variables=time_variables,
+            )
+        else:
+            uxds.close()
+            ds = uxds.expand_dims(dim="interval").assign_coords({"interval": [interval]})
+            if time_variables is not None:
+                for k, v in time_variables.items():
+                    ds[k] = xr.DataArray(data=[v], name=k, dims=["interval"], coords={"interval": [interval]})
+            self.surface._save_data(
+                ds,
+                interval=interval,
+                filename=filename,
+            )
 
         save_args = {
             "interval": interval,
@@ -1528,17 +1710,38 @@ class LocalSurface(_LocalSurfaceExportMixin, _LocalSurfaceRasterMixin, _LocalSur
     @property
     def face_area(self) -> NDArray:
         """The areas of the faces in the view in m²."""
-        return self.surface.face_area[self.face_indices]
+        if self._face_area is None:
+            fi = self.face_indices
+            self._face_area = (
+                self.surface.face_area
+                if isinstance(fi, slice) and fi == slice(None)
+                else self.surface.face_area[fi]
+            )
+        return self._face_area
 
     @property
     def face_lat(self) -> NDArray:
         """Latitude of the center of the faces in the view in degrees."""
-        return self.surface.face_lat[self.face_indices]
+        if self._face_lat is None:
+            fi = self.face_indices
+            self._face_lat = (
+                self.surface.face_lat
+                if isinstance(fi, slice) and fi == slice(None)
+                else self.surface.face_lat[fi]
+            )
+        return self._face_lat
 
     @property
     def face_lon(self) -> NDArray:
         """Longitude of the center of the faces in the view in degrees."""
-        return self.surface.face_lon[self.face_indices]
+        if self._face_lon is None:
+            fi = self.face_indices
+            self._face_lon = (
+                self.surface.face_lon
+                if isinstance(fi, slice) and fi == slice(None)
+                else self.surface.face_lon[fi]
+            )
+        return self._face_lon
 
     @property
     def face_x(self) -> NDArray:
@@ -1562,7 +1765,14 @@ class LocalSurface(_LocalSurfaceExportMixin, _LocalSurfaceRasterMixin, _LocalSur
 
         Dimensions: `(n_edge)`
         """
-        return self.surface.edge_face_distance[self.edge_indices]
+        if self._edge_face_distance is None:
+            ei = self.edge_indices
+            self._edge_face_distance = (
+                self.surface.edge_face_distance
+                if isinstance(ei, slice) and ei == slice(None)
+                else self.surface.edge_face_distance[ei]
+            )
+        return self._edge_face_distance
 
     @property
     def edge_length(self) -> NDArray:
@@ -1571,7 +1781,14 @@ class LocalSurface(_LocalSurfaceExportMixin, _LocalSurfaceRasterMixin, _LocalSur
 
         Dimensions: `(n_edge)`
         """
-        return self.surface.edge_length[self.edge_indices]
+        if self._edge_length is None:
+            ei = self.edge_indices
+            self._edge_length = (
+                self.surface.edge_length
+                if isinstance(ei, slice) and ei == slice(None)
+                else self.surface.edge_length[ei]
+            )
+        return self._edge_length
 
     @property
     def node_lat(self) -> NDArray:
@@ -1650,11 +1867,11 @@ class LocalSurface(_LocalSurfaceExportMixin, _LocalSurfaceRasterMixin, _LocalSur
             self._node_face_connectivity,
             self._edge_face_connectivity,
             self._edge_node_connectivity,
-        ) = surface_bindings.build_local_connectivity(
-            face_indices=np.ascontiguousarray(face_indices.ravel(), dtype=np.int64),
-            node_indices=np.ascontiguousarray(node_indices.ravel(), dtype=np.int64),
-            edge_indices=np.ascontiguousarray(edge_indices.ravel(), dtype=np.int64),
-            **self.surface._global_connectivity_args,
+        ) = surface_bindings.build_local_connectivity_from_handle(
+            self.surface._get_grid_handle(),
+            np.ascontiguousarray(face_indices.ravel(), dtype=np.int64),
+            np.ascontiguousarray(node_indices.ravel(), dtype=np.int64),
+            np.ascontiguousarray(edge_indices.ravel(), dtype=np.int64),
         )
         return True
 

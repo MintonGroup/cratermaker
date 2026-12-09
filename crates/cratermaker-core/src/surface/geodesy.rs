@@ -711,6 +711,7 @@ fn positive_mod(x: f64, m: f64) -> f64 {
 /// # Returns
 /// A single f64 value giving the maximum stable timestep for the diffusion operation.
 ///
+#[allow(dead_code)]
 pub(crate) fn compute_dt_max(
     face_kappa: ArrayView1<'_, f64>,
     region: &LocalSurfaceView<'_>,

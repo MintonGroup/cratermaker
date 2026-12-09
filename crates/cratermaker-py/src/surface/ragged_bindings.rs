@@ -165,6 +165,32 @@ fn ragged_cols_to_py_dict<'py>(
     Ok(dict)
 }
 
+pub(crate) fn csr_to_py_tuple<'py>(
+    py: Python<'py>,
+    csr: RaggedCsr,
+) -> PyResult<Bound<'py, PyTuple>> {
+    let form_json = awkward_form_json(&csr.schema).to_string();
+    let outer_off = PyArray1::from_vec(py, csr.outer_offsets).into_any();
+    let outer_dict = ragged_cols_to_py_dict(py, csr.outer_cols)?;
+    let inner_off = match csr.inner_offsets {
+        Some(v) => PyArray1::from_vec(py, v).into_any(),
+        None => py.None().into_bound(py),
+    };
+    let inner_dict = ragged_cols_to_py_dict(py, csr.inner_cols)?;
+    let attrs_dict = attrs_to_py(py, &csr.attrs)?;
+    PyTuple::new(
+        py,
+        [
+            outer_off,
+            outer_dict.into_any(),
+            inner_off,
+            inner_dict.into_any(),
+            PyString::new(py, &form_json).into_any(),
+            attrs_dict.into_any(),
+        ],
+    )
+}
+
 /// General-purpose Rust-backed ragged per-face data structure attached to a Cratermaker `Surface`.
 #[pyclass(
     name = "RaggedFaceData",
@@ -386,26 +412,12 @@ impl PyRaggedFaceData {
         py: Python<'py>,
         face_indices: Option<PyReadonlyArray1<'_, i64>>,
     ) -> PyResult<Bound<'py, PyTuple>> {
-        let (csr, form_json) = self.pack_csr_and_form(py, &face_indices)?;
-        let outer_off = PyArray1::from_vec(py, csr.outer_offsets).into_any();
-        let outer_dict = ragged_cols_to_py_dict(py, csr.outer_cols)?;
-        let inner_off = match csr.inner_offsets {
-            Some(v) => PyArray1::from_vec(py, v).into_any(),
-            None => py.None().into_bound(py),
-        };
-        let inner_dict = ragged_cols_to_py_dict(py, csr.inner_cols)?;
-        let attrs_dict = attrs_to_py(py, &csr.attrs)?;
-        PyTuple::new(
-            py,
-            [
-                outer_off,
-                outer_dict.into_any(),
-                inner_off,
-                inner_dict.into_any(),
-                PyString::new(py, &form_json).into_any(),
-                attrs_dict.into_any(),
-            ],
-        )
+        let fi = extract_opt_usize_indices(&face_indices)?;
+        let inner = &self.inner;
+        let csr = py
+            .detach(|| inner.to_csr(fi.as_deref()))
+            .map_err(to_py_err)?;
+        csr_to_py_tuple(py, csr)
     }
 
     /// Convert to an `awkward.Array` (requires optional `awkward` package).

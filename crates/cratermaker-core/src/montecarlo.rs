@@ -136,7 +136,6 @@ pub struct ProductionTable {
     times: Vec<f64>,
     log_d: Vec<f64>,
     cumulative: Array2<f64>,
-    log_cumulative: Array2<f64>,
 }
 
 impl ProductionTable {
@@ -183,12 +182,10 @@ impl ProductionTable {
                 "the cumulative number must not increase with diameter".into(),
             ));
         }
-        let log_cumulative = cumulative.mapv(f64::ln);
         Ok(Self {
             times,
             log_d: diameters.iter().map(|d| d.ln()).collect(),
             cumulative,
-            log_cumulative,
         })
     }
 
@@ -276,24 +273,42 @@ impl ProductionTable {
     /// that a power law is exact), or linearly in N where the larger diameter of the interval has no craters.
     fn invert(&self, k: usize, target: f64) -> f64 {
         let row = self.cumulative.row(k);
+        if let Some(r) = row.as_slice() {
+            return invert_decreasing_1d(&self.log_d, r, target);
+        }
         let last = self.log_d.len() - 1;
-        // The first diameter with fewer than `target` craters (the row decreases along the diameters)
-        let first_below = match row.as_slice() {
-            Some(r) => r.partition_point(|&c| c >= target),
-            None => row.iter().position(|&c| c < target).unwrap_or(last + 1),
-        };
+        let first_below = row.iter().position(|&c| c < target).unwrap_or(last + 1);
         let j = first_below.saturating_sub(1).min(last - 1);
         let (c0, c1) = (row[j], row[j + 1]);
         let f = if c0 <= c1 {
             0.0
         } else if c1 > 0.0 {
-            let (l0, l1) = (self.log_cumulative[[k, j]], self.log_cumulative[[k, j + 1]]);
+            let (l0, l1) = (c0.ln(), c1.ln());
             (target.ln() - l0) / (l1 - l0)
         } else {
             (c0 - target) / (c0 - c1)
         };
         (self.log_d[j] + f.clamp(0.0, 1.0) * (self.log_d[j + 1] - self.log_d[j])).exp()
     }
+}
+
+/// Invert a non-increasing 1D cumulative distribution `row` tabulated at increasing `log_d = ln(diameters)`
+/// using lazy log-log interpolation on the bracketing interval (or linear fallback when `c1 == 0`).
+#[inline]
+pub(crate) fn invert_decreasing_1d(log_d: &[f64], row: &[f64], target: f64) -> f64 {
+    let last = log_d.len() - 1;
+    let first_below = row.partition_point(|&c| c >= target);
+    let j = first_below.saturating_sub(1).min(last - 1);
+    let (c0, c1) = (row[j], row[j + 1]);
+    let f = if c0 <= c1 {
+        0.0
+    } else if c1 > 0.0 {
+        let (l0, l1) = (c0.ln(), c1.ln());
+        (target.ln() - l0) / (l1 - l0)
+    } else {
+        (c0 - target) / (c0 - c1)
+    };
+    (log_d[j] + f.clamp(0.0, 1.0) * (log_d[j + 1] - log_d[j])).exp()
 }
 
 /// Random locations, uniform in area, within mesh faces.

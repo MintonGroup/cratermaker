@@ -10,9 +10,11 @@
 //! For analysis (`to_csr`) and Zarr v3 persistence, stacks pack into flat CSR buffers.
 
 use crate::{CratermakerError, Result};
+use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use xxhash_rust::xxh3::Xxh3;
 
 /// Supported primitive element dtypes for ragged columns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,6 +167,29 @@ impl RaggedCol {
             _ => false,
         }
     }
+
+    pub(crate) fn update_hash(&self, h: &mut Xxh3) {
+        #[cfg(target_endian = "little")]
+        match self {
+            RaggedCol::F64(v) => h.update(bytemuck::cast_slice(v)),
+            RaggedCol::F32(v) => h.update(bytemuck::cast_slice(v)),
+            RaggedCol::U64(v) => h.update(bytemuck::cast_slice(v)),
+            RaggedCol::I64(v) => h.update(bytemuck::cast_slice(v)),
+            RaggedCol::U32(v) => h.update(bytemuck::cast_slice(v)),
+            RaggedCol::I32(v) => h.update(bytemuck::cast_slice(v)),
+            RaggedCol::Bool(v) => h.update(v),
+        }
+        #[cfg(not(target_endian = "little"))]
+        match self {
+            RaggedCol::F64(v) => v.iter().for_each(|x| h.update(&x.to_bits().to_le_bytes())),
+            RaggedCol::F32(v) => v.iter().for_each(|x| h.update(&x.to_bits().to_le_bytes())),
+            RaggedCol::U64(v) => v.iter().for_each(|x| h.update(&x.to_le_bytes())),
+            RaggedCol::I64(v) => v.iter().for_each(|x| h.update(&x.to_le_bytes())),
+            RaggedCol::U32(v) => v.iter().for_each(|x| h.update(&x.to_le_bytes())),
+            RaggedCol::I32(v) => v.iter().for_each(|x| h.update(&x.to_le_bytes())),
+            RaggedCol::Bool(v) => h.update(v),
+        }
+    }
 }
 
 /// Schema description for a `RaggedFaceData` attachment.
@@ -201,23 +226,21 @@ pub struct RaggedCsr {
     pub inner_cols: BTreeMap<String, RaggedCol>,
 }
 
-/// Per-face storage for 1-level records.
+/// Per-face storage for 1-level records (columns stored positionally in `RaggedStorage::Records.fields` key order).
+///
+/// Empty faces (`0` rows) leave `cols` empty (`capacity == 0`) with zero per-face heap allocations.
 #[derive(Clone, Debug, Default)]
 pub struct FaceRecordStack {
-    pub cols: BTreeMap<String, RaggedCol>,
+    pub cols: Vec<RaggedCol>,
 }
 
 impl FaceRecordStack {
-    pub fn new(schema: &BTreeMap<String, RaggedDtype>) -> Self {
-        let cols = schema
-            .iter()
-            .map(|(k, &dt)| (k.clone(), RaggedCol::new_empty(dt)))
-            .collect();
-        Self { cols }
+    pub fn new(_schema: &BTreeMap<String, RaggedDtype>) -> Self {
+        Self { cols: Vec::new() }
     }
 
     pub fn len(&self) -> usize {
-        self.cols.values().next().map_or(0, RaggedCol::len)
+        self.cols.first().map_or(0, RaggedCol::len)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -225,45 +248,39 @@ impl FaceRecordStack {
     }
 
     pub fn bit_eq(&self, other: &Self) -> bool {
+        if self.is_empty() && other.is_empty() {
+            return true;
+        }
         self.cols.len() == other.cols.len()
             && self
                 .cols
                 .iter()
-                .all(|(k, v)| other.cols.get(k).is_some_and(|ov| v.bit_eq(ov)))
+                .zip(&other.cols)
+                .all(|(v, ov)| v.bit_eq(ov))
     }
 }
 
-/// Per-face storage for 2-level nested records (Lunarstrat-style layers -> populations).
+/// Per-face storage for 2-level nested records (columns stored positionally in `outer_fields` / `inner_fields` key order).
+///
+/// Empty faces (`0` outer rows) leave all three `Vec`s empty (`capacity == 0`) with zero per-face heap allocations.
 #[derive(Clone, Debug, Default)]
 pub struct FaceNestedStack {
-    pub outer_cols: BTreeMap<String, RaggedCol>,
-    /// Length `n_outer + 1`, local to this face (starts at 0).
+    pub outer_cols: Vec<RaggedCol>,
+    /// Length `n_outer + 1`, local to this face (starts at 0), or empty when `n_outer == 0`.
     pub inner_offsets: Vec<u64>,
-    pub inner_cols: BTreeMap<String, RaggedCol>,
+    pub inner_cols: Vec<RaggedCol>,
 }
 
 impl FaceNestedStack {
     pub fn new(
-        outer_schema: &BTreeMap<String, RaggedDtype>,
-        inner_schema: &BTreeMap<String, RaggedDtype>,
+        _outer_schema: &BTreeMap<String, RaggedDtype>,
+        _inner_schema: &BTreeMap<String, RaggedDtype>,
     ) -> Self {
-        let outer_cols = outer_schema
-            .iter()
-            .map(|(k, &dt)| (k.clone(), RaggedCol::new_empty(dt)))
-            .collect();
-        let inner_cols = inner_schema
-            .iter()
-            .map(|(k, &dt)| (k.clone(), RaggedCol::new_empty(dt)))
-            .collect();
-        Self {
-            outer_cols,
-            inner_offsets: vec![0],
-            inner_cols,
-        }
+        Self::default()
     }
 
     pub fn len(&self) -> usize {
-        self.outer_cols.values().next().map_or(0, RaggedCol::len)
+        self.outer_cols.first().map_or(0, RaggedCol::len)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -271,17 +288,22 @@ impl FaceNestedStack {
     }
 
     pub fn bit_eq(&self, other: &Self) -> bool {
+        if self.is_empty() && other.is_empty() {
+            return true;
+        }
         self.inner_offsets == other.inner_offsets
             && self.outer_cols.len() == other.outer_cols.len()
             && self.inner_cols.len() == other.inner_cols.len()
             && self
                 .outer_cols
                 .iter()
-                .all(|(k, v)| other.outer_cols.get(k).is_some_and(|ov| v.bit_eq(ov)))
+                .zip(&other.outer_cols)
+                .all(|(v, ov)| v.bit_eq(ov))
             && self
                 .inner_cols
                 .iter()
-                .all(|(k, v)| other.inner_cols.get(k).is_some_and(|ov| v.bit_eq(ov)))
+                .zip(&other.inner_cols)
+                .all(|(v, ov)| v.bit_eq(ov))
     }
 }
 
@@ -706,7 +728,7 @@ impl RaggedFaceData {
     pub fn set_face_record(
         &mut self,
         face_idx: usize,
-        cols: BTreeMap<String, RaggedCol>,
+        mut cols: BTreeMap<String, RaggedCol>,
     ) -> Result<()> {
         if face_idx >= self.n_face {
             return Err(CratermakerError::IndexOutOfBounds(format!(
@@ -746,16 +768,24 @@ impl RaggedFaceData {
                 expected_len = Some(col.len());
             }
         }
-        faces[face_idx] = FaceRecordStack { cols };
+        if expected_len.unwrap_or(0) == 0 {
+            faces[face_idx] = FaceRecordStack::default();
+        } else {
+            let vec_cols: Vec<RaggedCol> = fields
+                .keys()
+                .map(|k| cols.remove(k).expect("validated above"))
+                .collect();
+            faces[face_idx] = FaceRecordStack { cols: vec_cols };
+        }
         Ok(())
     }
 
     pub fn set_face_nested(
         &mut self,
         face_idx: usize,
-        outer_cols: BTreeMap<String, RaggedCol>,
+        mut outer_cols: BTreeMap<String, RaggedCol>,
         inner_offsets: Vec<u64>,
-        inner_cols: BTreeMap<String, RaggedCol>,
+        mut inner_cols: BTreeMap<String, RaggedCol>,
     ) -> Result<()> {
         if face_idx >= self.n_face {
             return Err(CratermakerError::IndexOutOfBounds(format!(
@@ -814,11 +844,23 @@ impl RaggedFaceData {
                 )));
             }
         }
-        faces[face_idx] = FaceNestedStack {
-            outer_cols,
-            inner_offsets,
-            inner_cols,
-        };
+        if n_outer == 0 {
+            faces[face_idx] = FaceNestedStack::default();
+        } else {
+            let o_vec: Vec<RaggedCol> = outer_fields
+                .keys()
+                .map(|k| outer_cols.remove(k).expect("validated above"))
+                .collect();
+            let i_vec: Vec<RaggedCol> = inner_fields
+                .keys()
+                .map(|k| inner_cols.remove(k).expect("validated above"))
+                .collect();
+            faces[face_idx] = FaceNestedStack {
+                outer_cols: o_vec,
+                inner_offsets,
+                inner_cols: i_vec,
+            };
+        }
         Ok(())
     }
 
@@ -902,19 +944,24 @@ impl RaggedFaceData {
                 })
             }
             RaggedStorage::Records { fields, faces } => {
-                let mut outer_cols: BTreeMap<String, RaggedCol> = fields
-                    .iter()
-                    .map(|(k, &dt)| (k.clone(), RaggedCol::new_empty(dt)))
+                let mut dst_cols: Vec<RaggedCol> = fields
+                    .values()
+                    .map(|&dt| RaggedCol::new_empty(dt))
                     .collect();
                 let mut acc = 0u64;
                 for &i in &indices {
                     let f = &faces[i];
-                    for (k, dst) in &mut outer_cols {
-                        dst.extend_from(&f.cols[k])?;
+                    let flen = f.len();
+                    if flen > 0 {
+                        for (dst, src) in dst_cols.iter_mut().zip(&f.cols) {
+                            dst.extend_from(src)?;
+                        }
+                        acc += flen as u64;
                     }
-                    acc += f.len() as u64;
                     outer_offsets.push(acc);
                 }
+                let outer_cols: BTreeMap<String, RaggedCol> =
+                    fields.keys().cloned().zip(dst_cols).collect();
                 Ok(RaggedCsr {
                     schema: self.schema(),
                     n_face: n_out,
@@ -931,13 +978,13 @@ impl RaggedFaceData {
                 faces,
                 ..
             } => {
-                let mut outer_cols: BTreeMap<String, RaggedCol> = outer_fields
-                    .iter()
-                    .map(|(k, &dt)| (k.clone(), RaggedCol::new_empty(dt)))
+                let mut dst_outer: Vec<RaggedCol> = outer_fields
+                    .values()
+                    .map(|&dt| RaggedCol::new_empty(dt))
                     .collect();
-                let mut inner_cols: BTreeMap<String, RaggedCol> = inner_fields
-                    .iter()
-                    .map(|(k, &dt)| (k.clone(), RaggedCol::new_empty(dt)))
+                let mut dst_inner: Vec<RaggedCol> = inner_fields
+                    .values()
+                    .map(|&dt| RaggedCol::new_empty(dt))
                     .collect();
                 let mut inner_offsets = vec![0u64];
                 let mut outer_acc = 0u64;
@@ -945,19 +992,27 @@ impl RaggedFaceData {
 
                 for &i in &indices {
                     let f = &faces[i];
-                    for (k, dst) in &mut outer_cols {
-                        dst.extend_from(&f.outer_cols[k])?;
+                    let flen = f.len();
+                    if flen > 0 {
+                        for (dst, src) in dst_outer.iter_mut().zip(&f.outer_cols) {
+                            dst.extend_from(src)?;
+                        }
+                        for (dst, src) in dst_inner.iter_mut().zip(&f.inner_cols) {
+                            dst.extend_from(src)?;
+                        }
+                        for &off in &f.inner_offsets[1..] {
+                            inner_offsets.push(inner_acc + off);
+                        }
+                        inner_acc += *f.inner_offsets.last().unwrap_or(&0);
+                        outer_acc += flen as u64;
                     }
-                    for (k, dst) in &mut inner_cols {
-                        dst.extend_from(&f.inner_cols[k])?;
-                    }
-                    for &off in &f.inner_offsets[1..] {
-                        inner_offsets.push(inner_acc + off);
-                    }
-                    inner_acc += *f.inner_offsets.last().unwrap_or(&0);
-                    outer_acc += f.len() as u64;
                     outer_offsets.push(outer_acc);
                 }
+
+                let outer_cols: BTreeMap<String, RaggedCol> =
+                    outer_fields.keys().cloned().zip(dst_outer).collect();
+                let inner_cols: BTreeMap<String, RaggedCol> =
+                    inner_fields.keys().cloned().zip(dst_inner).collect();
 
                 Ok(RaggedCsr {
                     schema: self.schema(),
@@ -1019,20 +1074,25 @@ impl RaggedFaceData {
                 Ok(data)
             }
             RaggedSchema::Record { fields } => {
+                let mut src_cols: Vec<&RaggedCol> = Vec::with_capacity(fields.len());
+                for k in fields.keys() {
+                    let c = csr.outer_cols.get(k).ok_or_else(|| {
+                        CratermakerError::DataCorruption(format!(
+                            "Missing field '{k}' in Record CSR"
+                        ))
+                    })?;
+                    src_cols.push(c);
+                }
                 let mut faces = Vec::with_capacity(n_face);
                 for f in 0..n_face {
                     let s = csr.outer_offsets[f] as usize;
                     let e = csr.outer_offsets[f + 1] as usize;
-                    let mut cols = BTreeMap::new();
-                    for k in fields.keys() {
-                        let c = csr.outer_cols.get(k).ok_or_else(|| {
-                            CratermakerError::DataCorruption(format!(
-                                "Missing field '{k}' in Record CSR"
-                            ))
-                        })?;
-                        cols.insert(k.clone(), c.slice(s, e));
+                    if e <= s {
+                        faces.push(FaceRecordStack::default());
+                    } else {
+                        let cols: Vec<RaggedCol> = src_cols.iter().map(|c| c.slice(s, e)).collect();
+                        faces.push(FaceRecordStack { cols });
                     }
-                    faces.push(FaceRecordStack { cols });
                 }
                 Ok(Self {
                     n_face,
@@ -1053,33 +1113,43 @@ impl RaggedFaceData {
                         "Missing inner_offsets in NestedRecord CSR".into(),
                     )
                 })?;
+                let mut src_outer: Vec<&RaggedCol> = Vec::with_capacity(outer_fields.len());
+                for k in outer_fields.keys() {
+                    let c = csr.outer_cols.get(k).ok_or_else(|| {
+                        CratermakerError::DataCorruption(format!("Missing outer field '{k}'"))
+                    })?;
+                    src_outer.push(c);
+                }
+                let mut src_inner: Vec<&RaggedCol> = Vec::with_capacity(inner_fields.len());
+                for k in inner_fields.keys() {
+                    let c = csr.inner_cols.get(k).ok_or_else(|| {
+                        CratermakerError::DataCorruption(format!("Missing inner field '{k}'"))
+                    })?;
+                    src_inner.push(c);
+                }
                 let mut faces = Vec::with_capacity(n_face);
                 for f in 0..n_face {
                     let os = csr.outer_offsets[f] as usize;
                     let oe = csr.outer_offsets[f + 1] as usize;
-                    let mut ocols = BTreeMap::new();
-                    for k in outer_fields.keys() {
-                        let c = csr.outer_cols.get(k).ok_or_else(|| {
-                            CratermakerError::DataCorruption(format!("Missing outer field '{k}'"))
-                        })?;
-                        ocols.insert(k.clone(), c.slice(os, oe));
+                    if oe <= os {
+                        faces.push(FaceNestedStack::default());
+                    } else {
+                        let ocols: Vec<RaggedCol> =
+                            src_outer.iter().map(|c| c.slice(os, oe)).collect();
+                        let is_base = g_inner_off[os];
+                        let ie_base = g_inner_off[oe];
+                        let local_ioff: Vec<u64> =
+                            g_inner_off[os..=oe].iter().map(|&x| x - is_base).collect();
+                        let icols: Vec<RaggedCol> = src_inner
+                            .iter()
+                            .map(|c| c.slice(is_base as usize, ie_base as usize))
+                            .collect();
+                        faces.push(FaceNestedStack {
+                            outer_cols: ocols,
+                            inner_offsets: local_ioff,
+                            inner_cols: icols,
+                        });
                     }
-                    let is_base = g_inner_off[os];
-                    let ie_base = g_inner_off[oe];
-                    let local_ioff: Vec<u64> =
-                        g_inner_off[os..=oe].iter().map(|&x| x - is_base).collect();
-                    let mut icols = BTreeMap::new();
-                    for k in inner_fields.keys() {
-                        let c = csr.inner_cols.get(k).ok_or_else(|| {
-                            CratermakerError::DataCorruption(format!("Missing inner field '{k}'"))
-                        })?;
-                        icols.insert(k.clone(), c.slice(is_base as usize, ie_base as usize));
-                    }
-                    faces.push(FaceNestedStack {
-                        outer_cols: ocols,
-                        inner_offsets: local_ioff,
-                        inner_cols: icols,
-                    });
                 }
                 Ok(Self {
                     n_face,
@@ -1154,6 +1224,95 @@ impl RaggedFaceData {
             }
         }
         Ok(changed)
+    }
+
+    /// Compute compact 128-bit per-face content hashes (`0` for empty faces, non-zero `xxh3_128` for populated faces).
+    pub fn face_hashes(&self) -> Vec<u128> {
+        let finalize = |h: Xxh3| -> u128 {
+            let d = h.digest128();
+            if d == 0 { 1 } else { d }
+        };
+        let hash_one = |i: usize| -> u128 {
+            match &self.storage {
+                RaggedStorage::U64Lists(lists) => {
+                    let s = &lists[i];
+                    if s.is_empty() {
+                        return 0;
+                    }
+                    let mut h = Xxh3::new();
+                    h.update(&(s.len() as u64).to_le_bytes());
+                    #[cfg(target_endian = "little")]
+                    h.update(bytemuck::cast_slice(s));
+                    #[cfg(not(target_endian = "little"))]
+                    s.iter().for_each(|x| h.update(&x.to_le_bytes()));
+                    finalize(h)
+                }
+                RaggedStorage::F64Lists(lists) => {
+                    let s = &lists[i];
+                    if s.is_empty() {
+                        return 0;
+                    }
+                    let mut h = Xxh3::new();
+                    h.update(&(s.len() as u64).to_le_bytes());
+                    #[cfg(target_endian = "little")]
+                    h.update(bytemuck::cast_slice(s));
+                    #[cfg(not(target_endian = "little"))]
+                    s.iter().for_each(|x| h.update(&x.to_bits().to_le_bytes()));
+                    finalize(h)
+                }
+                RaggedStorage::GenericScalar { faces, .. } => {
+                    let col = &faces[i];
+                    if col.is_empty() {
+                        return 0;
+                    }
+                    let mut h = Xxh3::new();
+                    h.update(&(col.len() as u64).to_le_bytes());
+                    col.update_hash(&mut h);
+                    finalize(h)
+                }
+                RaggedStorage::Records { faces, .. } => {
+                    let f = &faces[i];
+                    let flen = f.len();
+                    if flen == 0 {
+                        return 0;
+                    }
+                    let mut h = Xxh3::new();
+                    h.update(&(flen as u64).to_le_bytes());
+                    for col in &f.cols {
+                        col.update_hash(&mut h);
+                    }
+                    finalize(h)
+                }
+                RaggedStorage::Nested { faces, .. } => {
+                    let f = &faces[i];
+                    let flen = f.len();
+                    if flen == 0 {
+                        return 0;
+                    }
+                    let mut h = Xxh3::new();
+                    h.update(&(flen as u64).to_le_bytes());
+                    for col in &f.outer_cols {
+                        col.update_hash(&mut h);
+                    }
+                    #[cfg(target_endian = "little")]
+                    h.update(bytemuck::cast_slice(&f.inner_offsets));
+                    #[cfg(not(target_endian = "little"))]
+                    f.inner_offsets
+                        .iter()
+                        .for_each(|x| h.update(&x.to_le_bytes()));
+                    for col in &f.inner_cols {
+                        col.update_hash(&mut h);
+                    }
+                    finalize(h)
+                }
+            }
+        };
+
+        if self.n_face >= 2048 {
+            (0..self.n_face).into_par_iter().map(hash_one).collect()
+        } else {
+            (0..self.n_face).map(hash_one).collect()
+        }
     }
 
     /// Apply a sparse per-face update `(face_ids, sub_csr)` in place.

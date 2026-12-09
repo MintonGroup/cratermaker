@@ -112,28 +112,36 @@ class RobbinsProduction(NeukumProduction):
         if fit_norm not in self.valid_fits:
             raise ValueError(f"Invalid fit '{value}'. Valid options are {self.valid_fits}")
         self._fit = fit_norm
+        self._invalidate_model()
 
-    @property
-    def _model(self) -> production_bindings.ProductionModel:
+    def _model_cache_key(self) -> str | None:
+        return self._fit
+
+    def _build_model(self) -> production_bindings.ProductionModel:
         """The Rust model: the lunar Neukum size distribution with this fit of the Robbins (2014) chronology."""
         return production_bindings.ProductionModel.robbins(self.fit)
 
     @property
+    def sfd_range(self) -> tuple[float, float]:
+        """The range of diameters (m) over which the lunar Neukum polynomial size distribution is valid."""
+        return (10.0, 1.0e6)
+
+    @property
     def Cexp(self) -> float:
         """Exponential coefficient (alpha) of the Robbins (2014) [#rob_r14]_ chronology function."""
-        return self._model.parameters["Cexp"]
+        return self._model_parameters["Cexp"]
 
     @property
     def tau(self) -> float:
         """Exponential decay time constant (1 / beta, in Gyr) of the Robbins (2014) [#rob_r14]_ chronology function."""
-        return self._model.parameters["tau"]
+        return self._model_parameters["tau"]
 
     @property
     def Clin(self) -> float:
         """Linear coefficient (gamma) of the Robbins (2014) [#rob_r14]_ chronology function."""
-        return self._model.parameters["Clin"]
+        return self._model_parameters["Clin"]
 
     @property
     def Cquad(self) -> float:
         """Quadratic coefficient (delta) of the Robbins (2014) [#rob_r14]_ chronology function."""
-        return self._model.parameters["Cquad"]
+        return self._model_parameters["Cquad"]

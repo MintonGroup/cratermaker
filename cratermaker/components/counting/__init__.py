@@ -80,6 +80,7 @@ class Counting(_CountingStorageMixin, _CountingExportMixin, _CountingPlotMixin, 
         super().__init__(reset=reset, **kwargs)
 
         object.__setattr__(self, "_emplaced", [])
+        object.__setattr__(self, "_pending_emplaced_batch", None)
         object.__setattr__(self, "_observed", {})
         object.__setattr__(self, "_tagged_faces", {})
         object.__setattr__(self, "_has_superdomain_tags", False)
@@ -89,6 +90,8 @@ class Counting(_CountingStorageMixin, _CountingExportMixin, _CountingPlotMixin, 
         object.__setattr__(self, "_output_file_extension", "nc")
         object.__setattr__(self, "_shard_size", kwargs.pop("shard_size", 50))
         object.__setattr__(self, "_counting_store", None)
+        object.__setattr__(self, "_mesh_cache", None)
+        object.__setattr__(self, "_tally_mesh_cache", None)
         object.__setattr__(self, "_surface", None)
         object.__setattr__(self, "_morphology", None)
         object.__setattr__(self, "_count_superdomain", False)
@@ -178,10 +181,13 @@ class Counting(_CountingStorageMixin, _CountingExportMixin, _CountingPlotMixin, 
         """
         self.surface.add_tag(name="crater_id", long_name=_TALLY_LONG_NAME, tag=None, n_layer=self.n_layer)
         self._emplaced = []
+        object.__setattr__(self, "_pending_emplaced_batch", None)
         self._observed = {}
         self._tagged_faces = {}
         self._has_superdomain_tags = False
         object.__setattr__(self, "_counting_store", None)
+        object.__setattr__(self, "_mesh_cache", None)
+        object.__setattr__(self, "_tally_mesh_cache", None)
         if self.parquet_store_path.exists():
             import shutil
 
@@ -189,6 +195,82 @@ class Counting(_CountingStorageMixin, _CountingExportMixin, _CountingPlotMixin, 
 
         super().reset(**kwargs)
         return
+
+    def _get_mesh_cache(
+        self, count_superdomain: bool
+    ) -> tuple[int, int, int, NDArray[np.bool_] | None, NDArray[np.int64], NDArray[np.int64]]:
+        """Return cached ``(n_face, n_node, fill_value, is_local_face_bool, face_node_conn, node_face_conn)`` in O(1)."""
+        surface = self._surface
+        uxds = surface.uxds
+        if uxds is None:
+            raise ValueError(
+                "Surface must have an associated Uxarray dataset to use for counting. This is commonly caused by using a HiResLocal surface type without setting the superdomain_scale_factor."
+            )
+        need_local = not count_superdomain and not surface.is_global
+        cache = self._mesh_cache
+        if (
+            cache is not None
+            and cache[0] == id(surface)
+            and cache[1] is surface
+            and cache[2] is uxds
+            and cache[4] == surface.n_face
+            and (not need_local or (cache[7] and cache[3] is getattr(surface, "_local", None)))
+        ):
+            _, _, _, _, n_face, n_node, fill_value, _, is_local_face, face_node_conn, node_face_conn = cache
+            return n_face, n_node, fill_value, (is_local_face if need_local else None), face_node_conn, node_face_conn
+
+        conn_args = surface._global_connectivity_args
+        face_node_conn = conn_args["face_node_connectivity"]
+        node_face_conn = conn_args["node_face_connectivity"]
+        n_face = int(conn_args["n_face"])
+        n_node = int(conn_args["n_node"])
+        fill_value = int(conn_args["fill_value"])
+
+        local_ready = False
+        is_local_face: NDArray[np.bool_] | None = None
+        if need_local:
+            if "is_local_face" not in uxds.variables and hasattr(surface, "local"):
+                _ = surface.local
+                uxds = surface.uxds
+            if "is_local_face" in uxds.variables:
+                is_local_face = np.ascontiguousarray(uxds.variables["is_local_face"].data, dtype=bool)
+            local_ready = True
+        elif cache is not None and cache[1] is surface and cache[2] is uxds and cache[4] == n_face and cache[7]:
+            local_ready = True
+            is_local_face = cache[8]
+
+        local_ref = getattr(surface, "_local", None)
+        new_cache = (
+            id(surface),
+            surface,
+            uxds,
+            local_ref,
+            n_face,
+            n_node,
+            fill_value,
+            local_ready,
+            is_local_face,
+            face_node_conn,
+            node_face_conn,
+        )
+        object.__setattr__(self, "_mesh_cache", new_cache)
+        return n_face, n_node, fill_value, (is_local_face if need_local else None), face_node_conn, node_face_conn
+
+    def _get_tally_mesh_cache(
+        self,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.int64]]:
+        """Return cached static ``(face_area, face_lon, face_lat, face_face_connectivity)`` arrays for ``tally``."""
+        surface = self._surface
+        uxds = surface.uxds
+        cache = self._tally_mesh_cache
+        if cache is not None and cache[0] is surface and cache[1] is uxds and cache[2] == surface.n_face:
+            return cache[3], cache[4], cache[5], cache[6]
+        area = np.ascontiguousarray(surface.face_area, dtype=np.float64)
+        lon = np.ascontiguousarray(surface.face_lon, dtype=np.float64)
+        lat = np.ascontiguousarray(surface.face_lat, dtype=np.float64)
+        ff = surface._global_connectivity_args["face_face_connectivity"]
+        object.__setattr__(self, "_tally_mesh_cache", (surface, uxds, int(surface.n_face), area, lon, lat, ff))
+        return area, lon, lat, ff
 
     def add(
         self, crater: MorphologyCrater, add_to_observed: bool = True, add_to_emplaced: bool = True, **kwargs: Any
@@ -214,10 +296,11 @@ class Counting(_CountingStorageMixin, _CountingExportMixin, _CountingPlotMixin, 
         """
         if not isinstance(crater, Crater):
             raise TypeError("crater must be an instance of Crater")
-        if not isinstance(crater, self.morphology._CraterType):
-            crater = self.morphology.Crater.maker(crater=crater)
+        if self._morphology is not None and not isinstance(crater, self._morphology._CraterType):
+            crater = self._morphology.Crater.maker(crater=crater)
 
-        if self.surface.uxds is None:
+        surface = self._surface
+        if surface.uxds is None:
             raise ValueError(
                 "Surface must have an associated Uxarray dataset to use for counting. This is commonly caused by using a HiResLocal surface type without setting the superdomain_scale_factor."
             )
@@ -227,42 +310,165 @@ class Counting(_CountingStorageMixin, _CountingExportMixin, _CountingPlotMixin, 
         if base_region is None:
             return
         if add_to_emplaced:
-            self.emplaced.append(crater)
+            self._materialize_pending_emplaced()
+            self._emplaced.append(crater)
 
         # The rest only tags the crater for observation, so skip extracting its tagging region when it will not be used
         if not add_to_observed or base_region.n_face < _MIN_FACE_FOR_COUNTING:
             return crater
 
-        count_superdomain = kwargs.pop("count_superdomain", self.count_superdomain)
-        is_local_face = None
-        if not count_superdomain and not self.surface.is_global:
-            if "is_local_face" not in self.surface.uxds.variables and hasattr(self.surface, "local"):
-                _ = self.surface.local
-            if "is_local_face" in self.surface.uxds.variables:
-                is_local_face = np.ascontiguousarray(self.surface.uxds.variables["is_local_face"].data, dtype=bool)
+        count_superdomain = bool(kwargs.pop("count_superdomain", self._count_superdomain))
+        n_face, n_node, fill_value, is_local_face, face_node_conn, node_face_conn = self._get_mesh_cache(count_superdomain)
 
         face_indices_arg = (
             base_region.face_indices
             if isinstance(base_region.face_indices, slice)
             else np.ascontiguousarray(base_region.face_indices, dtype=np.int64)
         )
+        cid_rdata = surface.ragged.get("crater_id")
         tagged = counting_bindings.tag_and_cookie_cut_crater(
             crater,
             face_indices_arg,
             np.ascontiguousarray(base_region.face_distance, dtype=np.float64),
             float(base_region.region_radius),
             int(_MIN_FACE_FOR_COUNTING),
-            surface=self.surface,
-            tally_long_name=_TALLY_LONG_NAME,
-            observed_dict=self.observed,
-            tagged_faces_dict=self._tagged_faces,
-            is_local_face=is_local_face,
-            **self.surface._global_connectivity_args,
+            face_node_conn,
+            node_face_conn,
+            n_face,
+            n_node,
+            fill_value,
+            surface,
+            _TALLY_LONG_NAME,
+            self._observed,
+            self._tagged_faces,
+            is_local_face,
+            cid_rdata,
         )
         if tagged and count_superdomain:
             self._has_superdomain_tags = True
 
         return crater
+
+    def add_batch(
+        self,
+        craters: Sequence[MorphologyCrater],
+        regions: Sequence[LocalSurface | None] | None = None,
+        add_to_observed: bool = True,
+        add_to_emplaced: bool = True,
+        **kwargs: Any,
+    ) -> list[MorphologyCrater | None]:
+        """
+        Add a batch of craters to the surface in emplacement order in a single Rust FFI crossing.
+
+        Preserves exact sequential cookie-cutting semantics across the batch while releasing the GIL
+        during 1-ring closure and tag updates. Automatically falls back to per-crater :py:meth:`add`
+        when a user subclass overrides ``Counting.add``.
+
+        Parameters
+        ----------
+        craters : Sequence[MorphologyCrater]
+            Craters to record, in chronological emplacement order.
+        regions : Sequence[LocalSurface | None] or None, optional
+            Optional pre-extracted ``crater_region`` views aligned with ``craters`` (avoiding property
+            re-access before ``crater.reset()``). If None, reads ``crater.crater_region`` per crater.
+        add_to_observed : bool, default=True
+            Whether qualifying craters should be tagged on ``surface`` and tracked in ``self.observed``.
+        add_to_emplaced : bool, default=True
+            Whether craters with a valid surface region should be appended to ``self.emplaced``.
+        **kwargs : Any
+            Optional overrides such as ``count_superdomain``.
+
+        Returns
+        -------
+        list[MorphologyCrater | None]
+            Per-input emplaced crater (or ``None`` if a crater had no surface region).
+        """
+        n_in = len(craters)
+        if n_in == 0:
+            return []
+        if regions is not None and len(regions) != n_in:
+            raise ValueError("craters and regions must have the same length")
+
+        if type(self).add is not Counting.add or not hasattr(counting_bindings, "tag_and_cookie_cut_craters_batch"):
+            return [
+                self.add(c, add_to_observed=add_to_observed, add_to_emplaced=add_to_emplaced, **kwargs)
+                for c in craters
+            ]
+
+        surface = self._surface
+        if surface.uxds is None:
+            raise ValueError(
+                "Surface must have an associated Uxarray dataset to use for counting. This is commonly caused by using a HiResLocal surface type without setting the superdomain_scale_factor."
+            )
+
+        morph = self._morphology
+        crater_cls = morph._CraterType if morph is not None else None
+        maker_fn = morph.Crater.maker if morph is not None else None
+
+        if add_to_emplaced:
+            self._materialize_pending_emplaced()
+
+        out: list[MorphologyCrater | None] = []
+        tag_craters: list[MorphologyCrater] = []
+        tag_face_indices: list[Any] = []
+        tag_face_distances: list[NDArray[np.float64]] = []
+        tag_region_radii: list[float] = []
+
+        for i, crater in enumerate(craters):
+            if not isinstance(crater, Crater):
+                raise TypeError("crater must be an instance of Crater")
+            if crater_cls is not None and not isinstance(crater, crater_cls):
+                crater = maker_fn(crater=crater)
+
+            if regions is not None:
+                reg = regions[i]
+                base_region = crater.crater_region if reg is None else reg
+            else:
+                base_region = crater.crater_region
+
+            if base_region is None:
+                out.append(None)
+                continue
+
+            out.append(crater)
+            if add_to_emplaced:
+                self._emplaced.append(crater)
+
+            if add_to_observed and base_region.n_face >= _MIN_FACE_FOR_COUNTING:
+                fi = base_region.face_indices
+                tag_craters.append(crater)
+                tag_face_indices.append(fi if isinstance(fi, slice) else np.ascontiguousarray(fi, dtype=np.int64))
+                tag_face_distances.append(np.ascontiguousarray(base_region.face_distance, dtype=np.float64))
+                tag_region_radii.append(float(base_region.region_radius))
+
+        if tag_craters:
+            count_superdomain = bool(kwargs.pop("count_superdomain", self._count_superdomain))
+            n_face, n_node, fill_value, is_local_face, face_node_conn, node_face_conn = self._get_mesh_cache(
+                count_superdomain
+            )
+            cid_rdata = surface.ragged.get("crater_id")
+            n_tagged = counting_bindings.tag_and_cookie_cut_craters_batch(
+                tag_craters,
+                tag_face_indices,
+                tag_face_distances,
+                tag_region_radii,
+                int(_MIN_FACE_FOR_COUNTING),
+                face_node_conn,
+                node_face_conn,
+                n_face,
+                n_node,
+                fill_value,
+                surface,
+                _TALLY_LONG_NAME,
+                self._observed,
+                self._tagged_faces,
+                is_local_face,
+                cid_rdata,
+            )
+            if n_tagged > 0 and count_superdomain:
+                self._has_superdomain_tags = True
+
+        return out
 
     def _prune_faces_arg(self) -> Any:
         if (
@@ -380,13 +586,14 @@ class Counting(_CountingStorageMixin, _CountingExportMixin, _CountingPlotMixin, 
 
         obs_craters = list(self.observed.values())
         rust_model = self._rust_tally_model(**kwargs)
+        face_area_f64, face_lon_f64, face_lat_f64, face_face_conn = self._get_tally_mesh_cache()
         pending = counting_bindings.run_tally(
             obs_craters,
             np.ascontiguousarray(surface.uxds.variables["face_elevation"].data, dtype=np.float64),
-            np.ascontiguousarray(surface.face_area, dtype=np.float64),
-            np.ascontiguousarray(surface.face_lon, dtype=np.float64),
-            np.ascontiguousarray(surface.face_lat, dtype=np.float64),
-            surface._global_connectivity_args["face_face_connectivity"],
+            face_area_f64,
+            face_lon_f64,
+            face_lat_f64,
+            face_face_conn,
             surface.ragged["crater_id"],
             float(surface.radius),
             active_faces=active_faces,
@@ -497,13 +704,20 @@ class Counting(_CountingStorageMixin, _CountingExportMixin, _CountingPlotMixin, 
             float(self.surface.radius),
         )
 
+    def _materialize_pending_emplaced(self) -> None:
+        batch = self._pending_emplaced_batch
+        if batch is not None:
+            object.__setattr__(self, "_pending_emplaced_batch", None)
+            if len(batch) > 0:
+                self._emplaced.extend(batch.materialize(self._morphology, self._observed))
+
     def remove_complex_data(self):
         """
         Remove complex data from all observed and emplaced craters to free up memory. This is typically called after the tally step to clear out things like the affect node and face index sets.
         """
         for v in self.observed.values():
             v.remove_complex_data()
-        for v in self.emplaced:
+        for v in self._emplaced:
             v.remove_complex_data()
         return
 
@@ -518,6 +732,8 @@ class Counting(_CountingStorageMixin, _CountingExportMixin, _CountingPlotMixin, 
 
         if not isinstance(value, (Surface | LocalSurface)):
             raise TypeError("surface must be an instance of Surface or LocalSurface")
+        object.__setattr__(self, "_mesh_cache", None)
+        object.__setattr__(self, "_tally_mesh_cache", None)
         self._surface = value
 
     @parameter
@@ -544,12 +760,14 @@ class Counting(_CountingStorageMixin, _CountingExportMixin, _CountingPlotMixin, 
     @property
     def emplaced(self) -> list[Crater]:
         """List of craters that have been emplaced in the simulation in the current interval in chronological order."""
+        self._materialize_pending_emplaced()
         return self._emplaced
 
     @property
     def n_emplaced(self) -> int:
         """Number of craters that have been emplaced in the simulation in the current interval."""
-        return len(self._emplaced)
+        pending = self._pending_emplaced_batch
+        return len(self._emplaced) + (len(pending) if pending is not None else 0)
 
     @property
     def n_observed(self) -> int:

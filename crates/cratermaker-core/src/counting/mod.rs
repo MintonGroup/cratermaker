@@ -18,9 +18,7 @@ pub use morphometry::{
 use crate::counting::depthcount::{CountedCrater, CountedType, DepthCountModel};
 use crate::surface::ragged::RaggedFaceData;
 use crate::surface::reference::{fit_reference_plane_slices, median_in_place};
-use crate::surface::{
-    GlobalConnectivity, build_region_indices, point_distance_bearing_proj, spherical_distance_m,
-};
+use crate::surface::{GlobalConnectivity, point_distance_bearing_proj, spherical_distance_m};
 use crate::{CratermakerError, Result, check_cancelled};
 use ndarray::prelude::*;
 use rayon::prelude::*;
@@ -538,6 +536,25 @@ pub fn tally_craters_ragged(
     )
 }
 
+/// Internal trait abstracting per-crater inputs for [`tally_craters_with_tags`], avoiding
+/// intermediate `Vec<TallyCraterInput>` copies in [`execute_tally_ragged`].
+trait TallyCraterSpec: Sync {
+    fn id(&self) -> u64;
+    fn as_tally_input(&self) -> TallyCraterInput;
+}
+
+impl TallyCraterSpec for TallyCraterInput {
+    #[inline]
+    fn id(&self) -> u64 {
+        self.id
+    }
+
+    #[inline]
+    fn as_tally_input(&self) -> TallyCraterInput {
+        *self
+    }
+}
+
 /// Cancellable variant of [`tally_craters_ragged`].
 #[allow(clippy::too_many_arguments)]
 pub fn tally_craters_ragged_cancellable(
@@ -576,8 +593,8 @@ pub fn tally_craters_ragged_cancellable(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn tally_craters_with_tags<'a>(
-    craters: &[TallyCraterInput],
+fn tally_craters_with_tags<'a, C: TallyCraterSpec>(
+    craters: &[C],
     face_elevation: ArrayView1<'_, f64>,
     face_area: ArrayView1<'_, f64>,
     face_lon: ArrayView1<'_, f64>,
@@ -628,7 +645,7 @@ fn tally_craters_with_tags<'a>(
     let mut id_to_idx: FxHashMap<u64, usize> =
         FxHashMap::with_capacity_and_hasher(n_craters * 2, Default::default());
     for (k, c) in craters.iter().enumerate() {
-        id_to_idx.insert(c.id, k);
+        id_to_idx.insert(c.id(), k);
     }
 
     let mut tagged_faces: Vec<Vec<usize>> = vec![Vec::new(); n_craters];
@@ -638,14 +655,18 @@ fn tally_craters_with_tags<'a>(
 
     if let Some(sub_faces) = active_faces {
         let mut any_evaluated = false;
-        for &f_raw in sub_faces.iter() {
+        let mut scan_active = |f_raw: i64| -> Result<()> {
             if f_raw < 0 || (f_raw as usize) >= n_face {
                 return Err(CratermakerError::IndexOutOfBounds(format!(
                     "active face index {f_raw} out of range [0, {n_face})"
                 )));
             }
             let f = f_raw as usize;
-            for &id in face_tags(f) {
+            let stack = face_tags(f);
+            if stack.is_empty() {
+                return Ok(());
+            }
+            for &id in stack {
                 if id == 0 {
                     continue;
                 }
@@ -659,10 +680,24 @@ fn tally_craters_with_tags<'a>(
                     orphan_set.insert(id);
                 }
             }
+            Ok(())
+        };
+        if let Some(sub_slice) = sub_faces.as_slice() {
+            for &f_raw in sub_slice {
+                scan_active(f_raw)?;
+            }
+        } else {
+            for &f_raw in sub_faces.iter() {
+                scan_active(f_raw)?;
+            }
         }
         if any_evaluated && !tags_complete_in_active {
             for f in 0..n_face {
-                for &id in face_tags(f) {
+                let stack = face_tags(f);
+                if stack.is_empty() {
+                    continue;
+                }
+                for &id in stack {
                     if id == 0 {
                         continue;
                     }
@@ -677,7 +712,11 @@ fn tally_craters_with_tags<'a>(
         }
     } else {
         for f in 0..n_face {
-            for &id in face_tags(f) {
+            let stack = face_tags(f);
+            if stack.is_empty() {
+                continue;
+            }
+            for &id in stack {
                 if id == 0 {
                     continue;
                 }
@@ -706,8 +745,9 @@ fn tally_craters_with_tags<'a>(
                     rim: None,
                 });
             }
+            let input = craters[k].as_tally_input();
             let rim = measure_single_crater_global(
-                &craters[k],
+                &input,
                 &tagged_faces[k],
                 elev_slice,
                 area_slice,
@@ -747,6 +787,24 @@ pub struct TallyExecutionCrater {
     pub measured_d_scale: f64,
 }
 
+impl TallyCraterSpec for TallyExecutionCrater {
+    #[inline]
+    fn id(&self) -> u64 {
+        self.id
+    }
+
+    #[inline]
+    fn as_tally_input(&self) -> TallyCraterInput {
+        TallyCraterInput {
+            id: self.id,
+            lon_deg: self.lon_deg,
+            lat_deg: self.lat_deg,
+            radius: self.radius,
+            multiring: self.multiring,
+        }
+    }
+}
+
 /// Result of a consolidated [`execute_tally_ragged`] pass.
 #[derive(Clone, Debug)]
 pub struct TallyExecutionResult {
@@ -767,7 +825,7 @@ pub struct TallyExecutionResult {
 }
 
 /// Run the full `Counting.tally` pipeline in pure Rust directly on `RaggedFaceData`:
-/// 1. Measures all observed craters in parallel via [`tally_craters_ragged`].
+/// 1. Measures all observed craters in parallel directly from `crater_tags`.
 /// 2. Filters finite positive `(radius, rim_height, floor_elevation)` and computes `relief`.
 /// 3. When `depth_model` is `Some`, evaluates `DepthCountModel::degradation_and_visibility_batch`, marks craters with
 ///    `K_d >= K_v` for removal, and prunes `removed_ids` from `crater_tags` in-place!
@@ -787,36 +845,36 @@ pub fn execute_tally_ragged(
     prune_faces: Option<&[usize]>,
     depth_model: Option<&DepthCountModel>,
 ) -> Result<TallyExecutionResult> {
-    let tally_inputs: Vec<TallyCraterInput> = craters
-        .iter()
-        .map(|c| TallyCraterInput {
-            id: c.id,
-            lon_deg: c.lon_deg,
-            lat_deg: c.lat_deg,
-            radius: c.radius,
-            multiring: c.multiring,
-        })
-        .collect();
-
-    let (measurements, orphan_ids) = tally_craters_ragged(
-        &tally_inputs,
-        face_elevation,
-        face_area,
-        face_lon,
-        face_lat,
-        face_face_connectivity,
-        crater_tags,
-        surface_radius,
-        active_faces,
-        tags_complete_in_active,
-    )?;
+    let n_face = face_elevation.len();
+    if crater_tags.n_face() != n_face {
+        return Err(CratermakerError::DimensionMismatch(
+            "crater_tags.n_face() must match face_elevation length".into(),
+        ));
+    }
+    let (measurements, orphan_ids) = {
+        let lists = crater_tags.u64_lists()?;
+        tally_craters_with_tags(
+            craters,
+            face_elevation,
+            face_area,
+            face_lon,
+            face_lat,
+            face_face_connectivity,
+            |f| lists[f].as_slice(),
+            surface_radius,
+            active_faces,
+            tags_complete_in_active,
+            None,
+        )?
+    };
 
     let mut removed_ids: Vec<u64> = orphan_ids;
-    let mut measured_indices = Vec::new();
-    let mut measured_radius = Vec::new();
-    let mut measured_rim_height = Vec::new();
-    let mut measured_floor_elevation = Vec::new();
-    let mut measured_relief = Vec::new();
+    let cap = measurements.len();
+    let mut measured_indices = Vec::with_capacity(cap);
+    let mut measured_radius = Vec::with_capacity(cap);
+    let mut measured_rim_height = Vec::with_capacity(cap);
+    let mut measured_floor_elevation = Vec::with_capacity(cap);
+    let mut measured_relief = Vec::with_capacity(cap);
 
     for (k, meas) in measurements.iter().enumerate() {
         if !meas.evaluated {
@@ -898,17 +956,144 @@ pub fn execute_tally_ragged(
     })
 }
 
+/// Minimal global mesh connectivity required for 1-ring face closure during crater tagging
+/// and cookie-cutting (avoiding unused `face_edge`, `face_face`, `edge_face`, and `edge_node` arrays).
+#[derive(Clone, Copy, Debug)]
+pub struct FaceOneRingTopology<'a> {
+    pub face_node: ArrayView2<'a, i64>,
+    pub node_face: ArrayView2<'a, i64>,
+    pub n_face: usize,
+    pub n_node: usize,
+    pub fill_value: i64,
+}
+
+thread_local! {
+    /// Generation-stamped scratch marks `(marks, stamp)` for `O(touched)` 1-ring face expansion.
+    static RING_MARKS: RefCell<(Vec<u32>, u32)> = const { RefCell::new((Vec::new(), 0)) };
+}
+
+fn next_stamp(marks: &mut [u32], gen_id: &mut u32) -> u32 {
+    if *gen_id == u32::MAX {
+        marks.fill(0);
+        *gen_id = 1;
+    } else {
+        *gen_id += 1;
+    }
+    *gen_id
+}
+
+/// Expand `seeds` by one vertex-sharing face ring (`seeds` union `node_face[face_node[seeds]]`),
+/// returning sorted unique global face indices identical to `build_region_indices(seeds, global)?.0`
+/// without computing or sorting unused node/edge arrays.
+fn expand_face_1ring(seeds: &[i64], topology: &FaceOneRingTopology<'_>) -> Result<Vec<i64>> {
+    if let Some(&bad) = seeds
+        .iter()
+        .find(|&&f| f < 0 || f as usize >= topology.n_face)
+    {
+        return Err(CratermakerError::IndexOutOfBounds(format!(
+            "seed face index {bad} is out of range [0, {})",
+            topology.n_face
+        )));
+    }
+    if topology.face_node.nrows() != topology.n_face {
+        return Err(CratermakerError::DimensionMismatch(format!(
+            "face_node connectivity has {} rows, expected {}",
+            topology.face_node.nrows(),
+            topology.n_face
+        )));
+    }
+    if topology.node_face.nrows() != topology.n_node {
+        return Err(CratermakerError::DimensionMismatch(format!(
+            "node_face connectivity has {} rows, expected {}",
+            topology.node_face.nrows(),
+            topology.n_node
+        )));
+    }
+
+    let face_node = topology.face_node.as_standard_layout();
+    let node_face = topology.node_face.as_standard_layout();
+    let fnn = face_node.as_slice().expect("standard layout");
+    let nf = node_face.as_slice().expect("standard layout");
+    let fn_ncols = face_node.ncols();
+    let nf_ncols = node_face.ncols();
+    let fill = topology.fill_value;
+    let n_face = topology.n_face;
+    let n_node = topology.n_node;
+    let need_len = n_face.max(n_node);
+
+    RING_MARKS.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let (marks, gen_id) = &mut *guard;
+        if marks.len() < need_len {
+            marks.resize(need_len, 0);
+        }
+
+        // 1. Collect unique nodes incident to `seeds`
+        let node_stamp = next_stamp(marks, gen_id);
+        let mut seed_nodes: Vec<usize> = Vec::with_capacity(seeds.len() * fn_ncols.min(6));
+        for &f in seeds {
+            let start = f as usize * fn_ncols;
+            for &v in &fnn[start..start + fn_ncols] {
+                if v == fill {
+                    continue;
+                }
+                if v < 0 || v as usize >= n_node {
+                    return Err(CratermakerError::IndexOutOfBounds(format!(
+                        "node index {v} is out of range [0, {n_node})"
+                    )));
+                }
+                let idx = v as usize;
+                if marks[idx] != node_stamp {
+                    marks[idx] = node_stamp;
+                    seed_nodes.push(idx);
+                }
+            }
+        }
+
+        // 2. Collect unique faces in `seeds` union `node_face[seed_nodes]`
+        let face_stamp = next_stamp(marks, gen_id);
+        let mut faces: Vec<i64> = Vec::with_capacity(seeds.len() + seed_nodes.len() * 2);
+        for &f in seeds {
+            let idx = f as usize;
+            if marks[idx] != face_stamp {
+                marks[idx] = face_stamp;
+                faces.push(f);
+            }
+        }
+        for nd in seed_nodes {
+            let start = nd * nf_ncols;
+            for &v in &nf[start..start + nf_ncols] {
+                if v == fill {
+                    continue;
+                }
+                if v < 0 || v as usize >= n_face {
+                    return Err(CratermakerError::IndexOutOfBounds(format!(
+                        "face index {v} is out of range [0, {n_face})"
+                    )));
+                }
+                let idx = v as usize;
+                if marks[idx] != face_stamp {
+                    marks[idx] = face_stamp;
+                    faces.push(v);
+                }
+            }
+        }
+
+        faces.sort_unstable();
+        Ok(faces)
+    })
+}
+
 /// Select the global `tag_faces` (`<= TAG_EXTENT * crater_radius` with 1-ring closure) and `interior_faces`
-/// (`<= crater_radius` with 1-ring closure) for `Counting.add`, optionally restricting to `is_local_face`.
+/// (`<= crater_radius` with 1-ring closure) using only [`FaceOneRingTopology`].
 /// Returns `Ok(None)` when fewer than `min_faces` qualify for tagging.
-#[allow(clippy::too_many_arguments)]
-pub fn select_crater_tag_and_interior_faces(
+pub fn select_crater_tag_and_interior_faces_1ring(
     base_faces: &[i64],
     face_distance: &[f64],
     region_radius: f64,
     crater_radius: f64,
     min_faces: usize,
-    global: &GlobalConnectivity<'_>,
+    topology: &FaceOneRingTopology<'_>,
     is_local_face: Option<&[bool]>,
 ) -> Result<Option<(Vec<i64>, Vec<i64>)>> {
     if base_faces.len() != face_distance.len() {
@@ -920,10 +1105,10 @@ pub fn select_crater_tag_and_interior_faces(
         return Ok(None);
     }
     if let Some(mask) = is_local_face
-        && mask.len() != global.n_face
+        && mask.len() != topology.n_face
     {
         return Err(CratermakerError::DimensionMismatch(
-            "is_local_face length must match global.n_face".into(),
+            "is_local_face length must match topology.n_face".into(),
         ));
     }
 
@@ -937,7 +1122,7 @@ pub fn select_crater_tag_and_interior_faces(
         if seeds.is_empty() {
             return Ok(None);
         }
-        build_region_indices(ArrayView1::from(&seeds), global)?.0
+        expand_face_1ring(&seeds, topology)?
     } else {
         base_faces.to_vec()
     };
@@ -960,7 +1145,7 @@ pub fn select_crater_tag_and_interior_faces(
     let mut interior_faces: Vec<i64> = if int_seeds.is_empty() {
         Vec::new()
     } else if crater_radius < region_radius {
-        build_region_indices(ArrayView1::from(&int_seeds), global)?.0
+        expand_face_1ring(&int_seeds, topology)?
     } else {
         base_faces.to_vec()
     };
@@ -971,6 +1156,252 @@ pub fn select_crater_tag_and_interior_faces(
     }
 
     Ok(Some((tag_faces, interior_faces)))
+}
+
+/// Select the global `tag_faces` (`<= TAG_EXTENT * crater_radius` with 1-ring closure) and `interior_faces`
+/// (`<= crater_radius` with 1-ring closure) for `Counting.add`, optionally restricting to `is_local_face`.
+/// Returns `Ok(None)` when fewer than `min_faces` qualify for tagging.
+#[allow(clippy::too_many_arguments)]
+pub fn select_crater_tag_and_interior_faces(
+    base_faces: &[i64],
+    face_distance: &[f64],
+    region_radius: f64,
+    crater_radius: f64,
+    min_faces: usize,
+    global: &GlobalConnectivity<'_>,
+    is_local_face: Option<&[bool]>,
+) -> Result<Option<(Vec<i64>, Vec<i64>)>> {
+    if global.face_edge.nrows() != global.n_face {
+        return Err(CratermakerError::DimensionMismatch(format!(
+            "face_edge connectivity has {} rows, expected {}",
+            global.face_edge.nrows(),
+            global.n_face
+        )));
+    }
+    let topology = FaceOneRingTopology {
+        face_node: global.face_node,
+        node_face: global.node_face,
+        n_face: global.n_face,
+        n_node: global.n_node,
+        fill_value: global.fill_value,
+    };
+    select_crater_tag_and_interior_faces_1ring(
+        base_faces,
+        face_distance,
+        region_radius,
+        crater_radius,
+        min_faces,
+        &topology,
+        is_local_face,
+    )
+}
+
+/// Per-crater input for batched [`tag_and_cookie_cut_craters_batch`] execution.
+#[derive(Clone, Copy, Debug)]
+pub struct BatchCraterTagInput<'a> {
+    pub crater_id: u64,
+    pub crater_radius: f64,
+    pub crater_diameter: f64,
+    pub base_faces: &'a [i64],
+    pub face_distance: &'a [f64],
+    pub region_radius: f64,
+}
+
+/// Selected `(tag_faces, interior_faces)` for a single crater (`None` if fewer than `min_faces` qualify).
+pub type SelectedCraterFaces = Option<(Vec<i64>, Vec<i64>)>;
+
+/// Outcome of [`tag_and_cookie_cut_craters_batch`] / [`apply_selected_batch_cookie_cutting`].
+#[derive(Clone, Debug)]
+pub struct BatchCookieCutResult {
+    /// Selected `tag_faces` per input crater (`Some(faces)` if tagged on entry, `None` if `< min_faces`).
+    pub tag_faces_per_crater: Vec<Option<Vec<i64>>>,
+    /// `true` for each input crater that qualified for tagging AND was not completely overwritten by a
+    /// subsequent larger crater in the same batch.
+    pub survived_in_batch: Vec<bool>,
+    /// Sorted unique crater IDs that were completely erased from `crater_tags` by cookie-cutting during the batch.
+    pub completely_removed_ids: Vec<u64>,
+}
+
+/// Compute `(tag_faces, interior_faces)` across a batch of craters (parallelized via Rayon when `craters.len() >= 4`).
+pub fn select_batch_crater_tag_and_interior_faces(
+    craters: &[BatchCraterTagInput<'_>],
+    min_faces: usize,
+    topology: &FaceOneRingTopology<'_>,
+    is_local_face: Option<&[bool]>,
+) -> Result<Vec<SelectedCraterFaces>> {
+    if craters.len() < 4 {
+        craters
+            .iter()
+            .map(|c| {
+                select_crater_tag_and_interior_faces_1ring(
+                    c.base_faces,
+                    c.face_distance,
+                    c.region_radius,
+                    c.crater_radius,
+                    min_faces,
+                    topology,
+                    is_local_face,
+                )
+            })
+            .collect()
+    } else {
+        craters
+            .par_iter()
+            .map(|c| {
+                select_crater_tag_and_interior_faces_1ring(
+                    c.base_faces,
+                    c.face_distance,
+                    c.region_radius,
+                    c.crater_radius,
+                    min_faces,
+                    topology,
+                    is_local_face,
+                )
+            })
+            .collect()
+    }
+}
+
+/// Collect sorted unique pre-existing non-zero `crater_id` tags present on any `interior_faces` of `selected`.
+pub fn collect_interior_existing_ids(
+    crater_tags: &RaggedFaceData,
+    selected: &[SelectedCraterFaces],
+) -> Result<Vec<u64>> {
+    let lists = crater_tags.u64_lists()?;
+    let n_face = crater_tags.n_face();
+    let mut seen: FxHashSet<u64> = FxHashSet::default();
+    for sel in selected.iter().flatten() {
+        for &f_raw in &sel.1 {
+            if f_raw < 0 || (f_raw as usize) >= n_face {
+                return Err(CratermakerError::IndexOutOfBounds(format!(
+                    "face index {f_raw} out of range [0, {n_face})"
+                )));
+            }
+            let stack = &lists[f_raw as usize];
+            if !stack.is_empty() {
+                for &id in stack {
+                    if id != 0 {
+                        seen.insert(id);
+                    }
+                }
+            }
+        }
+    }
+    let mut out: Vec<u64> = seen.into_iter().collect();
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// Apply sequential emplacement tagging and size-gated cookie-cutting (`obs_d < crater_diameter`)
+/// across `craters` onto `crater_tags`, preserving exact single-crater `Counting.add` semantics.
+pub fn apply_selected_batch_cookie_cutting(
+    craters: &[BatchCraterTagInput<'_>],
+    selected: Vec<SelectedCraterFaces>,
+    crater_tags: &mut RaggedFaceData,
+    existing_obs_diameters: &[(u64, f64)],
+    existing_tag_faces: Vec<(u64, Vec<usize>)>,
+) -> Result<BatchCookieCutResult> {
+    let m = craters.len();
+    if selected.len() != m {
+        return Err(CratermakerError::DimensionMismatch(
+            "craters and selected must have equal length".into(),
+        ));
+    }
+    let mut obs_diameters: FxHashMap<u64, f64> =
+        FxHashMap::with_capacity_and_hasher(existing_obs_diameters.len() + m, Default::default());
+    for &(id, d) in existing_obs_diameters {
+        obs_diameters.insert(id, d);
+    }
+    let mut known_tag_faces: FxHashMap<u64, Vec<usize>> =
+        FxHashMap::with_capacity_and_hasher(existing_tag_faces.len() + m, Default::default());
+    for (id, tf) in existing_tag_faces {
+        known_tag_faces.insert(id, tf);
+    }
+    let mut tag_faces_per_crater: Vec<Option<Vec<i64>>> = Vec::with_capacity(m);
+    let mut survived_by_id: FxHashMap<u64, usize> =
+        FxHashMap::with_capacity_and_hasher(m, Default::default());
+    let mut completely_removed: FxHashSet<u64> = FxHashSet::default();
+
+    for (k, (c, sel)) in craters.iter().zip(selected).enumerate() {
+        let Some((tag_faces, interior_faces)) = sel else {
+            tag_faces_per_crater.push(None);
+            continue;
+        };
+
+        let tag_usize: Vec<usize> = tag_faces.iter().map(|&f| f as usize).collect();
+        crater_tags.push_u64(&tag_usize, c.crater_id)?;
+        obs_diameters.insert(c.crater_id, c.crater_diameter);
+        known_tag_faces.insert(c.crater_id, tag_usize);
+        survived_by_id.insert(c.crater_id, k);
+        completely_removed.remove(&c.crater_id);
+        tag_faces_per_crater.push(Some(tag_faces));
+
+        if !interior_faces.is_empty() {
+            let int_usize: Vec<usize> = interior_faces.iter().map(|&f| f as usize).collect();
+            let unique_ids = crater_tags.unique_u64(Some(&int_usize))?;
+            if !unique_ids.is_empty() {
+                let mut removes: Vec<u64> = Vec::new();
+                for uid in unique_ids {
+                    if uid == c.crater_id {
+                        continue;
+                    }
+                    if let Some(&obs_d) = obs_diameters.get(&uid)
+                        && obs_d < c.crater_diameter
+                    {
+                        removes.push(uid);
+                    }
+                }
+                if !removes.is_empty() {
+                    crater_tags.remove_u64(&removes, Some(&int_usize))?;
+                    for rem_id in removes {
+                        let tf_slice = known_tag_faces.get(&rem_id).map(Vec::as_slice);
+                        let still_present = crater_tags.contains_u64(rem_id, tf_slice)?;
+                        if !still_present {
+                            obs_diameters.remove(&rem_id);
+                            known_tag_faces.remove(&rem_id);
+                            survived_by_id.remove(&rem_id);
+                            completely_removed.insert(rem_id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let survived_in_batch: Vec<bool> = (0..m)
+        .map(|k| {
+            tag_faces_per_crater[k].is_some()
+                && survived_by_id.get(&craters[k].crater_id) == Some(&k)
+        })
+        .collect();
+    let mut completely_removed_ids: Vec<u64> = completely_removed.into_iter().collect();
+    completely_removed_ids.sort_unstable();
+    Ok(BatchCookieCutResult {
+        tag_faces_per_crater,
+        survived_in_batch,
+        completely_removed_ids,
+    })
+}
+
+/// Select `tag_faces` / `interior_faces` and apply sequential emplacement cookie-cutting for a batch of craters.
+pub fn tag_and_cookie_cut_craters_batch(
+    craters: &[BatchCraterTagInput<'_>],
+    min_faces: usize,
+    topology: &FaceOneRingTopology<'_>,
+    is_local_face: Option<&[bool]>,
+    crater_tags: &mut RaggedFaceData,
+    existing_obs_diameters: &[(u64, f64)],
+    existing_tag_faces: Vec<(u64, Vec<usize>)>,
+) -> Result<BatchCookieCutResult> {
+    let selected =
+        select_batch_crater_tag_and_interior_faces(craters, min_faces, topology, is_local_face)?;
+    apply_selected_batch_cookie_cutting(
+        craters,
+        selected,
+        crater_tags,
+        existing_obs_diameters,
+        existing_tag_faces,
+    )
 }
 
 /// Filter `diameters` to craters whose `(lons_deg, lats_deg)` centers lie within `max_radius_m`
@@ -1319,5 +1750,169 @@ mod tests {
             fast.floor_elevation,
             morph.floor_elevation
         );
+    }
+
+    #[test]
+    fn batch_cookie_cutting_and_1ring_match_sequential() {
+        use crate::surface::build_region_indices;
+        use crate::surface::grid::{INT_FILL_VALUE, SurfaceGrid};
+        use crate::surface::meshgen::build_icosphere_voronoi;
+        use crate::surface::ragged::RaggedDtype;
+
+        let mesh = build_icosphere_voronoi(2, INT_FILL_VALUE);
+        let fnc = Array2::from_shape_vec((mesh.n_face, 6), mesh.face_node_connectivity).unwrap();
+        let g = SurfaceGrid::from_topology(
+            Array1::from(mesh.node_lon),
+            Array1::from(mesh.node_lat),
+            fnc,
+        )
+        .unwrap();
+
+        let global = GlobalConnectivity {
+            face_edge: g.face_edge_connectivity.view(),
+            face_node: g.face_node_connectivity.view(),
+            face_face: g.face_face_connectivity.view(),
+            node_face: g.node_face_connectivity.view(),
+            edge_face: g.edge_face_connectivity.view(),
+            edge_node: g.edge_node_connectivity.view(),
+            n_face: g.n_face,
+            n_node: g.n_node,
+            n_edge: g.n_edge,
+            fill_value: INT_FILL_VALUE,
+        };
+        let topo = FaceOneRingTopology {
+            face_node: g.face_node_connectivity.view(),
+            node_face: g.node_face_connectivity.view(),
+            n_face: g.n_face,
+            n_node: g.n_node,
+            fill_value: INT_FILL_VALUE,
+        };
+
+        for seeds in [&[0i64][..], &[0, 5, 19][..], &[3, 4, 5, 6, 7, 8][..]] {
+            let expected = build_region_indices(ArrayView1::from(seeds), &global)
+                .unwrap()
+                .0;
+            let got = expand_face_1ring(seeds, &topo).unwrap();
+            assert_eq!(got, expected);
+        }
+
+        let body_r = 1000.0;
+        let all_faces: Vec<i64> = (0..g.n_face as i64).collect();
+        let dists_from = |lon_deg: f64, lat_deg: f64| -> Vec<f64> {
+            (0..g.n_face)
+                .map(|f| {
+                    spherical_distance_m((lon_deg, lat_deg), (g.face_lon[f], g.face_lat[f]), body_r)
+                })
+                .collect()
+        };
+
+        // c1: small crater at (0,0), c2: larger crater at (0,0) overwriting c1,
+        // c3: medium crater nearby partially overlapped by c4 (larger), c5: smaller inside c4 (does NOT erase c4!)
+        let d1 = dists_from(0.0, 0.0);
+        let d2 = dists_from(0.0, 0.0);
+        let d3 = dists_from(25.0, 0.0);
+        let d4 = dists_from(40.0, 0.0);
+        let d5 = dists_from(40.0, 0.0);
+
+        let inputs = [
+            BatchCraterTagInput {
+                crater_id: 10,
+                crater_radius: 220.0,
+                crater_diameter: 440.0,
+                base_faces: &all_faces,
+                face_distance: &d1,
+                region_radius: 1500.0,
+            },
+            BatchCraterTagInput {
+                crater_id: 20,
+                crater_radius: 450.0,
+                crater_diameter: 900.0,
+                base_faces: &all_faces,
+                face_distance: &d2,
+                region_radius: 1500.0,
+            },
+            BatchCraterTagInput {
+                crater_id: 30,
+                crater_radius: 300.0,
+                crater_diameter: 600.0,
+                base_faces: &all_faces,
+                face_distance: &d3,
+                region_radius: 1500.0,
+            },
+            BatchCraterTagInput {
+                crater_id: 40,
+                crater_radius: 380.0,
+                crater_diameter: 760.0,
+                base_faces: &all_faces,
+                face_distance: &d4,
+                region_radius: 1500.0,
+            },
+            BatchCraterTagInput {
+                crater_id: 50,
+                crater_radius: 210.0,
+                crater_diameter: 420.0,
+                base_faces: &all_faces,
+                face_distance: &d5,
+                region_radius: 1500.0,
+            },
+        ];
+
+        // Run 1-by-1 vs 5-at-once and verify identical per-face stacks and survival/removal sets
+        let mut tags_seq =
+            RaggedFaceData::new_scalar(g.n_face, RaggedDtype::U64, Default::default());
+        let mut obs_d_seq: FxHashMap<u64, f64> = FxHashMap::default();
+        let mut tf_seq: FxHashMap<u64, Vec<usize>> = FxHashMap::default();
+        for inp in &inputs {
+            let obs_vec: Vec<(u64, f64)> = obs_d_seq.iter().map(|(&k, &v)| (k, v)).collect();
+            let tf_vec: Vec<(u64, Vec<usize>)> =
+                tf_seq.iter().map(|(&k, v)| (k, v.clone())).collect();
+            let r = tag_and_cookie_cut_craters_batch(
+                std::slice::from_ref(inp),
+                3,
+                &topo,
+                None,
+                &mut tags_seq,
+                &obs_vec,
+                tf_vec,
+            )
+            .unwrap();
+            for rem in &r.completely_removed_ids {
+                obs_d_seq.remove(rem);
+                tf_seq.remove(rem);
+            }
+            if r.survived_in_batch[0] {
+                obs_d_seq.insert(inp.crater_id, inp.crater_diameter);
+                let tf: Vec<usize> = r.tag_faces_per_crater[0]
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .map(|&f| f as usize)
+                    .collect();
+                tf_seq.insert(inp.crater_id, tf);
+            }
+        }
+
+        let mut tags_batch =
+            RaggedFaceData::new_scalar(g.n_face, RaggedDtype::U64, Default::default());
+        let res_batch = tag_and_cookie_cut_craters_batch(
+            &inputs,
+            3,
+            &topo,
+            None,
+            &mut tags_batch,
+            &[],
+            Vec::new(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            tags_seq.u64_lists().unwrap(),
+            tags_batch.u64_lists().unwrap()
+        );
+        assert!(res_batch.completely_removed_ids.contains(&10));
+        assert!(!res_batch.survived_in_batch[0]);
+        assert!(res_batch.survived_in_batch[1]);
+        assert!(res_batch.survived_in_batch[3]);
+        assert!(res_batch.survived_in_batch[4]);
     }
 }

@@ -12,6 +12,7 @@ pub mod production;
 pub mod projectile;
 pub mod rng;
 pub mod scaling;
+pub mod simulation;
 pub mod subsurface;
 pub mod surface;
 pub mod target;
@@ -35,10 +36,11 @@ mod cratermaker {
             measure_morphometry_batch, measure_morphometry_region, measure_morphometry_single,
             normalize_presentation, r_to_csfd_integrate, r_to_csfd_quadrature_nodes,
             remove_crater_ids, resolve_diameters_from_columns, run_tally,
-            tag_and_cookie_cut_crater, tally_craters, validate_sfd_method,
+            tag_and_cookie_cut_crater, tag_and_cookie_cut_craters_batch, tally_craters,
+            validate_sfd_method,
         };
         #[pymodule_export]
-        use crate::counting::storage_bindings::PyCountingStore;
+        use crate::counting::storage_bindings::{PyCountingStore, craters_to_table};
         #[pymodule_export]
         const COUNTED_SIMPLE: i8 = crate::counting::counting_bindings::COUNTED_SIMPLE;
         #[pymodule_export]
@@ -92,10 +94,13 @@ mod cratermaker {
             PyOverlapReservationTracker, basicmoon_profile, crater_profile_function, deg_kd1,
             degradation_function, degradation_function_array, ejecta_profile_function,
             estimate_volume, expand_bin_kdiff, form_craters, morphometry_parameter_names,
-            nominal_relief, ray_intensity, resolve_ray_rotation_rad, rmax,
+            nominal_relief, ray_intensity, resolve_ray_rotation_rad, rmax, rmax_batch,
             sample_basicmoon_morphometry, sample_new_craters, solve_ejecta_volume_balance,
-            subpixel_degradation_quadrature, volume_integrand, volume_integrand_fracs,
+            subpixel_degradation_log_diff_quadrature, subpixel_degradation_quadrature,
+            volume_integrand, volume_integrand_fracs,
         };
+        #[pymodule_export]
+        const SUBPIXEL_DC_MIN_M: f64 = cratermaker_core::morphology::basicmoon::SUBPIXEL_DC_MIN_M;
         #[pymodule_export]
         const DEFAULT_CRITICAL_SLOPE_ANGLE: f64 =
             cratermaker_core::morphology::basicmoon::DEFAULT_CRITICAL_SLOPE_ANGLE;
@@ -145,7 +150,8 @@ mod cratermaker {
         #[pymodule_export]
         use crate::morphology::realmoon_bindings::{
             PyHfieldModel, PyPreparedHfieldJob, central_peak, finish_texture,
-            finish_textures_batch, form_craters, realmoon_profile, sample_realmoon_peak,
+            finish_textures_batch, form_craters, form_craters_prepared, realmoon_profile,
+            sample_realmoon_peak,
         };
     }
 
@@ -296,7 +302,8 @@ mod cratermaker {
     mod surface_bindings {
         #[pymodule_export]
         use crate::surface::grid_bindings::{
-            build_surface_grid, load_grid_region, load_surface_grid, read_grid_attrs,
+            PySurfaceGridHandle, build_surface_grid, build_surface_grid_with_handle,
+            load_grid_region, load_surface_grid, load_surface_grid_with_handle, read_grid_attrs,
             save_grid_region, save_grid_store,
         };
         #[pymodule_export]
@@ -312,20 +319,24 @@ mod cratermaker {
         use crate::surface::storage_bindings::PySurfaceStore;
         #[pymodule_export]
         use crate::surface::surface_bindings::{
-            apply_diffusion, build_local_connectivity, build_region_indices,
-            build_region_indices_batch, compute_azimuthal_gradient, compute_bearings,
-            compute_distances, compute_distances_and_bearings, compute_edge_distances,
-            compute_face_bins, compute_location_from_distance_bearing, compute_radial_gradient,
-            compute_slope, default_superdomain_dem_url, extract_slice, geodesic_ellipse_lonlat,
-            interpolate_node_elevation_from_faces, location_extents_deg, lola_cylindrical_files,
-            lola_cylindrical_url, lola_dem_file_list, lola_polar_files, lonlat_elev_to_xyz,
-            normalize_coords, prepare_regions_batch, reference_surface,
-            remap_connectivity_to_local, reset_radial_distances, slope_collapse,
-            slope_collapse_field, turbulence_noise,
+            PyDiffusionTopology, apply_diffusion, build_diffusion_topology,
+            build_local_connectivity, build_local_connectivity_from_handle, build_region_indices,
+            build_region_indices_batch, build_region_indices_from_handle,
+            compute_azimuthal_gradient, compute_bearings, compute_distances,
+            compute_distances_and_bearings, compute_edge_distances, compute_face_bins,
+            compute_location_from_distance_bearing, compute_radial_gradient, compute_slope,
+            default_superdomain_dem_url, extract_region_indices_from_handle, extract_slice,
+            geodesic_ellipse_lonlat, interpolate_node_elevation_from_faces, location_extents_deg,
+            lola_cylindrical_files, lola_cylindrical_url, lola_dem_file_list, lola_polar_files,
+            lonlat_elev_to_xyz, normalize_coords, prepare_regions_batch,
+            prepare_regions_from_handle, reference_surface, remap_connectivity_to_local,
+            reset_radial_distances, slope_collapse, slope_collapse_field, turbulence_noise,
         };
         #[pymodule_export]
         const HIRESLOCAL_PIX_THRESHOLD_FACTOR: f64 =
             cratermaker_core::surface::meshgen::HIRESLOCAL_PIX_THRESHOLD_FACTOR;
+        #[pymodule_export]
+        const GRID_BUILDER_VERSION: &str = cratermaker_core::surface::grid::GRID_BUILDER_VERSION;
         #[pymodule_export]
         const DEFAULT_SHARD_SIZE: usize = cratermaker_core::DEFAULT_SHARD_SIZE;
     }
@@ -351,7 +362,9 @@ mod cratermaker {
     #[pymodule]
     mod projectile_bindings {
         #[pymodule_export]
-        use crate::projectile::{asteroid_velocities, comet_velocities};
+        use crate::projectile::{
+            asteroid_velocities, comet_velocities, sample_projectile_kinematics,
+        };
         #[pymodule_export]
         const DEFAULT_ASTEROID_DENSITY: f64 = cratermaker_core::impact::DEFAULT_ASTEROID_DENSITY;
         #[pymodule_export]
@@ -364,5 +377,11 @@ mod cratermaker {
         const DEFAULT_NOMINAL_ANGLE: f64 = cratermaker_core::impact::DEFAULT_NOMINAL_ANGLE;
         #[pymodule_export]
         const DEFAULT_NOMINAL_DIRECTION: f64 = cratermaker_core::impact::DEFAULT_NOMINAL_DIRECTION;
+    }
+
+    #[pymodule]
+    mod simulation_bindings {
+        #[pymodule_export]
+        use crate::simulation::{PyEmplacedBatch, populate_and_emplace_native};
     }
 }

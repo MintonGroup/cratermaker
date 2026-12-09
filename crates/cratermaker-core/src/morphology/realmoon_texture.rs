@@ -19,7 +19,7 @@
 //! a 2-D power spectrum ~ kappa^-(slope + 1) above kappa_min (cycles per rim radius), and sampled bilinearly at the polar grid
 //! points. All random draws come from one generator seeded by `seed`.
 
-use crate::fft::{irfft_unnormalized, lowpass_periodic, plan};
+use crate::fft::{irfft_unnormalized, lowpass_periodic, plan, plan_c2r, plan_r2c};
 use crate::morphology::basicmoon::{BasicMoonCrater, basicmoon_profile};
 use crate::morphology::realmoon::{
     DrawnWallLevels, FLOOR_FIELD_FADE, KMAX_RIM, WALL_FIELD_KMIN, WALL_TURBULENCE_OCTAVES,
@@ -217,23 +217,130 @@ pub fn finish_texture(
     field
 }
 
+#[derive(Default)]
+struct TextureWorkspace {
+    col_t: Vec<f64>,
+    spec: Vec<Complex<f64>>,
+    by_iy: Vec<Complex<f64>>,
+    scratch: Vec<Complex<f64>>,
+    grid_values: Vec<f64>,
+}
+
+thread_local! {
+    static TEXTURE_WORK: std::cell::RefCell<TextureWorkspace> =
+        std::cell::RefCell::new(TextureWorkspace::default());
+}
+
+/// Sample an `n x n` planar grid of spacing `h` bilinearly onto `(n_theta, rho.len())` polar coordinates.
+fn sample_plane_slice(
+    values: &[f64],
+    n: usize,
+    h: f64,
+    n_theta: usize,
+    rho: ArrayView1<'_, f64>,
+) -> Array2<f64> {
+    let centre = (n as f64 - 1.0) / 2.0;
+    let wrap = |v: f64| -> usize { (v as i64).rem_euclid(n as i64) as usize };
+    let v = |ix: usize, iy: usize| values[iy * n + ix];
+    let mut out = Array2::<f64>::zeros((n_theta, rho.len()));
+    for i in 0..n_theta {
+        let (s, c) = ((i as f64 + 0.5) * TAU / n_theta as f64).sin_cos();
+        for (j, &r) in rho.iter().enumerate() {
+            let (px, py) = (r * s / h + centre, r * c / h + centre);
+            let (x0, y0) = (px.floor(), py.floor());
+            let (fx, fy) = (px - x0, py - y0);
+            let (a0, a1, b0, b1) = (wrap(x0), wrap(x0 + 1.0), wrap(y0), wrap(y0 + 1.0));
+            out[[i, j]] = (1.0 - fx) * ((1.0 - fy) * v(a0, b0) + fy * v(a0, b1))
+                + fx * ((1.0 - fy) * v(a1, b0) + fy * v(a1, b1));
+        }
+    }
+    out
+}
+
 /// The part of the field at azimuthal wavenumbers |k| < kmin (its broad structure), column by column.
+///
+/// Transposes `(n_theta, n_rho)` into thread-local contiguous `(n_rho, n_theta)` buffers and reuses cached
+/// `RealFftPlanner` plans and `Complex<f64>` scratch slices across all columns without per-row allocations.
 pub(crate) fn broad_part(x: ArrayView2<'_, f64>, kmin: usize) -> Array2<f64> {
     let (n_theta, n_rho) = x.dim();
     if kmin == 0 || n_theta == 0 || n_rho == 0 {
         return Array2::<f64>::zeros((n_theta, n_rho));
     }
-    let mut out = Array2::<f64>::zeros((n_theta, n_rho));
-    let mut col_buf = vec![0.0_f64; n_theta];
-    for j in 0..n_rho {
-        for i in 0..n_theta {
-            col_buf[i] = x[[i, j]];
-        }
-        lowpass_periodic(&mut col_buf, kmin - 1);
-        for i in 0..n_theta {
-            out[[i, j]] = col_buf[i];
-        }
+    if n_theta / 2 < kmin {
+        return x.to_owned();
     }
+    let r2c = plan_r2c(n_theta);
+    let c2r = plan_c2r(n_theta);
+    let n_spec = n_theta / 2 + 1;
+    let r2c_scratch = r2c.get_scratch_len();
+    let c2r_scratch = c2r.get_scratch_len();
+    let need_scratch = r2c_scratch.max(c2r_scratch);
+    let scale = 1.0 / n_theta as f64;
+    let total = n_rho * n_theta;
+    let mut out = Array2::<f64>::zeros((n_theta, n_rho));
+
+    TEXTURE_WORK.with(|cell| {
+        let mut w = cell.borrow_mut();
+        let TextureWorkspace {
+            col_t,
+            spec,
+            scratch,
+            ..
+        } = &mut *w;
+        if col_t.len() < total {
+            col_t.resize(total, 0.0);
+        }
+        if spec.len() < n_spec {
+            spec.resize(n_spec, Complex::new(0.0, 0.0));
+        }
+        if scratch.len() < need_scratch {
+            scratch.resize(need_scratch, Complex::new(0.0, 0.0));
+        }
+
+        if let Some(x_slice) = x.as_slice() {
+            transpose_2d(x_slice, &mut col_t[..total], n_theta, n_rho);
+        } else {
+            const BLOCK: usize = 32;
+            let mut r0 = 0;
+            while r0 < n_theta {
+                let r_end = (r0 + BLOCK).min(n_theta);
+                let mut c0 = 0;
+                while c0 < n_rho {
+                    let c_end = (c0 + BLOCK).min(n_rho);
+                    for r in r0..r_end {
+                        for c in c0..c_end {
+                            col_t[c * n_theta + r] = x[[r, c]];
+                        }
+                    }
+                    c0 += BLOCK;
+                }
+                r0 += BLOCK;
+            }
+        }
+
+        for j in 0..n_rho {
+            let row = &mut col_t[j * n_theta..(j + 1) * n_theta];
+            if row.iter().all(|&v| v == 0.0) {
+                continue;
+            }
+            r2c.process_with_scratch(row, &mut spec[..n_spec], &mut scratch[..r2c_scratch])
+                .expect("r2c buffer lengths validated");
+            spec[kmin..n_spec].fill(Complex::new(0.0, 0.0));
+            spec[0].im = 0.0;
+            c2r.process_with_scratch(&mut spec[..n_spec], row, &mut scratch[..c2r_scratch])
+                .expect("c2r buffer lengths validated");
+            for v in row.iter_mut() {
+                *v *= scale;
+            }
+        }
+
+        transpose_2d(
+            &col_t[..total],
+            out.as_slice_mut().expect("fresh Array2 is contiguous"),
+            n_rho,
+            n_theta,
+        );
+    });
     out
 }
 
@@ -284,94 +391,122 @@ impl PlaneGrid {
         ((2.0 * rho_max / h + 2.0).log2().ceil().exp2() as usize).max(2)
     }
 
-    /// An isotropic Gaussian random field with a 2-D power spectrum ~ kappa^-(slope + 1) for kappa >= kappa_min (cycles per
-    /// rim radius), synthesized via 2-D Hermitian real inverse FFT (`(n/2 + 1) x n` -> `n x n`).
-    fn gaussian(rng: &mut ChaCha8Rng, n: usize, h: f64, kappa_min: f64, slope: f64) -> Self {
+    /// Synthesize an isotropic Gaussian random field on an `n x n` planar grid of spacing `h` with 2-D power
+    /// spectrum `~ kappa^-(slope + 1)` for `kappa >= kappa_min` and sample it bilinearly onto `(n_theta, rho.len())`,
+    /// reusing thread-local FFT and grid buffers to avoid multi-MB per-call heap allocations.
+    fn gaussian_sample(
+        rng: &mut ChaCha8Rng,
+        n: usize,
+        h: f64,
+        kappa_min: f64,
+        slope: f64,
+        n_theta: usize,
+        rho: ArrayView1<'_, f64>,
+    ) -> Array2<f64> {
         let n_half = n / 2 + 1;
         let exponent = -(slope + 1.0) / 2.0;
         let inv_nh = 1.0 / (n as f64 * h);
         let sqrt2 = std::f64::consts::SQRT_2;
 
-        // Build half-spectrum `spec[kx * n + ky]` of shape `(n_half, n)` with Hermitian symmetry on `kx = 0` and `kx = n/2`
-        let mut spec = vec![Complex::new(0.0_f64, 0.0_f64); n_half * n];
-        for a in 0..n_half {
-            let kx = a as f64 * inv_nh;
-            let row = &mut spec[a * n..(a + 1) * n];
-            let self_conj_row = a == 0 || (n.is_multiple_of(2) && a == n / 2);
-            if self_conj_row {
-                for b in 0..=n / 2 {
-                    let ky = freq(b, n) * inv_nh;
-                    let kappa = kx.hypot(ky);
-                    if kappa >= kappa_min && kappa > 0.0 {
-                        let amp = kappa.powf(exponent);
-                        let self_conj_mode = b == 0 || (n.is_multiple_of(2) && b == n / 2);
-                        if self_conj_mode {
-                            row[b] = Complex::new(amp * sqrt2 * standard_normal(rng), 0.0);
-                        } else {
-                            let c = Complex::new(
+        let col_plan = plan(n, true);
+        let c2r = plan_c2r(n);
+        let col_scratch = col_plan.get_inplace_scratch_len();
+        let c2r_scratch = c2r.get_scratch_len();
+        let need_scratch = col_scratch.max(c2r_scratch);
+        let spec_len = n_half * n;
+        let val_len = n * n;
+
+        TEXTURE_WORK.with(|cell| {
+            let mut w = cell.borrow_mut();
+            let TextureWorkspace {
+                spec,
+                by_iy,
+                scratch,
+                grid_values,
+                ..
+            } = &mut *w;
+            if spec.len() < spec_len {
+                spec.resize(spec_len, Complex::new(0.0, 0.0));
+            }
+            spec[..spec_len].fill(Complex::new(0.0, 0.0));
+            if by_iy.len() < spec_len {
+                by_iy.resize(spec_len, Complex::new(0.0, 0.0));
+            }
+            if scratch.len() < need_scratch {
+                scratch.resize(need_scratch, Complex::new(0.0, 0.0));
+            }
+            if grid_values.len() < val_len {
+                grid_values.resize(val_len, 0.0);
+            }
+
+            // Build half-spectrum `spec[kx * n + ky]` of shape `(n_half, n)` with Hermitian symmetry on `kx = 0` and `kx = n/2`
+            for a in 0..n_half {
+                let kx = a as f64 * inv_nh;
+                let row = &mut spec[a * n..(a + 1) * n];
+                let self_conj_row = a == 0 || (n.is_multiple_of(2) && a == n / 2);
+                if self_conj_row {
+                    for b in 0..=n / 2 {
+                        let ky = freq(b, n) * inv_nh;
+                        let kappa = kx.hypot(ky);
+                        if kappa >= kappa_min && kappa > 0.0 {
+                            let amp = kappa.powf(exponent);
+                            let self_conj_mode = b == 0 || (n.is_multiple_of(2) && b == n / 2);
+                            if self_conj_mode {
+                                row[b] = Complex::new(amp * sqrt2 * standard_normal(rng), 0.0);
+                            } else {
+                                let c = Complex::new(
+                                    amp * standard_normal(rng),
+                                    amp * standard_normal(rng),
+                                );
+                                row[b] = c;
+                                row[n - b] = c.conj();
+                            }
+                        }
+                    }
+                } else {
+                    for (b, slot) in row.iter_mut().enumerate() {
+                        let ky = freq(b, n) * inv_nh;
+                        let kappa = kx.hypot(ky);
+                        if kappa >= kappa_min && kappa > 0.0 {
+                            let amp = kappa.powf(exponent);
+                            *slot = Complex::new(
                                 amp * standard_normal(rng),
                                 amp * standard_normal(rng),
                             );
-                            row[b] = c;
-                            row[n - b] = c.conj();
                         }
                     }
                 }
-            } else {
-                for (b, slot) in row.iter_mut().enumerate() {
-                    let ky = freq(b, n) * inv_nh;
-                    let kappa = kx.hypot(ky);
-                    if kappa >= kappa_min && kappa > 0.0 {
-                        let amp = kappa.powf(exponent);
-                        *slot =
-                            Complex::new(amp * standard_normal(rng), amp * standard_normal(rng));
-                    }
-                }
             }
-        }
 
-        // 1. Complex inverse FFT along `ky -> iy` on each of the `n_half` rows of length `n`
-        let col_plan = plan(n, true);
-        let mut scratch = vec![Complex::new(0.0, 0.0); col_plan.get_inplace_scratch_len()];
-        for row in spec.chunks_exact_mut(n) {
-            col_plan.process_with_scratch(row, &mut scratch);
-        }
+            // 1. Complex inverse FFT along `ky -> iy` on each of the `n_half` rows of length `n`
+            for row in spec[..spec_len].chunks_exact_mut(n) {
+                col_plan.process_with_scratch(row, &mut scratch[..col_scratch]);
+            }
 
-        // 2. Cache-blocked transpose `(n_half, n)` -> `(n, n_half)` (`by_iy[iy * n_half + kx]`)
-        let mut by_iy = vec![Complex::new(0.0_f64, 0.0_f64); n * n_half];
-        transpose_2d(&spec, &mut by_iy, n_half, n);
+            // 2. Cache-blocked transpose `(n_half, n)` -> `(n, n_half)` (`by_iy[iy * n_half + kx]`)
+            transpose_2d(&spec[..spec_len], &mut by_iy[..spec_len], n_half, n);
 
-        // 3. Real inverse FFT (`c2r`) along `kx -> ix` on each of the `n` rows into `values[iy * n + ix]`
-        let mut values = vec![0.0_f64; n * n];
-        for (in_row, out_row) in by_iy
-            .chunks_exact_mut(n_half)
-            .zip(values.chunks_exact_mut(n))
-        {
-            irfft_unnormalized(in_row, out_row);
-        }
-        Self { values, n, h }
+            // 3. Real inverse FFT (`c2r`) along `kx -> ix` on each of the `n` rows into `grid_values[iy * n + ix]`
+            for (in_row, out_row) in by_iy[..spec_len]
+                .chunks_exact_mut(n_half)
+                .zip(grid_values[..val_len].chunks_exact_mut(n))
+            {
+                in_row[0].im = 0.0;
+                if n.is_multiple_of(2) {
+                    in_row[n / 2].im = 0.0;
+                }
+                c2r.process_with_scratch(in_row, out_row, &mut scratch[..c2r_scratch])
+                    .expect("c2r buffer lengths and Hermitian endpoints validated");
+            }
+
+            sample_plane_slice(&grid_values[..val_len], n, h, n_theta, rho)
+        })
     }
 
     /// The grid's values sampled bilinearly at the polar grid points (n_theta bearings (i + 1/2) 360 / n_theta degrees
     /// clockwise from north, x the radii rho).
     fn sample(&self, n_theta: usize, rho: ArrayView1<'_, f64>) -> Array2<f64> {
-        let (n, h) = (self.n, self.h);
-        let centre = (n as f64 - 1.0) / 2.0;
-        let wrap = |v: f64| -> usize { (v as i64).rem_euclid(n as i64) as usize };
-        let v = |ix: usize, iy: usize| self.values[iy * n + ix];
-        let mut out = Array2::<f64>::zeros((n_theta, rho.len()));
-        for i in 0..n_theta {
-            let (s, c) = ((i as f64 + 0.5) * TAU / n_theta as f64).sin_cos();
-            for (j, &r) in rho.iter().enumerate() {
-                let (px, py) = (r * s / h + centre, r * c / h + centre);
-                let (x0, y0) = (px.floor(), py.floor());
-                let (fx, fy) = (px - x0, py - y0);
-                let (a0, a1, b0, b1) = (wrap(x0), wrap(x0 + 1.0), wrap(y0), wrap(y0 + 1.0));
-                out[[i, j]] = (1.0 - fx) * ((1.0 - fy) * v(a0, b0) + fy * v(a0, b1))
-                    + fx * ((1.0 - fy) * v(a1, b0) + fy * v(a1, b1));
-            }
-        }
-        out
+        sample_plane_slice(&self.values, self.n, self.h, n_theta, rho)
     }
 }
 
@@ -387,8 +522,15 @@ fn plane_field(
 ) -> Array2<f64> {
     let h = TAU / n_theta as f64;
     let rho_max = rho.iter().cloned().fold(0.0, f64::max);
-    PlaneGrid::gaussian(rng, PlaneGrid::size_for(rho_max, h), h, kappa_min, slope)
-        .sample(n_theta, rho)
+    PlaneGrid::gaussian_sample(
+        rng,
+        PlaneGrid::size_for(rho_max, h),
+        h,
+        kappa_min,
+        slope,
+        n_theta,
+        rho,
+    )
 }
 
 /// Remove the mean of each column (circle) and scale it to unit rms (0 where it does not vary).
@@ -445,14 +587,15 @@ fn ejecta_plane(
     let near = plane_field(rng, n_theta, rho.slice(s![..n_near]), kappa_min, slope);
     let h = TAU / n_theta as f64;
     let h_far = h * rho_max / EJECTA_NEAR_RHO;
-    let mut out = PlaneGrid::gaussian(
+    let mut out = PlaneGrid::gaussian_sample(
         rng,
         PlaneGrid::size_for(rho_max, h_far),
         h_far,
         kappa_min,
         slope,
-    )
-    .sample(n_theta, rho);
+        n_theta,
+        rho,
+    );
     let mut near = near;
     normalize_rings(&mut near);
     normalize_rings(&mut out);
@@ -512,9 +655,8 @@ fn texture_envelope(
     }
     let low = broad_part(field.view(), kmin);
     let seed: u32 = rng.random();
-    let gens: Vec<SuperSimplex> = (0..WALL_TURBULENCE_OCTAVES)
-        .map(|o| SuperSimplex::new(seed.wrapping_add(o)))
-        .collect();
+    let gens: [SuperSimplex; WALL_TURBULENCE_OCTAVES as usize] =
+        std::array::from_fn(|o| SuperSimplex::new(seed.wrapping_add(o as u32)));
     let (t_mean, t_sd) = turbulence_moments();
     let turbulence =
         |x: f64, y: f64| (raw_turbulence(&gens, x / wavelength, y / wavelength) - t_mean) / t_sd;
@@ -546,8 +688,14 @@ fn texture_envelope(
             turbulence(rho[j] * s, rho[j] * c)
         })
     };
+    let mut env = vec![0.0_f64; n_theta];
     for j in 0..n_rho {
-        let env: Vec<f64> = (0..n_theta).map(|i| (sigma[j] * g[[i, j]]).exp()).collect();
+        if sigma[j] == 0.0 {
+            continue;
+        }
+        for i in 0..n_theta {
+            env[i] = (sigma[j] * g[[i, j]]).exp();
+        }
         let norm = (env.iter().map(|e| e * e).sum::<f64>() / n_theta as f64).sqrt();
         for i in 0..n_theta {
             let texture = field[[i, j]] - low[[i, j]];
@@ -1137,54 +1285,82 @@ impl HfieldModel {
         })
     }
 
+    /// Execute a single prepared crater H-field job (`Draw` or `Finish`), returning `(rim, field, rho_max)`.
+    pub fn execute_prepared_one(&self, item: &PreparedHfieldJob) -> Result<FinishedCraterHfield> {
+        match item {
+            PreparedHfieldJob::Draw { rho_max, job } => {
+                let spec = TextureSpec {
+                    params: job.params,
+                    floor_blend: None,
+                    ejecta_blend: job.ejecta_blend.view(),
+                    ejecta_rms: job.ejecta_rms.view(),
+                    envelope_sigma: job.envelope_sigma.view(),
+                };
+                let (rim, field) = self.draw_and_finish_one(
+                    &job.morphology_type,
+                    job.diameter,
+                    job.kmax,
+                    job.n_theta,
+                    &job.elements,
+                    job.draw_seed,
+                    job.rho.view(),
+                    &spec,
+                    job.tex_seed,
+                    job.relief,
+                )?;
+                Ok((rim, field, *rho_max))
+            }
+            PreparedHfieldJob::Finish {
+                rim, rho_max, job, ..
+            } => {
+                let spec = TextureSpec {
+                    params: job.params,
+                    floor_blend: job.floor_blend.as_ref().map(|a| a.view()),
+                    ejecta_blend: job.ejecta_blend.view(),
+                    ejecta_rms: job.ejecta_rms.view(),
+                    envelope_sigma: job.envelope_sigma.view(),
+                };
+                let mut field = finish_texture(job.x.view(), job.rho.view(), &spec, job.seed);
+                if job.relief != 1.0 {
+                    field.mapv_inplace(|v| v * job.relief);
+                }
+                Ok((rim.clone(), field, *rho_max))
+            }
+        }
+    }
+
     /// Execute a mixed batch of prepared crater H-field jobs in parallel via Rayon.
     pub fn execute_prepared_batch(
         &self,
         jobs: &[&PreparedHfieldJob],
     ) -> Result<Vec<FinishedCraterHfield>> {
         use rayon::prelude::*;
-        jobs.par_iter()
-            .map(|item| match item {
-                PreparedHfieldJob::Draw { rho_max, job } => {
-                    let spec = TextureSpec {
-                        params: job.params,
-                        floor_blend: None,
-                        ejecta_blend: job.ejecta_blend.view(),
-                        ejecta_rms: job.ejecta_rms.view(),
-                        envelope_sigma: job.envelope_sigma.view(),
-                    };
-                    let (rim, field) = self.draw_and_finish_one(
-                        &job.morphology_type,
-                        job.diameter,
-                        job.kmax,
-                        job.n_theta,
-                        &job.elements,
-                        job.draw_seed,
-                        job.rho.view(),
-                        &spec,
-                        job.tex_seed,
-                        job.relief,
-                    )?;
-                    Ok((rim, field, *rho_max))
-                }
-                PreparedHfieldJob::Finish {
-                    rim, rho_max, job, ..
-                } => {
-                    let spec = TextureSpec {
-                        params: job.params,
-                        floor_blend: job.floor_blend.as_ref().map(|a| a.view()),
-                        ejecta_blend: job.ejecta_blend.view(),
-                        ejecta_rms: job.ejecta_rms.view(),
-                        envelope_sigma: job.envelope_sigma.view(),
-                    };
-                    let mut field = finish_texture(job.x.view(), job.rho.view(), &spec, job.seed);
-                    if job.relief != 1.0 {
-                        field.mapv_inplace(|v| v * job.relief);
-                    }
-                    Ok((rim.clone(), field, *rho_max))
-                }
-            })
-            .collect()
+        if jobs.len() <= 1 {
+            jobs.iter()
+                .map(|item| self.execute_prepared_one(item))
+                .collect()
+        } else {
+            jobs.par_iter()
+                .map(|item| self.execute_prepared_one(item))
+                .collect()
+        }
+    }
+
+    /// Execute an optional slice of prepared crater H-field jobs in parallel via Rayon.
+    pub fn execute_prepared_optional_batch(
+        &self,
+        jobs: &[Option<&PreparedHfieldJob>],
+    ) -> Result<Vec<Option<FinishedCraterHfield>>> {
+        use rayon::prelude::*;
+        if jobs.len() <= 1 {
+            jobs.iter()
+                .map(|opt| opt.map(|j| self.execute_prepared_one(j)).transpose())
+                .collect()
+        } else {
+            jobs.par_iter()
+                .map(|opt| opt.map(|j| self.execute_prepared_one(j)).transpose())
+                .collect()
+        }
     }
 
     /// Draw the azimuthal `(radius_factor, height_factor)` variation of a multiring basin's ring scarp.
@@ -1455,15 +1631,13 @@ impl HfieldModel {
                 "rho length ({n_rho}) cannot be smaller than model field columns ({n_model_cols})"
             )));
         }
-        let full = if n_rho > n_model_cols {
-            let mut pad = Array2::<f64>::zeros((n_theta, n_rho));
-            pad.slice_mut(s![.., ..n_model_cols]).assign(&x_model);
-            pad
-        } else {
-            x_model
-        };
-        let low = broad_part(full.view(), WALL_FIELD_KMIN + 1);
-        let mut x_field = &full - &low;
+        let low_model = broad_part(x_model.view(), WALL_FIELD_KMIN + 1);
+        let mut x_field = Array2::<f64>::zeros((n_theta, n_rho));
+        for i in 0..n_theta {
+            for j in 0..n_model_cols {
+                x_field[[i, j]] = x_model[[i, j]] - low_model[[i, j]];
+            }
+        }
 
         let drawn = draw_wall_levels(rng, crater, lunar_diameter_eq, n_theta)?;
         let lowest = drawn
@@ -1474,12 +1648,12 @@ impl HfieldModel {
             rho.iter()
                 .map(|&r| cosine_step(r, lowest, lowest - FLOOR_FIELD_FADE)),
         );
-        for j in 0..n_rho {
+        for j in 0..n_model_cols {
             let fw = floor[j];
             if fw != 0.0 {
                 let keep = 1.0 - fw;
                 for i in 0..n_theta {
-                    x_field[[i, j]] = fw * full[[i, j]] + keep * x_field[[i, j]];
+                    x_field[[i, j]] = fw * x_model[[i, j]] + keep * x_field[[i, j]];
                 }
             }
         }

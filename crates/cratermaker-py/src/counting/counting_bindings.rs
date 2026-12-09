@@ -30,14 +30,17 @@ use cratermaker_core::counting::sfd::{
     resolve_diameters_from_columns as resolve_diameters_from_columns_rs,
 };
 use cratermaker_core::counting::{
-    CountingRegionView, TallyCraterInput, TallyExecutionCrater,
-    coalesce_crater_export_columns as coalesce_crater_export_columns_rs, execute_tally_ragged,
-    filter_diameters_in_cap as filter_diameters_in_cap_rs, select_crater_tag_and_interior_faces,
+    BatchCraterTagInput, CountingRegionView, FaceOneRingTopology, TallyCraterInput,
+    TallyExecutionCrater, apply_selected_batch_cookie_cutting,
+    coalesce_crater_export_columns as coalesce_crater_export_columns_rs,
+    collect_interior_existing_ids, execute_tally_ragged,
+    filter_diameters_in_cap as filter_diameters_in_cap_rs,
+    select_batch_crater_tag_and_interior_faces, select_crater_tag_and_interior_faces_1ring,
     tally_craters as tally_craters_rs,
 };
-use cratermaker_core::surface::GlobalConnectivity;
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
+use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PySequence, PySlice};
 use std::borrow::Cow;
@@ -228,7 +231,7 @@ pub const COUNTED_UNKNOWN: i8 = 2;
     frozen
 )]
 pub struct PyDepthCountModel {
-    inner: cratermaker_core::counting::depthcount::DepthCountModel,
+    pub(crate) inner: cratermaker_core::counting::depthcount::DepthCountModel,
 }
 
 #[pymethods]
@@ -293,11 +296,32 @@ impl PyDepthCountModel {
 
     /// Evaluate `(degradation_state, visibility)` for a single Python `Crater` object.
     fn evaluate_one(&self, crater: &Bound<'_, PyAny>) -> PyResult<(f64, f64)> {
-        let diameter: f64 = crater.getattr("diameter")?.extract()?;
+        let py = crater.py();
+        let fixed_opt = crater.getattr(intern!(py, "_fixed")).ok();
+        let diameter: f64 = match &fixed_opt {
+            Some(f) => match f.getattr(intern!(py, "diameter")) {
+                Ok(v) if !v.is_none() => v.extract()?,
+                _ => crater.getattr(intern!(py, "diameter"))?.extract()?,
+            },
+            None => crater.getattr(intern!(py, "diameter"))?.extract()?,
+        };
         let measured_d_over_d: Option<f64> =
             getattr_optional(crater, "measured_depth_to_diameter")?;
-        let initial_d_over_d: Option<f64> = getattr_optional(crater, "depth_to_diameter")?;
-        let mtype: Option<String> = getattr_optional(crater, "morphology_type")?;
+        let initial_d_over_d: Option<f64> = match &fixed_opt {
+            Some(f) => match getattr_optional::<f64>(f, "depth_to_diameter")? {
+                Some(v) => Some(v),
+                None => getattr_optional(crater, "depth_to_diameter")?,
+            },
+            None => getattr_optional(crater, "depth_to_diameter")?,
+        };
+        let mtype: Option<String> = match &fixed_opt {
+            Some(f) => match f.getattr(intern!(py, "morphology_type")) {
+                Ok(v) if !v.is_none() => Some(v.extract()?),
+                Ok(_) => None,
+                Err(_) => getattr_optional(crater, "morphology_type")?,
+            },
+            None => getattr_optional(crater, "morphology_type")?,
+        };
         let morphology = classify_counted_type(mtype.as_deref());
         let cc = CountedCrater {
             diameter,
@@ -305,8 +329,10 @@ impl PyDepthCountModel {
             initial_d_over_d: initial_d_over_d.filter(|v| !v.is_nan()),
             morphology,
         };
-        let (kd, kv) = self.inner.degradation_and_visibility_batch(&[cc]);
-        Ok((kd[0], kv[0]))
+        Ok((
+            self.inner.degradation_state(&cc),
+            self.inner.visibility(&cc),
+        ))
     }
 }
 
@@ -372,16 +398,60 @@ fn extract_opt_face_array<'py>(
     }
 }
 
-fn extract_tally_execution_crater(obj: &Bound<'_, PyAny>) -> PyResult<TallyExecutionCrater> {
-    let id: u64 = obj.getattr("id")?.extract()?;
+fn extract_crater_id_radius_diameter(crater: &Bound<'_, PyAny>) -> PyResult<(u64, f64, f64)> {
+    let py = crater.py();
+    if let Ok(fix_obj) = crater.getattr(intern!(py, "_fixed"))
+        && let (Ok(id_obj), Ok(r_obj)) = (
+            fix_obj.getattr(intern!(py, "id")),
+            fix_obj.getattr(intern!(py, "radius")),
+        )
+        && !id_obj.is_none()
+        && !r_obj.is_none()
+    {
+        let id: u64 = id_obj.extract()?;
+        let radius: f64 = r_obj.extract()?;
+        let diameter: f64 = match fix_obj.getattr(intern!(py, "diameter")) {
+            Ok(d_obj) if !d_obj.is_none() => d_obj.extract()?,
+            _ => 2.0 * radius,
+        };
+        return Ok((id, radius, diameter));
+    }
+    let id: u64 = crater.getattr(intern!(py, "id"))?.extract()?;
+    let radius: f64 = crater.getattr(intern!(py, "radius"))?.extract()?;
+    let diameter: f64 = getattr_optional(crater, "diameter")?.unwrap_or(2.0 * radius);
+    Ok((id, radius, diameter))
+}
+
+fn extract_crater_diameter(crater: &Bound<'_, PyAny>) -> PyResult<f64> {
+    let py = crater.py();
+    if let Ok(fix_obj) = crater.getattr(intern!(py, "_fixed"))
+        && let Ok(d_obj) = fix_obj.getattr(intern!(py, "diameter"))
+        && !d_obj.is_none()
+    {
+        return d_obj.extract();
+    }
+    crater.getattr(intern!(py, "diameter"))?.extract()
+}
+
+pub(crate) fn extract_tally_execution_crater(
+    obj: &Bound<'_, PyAny>,
+) -> PyResult<TallyExecutionCrater> {
+    let py = obj.py();
+    let fix_opt = obj.getattr(intern!(py, "_fixed")).ok();
+    let (id, radius, diameter) = extract_crater_id_radius_diameter(obj)?;
     let mut loc: Option<(f64, f64)> = None;
-    if let Ok(var_obj) = obj.getattr("_var") {
-        loc = getattr_optional(&var_obj, "_measured_location")?;
+    if let Ok(var_obj) = obj.getattr(intern!(py, "_var"))
+        && let Ok(mloc) = var_obj.getattr(intern!(py, "_measured_location"))
+        && !mloc.is_none()
+    {
+        loc = Some(mloc.extract()?);
     }
     if loc.is_none()
-        && let Ok(fix_obj) = obj.getattr("_fixed")
+        && let Some(ref fix_obj) = fix_opt
+        && let Ok(floc) = fix_obj.getattr(intern!(py, "location"))
+        && !floc.is_none()
     {
-        loc = getattr_optional(&fix_obj, "location")?;
+        loc = Some(floc.extract()?);
     }
     if loc.is_none() {
         loc = getattr_optional(obj, "measured_location")?.or(getattr_optional(obj, "location")?);
@@ -389,12 +459,34 @@ fn extract_tally_execution_crater(obj: &Bound<'_, PyAny>) -> PyResult<TallyExecu
     let (lon_deg, lat_deg) = loc.ok_or_else(|| {
         PyValueError::new_err("observed crater must define a (lon, lat) location")
     })?;
-    let radius: f64 = obj.getattr("radius")?.extract()?;
-    let diameter: f64 = getattr_optional(obj, "diameter")?.unwrap_or(2.0 * radius);
-    let mtype: Option<String> = getattr_optional(obj, "morphology_type")?;
+    let mtype: Option<String> = match &fix_opt {
+        Some(fix_obj) => match fix_obj.getattr(intern!(py, "morphology_type")) {
+            Ok(v) if !v.is_none() => Some(v.extract()?),
+            Ok(_) => None,
+            Err(_) => getattr_optional(obj, "morphology_type")?,
+        },
+        None => getattr_optional(obj, "morphology_type")?,
+    };
     let multiring = mtype.as_deref() == Some("multiring");
     let morphology = classify_counted_type(mtype.as_deref());
-    let initial_d_over_d: Option<f64> = getattr_optional(obj, "depth_to_diameter")?;
+    let initial_d_over_d: Option<f64> = match &fix_opt {
+        Some(fix_obj) => {
+            if let (Ok(rh), Ok(fe)) = (
+                fix_obj.getattr(intern!(py, "rim_height")),
+                fix_obj.getattr(intern!(py, "floor_elevation")),
+            ) && !rh.is_none()
+                && !fe.is_none()
+                && diameter > 0.0
+            {
+                let rh_f: f64 = rh.extract()?;
+                let fe_f: f64 = fe.extract()?;
+                Some((rh_f - fe_f) / diameter)
+            } else {
+                getattr_optional(obj, "depth_to_diameter")?
+            }
+        }
+        None => getattr_optional(obj, "depth_to_diameter")?,
+    };
 
     Ok(TallyExecutionCrater {
         id,
@@ -673,6 +765,27 @@ pub fn remove_crater_ids<'py>(
     Ok(())
 }
 
+fn resolve_or_create_crater_tags<'py>(
+    py: Python<'py>,
+    surface: &Bound<'py, PyAny>,
+    tally_long_name: &str,
+    crater_tags: Option<&Bound<'py, PyRaggedFaceData>>,
+) -> PyResult<Bound<'py, PyRaggedFaceData>> {
+    if let Some(tags) = crater_tags {
+        return Ok(tags.clone());
+    }
+    let ragged_map = surface.getattr(intern!(py, "ragged"))?;
+    if !ragged_map.contains("crater_id")? {
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("name", "crater_id")?;
+        kwargs.set_item("long_name", tally_long_name)?;
+        kwargs.set_item("tag", py.None())?;
+        surface.call_method("add_tag", (), Some(&kwargs))?;
+    }
+    let cid_any = ragged_map.get_item("crater_id")?;
+    Ok(cid_any.cast()?.clone())
+}
+
 /// Select `tag_faces` and `interior_faces`, push `crater.id` onto `crater_tags`, and cookie-cut smaller
 /// overlapped craters in `observed_dict` / `tagged_faces_dict` in a single Rust call.
 #[pyfunction]
@@ -682,23 +795,25 @@ pub fn remove_crater_ids<'py>(
     face_distance,
     region_radius,
     min_faces,
-    face_edge_connectivity,
     face_node_connectivity,
-    face_face_connectivity,
     node_face_connectivity,
-    edge_face_connectivity,
-    edge_node_connectivity,
     n_face,
     n_node,
-    n_edge,
     fill_value,
     surface,
     tally_long_name,
     observed_dict,
     tagged_faces_dict,
     is_local_face=None,
+    crater_tags=None,
+    *,
+    face_edge_connectivity=None,
+    face_face_connectivity=None,
+    edge_face_connectivity=None,
+    edge_node_connectivity=None,
+    n_edge=0,
 ))]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, unused_variables)]
 pub fn tag_and_cookie_cut_crater<'py>(
     py: Python<'py>,
     crater: &Bound<'py, PyAny>,
@@ -706,25 +821,24 @@ pub fn tag_and_cookie_cut_crater<'py>(
     face_distance: PyReadonlyArray1<'py, f64>,
     region_radius: f64,
     min_faces: usize,
-    face_edge_connectivity: PyReadonlyArray2<'py, i64>,
     face_node_connectivity: PyReadonlyArray2<'py, i64>,
-    face_face_connectivity: PyReadonlyArray2<'py, i64>,
     node_face_connectivity: PyReadonlyArray2<'py, i64>,
-    edge_face_connectivity: PyReadonlyArray2<'py, i64>,
-    edge_node_connectivity: PyReadonlyArray2<'py, i64>,
     n_face: usize,
     n_node: usize,
-    n_edge: usize,
     fill_value: i64,
     surface: &Bound<'py, PyAny>,
     tally_long_name: &str,
     observed_dict: &Bound<'py, PyDict>,
     tagged_faces_dict: &Bound<'py, PyDict>,
     is_local_face: Option<PyReadonlyArray1<'py, bool>>,
+    crater_tags: Option<&Bound<'py, PyRaggedFaceData>>,
+    face_edge_connectivity: Option<PyReadonlyArray2<'py, i64>>,
+    face_face_connectivity: Option<PyReadonlyArray2<'py, i64>>,
+    edge_face_connectivity: Option<PyReadonlyArray2<'py, i64>>,
+    edge_node_connectivity: Option<PyReadonlyArray2<'py, i64>>,
+    n_edge: usize,
 ) -> PyResult<bool> {
-    let crater_id: u64 = crater.getattr("id")?.extract()?;
-    let crater_radius: f64 = crater.getattr("radius")?.extract()?;
-    let crater_diameter: f64 = getattr_optional(crater, "diameter")?.unwrap_or(2.0 * crater_radius);
+    let (crater_id, crater_radius, crater_diameter) = extract_crater_id_radius_diameter(crater)?;
 
     let base_ro: Option<PyReadonlyArray1<'py, i64>> =
         if base_face_indices.is_instance_of::<PySlice>() {
@@ -744,28 +858,23 @@ pub fn tag_and_cookie_cut_crater<'py>(
         None => None,
     };
 
-    let global = GlobalConnectivity {
-        face_edge: face_edge_connectivity.as_array(),
+    let topology = FaceOneRingTopology {
         face_node: face_node_connectivity.as_array(),
-        face_face: face_face_connectivity.as_array(),
         node_face: node_face_connectivity.as_array(),
-        edge_face: edge_face_connectivity.as_array(),
-        edge_node: edge_node_connectivity.as_array(),
         n_face,
         n_node,
-        n_edge,
         fill_value,
     };
 
     let selected = py
         .detach(|| {
-            select_crater_tag_and_interior_faces(
+            select_crater_tag_and_interior_faces_1ring(
                 &base_cow,
                 fd_slice,
                 region_radius,
                 crater_radius,
                 min_faces,
-                &global,
+                &topology,
                 local_slice,
             )
         })
@@ -775,16 +884,7 @@ pub fn tag_and_cookie_cut_crater<'py>(
         return Ok(false);
     };
 
-    let ragged_map = surface.getattr("ragged")?;
-    if !ragged_map.contains("crater_id")? {
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("name", "crater_id")?;
-        kwargs.set_item("long_name", tally_long_name)?;
-        kwargs.set_item("tag", py.None())?;
-        surface.call_method("add_tag", (), Some(&kwargs))?;
-    }
-    let cid_any = ragged_map.get_item("crater_id")?;
-    let cid_rdata: &Bound<'py, PyRaggedFaceData> = cid_any.cast()?;
+    let cid_rdata = resolve_or_create_crater_tags(py, surface, tally_long_name, crater_tags)?;
     let mut tags_borrow = cid_rdata.try_borrow_mut()?;
 
     let tag_usize: Vec<usize> = tag_faces.iter().map(|&f| f as usize).collect();
@@ -810,7 +910,7 @@ pub fn tag_and_cookie_cut_crater<'py>(
                     continue;
                 }
                 if let Some(obs) = observed_dict.get_item(uid)? {
-                    let obs_d: f64 = obs.getattr("diameter")?.extract()?;
+                    let obs_d = extract_crater_diameter(&obs)?;
                     if obs_d < crater_diameter {
                         removes.push(uid);
                     }
@@ -844,6 +944,194 @@ pub fn tag_and_cookie_cut_crater<'py>(
     }
 
     Ok(true)
+}
+
+/// Batched emplacement tagging and sequential size-gated cookie-cutting in a single FFI call.
+///
+/// Computes 1-ring `tag_faces` and `interior_faces` across the batch inside `py.detach` (parallelized
+/// via Rayon when `>= 4` craters), queries `observed_dict` / `tagged_faces_dict` ONLY for the few
+/// pre-existing crater IDs actually present on `interior_faces`, runs sequential cookie-cutting in Rust
+/// without holding the GIL, and synchronizes `observed_dict` and `tagged_faces_dict`.
+///
+/// Returns the number of craters in `craters` that qualified for tagging (`>= min_faces`).
+#[pyfunction]
+#[pyo3(signature = (
+    craters,
+    base_face_indices_list,
+    face_distance_list,
+    region_radii,
+    min_faces,
+    face_node_connectivity,
+    node_face_connectivity,
+    n_face,
+    n_node,
+    fill_value,
+    surface,
+    tally_long_name,
+    observed_dict,
+    tagged_faces_dict,
+    is_local_face=None,
+    crater_tags=None,
+))]
+#[allow(clippy::too_many_arguments)]
+pub fn tag_and_cookie_cut_craters_batch<'py>(
+    py: Python<'py>,
+    craters: &Bound<'py, PySequence>,
+    base_face_indices_list: &Bound<'py, PySequence>,
+    face_distance_list: &Bound<'py, PySequence>,
+    region_radii: Vec<f64>,
+    min_faces: usize,
+    face_node_connectivity: PyReadonlyArray2<'py, i64>,
+    node_face_connectivity: PyReadonlyArray2<'py, i64>,
+    n_face: usize,
+    n_node: usize,
+    fill_value: i64,
+    surface: &Bound<'py, PyAny>,
+    tally_long_name: &str,
+    observed_dict: &Bound<'py, PyDict>,
+    tagged_faces_dict: &Bound<'py, PyDict>,
+    is_local_face: Option<PyReadonlyArray1<'py, bool>>,
+    crater_tags: Option<&Bound<'py, PyRaggedFaceData>>,
+) -> PyResult<usize> {
+    let m = craters.len()?;
+    if m == 0 {
+        return Ok(0);
+    }
+    if base_face_indices_list.len()? != m
+        || face_distance_list.len()? != m
+        || region_radii.len() != m
+    {
+        return Err(PyValueError::new_err(
+            "craters, base_face_indices_list, face_distance_list, and region_radii must have equal length",
+        ));
+    }
+
+    let mut crater_objs: Vec<Bound<'py, PyAny>> = Vec::with_capacity(m);
+    let mut ids_rads_diams: Vec<(u64, f64, f64)> = Vec::with_capacity(m);
+    let mut base_ro_list: Vec<Option<PyReadonlyArray1<'py, i64>>> = Vec::with_capacity(m);
+    let mut base_owned_list: Vec<Vec<i64>> = Vec::with_capacity(m);
+    let mut fd_ro_list: Vec<PyReadonlyArray1<'py, f64>> = Vec::with_capacity(m);
+
+    for k in 0..m {
+        let c_obj = craters.get_item(k)?;
+        ids_rads_diams.push(extract_crater_id_radius_diameter(&c_obj)?);
+        crater_objs.push(c_obj);
+
+        let bf_obj = base_face_indices_list.get_item(k)?;
+        if !bf_obj.is_instance_of::<PySlice>()
+            && let Ok(ro) = bf_obj.extract::<PyReadonlyArray1<'py, i64>>()
+        {
+            base_ro_list.push(Some(ro));
+            base_owned_list.push(Vec::new());
+        } else {
+            base_owned_list.push(extract_slice_or_i64_array(&bf_obj, n_face)?);
+            base_ro_list.push(None);
+        }
+
+        let fd_obj = face_distance_list.get_item(k)?;
+        fd_ro_list.push(fd_obj.extract::<PyReadonlyArray1<'py, f64>>()?);
+    }
+
+    let mut inputs: Vec<BatchCraterTagInput<'_>> = Vec::with_capacity(m);
+    for k in 0..m {
+        let (crater_id, crater_radius, crater_diameter) = ids_rads_diams[k];
+        let base_faces: &[i64] = match &base_ro_list[k] {
+            Some(ro) => ro.as_slice()?,
+            None => base_owned_list[k].as_slice(),
+        };
+        let face_distance = fd_ro_list[k].as_slice()?;
+        inputs.push(BatchCraterTagInput {
+            crater_id,
+            crater_radius,
+            crater_diameter,
+            base_faces,
+            face_distance,
+            region_radius: region_radii[k],
+        });
+    }
+
+    let local_slice = match &is_local_face {
+        Some(a) => Some(a.as_slice()?),
+        None => None,
+    };
+    let topology = FaceOneRingTopology {
+        face_node: face_node_connectivity.as_array(),
+        node_face: node_face_connectivity.as_array(),
+        n_face,
+        n_node,
+        fill_value,
+    };
+
+    let selected = py
+        .detach(|| {
+            select_batch_crater_tag_and_interior_faces(&inputs, min_faces, &topology, local_slice)
+        })
+        .map_err(to_py_err)?;
+
+    let n_tagged = selected.iter().filter(|s| s.is_some()).count();
+    if n_tagged == 0 {
+        return Ok(0);
+    }
+
+    let cid_rdata = resolve_or_create_crater_tags(py, surface, tally_long_name, crater_tags)?;
+    let mut tags_borrow = cid_rdata.try_borrow_mut()?;
+
+    let preexisting_ids =
+        collect_interior_existing_ids(&tags_borrow.inner, &selected).map_err(to_py_err)?;
+
+    let mut obs_diameters: Vec<(u64, f64)> = Vec::with_capacity(preexisting_ids.len());
+    let mut known_tag_faces: Vec<(u64, Vec<usize>)> = Vec::new();
+
+    if !preexisting_ids.is_empty() {
+        let max_batch_diam = inputs
+            .iter()
+            .zip(selected.iter())
+            .filter_map(|(inp, sel)| sel.as_ref().map(|_| inp.crater_diameter))
+            .fold(0.0_f64, f64::max);
+        for uid in preexisting_ids {
+            if let Some(obs) = observed_dict.get_item(uid)? {
+                let obs_d = extract_crater_diameter(&obs)?;
+                obs_diameters.push((uid, obs_d));
+                if obs_d < max_batch_diam
+                    && let Some(tf_obj) = tagged_faces_dict.get_item(uid)?
+                {
+                    let tf_arr: PyReadonlyArray1<'_, i64> = tf_obj.extract()?;
+                    known_tag_faces.push((uid, extract_usize_indices(&tf_arr)?));
+                }
+            }
+        }
+    }
+
+    let tags_inner = &mut tags_borrow.inner;
+    let mut outcome = py
+        .detach(|| {
+            apply_selected_batch_cookie_cutting(
+                &inputs,
+                selected,
+                tags_inner,
+                &obs_diameters,
+                known_tag_faces,
+            )
+        })
+        .map_err(to_py_err)?;
+    drop(tags_borrow);
+
+    for &rem_id in &outcome.completely_removed_ids {
+        let _ = observed_dict.del_item(rem_id);
+        let _ = tagged_faces_dict.del_item(rem_id);
+    }
+    for k in 0..m {
+        if outcome.survived_in_batch[k]
+            && let Some(tag_faces) = outcome.tag_faces_per_crater[k].take()
+        {
+            let cid = inputs[k].crater_id;
+            let tag_arr = PyArray1::from_vec(py, tag_faces);
+            tagged_faces_dict.set_item(cid, &tag_arr)?;
+            observed_dict.set_item(cid, &crater_objs[k])?;
+        }
+    }
+
+    Ok(n_tagged)
 }
 
 fn sfd_data_to_dict<'py>(py: Python<'py>, data: SfdData) -> PyResult<Bound<'py, PyDict>> {

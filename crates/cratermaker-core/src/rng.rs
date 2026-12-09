@@ -9,7 +9,9 @@ use rand::{Rng, RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use rand_distr::weighted::WeightedIndex;
 use rand_distr::{Distribution, Poisson, StandardNormal};
+use std::collections::HashMap;
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
+use std::fmt::Write as _;
 
 /// The generator type of a simulation.
 pub type SimRng = ChaCha8Rng;
@@ -31,7 +33,11 @@ pub struct RngState {
 impl RngState {
     /// Encode the 32-byte key as a 64-character lowercase hexadecimal string.
     pub fn seed_hex(&self) -> String {
-        self.seed.iter().map(|b| format!("{b:02x}")).collect()
+        let mut out = String::with_capacity(64);
+        for b in &self.seed {
+            let _ = write!(&mut out, "{b:02x}");
+        }
+        out
     }
 
     /// Reconstruct an [`RngState`] from a 64-character hexadecimal seed, stream index, and word position.
@@ -275,6 +281,25 @@ pub fn integer<R: Rng + ?Sized>(rng: &mut R, low: i128, high: i128) -> Result<i6
     Ok(rng.random_range(low..high) as i64)
 }
 
+/// Draw `n` uniform integers in `[low, high)` (validated once upfront, preserving exact `integer` draw order).
+pub fn integers<R: Rng + ?Sized>(rng: &mut R, low: i128, high: i128, n: usize) -> Result<Vec<i64>> {
+    if high <= low {
+        return Err(CratermakerError::InvalidInput(format!(
+            "integer range is empty: low={low}, high={high}"
+        )));
+    }
+    if low < i64::MIN as i128 || high - 1 > i64::MAX as i128 {
+        return Err(CratermakerError::InvalidInput(format!(
+            "integer range [{low}, {high}) does not fit in i64"
+        )));
+    }
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        out.push(rng.random_range(low..high) as i64);
+    }
+    Ok(out)
+}
+
 /// A Poisson deviate with mean `lam` (0 when `lam` is 0).
 pub fn poisson<R: Rng + ?Sized>(rng: &mut R, lam: f64) -> Result<u64> {
     if lam == 0.0 {
@@ -283,6 +308,20 @@ pub fn poisson<R: Rng + ?Sized>(rng: &mut R, lam: f64) -> Result<u64> {
     let dist = Poisson::new(lam)
         .map_err(|e| CratermakerError::InvalidInput(format!("invalid Poisson mean {lam}: {e}")))?;
     Ok(dist.sample(rng) as u64)
+}
+
+/// Draw `n` Poisson deviates with constant mean `lam`, constructing [`Poisson`] only once.
+pub fn poissons<R: Rng + ?Sized>(rng: &mut R, lam: f64, n: usize) -> Result<Vec<u64>> {
+    if lam == 0.0 {
+        return Ok(vec![0; n]);
+    }
+    let dist = Poisson::new(lam)
+        .map_err(|e| CratermakerError::InvalidInput(format!("invalid Poisson mean {lam}: {e}")))?;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        out.push(dist.sample(rng) as u64);
+    }
+    Ok(out)
 }
 
 /// Build a discrete weighted index distribution (`rand_distr::weighted::WeightedIndex`) from non-negative finite weights.
@@ -307,11 +346,27 @@ pub fn sample_weighted<R: Rng + ?Sized>(rng: &mut R, dist: &WeightedIndex<f64>) 
     dist.sample(rng)
 }
 
-/// Draw `count` indices in `[0, n)`, either uniformly (`weights = None`) or weighted by `weights`.
+/// Draw `count` indices in `[0, n)` with replacement, either uniformly (`weights = None`) or weighted by `weights`.
 pub fn choice_indices<R: Rng + ?Sized>(
     rng: &mut R,
     n: usize,
     count: usize,
+    weights: Option<&[f64]>,
+) -> Result<Vec<i64>> {
+    choice_indices_with_replace(rng, n, count, true, weights)
+}
+
+/// Draw `count` indices in `[0, n)`, with or without replacement, either uniformly (`weights = None`) or weighted by `weights`.
+///
+/// Without replacement:
+/// * Uniform (`weights = None`) uses partial Fisher-Yates swaps drawing `integer(rng, i, n)` for `i in 0..count`.
+/// * Weighted (`weights = Some(w)`) uses the Efraimidis & Spirakis (2006) exponential race `-ln(1 - u) / w_i` over
+///   strictly positive weights with a stable sort.
+pub fn choice_indices_with_replace<R: Rng + ?Sized>(
+    rng: &mut R,
+    n: usize,
+    count: usize,
+    replace: bool,
     weights: Option<&[f64]>,
 ) -> Result<Vec<i64>> {
     if n == 0 {
@@ -319,19 +374,97 @@ pub fn choice_indices<R: Rng + ?Sized>(
             "cannot choose from an empty population".into(),
         ));
     }
+    if replace {
+        return match weights {
+            None => integers(rng, 0, n as i128, count),
+            Some(w) => {
+                if w.len() != n {
+                    return Err(CratermakerError::DimensionMismatch(format!(
+                        "weights slice has {} entries, expected {n}",
+                        w.len()
+                    )));
+                }
+                let sampler = weighted_sampler(w)?;
+                Ok((0..count)
+                    .map(|_| sample_weighted(rng, &sampler) as i64)
+                    .collect())
+            }
+        };
+    }
+
     match weights {
-        None => (0..count).map(|_| integer(rng, 0, n as i128)).collect(),
+        None => {
+            if count > n {
+                return Err(CratermakerError::InvalidInput(
+                    "Cannot take a larger sample than population when 'replace=False'".into(),
+                ));
+            }
+            if n as i128 > i64::MAX as i128 + 1 {
+                return Err(CratermakerError::InvalidInput(format!(
+                    "population size {n} does not fit in i64"
+                )));
+            }
+            let mut draws = Vec::with_capacity(count);
+            if n <= 4096 || count.saturating_mul(8) >= n {
+                let mut pool: Vec<i64> = (0..n as i64).collect();
+                for i in 0..count {
+                    let j = rng.random_range(i as i128..n as i128) as usize;
+                    let vj = pool[j];
+                    pool[j] = pool[i];
+                    draws.push(vj);
+                }
+            } else {
+                let mut swaps: HashMap<usize, i64> = HashMap::with_capacity(count);
+                for i in 0..count {
+                    let j = rng.random_range(i as i128..n as i128) as usize;
+                    let vi = swaps.get(&i).copied().unwrap_or(i as i64);
+                    let vj = swaps.get(&j).copied().unwrap_or(j as i64);
+                    swaps.insert(j, vi);
+                    draws.push(vj);
+                }
+            }
+            Ok(draws)
+        }
         Some(w) => {
             if w.len() != n {
                 return Err(CratermakerError::DimensionMismatch(format!(
-                    "weights slice has {} entries, expected {n}",
+                    "p has {} entries, expected {n}",
                     w.len()
                 )));
             }
-            let sampler = weighted_sampler(w)?;
-            Ok((0..count)
-                .map(|_| sample_weighted(rng, &sampler) as i64)
-                .collect())
+            if w.iter().any(|x| !(x.is_finite() && *x >= 0.0)) {
+                return Err(CratermakerError::InvalidInput(
+                    "weights must be finite and non-negative".into(),
+                ));
+            }
+            let pos_idx: Vec<usize> = w
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &wi)| (wi > 0.0).then_some(i))
+                .collect();
+            if pos_idx.is_empty() {
+                return Err(CratermakerError::InvalidInput(
+                    "weights must not all be zero".into(),
+                ));
+            }
+            if count > pos_idx.len() {
+                return Err(CratermakerError::InvalidInput(
+                    "Cannot take a larger sample than non-zero weights when 'replace=False'".into(),
+                ));
+            }
+            if count == 0 {
+                return Ok(Vec::new());
+            }
+            let mut keyed: Vec<(f64, i64)> = pos_idx
+                .into_iter()
+                .map(|idx| {
+                    let u = random(rng);
+                    let key = -(-u).ln_1p() / w[idx];
+                    (key, idx as i64)
+                })
+                .collect();
+            keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
+            Ok(keyed.into_iter().take(count).map(|(_, idx)| idx).collect())
         }
     }
 }
@@ -429,5 +562,38 @@ mod tests {
             .map(|_| truncated_normal(&mut rng_b, 2.0, 0.5, 2.5, 4.0).unwrap())
             .collect();
         assert_eq!(batch, scalar);
+    }
+
+    #[test]
+    fn batch_poissons_and_choice_without_replacement_match_scalar_sequences() {
+        let mut rng_a = new_rng(Some(555), 0);
+        let mut rng_b = new_rng(Some(555), 0);
+        let p_batch = poissons(&mut rng_a, 3.7, 64).unwrap();
+        let p_scalar: Vec<u64> = (0..64).map(|_| poisson(&mut rng_b, 3.7).unwrap()).collect();
+        assert_eq!(p_batch, p_scalar);
+
+        // Dense and sparse Fisher-Yates paths produce the exact same sequence
+        let mut rng_dense = new_rng(Some(901), 0);
+        let mut rng_sparse = new_rng(Some(901), 0);
+        let d_draws = choice_indices_with_replace(&mut rng_dense, 5000, 10, false, None).unwrap();
+        let mut swaps: HashMap<usize, i64> = HashMap::new();
+        let mut expected = Vec::with_capacity(10);
+        for i in 0..10 {
+            let j = integer(&mut rng_sparse, i as i128, 5000).unwrap() as usize;
+            let vi = swaps.get(&i).copied().unwrap_or(i as i64);
+            let vj = swaps.get(&j).copied().unwrap_or(j as i64);
+            swaps.insert(j, vi);
+            expected.push(vj);
+        }
+        assert_eq!(d_draws, expected);
+
+        // Weighted without replacement
+        let mut rng_w = new_rng(Some(777), 0);
+        let w_draws =
+            choice_indices_with_replace(&mut rng_w, 4, 2, false, Some(&[0.0, 1.0, 2.0, 7.0]))
+                .unwrap();
+        assert_eq!(w_draws.len(), 2);
+        assert_ne!(w_draws[0], w_draws[1]);
+        assert!(!w_draws.contains(&0));
     }
 }

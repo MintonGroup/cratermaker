@@ -12,15 +12,11 @@ use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::properties::WriterProperties;
-use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::path::Path;
 use std::sync::Arc;
-
-/// `(dynamic_column_names, id_to_cell_values)` reconstructed for an observed interval.
-pub(super) type ObservedEvolvingRows = (Vec<String>, FxHashMap<u64, Vec<CellValue>>);
 
 /// A typed nullable column value for crater tables.
 #[derive(Clone, Debug)]
@@ -160,6 +156,16 @@ impl ColData {
         }
     }
 
+    pub(super) fn with_capacity(kind: ColKind, cap: usize) -> Self {
+        match kind {
+            ColKind::F64 => ColData::F64(Vec::with_capacity(cap)),
+            ColKind::I64 => ColData::I64(Vec::with_capacity(cap)),
+            ColKind::U64 => ColData::U64(Vec::with_capacity(cap)),
+            ColKind::Bool => ColData::Bool(Vec::with_capacity(cap)),
+            ColKind::Str => ColData::Str(Vec::with_capacity(cap)),
+        }
+    }
+
     pub(super) fn new_nulls(kind: ColKind, n: usize) -> Self {
         match kind {
             ColKind::F64 => ColData::F64(vec![None; n]),
@@ -180,6 +186,36 @@ impl ColData {
         }
     }
 
+    pub(super) fn extend_nulls(&mut self, n: usize) {
+        if n == 0 {
+            return;
+        }
+        match self {
+            ColData::F64(v) => v.resize(v.len() + n, None),
+            ColData::I64(v) => v.resize(v.len() + n, None),
+            ColData::U64(v) => v.resize(v.len() + n, None),
+            ColData::Bool(v) => v.resize(v.len() + n, None),
+            ColData::Str(v) => v.resize(v.len() + n, None),
+        }
+    }
+
+    /// Compare `self[idx]` with `other[other_idx]` bitwise without allocating [`CellValue`]s.
+    #[inline]
+    pub(super) fn cell_bit_eq(&self, idx: usize, other: &ColData, other_idx: usize) -> bool {
+        match (self, other) {
+            (ColData::F64(a), ColData::F64(b)) => match (a[idx], b[other_idx]) {
+                (Some(x), Some(y)) => x.to_bits() == y.to_bits(),
+                (None, None) => true,
+                _ => false,
+            },
+            (ColData::I64(a), ColData::I64(b)) => a[idx] == b[other_idx],
+            (ColData::U64(a), ColData::U64(b)) => a[idx] == b[other_idx],
+            (ColData::Bool(a), ColData::Bool(b)) => a[idx] == b[other_idx],
+            (ColData::Str(a), ColData::Str(b)) => a[idx] == b[other_idx],
+            _ => false,
+        }
+    }
+
     pub(super) fn push_from(&mut self, other: &ColData, idx: usize) -> Result<()> {
         match (self, other) {
             (ColData::F64(dst), ColData::F64(src)) => dst.push(src[idx]),
@@ -189,6 +225,22 @@ impl ColData {
             (ColData::Str(dst), ColData::Str(src)) => dst.push(src[idx].clone()),
             (ColData::F64(dst), ColData::I64(src)) => dst.push(src[idx].map(|x| x as f64)),
             (ColData::F64(dst), ColData::U64(src)) => dst.push(src[idx].map(|x| x as f64)),
+            (ColData::I64(dst), ColData::F64(src)) => match src[idx] {
+                None => dst.push(None),
+                Some(f)
+                    if f.is_finite()
+                        && f.fract() == 0.0
+                        && f >= i64::MIN as f64
+                        && f < 9_223_372_036_854_775_808.0 =>
+                {
+                    dst.push(Some(f as i64));
+                }
+                Some(f) => {
+                    return Err(CratermakerError::InvalidInput(format!(
+                        "Cannot losslessly convert float {f} to Int64 column"
+                    )));
+                }
+            },
             (dst, src) => {
                 return Err(CratermakerError::InvalidInput(format!(
                     "Column type mismatch: expected {:?}, got {:?}",
@@ -200,7 +252,7 @@ impl ColData {
         Ok(())
     }
 
-    fn extend_from(&mut self, other: &ColData) -> Result<()> {
+    pub(super) fn extend_from(&mut self, other: &ColData) -> Result<()> {
         match (self, other) {
             (ColData::F64(dst), ColData::F64(src)) => dst.extend_from_slice(src),
             (ColData::I64(dst), ColData::I64(src)) => dst.extend_from_slice(src),
@@ -212,6 +264,106 @@ impl ColData {
             }
             (ColData::F64(dst), ColData::U64(src)) => {
                 dst.extend(src.iter().map(|x| x.map(|n| n as f64)))
+            }
+            (ColData::I64(dst), ColData::F64(src)) => {
+                dst.reserve(src.len());
+                for &v in src {
+                    match v {
+                        None => dst.push(None),
+                        Some(f)
+                            if f.is_finite()
+                                && f.fract() == 0.0
+                                && f >= i64::MIN as f64
+                                && f < 9_223_372_036_854_775_808.0 =>
+                        {
+                            dst.push(Some(f as i64));
+                        }
+                        Some(f) => {
+                            return Err(CratermakerError::InvalidInput(format!(
+                                "Cannot losslessly convert float {f} to Int64 column"
+                            )));
+                        }
+                    }
+                }
+            }
+            (dst, src) => {
+                return Err(CratermakerError::InvalidInput(format!(
+                    "Column type mismatch: expected {:?}, got {:?}",
+                    dst.kind(),
+                    src.kind()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn extend_from_indices(&mut self, other: &ColData, indices: &[usize]) -> Result<()> {
+        if indices.is_empty() {
+            return Ok(());
+        }
+        match (self, other) {
+            (ColData::F64(dst), ColData::F64(src)) => {
+                dst.reserve(indices.len());
+                for &i in indices {
+                    dst.push(src[i]);
+                }
+            }
+            (ColData::I64(dst), ColData::I64(src)) => {
+                dst.reserve(indices.len());
+                for &i in indices {
+                    dst.push(src[i]);
+                }
+            }
+            (ColData::U64(dst), ColData::U64(src)) => {
+                dst.reserve(indices.len());
+                for &i in indices {
+                    dst.push(src[i]);
+                }
+            }
+            (ColData::Bool(dst), ColData::Bool(src)) => {
+                dst.reserve(indices.len());
+                for &i in indices {
+                    dst.push(src[i]);
+                }
+            }
+            (ColData::Str(dst), ColData::Str(src)) => {
+                dst.reserve(indices.len());
+                for &i in indices {
+                    dst.push(src[i].clone());
+                }
+            }
+            (ColData::F64(dst), ColData::I64(src)) => {
+                dst.reserve(indices.len());
+                for &i in indices {
+                    dst.push(src[i].map(|n| n as f64));
+                }
+            }
+            (ColData::F64(dst), ColData::U64(src)) => {
+                dst.reserve(indices.len());
+                for &i in indices {
+                    dst.push(src[i].map(|n| n as f64));
+                }
+            }
+            (ColData::I64(dst), ColData::F64(src)) => {
+                dst.reserve(indices.len());
+                for &i in indices {
+                    match src[i] {
+                        None => dst.push(None),
+                        Some(f)
+                            if f.is_finite()
+                                && f.fract() == 0.0
+                                && f >= i64::MIN as f64
+                                && f < 9_223_372_036_854_775_808.0 =>
+                        {
+                            dst.push(Some(f as i64));
+                        }
+                        Some(f) => {
+                            return Err(CratermakerError::InvalidInput(format!(
+                                "Cannot losslessly convert float {f} to Int64 column"
+                            )));
+                        }
+                    }
+                }
             }
             (dst, src) => {
                 return Err(CratermakerError::InvalidInput(format!(
@@ -404,27 +556,62 @@ impl ColumnarCatalog {
             .collect()
     }
 
-    pub(super) fn append_row_from_table(
-        &mut self,
-        id: u64,
-        interval_emplaced: i64,
-        tbl: &CraterTable,
-        row_idx: usize,
-    ) -> Result<()> {
+    /// Bulk column-major append of an entire [`CraterTable`] (`extend_from_slice` per column).
+    pub(super) fn append_table(&mut self, interval_emplaced: i64, tbl: &CraterTable) -> Result<()> {
+        if tbl.is_empty() {
+            return Ok(());
+        }
         let cur_len = self.ids.len();
-        // Ensure any new columns in `tbl` exist in `self.columns` backfilled with nulls
+        let n = tbl.len();
         for (k, col) in &tbl.columns {
             self.columns
                 .entry(k.clone())
                 .or_insert_with(|| ColData::new_nulls(col.kind(), cur_len));
         }
-        self.ids.push(id);
-        self.interval_emplaced.push(interval_emplaced);
+        self.ids.extend_from_slice(&tbl.ids);
+        self.interval_emplaced
+            .resize(cur_len + n, interval_emplaced);
         for (k, dst_col) in &mut self.columns {
             if let Some(src_col) = tbl.columns.get(k) {
-                dst_col.push_from(src_col, row_idx)?;
+                dst_col.extend_from(src_col)?;
             } else {
-                dst_col.push_null();
+                dst_col.extend_nulls(n);
+            }
+        }
+        Ok(())
+    }
+
+    /// Column-major gather append of `indices` from `tbl` (one map lookup per column, zero per-row lookups).
+    pub(super) fn append_rows_by_indices(
+        &mut self,
+        interval_emplaced: i64,
+        tbl: &CraterTable,
+        indices: &[usize],
+    ) -> Result<()> {
+        if indices.is_empty() {
+            return Ok(());
+        }
+        if indices.len() == tbl.len() && indices.iter().enumerate().all(|(a, &b)| a == b) {
+            return self.append_table(interval_emplaced, tbl);
+        }
+        let cur_len = self.ids.len();
+        let m = indices.len();
+        for (k, col) in &tbl.columns {
+            self.columns
+                .entry(k.clone())
+                .or_insert_with(|| ColData::new_nulls(col.kind(), cur_len));
+        }
+        self.ids.reserve(m);
+        for &ri in indices {
+            self.ids.push(tbl.ids[ri]);
+        }
+        self.interval_emplaced
+            .resize(cur_len + m, interval_emplaced);
+        for (k, dst_col) in &mut self.columns {
+            if let Some(src_col) = tbl.columns.get(k) {
+                dst_col.extend_from_indices(src_col, indices)?;
+            } else {
+                dst_col.extend_nulls(m);
             }
         }
         Ok(())
@@ -477,41 +664,92 @@ impl ColumnarObservedLog {
             .collect()
     }
 
-    pub(super) fn append_active_row(
+    /// Bulk column-major append of all active rows (`extend_from_slice` per dynamic column).
+    /// `dyn_cols` must be sorted ascending by column name (as produced by `BTreeMap::iter`).
+    pub(super) fn append_active_all(
         &mut self,
         interval: i64,
-        id: u64,
         is_keyframe: bool,
+        ids: &[u64],
         dyn_cols: &[(&String, &ColData)],
-        row_idx: usize,
     ) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
         let cur_len = self.ids.len();
+        let n = ids.len();
         for &(k, col) in dyn_cols {
             self.columns
                 .entry(k.clone())
                 .or_insert_with(|| ColData::new_nulls(col.kind(), cur_len));
         }
-        self.intervals.push(interval);
-        self.ids.push(id);
-        self.is_keyframe.push(is_keyframe);
-        self.is_removed.push(false);
+        self.intervals.resize(cur_len + n, interval);
+        self.ids.extend_from_slice(ids);
+        self.is_keyframe.resize(cur_len + n, is_keyframe);
+        self.is_removed.resize(cur_len + n, false);
         for (k, dst_col) in &mut self.columns {
-            if let Some(&(_, src_col)) = dyn_cols.iter().find(|&&(dk, _)| dk == k) {
-                dst_col.push_from(src_col, row_idx)?;
+            if let Ok(pos) = dyn_cols.binary_search_by(|&(dk, _)| dk.as_str().cmp(k.as_str())) {
+                dst_col.extend_from(dyn_cols[pos].1)?;
             } else {
-                dst_col.push_null();
+                dst_col.extend_nulls(n);
             }
         }
         Ok(())
     }
 
-    pub(super) fn append_tombstone(&mut self, interval: i64, id: u64) {
-        self.intervals.push(interval);
-        self.ids.push(id);
-        self.is_keyframe.push(false);
-        self.is_removed.push(true);
+    /// Column-major gather append of `indices` into the observed delta log.
+    /// `dyn_cols` must be sorted ascending by column name.
+    pub(super) fn append_active_by_indices(
+        &mut self,
+        interval: i64,
+        is_keyframe: bool,
+        ids: &[u64],
+        dyn_cols: &[(&String, &ColData)],
+        indices: &[usize],
+    ) -> Result<()> {
+        if indices.is_empty() {
+            return Ok(());
+        }
+        if indices.len() == ids.len() && indices.iter().enumerate().all(|(a, &b)| a == b) {
+            return self.append_active_all(interval, is_keyframe, ids, dyn_cols);
+        }
+        let cur_len = self.ids.len();
+        let m = indices.len();
+        for &(k, col) in dyn_cols {
+            self.columns
+                .entry(k.clone())
+                .or_insert_with(|| ColData::new_nulls(col.kind(), cur_len));
+        }
+        self.intervals.resize(cur_len + m, interval);
+        self.ids.reserve(m);
+        for &ri in indices {
+            self.ids.push(ids[ri]);
+        }
+        self.is_keyframe.resize(cur_len + m, is_keyframe);
+        self.is_removed.resize(cur_len + m, false);
+        for (k, dst_col) in &mut self.columns {
+            if let Ok(pos) = dyn_cols.binary_search_by(|&(dk, _)| dk.as_str().cmp(k.as_str())) {
+                dst_col.extend_from_indices(dyn_cols[pos].1, indices)?;
+            } else {
+                dst_col.extend_nulls(m);
+            }
+        }
+        Ok(())
+    }
+
+    /// Bulk column-major append of tombstone rows for `removed_ids`.
+    pub(super) fn append_tombstones(&mut self, interval: i64, removed_ids: &[u64]) {
+        if removed_ids.is_empty() {
+            return;
+        }
+        let cur_len = self.ids.len();
+        let m = removed_ids.len();
+        self.intervals.resize(cur_len + m, interval);
+        self.ids.extend_from_slice(removed_ids);
+        self.is_keyframe.resize(cur_len + m, false);
+        self.is_removed.resize(cur_len + m, true);
         for dst_col in self.columns.values_mut() {
-            dst_col.push_null();
+            dst_col.extend_nulls(m);
         }
     }
 
@@ -743,11 +981,10 @@ pub(super) fn read_catalog_parquet(
                 let col = ColData::from_arrow(arr, kind)?;
                 out.columns.get_mut(k).unwrap().extend_from(&col)?;
             } else {
-                let n = batch.num_rows();
-                let dst = out.columns.get_mut(k).unwrap();
-                for _ in 0..n {
-                    dst.push_null();
-                }
+                out.columns
+                    .get_mut(k)
+                    .unwrap()
+                    .extend_nulls(batch.num_rows());
             }
         }
     }
@@ -831,9 +1068,12 @@ pub(super) fn read_observed_parquet(
                 )
             })?;
 
+        let n_rows = batch.num_rows();
         out.intervals.extend(ivs.values().iter().copied());
         out.ids.extend(ids.values().iter().copied());
-        for i in 0..batch.num_rows() {
+        out.is_keyframe.reserve(n_rows);
+        out.is_removed.reserve(n_rows);
+        for i in 0..n_rows {
             out.is_keyframe.push(kfs.value(i));
             out.is_removed.push(rems.value(i));
         }
@@ -842,11 +1082,7 @@ pub(super) fn read_observed_parquet(
                 let col = ColData::from_arrow(arr, kind)?;
                 out.columns.get_mut(k).unwrap().extend_from(&col)?;
             } else {
-                let n = batch.num_rows();
-                let dst = out.columns.get_mut(k).unwrap();
-                for _ in 0..n {
-                    dst.push_null();
-                }
+                out.columns.get_mut(k).unwrap().extend_nulls(n_rows);
             }
         }
     }

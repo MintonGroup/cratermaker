@@ -9,20 +9,92 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from cratermaker.bindings import basicmoon_bindings, rng_bindings, scaling_bindings
+from cratermaker.bindings import basicmoon_bindings, scaling_bindings
 from cratermaker.components.crater import Crater, CraterFixed
 from cratermaker.components.morphology import Morphology, MorphologyCrater, MorphologyCraterVariable
 from cratermaker.components.surface import Surface
 from cratermaker.constants import FloatLike
 from cratermaker.core.rng import Rng
 from cratermaker.utils.general_utils import (
-    _normalize_input_location,
     format_large_units,
     parameter,
     validate_and_normalize_location,
 )
 
 _SKIP_WARNING_FACES = 50
+_CRATER_MAKER_NON_NONE_OVERRIDES = frozenset(
+    {
+        "crater",
+        "id",
+        "diameter",
+        "radius",
+        "final_diameter",
+        "final_radius",
+        "transient_diameter",
+        "transient_radius",
+        "morphology_type",
+        "semimajor_axis",
+        "semiminor_axis",
+        "orientation",
+        "projectile_diameter",
+        "projectile_radius",
+        "projectile_mass",
+        "projectile_density",
+        "projectile_velocity",
+        "projectile_mean_velocity",
+        "projectile_vertical_velocity",
+        "projectile_angle",
+        "projectile_direction",
+        "projectile_location",
+        "location",
+        "longitude",
+        "latitude",
+        "relative_location",
+        "time",
+        "name",
+        "measured_semimajor_axis",
+        "measured_semiminor_axis",
+        "measured_orientation",
+        "measured_diameter",
+        "measured_radius",
+        "measured_location",
+        "measured_rim_height",
+        "measured_floor_elevation",
+        "degradation_state",
+        "production_time",
+        "production_ND",
+        "production_sequence",
+        "ray_rotation",
+        "ray_target",
+        "seed",
+        "rng_seed",
+        "rng_state",
+        "compute_nominal",
+        "floor_elevation",
+        "floor_radius",
+        "wall_curvature",
+        "floor_blend",
+        "rim_width",
+        "rim_height",
+        "frac_ejrim",
+        "ejprofile",
+        "peak_height",
+        "peak_width",
+        "peak_ring_radius",
+        "peak_center_distance",
+        "peak_center_bearing",
+        "peak_elongation",
+        "peak_elongation_bearing",
+        "peak_seed",
+        "hfield_seed",
+        "ray_seed",
+        "floor_tilt",
+        "floor_tilt_bearing",
+        "scarp_radius",
+        "scarp_height",
+        "scarp_width",
+    }
+)
 # The names of the morphometric parameters, in the order basicmoon_bindings.sample_basicmoon_morphometry returns them
 _MORPHOMETRY_NAMES = tuple(basicmoon_bindings.morphometry_parameter_names())
 # The parameters of a realmoon crater's peak and its seeds (realmoon_bindings.sample_realmoon_peak), drawn after its morphometry
@@ -842,13 +914,29 @@ class BasicMoonMorphology(Morphology):
         _retry_depth = int(kwargs.pop("_volume_retry_depth", 0))
         _max_volume_retries = 5
 
-        for crater, _region, (excavated_volume, conservation_factor) in zip(formed, regions, results, strict=True):
+        had_retry = False
+        batch_craters: list[BasicMoonCrater] = []
+        batch_regions = []
+        all_to_reset: list[BasicMoonCrater] = []
+
+        for crater, region, (excavated_volume, conservation_factor) in zip(formed, regions, results, strict=True):
             # A crater that removes no net volume on the mesh is not formed, and is not recorded. This is expected of a crater the
             # mesh barely resolves; for a well-resolved crater, silently redraw fresh morphometry/H-field parameters before giving up.
             if conservation_factor is None and crater.diameter >= _SKIP_WARNING_FACES * math.sqrt(
                 self.surface.face_area[crater.face_index]
             ):
                 if _retry_depth < _max_volume_retries:
+                    if not had_retry and batch_craters and self.counting is not None:
+                        self.counting.add_batch(
+                            batch_craters,
+                            regions=batch_regions,
+                            add_to_observed=self.save_observed,
+                            add_to_emplaced=self.save_emplaced,
+                            **kwargs,
+                        )
+                        batch_craters.clear()
+                        batch_regions.clear()
+                    had_retry = True
                     redraw_kwargs: dict[str, Any] = {
                         "diameter": crater.diameter,
                         "location": crater.location,
@@ -874,11 +962,23 @@ class BasicMoonMorphology(Morphology):
                 )
             if conservation_factor is not None:
                 self._scale_ejecta_rim(crater, conservation_factor)
-                # Record the crater to the counting layer, in emplacement order. This does not depend on the surface elevation
-                # or ejecta thickness, so it can be done after the batch is formed.
                 if self.counting is not None:
-                    self.counting.add(crater, add_to_observed=self.save_observed, add_to_emplaced=self.save_emplaced, **kwargs)
-            # Remove the saved regions now that the crater has been processed
+                    if had_retry:
+                        self.counting.add(crater, add_to_observed=self.save_observed, add_to_emplaced=self.save_emplaced, **kwargs)
+                    else:
+                        batch_craters.append(crater)
+                        batch_regions.append(region)
+            all_to_reset.append(crater)
+
+        if batch_craters and self.counting is not None:
+            self.counting.add_batch(
+                batch_craters,
+                regions=batch_regions,
+                add_to_observed=self.save_observed,
+                add_to_emplaced=self.save_emplaced,
+                **kwargs,
+            )
+        for crater in all_to_reset:
             crater.reset()
         return
 
@@ -1148,51 +1248,115 @@ class BasicMoonMorphology(Morphology):
 
     def _get_subpixel_degradation_cache(
         self,
-    ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.int64], NDArray[np.float64], list[NDArray[np.int64]]]:
+    ) -> tuple[
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.int64],
+        NDArray[np.float64] | None,
+        NDArray[np.float64],
+        list[NDArray[np.int64]],
+    ]:
         """
-        Return the cached subpixel degradation quadrature and face bins.
-
-        The quadrature of every face bin is flattened into its diameters, weights, and bin index, so that the degradation of
-        an interval is the weighted sum of the production function over it at the diameters of each bin.
+        Return the cached subpixel degradation central log-difference quadrature, precomputed separable CSFD rates, and face bins.
 
         Returns
         -------
         tuple
-            The quadrature diameters, weights and bin indices, the minimum face area of each bin, and the contiguous face index
-            arrays of the bins.
+            `(eval_both, quad_w_arr, quad_bin_arr, base_rates, bin_min_areas, bin_indices)` where `eval_both` concatenates
+            `[d_lo, d_hi]` (mapped to projectile diameters when `generator_type == "projectile"`), `quad_w_arr` holds the
+            per-node log-difference kernel weights (`m^4`), `base_rates` holds per-bin 1-My degradation rates (`m^2 / My`) when
+            `self.production` is separable (`None` otherwise), `bin_min_areas` holds the minimum face area per bin, and
+            `bin_indices` holds the contiguous `int64` face index arrays per bin.
         """
+        from cratermaker.components.production import Production
+
         face_bin_indices = self.surface.face_bin_indices
         deg_params = self._degradation_params_dict()
         fe = float(self.fe)
-        gen_type = self.production.generator_type if self.production is not None else "crater"
-        cache_key = (id(self.surface), len(face_bin_indices), tuple(deg_params.items()), gen_type, id(self.scaling))
+        prod = self.production
+        prod_cls = type(prod) if prod is not None else None
+        gen_type = prod.generator_type if prod is not None else "crater"
+        prod_state = (
+            None
+            if prod is None
+            else (
+                id(prod),
+                prod_cls,
+                tuple(
+                    sorted(
+                        (k, v)
+                        for k, v in prod.__dict__.items()
+                        if isinstance(v, (int, float, str, bool)) or v is None
+                    )
+                ),
+                getattr(getattr(prod, "target", None), "name", None),
+                getattr(getattr(prod, "target", None), "radius", None),
+            )
+        )
+        cache_key = (id(self.surface), len(face_bin_indices), tuple(deg_params.items()), gen_type, id(self.scaling), prod_state)
         cache = getattr(self, "_subpixel_cache", None)
         if cache is not None and cache[0] == cache_key:
             return cache[1:]
 
-        dc_min = 1e-8  # Minimum crater size for subpixel degradation calculation.
+        dc_min = float(getattr(basicmoon_bindings, "SUBPIXEL_DC_MIN_M", 1.0e-6))
         bin_indices = [np.ascontiguousarray(idx, dtype=np.int64) for idx in face_bin_indices]
         face_area = self.surface.face_area
         bin_min_areas = np.array([float(np.min(face_area[idx])) for idx in bin_indices], dtype=np.float64)
 
-        quad_d, quad_w, quad_bin = [], [], []
+        d_lo_parts, d_hi_parts, quad_w_parts, quad_bin_parts = [], [], [], []
         for i, dc_max in enumerate(self.surface.face_bin_max_sizes):
-            diameters, wt_kernel = basicmoon_bindings.subpixel_degradation_quadrature(
+            d_lo, d_hi, wt_diff = basicmoon_bindings.subpixel_degradation_log_diff_quadrature(
                 dc_min, float(dc_max), fe=fe, degradation_params=deg_params
             )
-            quad_d.append(np.ravel(diameters))
-            quad_w.append(np.ravel(wt_kernel))
-            quad_bin.append(np.full(np.size(diameters), i, dtype=np.int64))
-        quad_d_arr, quad_w_arr, quad_bin_arr = (
-            np.concatenate(q) if q else np.empty(0) for q in (quad_d, quad_w, quad_bin)
-        )
-        if gen_type == "projectile" and quad_d_arr.size > 0 and self.scaling is not None:
-            quad_eval_d = np.asarray(self.scaling.nominal_final_to_projectile(quad_d_arr), dtype=np.float64)
-        else:
-            quad_eval_d = quad_d_arr
+            d_lo_1d = np.ravel(d_lo)
+            if d_lo_1d.size > 0:
+                d_lo_parts.append(d_lo_1d)
+                d_hi_parts.append(np.ravel(d_hi))
+                quad_w_parts.append(np.ravel(wt_diff))
+                quad_bin_parts.append(np.full(d_lo_1d.size, i, dtype=np.int64))
 
-        self._subpixel_cache = (cache_key, quad_eval_d, quad_w_arr, quad_bin_arr, bin_min_areas, bin_indices)
-        self._Kdiff_bins = np.zeros(len(bin_indices), dtype=np.float64)
+        if d_lo_parts:
+            d_lo_arr = np.concatenate(d_lo_parts)
+            d_hi_arr = np.concatenate(d_hi_parts)
+            quad_w_arr = np.concatenate(quad_w_parts)
+            quad_bin_arr = np.concatenate(quad_bin_parts)
+            both_d = np.concatenate([d_lo_arr, d_hi_arr])
+            if gen_type == "projectile" and self.scaling is not None:
+                eval_both = np.asarray(self.scaling.nominal_final_to_projectile(both_d), dtype=np.float64).ravel()
+            else:
+                eval_both = both_d
+        else:
+            eval_both = np.empty(0, dtype=np.float64)
+            quad_w_arr = np.empty(0, dtype=np.float64)
+            quad_bin_arr = np.empty(0, dtype=np.int64)
+
+        is_separable = (
+            prod is not None
+            and prod_cls._function is Production._function
+            and prod_cls.function is Production.function
+            and "_function" not in prod.__dict__
+            and "function" not in prod.__dict__
+        )
+        base_rates: NDArray[np.float64] | None = None
+        if is_separable:
+            if eval_both.size > 0:
+                m = quad_w_arr.size
+                csfd_both = np.asarray(prod.csfd(diameter=eval_both, validate_inputs=False), dtype=np.float64).ravel()
+                dn = np.maximum(csfd_both[:m] - csfd_both[m:], 0.0)
+                base_rates = np.bincount(quad_bin_arr, weights=quad_w_arr * dn, minlength=len(bin_indices)).astype(
+                    np.float64, copy=False
+                )
+            else:
+                base_rates = np.zeros(len(bin_indices), dtype=np.float64)
+
+        self._subpixel_cache = (cache_key, eval_both, quad_w_arr, quad_bin_arr, base_rates, bin_min_areas, bin_indices)
+        if (
+            not hasattr(self, "_Kdiff_bins")
+            or getattr(self, "_kdiff_surface_id", None) != id(self.surface)
+            or self._Kdiff_bins.size != len(bin_indices)
+        ):
+            self._Kdiff_bins = np.zeros(len(bin_indices), dtype=np.float64)
+            object.__setattr__(self, "_kdiff_surface_id", id(self.surface))
         return self._subpixel_cache[1:]
 
     def compute_subpixel_degradation(
@@ -1219,14 +1383,25 @@ class BasicMoonMorphology(Morphology):
         if self.production is None:
             raise RuntimeError("Production model must be set in the Morphology object to compute subpixel degradation.")
 
-        quad_d, quad_w, quad_bin, bin_min_areas, _ = self._get_subpixel_degradation_cache()
-        if quad_d.size > 0:
-            # The craters formed over the interval at the quadrature diameters, weighted and summed over each bin
-            n_formed = np.asarray(
-                self.production.function(diameter=quad_d, time_start=time_start, time_end=time_end, validate_inputs=False),
+        eval_both, quad_w, quad_bin, base_rates, bin_min_areas, _ = self._get_subpixel_degradation_cache()
+        if base_rates is not None:
+            chron = float(
+                self.production.chronology(
+                    time_start=float(time_start), time_end=float(time_end), validate_inputs=False
+                )
+            )
+            if chron > 0.0:
+                self._Kdiff_bins += base_rates * chron
+        elif eval_both.size > 0:
+            m = quad_w.size
+            n_both = np.asarray(
+                self.production.function(
+                    diameter=eval_both, time_start=time_start, time_end=time_end, validate_inputs=False
+                ),
                 dtype=np.float64,
-            ).reshape(quad_d.shape)
-            self._Kdiff_bins += np.bincount(quad_bin, weights=quad_w * n_formed, minlength=bin_min_areas.size)
+            ).ravel()
+            dn = np.maximum(n_both[:m] - n_both[m:], 0.0)
+            self._Kdiff_bins += np.bincount(quad_bin, weights=quad_w * dn, minlength=bin_min_areas.size)
 
         # Hybrid Minton et al. (2019) -> Costello et al. (2018, 2020) Poisson overturning on subsurface stacks
         subsurface = getattr(self.surface, "_subsurface", None)
@@ -1268,6 +1443,21 @@ class BasicMoonMorphology(Morphology):
         self._Kdiff_bins.fill(0.0)
         return
 
+    def _resolve_min_face_area(self) -> float | None:
+        if self.surface is None:
+            return None
+        min_face_area = getattr(self, "_min_face_area", None)
+        if min_face_area is None:
+            fa = getattr(self.surface, "face_area", None)
+            if fa is not None and len(fa) > 0:
+                min_face_area = float(np.min(fa))
+                object.__setattr__(self, "_min_face_area", min_face_area)
+            else:
+                pix = getattr(self.surface, "pix", None)
+                if pix is not None and pix > 0:
+                    min_face_area = float(pix) ** 2
+        return min_face_area
+
     def rmax(
         self,
         crater: Crater,
@@ -1301,19 +1491,7 @@ class BasicMoonMorphology(Morphology):
         # Get the maximum extent
         lower_limit = crater.radius * 1.0001
         upper_limit = self.ejecta_truncation * crater.radius if self.ejecta_truncation else np.pi * self.surface.target.radius
-
-        min_face_area = None
-        if feature == "ejecta" and self.surface is not None:
-            min_face_area = getattr(self, "_min_face_area", None)
-            if min_face_area is None:
-                fa = getattr(self.surface, "face_area", None)
-                if fa is not None and len(fa) > 0:
-                    min_face_area = float(np.min(fa))
-                    object.__setattr__(self, "_min_face_area", min_face_area)
-                else:
-                    pix = getattr(self.surface, "pix", None)
-                    if pix is not None and pix > 0:
-                        min_face_area = float(pix) ** 2
+        min_face_area = self._resolve_min_face_area() if feature == "ejecta" else None
 
         return float(
             basicmoon_bindings.rmax(
@@ -1327,6 +1505,30 @@ class BasicMoonMorphology(Morphology):
                 degradation_params=self._degradation_params_dict(),
             )
         )
+
+    def _rmax_pair_batch(
+        self,
+        craters: list[Crater],
+        minimum_thickness: FloatLike,
+    ) -> tuple[list[float], list[float]]:
+        if not craters:
+            return [], []
+        if (
+            type(self).rmax is not BasicMoonMorphology.rmax
+            or not hasattr(basicmoon_bindings, "rmax_batch")
+            or any(not isinstance(c, self._CraterType) for c in craters)
+        ):
+            return super()._rmax_pair_batch(craters, minimum_thickness)
+        cr_arr, er_arr = basicmoon_bindings.rmax_batch(
+            craters=craters,
+            minimum_thickness=float(minimum_thickness),
+            max_surface_distance=float(np.pi * self.surface.target.radius),
+            ejecta_truncation=float(self.ejecta_truncation) if self.ejecta_truncation else None,
+            min_face_area=self._resolve_min_face_area(),
+            fe=float(self.fe),
+            degradation_params=self._degradation_params_dict(),
+        )
+        return cr_arr.tolist(), er_arr.tolist()
 
     def estimate_volume(self, crater: BasicMoonCrater, include_crater: bool, include_ejecta: bool, **kwargs) -> np.float64:
         """
@@ -1359,50 +1561,74 @@ class BasicMoonMorphology(Morphology):
         """The distance in crater radii at which the ejecta is truncated (20 if not set)."""
         return 20.0 if self.ejecta_truncation is None else float(self.ejecta_truncation)
 
+    def _has_crater_maker_overrides(self, kwargs: dict[str, Any]) -> bool:
+        """Return `True` only when `kwargs` carries actual crater-level overrides rather than simulation/populate flags."""
+        if not kwargs:
+            return False
+        for k, v in kwargs.items():
+            if v is None:
+                continue
+            if k in _CRATER_MAKER_NON_NONE_OVERRIDES:
+                return True
+            if k == "morphology" and v is not self:
+                return True
+            if k == "scaling" and v is not self.scaling:
+                return True
+            if k == "target" and v is not self.scaling.target:
+                return True
+            if k == "projectile" and v is not self.scaling.projectile:
+                return True
+            if k == "rng" and v is not self.rng:
+                return True
+            if k == "monte_carlo" and bool(v) != bool(self.scaling.monte_carlo):
+                return True
+        return False
+
     def make_craters(
         self, sizes: ArrayLike, locations: ArrayLike, times: ArrayLike, kind: str = "diameter", **kwargs: Any
     ) -> list[BasicMoonCrater]:
         """
         Make new craters of this morphology, one for each size, location and time (see `Morphology.make_craters`).
 
-        Their impacts and morphometry are drawn in Rust, all at once, with the same draws, in the same order, as `Crater.maker`
-        makes them one at a time. Craters with any keyword argument, or of a crater type, scaling model or projectile model with
-        Python behavior of its own, are made one at a time.
+        Their impacts, normalized coordinates, IDs, and morphometry are drawn in Rust, all at once, with the same draws, in
+        the same order, as `Crater.maker` makes them one at a time. Craters with crater-specific keyword overrides, or of a
+        crater type, scaling model or projectile model with Python behavior of its own, are made one at a time.
         """
-        model = None if kwargs else self._new_crater_model()
+        model = None if self._has_crater_maker_overrides(kwargs) else self._new_crater_model()
         if model is None:
             return super().make_craters(sizes, locations, times, kind=kind, **kwargs)
-        sizes = np.asarray(sizes, dtype=np.float64).reshape(-1)
-        n = sizes.size
-        locations = [_normalize_input_location(loc) for loc in np.asarray(locations, dtype=np.float64).reshape(n, 2).tolist()]
-        times = np.asarray(times, dtype=np.float64).reshape(n)
+        sizes_arr = np.ascontiguousarray(np.asarray(sizes, dtype=np.float64).reshape(-1))
+        n = sizes_arr.size
+        locs_arr = np.ascontiguousarray(np.asarray(locations, dtype=np.float64).reshape(n, 2))
+        times_arr = np.ascontiguousarray(np.asarray(times, dtype=np.float64).reshape(n))
+        if n == 0 and kind in ("diameter", "transient_diameter", "projectile_diameter"):
+            return []
         realmoon = type(self)._draws_realmoon_peaks
+        conserve_vol_req = bool(kwargs.get("conserve_volume", self.conserve_volume))
         valid_d_min, valid_d_max, _, conserve_volume, peak_in_profile, ejecta_truncation = self._morphometry_settings(
-            False, self.conserve_volume
+            False, conserve_vol_req
         )
         new = basicmoon_bindings.sample_new_craters(
-            self.rng, model, kind, sizes, valid_d_min, valid_d_max, conserve_volume, peak_in_profile, ejecta_truncation, realmoon
+            self.rng,
+            model,
+            kind,
+            sizes_arr,
+            valid_d_min,
+            valid_d_max,
+            conserve_volume,
+            peak_in_profile,
+            ejecta_truncation,
+            realmoon,
+            locations=locs_arr,
+            times=times_arr,
         )
-        radius = new["diameter"] / 2.0
-        lon_lat = np.array(locations, dtype=np.float64).reshape(n, 2)
-        id_columns = {
-            "time": times,
-            "semimajor_axis": radius,
-            "semiminor_axis": radius,
-            "projectile_angle": new["projectile_angle"],
-            "longitude": lon_lat[:, 0],
-            "latitude": lon_lat[:, 1],
-            "orientation": new["projectile_direction"],
-            "transient_diameter": new["transient_diameter"],
-            "projectile_diameter": new["projectile_diameter"],
-            "projectile_velocity": new["projectile_velocity"],
-            "projectile_mass": new["projectile_mass"],
-        }
-        ids = rng_bindings.crater_ids(np.column_stack([id_columns[k] for k in rng_bindings.crater_id_fields()]))
+        radius = new["diameter"] * 0.5
+        lons_list = new["longitude"].tolist()
+        lats_list = new["latitude"].tolist()
+        ids_arr = np.asarray(new["id"], dtype=np.uint64)
 
         # The columns of the fixed fields, then those of the variable fields, of each crater
         fixed = {
-            "id": ids,
             "semimajor_axis": radius,
             "semiminor_axis": radius,
             "orientation": new["projectile_direction"],
@@ -1411,7 +1637,7 @@ class BasicMoonMorphology(Morphology):
             "projectile_velocity": new["projectile_velocity"],
             "projectile_angle": new["projectile_angle"],
             "projectile_mass": new["projectile_mass"],
-            "time": times,
+            "time": times_arr,
         }
         morphometry = new["morphometry"]
         for j, name in enumerate(_MORPHOMETRY_NAMES):
@@ -1426,25 +1652,53 @@ class BasicMoonMorphology(Morphology):
         fixed_cls = type(self)._crater_fixed_cls
         variable_cls = MorphologyCraterVariable
         crater_cls = self._CraterType
-        craters = []
-        for row, location, morphology_type, f in zip(rows, locations, new["morphology_type"], frac_ejrim, strict=True):
+        craters: list[BasicMoonCrater] = []
+        for idx_c, (row, lon_i, lat_i, morphology_type, f) in enumerate(
+            zip(rows, lons_list, lats_list, new["morphology_type"], frac_ejrim, strict=True)
+        ):
+            location = (lon_i, lat_i)
             values = dict(zip(names, row, strict=True))
-            values["id"] = np.uint64(values["id"])
+            values["id"] = ids_arr[idx_c]
             radius_i = values["semimajor_axis"]
+            orientation_i = values["orientation"]
             if not realmoon:
                 values.update(
-                    peak_center_distance=0.0, peak_center_bearing=0.0, peak_elongation=1.0, peak_elongation_bearing=0.0, peak_seed=0
+                    peak_center_distance=0.0,
+                    peak_center_bearing=0.0,
+                    peak_elongation=1.0,
+                    peak_elongation_bearing=0.0,
+                    peak_seed=0,
                 )
             crater = object.__new__(crater_cls)
             crater._fixed = fixed_cls(location=location, morphology_type=morphology_type, **values)
-            crater._var = variable_cls(
-                morphology=self,
-                measured_semimajor_axis=radius_i,
-                measured_semiminor_axis=radius_i,
-                measured_orientation=values["orientation"],
-                measured_location=location,
-                frac_ejrim=f,
-            )
+            var = object.__new__(variable_cls)
+            var.__dict__ = {
+                "_measured_semimajor_axis": radius_i,
+                "_measured_semiminor_axis": radius_i,
+                "_measured_radius": None,
+                "_measured_orientation": orientation_i % 360.0,
+                "_measured_location": location,
+                "_measured_rim_height": None,
+                "_measured_floor_elevation": None,
+                "_degradation_state": None,
+                "_production_time": None,
+                "_production_ND": None,
+                "_production_sequence": None,
+                "_name": None,
+                "_morphology": self,
+                "_ejecta_region": None,
+                "_crater_region": None,
+                "_face_index": None,
+                "_affected_face_indices": None,
+                "_affected_node_indices": None,
+                "_ejecta_rmax": None,
+                "_crater_rmax": None,
+                "_emplaceable": None,
+                "_Crater": None,
+                "_frac_ejrim": f,
+                "_tally_cached": False,
+            }
+            crater._var = var
             craters.append(crater)
         return craters
 

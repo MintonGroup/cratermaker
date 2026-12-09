@@ -1,9 +1,12 @@
 //! Local surface region indexing, connectivity remapping, and parallel batch preparation.
 
-use crate::surface::geodesy::compute_distances_and_bearings;
+use crate::surface::geodesy::{compute_distances_and_bearings, normalize_coords_deg_one};
+use crate::surface::grid::SurfaceGrid;
+use crate::surface::kdtree::SphericalKDTree;
 use crate::{CratermakerError, Result};
 use ndarray::prelude::*;
 use rayon::prelude::*;
+use std::f64::consts::PI;
 
 /// Prepared local region connectivity and projected face/node coordinates for one crater region.
 pub struct PreparedRegion {
@@ -16,6 +19,213 @@ pub struct PreparedRegion {
     pub node_bearing: Array1<f64>,
     pub node_proj_x: Array1<f64>,
     pub node_proj_y: Array1<f64>,
+}
+
+/// Prepared local region including pre-sliced geometric metrics (`face_area`, `face_lon`, `face_lat`,
+/// `edge_length`, `edge_face_distance`) so downstream crater/diffusion kernels never slice parent NumPy arrays.
+pub struct PreparedRegionWithMetrics {
+    pub region: PreparedRegion,
+    pub face_area: Array1<f64>,
+    pub face_lon: Array1<f64>,
+    pub face_lat: Array1<f64>,
+    pub edge_length: Array1<f64>,
+    pub edge_face_distance: Array1<f64>,
+}
+
+/// Outcome of extracting region indices around one `(lon_deg, lat_deg)` center.
+pub enum ExtractedRegionIndices {
+    /// No mesh faces lay inside the requested cap (and `at_least_one_face` was `false`).
+    Empty,
+    /// Cap spans the entire sphere (`region_radius / body_radius >= pi`).
+    Full,
+    /// Subset region `(face_indices, node_indices, edge_indices)`.
+    Local(RegionIndices),
+}
+
+const POLE_MARGIN_DEG: f64 = 1.0e-5;
+
+/// Validate and normalize an input `(lon_deg, lat_deg)` pair identically to Python `validate_and_normalize_location`.
+#[inline]
+pub fn validate_and_normalize_location_deg(lon_deg: f64, lat_deg: f64) -> Result<(f64, f64)> {
+    if !lon_deg.is_finite() || !lat_deg.is_finite() {
+        return Err(CratermakerError::InvalidInput(format!(
+            "location must be finite, got (lon, lat) = ({lon_deg}, {lat_deg})"
+        )));
+    }
+    if lat_deg.abs() > 90.0 {
+        return Err(CratermakerError::InvalidInput(format!(
+            "latitude {lat_deg} is beyond +/-90 degrees: locations are (longitude, latitude), check that they are not swapped"
+        )));
+    }
+    let clamped_lat = if lat_deg.abs() > 90.0 - POLE_MARGIN_DEG {
+        lat_deg.signum() * (90.0 - POLE_MARGIN_DEG)
+    } else {
+        lat_deg
+    };
+    Ok(normalize_coords_deg_one(lon_deg, clamped_lat))
+}
+
+/// Validate locations, query `kdtree` for seed faces, and expand buffered `(face, node, edge)` indices
+/// across an entire batch in parallel via Rayon.
+pub fn extract_region_indices_batch(
+    grid: &SurfaceGrid,
+    kdtree: &SphericalKDTree,
+    locations_deg: &[(f64, f64)],
+    region_radii_m: &[f64],
+    body_radius_m: f64,
+    at_least_one_face: bool,
+) -> Result<Vec<((f64, f64), ExtractedRegionIndices)>> {
+    let n = locations_deg.len();
+    if region_radii_m.len() != n {
+        return Err(CratermakerError::DimensionMismatch(format!(
+            "locations length ({n}) != region_radii length ({})",
+            region_radii_m.len()
+        )));
+    }
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+    let global = grid.global_connectivity();
+    let inv_r = 1.0 / body_radius_m;
+
+    let extract_one = |i: usize| -> Result<((f64, f64), ExtractedRegionIndices)> {
+        let (lon_in, lat_in) = locations_deg[i];
+        let loc = validate_and_normalize_location_deg(lon_in, lat_in)?;
+        let ang = region_radii_m[i] * inv_r;
+        if ang >= PI {
+            return Ok((loc, ExtractedRegionIndices::Full));
+        }
+        let mut seeds = kdtree.query_radius(loc.0, loc.1, ang);
+        if seeds.is_empty() {
+            if at_least_one_face {
+                let nf = kdtree.query_nearest(loc.0, loc.1);
+                if nf >= 0 {
+                    seeds.push(nf);
+                } else {
+                    return Ok((loc, ExtractedRegionIndices::Empty));
+                }
+            } else {
+                return Ok((loc, ExtractedRegionIndices::Empty));
+            }
+        }
+        let expanded = build_region_indices_slice(&seeds, &global)?;
+        Ok((loc, ExtractedRegionIndices::Local(expanded)))
+    };
+
+    if n < 4 {
+        (0..n).map(extract_one).collect()
+    } else {
+        (0..n).into_par_iter().map(extract_one).collect()
+    }
+}
+
+/// Prepare a batch of local regions (including 1-element batches) directly from a [`SurfaceGrid`]
+/// and precomputed global metrics, slicing `face_area`, `face_lon`, `face_lat`, `edge_length`, and
+/// `edge_face_distance` inside the same Rayon task.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_regions_with_metrics_batch(
+    grid: &SurfaceGrid,
+    face_indices_list: &[ArrayView1<'_, i64>],
+    node_indices_list: &[ArrayView1<'_, i64>],
+    edge_indices_list: &[ArrayView1<'_, i64>],
+    origins: &[(f64, f64)],
+    radius: f64,
+    face_area_m2: ArrayView1<'_, f64>,
+    edge_length_m: ArrayView1<'_, f64>,
+    edge_face_distance_m: ArrayView1<'_, f64>,
+) -> Result<Vec<PreparedRegionWithMetrics>> {
+    let n = face_indices_list.len();
+    if node_indices_list.len() != n || edge_indices_list.len() != n || origins.len() != n {
+        return Err(CratermakerError::DimensionMismatch(
+            "prepare_regions_with_metrics_batch input list length mismatch".to_string(),
+        ));
+    }
+    if face_area_m2.len() != grid.n_face
+        || edge_length_m.len() != grid.n_edge
+        || edge_face_distance_m.len() != grid.n_edge
+    {
+        return Err(CratermakerError::DimensionMismatch(
+            "prepare_regions_with_metrics_batch metric array length mismatch".to_string(),
+        ));
+    }
+    let global = grid.global_connectivity();
+    let flon = grid.face_lon.view();
+    let flat = grid.face_lat.view();
+    let nlon = grid.node_lon.view();
+    let nlat = grid.node_lat.view();
+
+    let prep_one = |k: usize| -> Result<PreparedRegionWithMetrics> {
+        let fi = face_indices_list[k];
+        let ni = node_indices_list[k];
+        let ei = edge_indices_list[k];
+        let connectivity = build_local_connectivity(fi, ni, ei, &global)?;
+        let orig = origins[k];
+        let (fd, fb, fx, fy) = compute_distances_and_bearings(
+            flon,
+            flat,
+            Some(fi),
+            Some(orig),
+            Some(orig),
+            radius,
+            true,
+        )?;
+        let (nd, nb, nx, ny) = compute_distances_and_bearings(
+            nlon,
+            nlat,
+            Some(ni),
+            Some(orig),
+            Some(orig),
+            radius,
+            true,
+        )?;
+        let face_area = Array1::from_iter(fi.iter().map(|&idx| face_area_m2[idx as usize]));
+        let face_lon = Array1::from_iter(fi.iter().map(|&idx| flon[idx as usize]));
+        let face_lat = Array1::from_iter(fi.iter().map(|&idx| flat[idx as usize]));
+        let edge_length = Array1::from_iter(ei.iter().map(|&idx| edge_length_m[idx as usize]));
+        let edge_face_distance =
+            Array1::from_iter(ei.iter().map(|&idx| edge_face_distance_m[idx as usize]));
+
+        Ok(PreparedRegionWithMetrics {
+            region: PreparedRegion {
+                connectivity,
+                face_distance: fd.ok_or_else(|| {
+                    CratermakerError::InvalidInput("missing face distances".to_string())
+                })?,
+                face_bearing: fb.ok_or_else(|| {
+                    CratermakerError::InvalidInput("missing face bearings".to_string())
+                })?,
+                face_proj_x: fx.ok_or_else(|| {
+                    CratermakerError::InvalidInput("missing face proj_x".to_string())
+                })?,
+                face_proj_y: fy.ok_or_else(|| {
+                    CratermakerError::InvalidInput("missing face proj_y".to_string())
+                })?,
+                node_distance: nd.ok_or_else(|| {
+                    CratermakerError::InvalidInput("missing node distances".to_string())
+                })?,
+                node_bearing: nb.ok_or_else(|| {
+                    CratermakerError::InvalidInput("missing node bearings".to_string())
+                })?,
+                node_proj_x: nx.ok_or_else(|| {
+                    CratermakerError::InvalidInput("missing node proj_x".to_string())
+                })?,
+                node_proj_y: ny.ok_or_else(|| {
+                    CratermakerError::InvalidInput("missing node proj_y".to_string())
+                })?,
+            },
+            face_area,
+            face_lon,
+            face_lat,
+            edge_length,
+            edge_face_distance,
+        })
+    };
+
+    if n < 2 {
+        (0..n).map(prep_one).collect()
+    } else {
+        (0..n).into_par_iter().map(prep_one).collect()
+    }
 }
 
 /// Global `(face_indices, node_indices, edge_indices)` for a local region.
@@ -468,8 +678,20 @@ pub fn build_region_indices(
     seed_faces: ArrayView1<'_, i64>,
     global: &GlobalConnectivity<'_>,
 ) -> Result<(Vec<i64>, Vec<i64>, Vec<i64>)> {
+    if let Some(slice) = seed_faces.as_slice() {
+        build_region_indices_slice(slice, global)
+    } else {
+        let seeds: Vec<i64> = seed_faces.iter().copied().collect();
+        build_region_indices_slice(&seeds, global)
+    }
+}
+
+/// Slice-taking core of [`build_region_indices`] avoiding an intermediate `Vec<i64>` copy when contiguous.
+pub fn build_region_indices_slice(
+    seeds: &[i64],
+    global: &GlobalConnectivity<'_>,
+) -> Result<(Vec<i64>, Vec<i64>, Vec<i64>)> {
     let fill = global.fill_value;
-    let seeds: Vec<i64> = seed_faces.iter().copied().collect();
     if let Some(&bad) = seeds
         .iter()
         .find(|&&f| f < 0 || f as usize >= global.n_face)
@@ -504,16 +726,16 @@ pub fn build_region_indices(
     let mut marks = ScratchVecGuard::take(&UNIQUE_MARKS);
 
     let mut c = UniqueCollector::new(&mut marks, global.n_edge, fill, "edge");
-    c.add_rows(fe, face_edge.ncols(), &seeds);
+    c.add_rows(fe, face_edge.ncols(), seeds);
     let edges = c.finish()?;
 
     // The seed nodes are only used to find the faces around them, so they do not need to be sorted
     let mut c = UniqueCollector::new(&mut marks, global.n_node, fill, "node");
-    c.add_rows(fnn, face_node.ncols(), &seeds);
+    c.add_rows(fnn, face_node.ncols(), seeds);
     let seed_nodes = c.finish_unsorted()?;
 
     let mut c = UniqueCollector::new(&mut marks, global.n_face, fill, "face");
-    for &f in &seeds {
+    for &f in seeds {
         c.add(f);
     }
     c.add_rows(nf, node_face.ncols(), &seed_nodes);
@@ -702,5 +924,72 @@ mod tests {
         assert!(extract_slice(&px, &py[..3], None, 90.0, 1.0, None).is_err());
         assert!(extract_slice(&px, &py, None, 90.0, -1.0, None).is_err());
         assert!(extract_slice(&px, &py, None, 90.0, 1.0, Some(-5.0)).is_err());
+    }
+
+    #[test]
+    fn extract_and_prepare_regions_with_metrics_batch_parity() {
+        let r = 1737.4e3;
+        let ico = build_icosphere_voronoi(2, INT_FILL_VALUE);
+        let fnc = Array2::from_shape_vec((ico.n_face, 6), ico.face_node_connectivity).unwrap();
+        let grid = SurfaceGrid::from_topology(
+            Array1::from_vec(ico.node_lon),
+            Array1::from_vec(ico.node_lat),
+            fnc,
+        )
+        .unwrap();
+        let kdtree = grid.build_face_kdtree();
+
+        // Pole clamping, wrap-around, tiny cap (off-centroid), and full sphere
+        let locs = [(370.0, 90.0), (12.345, 23.456), (15.0, -30.0)];
+        let radii = [600.0e3, 1.0, 4.0 * r];
+        let res = extract_region_indices_batch(&grid, &kdtree, &locs, &radii, r, false).unwrap();
+        assert_eq!(res.len(), 3);
+        assert!((res[0].0.0 - 10.0).abs() < 1e-12);
+        assert!((res[0].0.1 - (90.0 - 1e-5)).abs() < 1e-12);
+        assert!(matches!(res[0].1, ExtractedRegionIndices::Local(_)));
+        assert!(matches!(res[1].1, ExtractedRegionIndices::Empty));
+        assert!(matches!(res[2].1, ExtractedRegionIndices::Full));
+
+        // With `at_least_one_face = true`, tiny cap returns nearest face + 1-ring buffer
+        let res_one =
+            extract_region_indices_batch(&grid, &kdtree, &[(12.345, 23.456)], &[1.0], r, true)
+                .unwrap();
+        let ExtractedRegionIndices::Local((fi, ni, ei)) = &res_one[0].1 else {
+            panic!("expected Local indices");
+        };
+        assert!(!fi.is_empty());
+
+        // Latitude beyond +/-90 must error
+        assert!(
+            extract_region_indices_batch(&grid, &kdtree, &[(0.0, 95.0)], &[100.0e3], r, false)
+                .is_err()
+        );
+
+        let fa = grid.compute_face_area_m2(r);
+        let el = grid.compute_edge_length_m(r);
+        let efd = grid.compute_edge_face_distance_m(r);
+        let fi_arr = Array1::from_vec(fi.clone());
+        let ni_arr = Array1::from_vec(ni.clone());
+        let ei_arr = Array1::from_vec(ei.clone());
+        let prepped = prepare_regions_with_metrics_batch(
+            &grid,
+            &[fi_arr.view()],
+            &[ni_arr.view()],
+            &[ei_arr.view()],
+            &[res_one[0].0],
+            r,
+            fa.view(),
+            el.view(),
+            efd.view(),
+        )
+        .unwrap();
+        assert_eq!(prepped.len(), 1);
+        assert_eq!(prepped[0].face_area.len(), fi.len());
+        assert_eq!(prepped[0].edge_length.len(), ei.len());
+        for (loc_k, &glob_f) in fi.iter().enumerate() {
+            assert_eq!(prepped[0].face_area[loc_k], fa[glob_f as usize]);
+            assert_eq!(prepped[0].face_lon[loc_k], grid.face_lon[glob_f as usize]);
+            assert_eq!(prepped[0].face_lat[loc_k], grid.face_lat[glob_f as usize]);
+        }
     }
 }

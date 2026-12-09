@@ -8,9 +8,10 @@ mod rays;
 
 pub use crater::{BasicMoonCrater, REBOUND_ONSET};
 pub use degradation::{
-    degradation_function, degradation_function_array, degradation_function_array_with_params,
-    degradation_function_with_params, expand_bin_kdiff, subpixel_degradation_quadrature,
-    subpixel_degradation_quadrature_with_params,
+    SUBPIXEL_DC_MIN_M, degradation_function, degradation_function_array,
+    degradation_function_array_with_params, degradation_function_with_params, expand_bin_kdiff,
+    subpixel_degradation_log_diff_quadrature, subpixel_degradation_log_diff_quadrature_with_params,
+    subpixel_degradation_quadrature, subpixel_degradation_quadrature_with_params,
 };
 pub use params::{
     DEFAULT_CRITICAL_SLOPE_ANGLE, DEFAULT_DEG_BETA, DEFAULT_DEG_DELTA, DEFAULT_DEG_ETA,
@@ -22,8 +23,8 @@ pub use params::{
 pub use profile::{
     SCARP_BACK_SLOPE, basicmoon_parts, basicmoon_parts_one, basicmoon_profile,
     basicmoon_profile_one, combine_profile, crater_profile_function, ejecta_profile_function, rmax,
-    rmax_with_degradation, scarp_function, volume_integrand, volume_integrand_fracs,
-    volume_integrand_fracs_parts,
+    rmax_pair_batch, rmax_with_degradation, scarp_function, volume_integrand,
+    volume_integrand_fracs, volume_integrand_fracs_parts,
 };
 pub(crate) use profile::{ejecta_rim_function, interior_wall_elevation, upliftfunc};
 pub use rays::{
@@ -36,7 +37,7 @@ pub use crate::morphology::morphometry::{
     RealMoonPeakGiven, SIMPLE_X_MIN, SampledBasicMoonMorphometry, estimate_volume,
     nominal_nonsimple_relief, nominal_relief, nominal_simple_relief, peak_ring_fraction,
     realmoon_peak_height, sample_basicmoon_morphometry, sample_new_craters, sample_realmoon_peak,
-    sample_realmoon_peak_from_scalars, solve_ejecta_volume_balance,
+    sample_realmoon_peak_from_scalars, sample_realmoon_peak_scaled, solve_ejecta_volume_balance,
     solve_ejecta_volume_balance_for_radius,
 };
 
@@ -375,6 +376,63 @@ mod tests {
         assert_eq!(
             expanded.as_slice().unwrap(),
             &[1.5, 2.5, 1.5, 2.5, 1.5, 0.0]
+        );
+    }
+
+    #[test]
+    fn test_subpixel_log_diff_quadrature_matches_analytical_integral() {
+        // For N(>D) = A * D^-3 (-dN/dD = 3 * A * D^-4) and unbroken psi_1 = psi_2 = 2:
+        // K_d(D) = kd1 * (D / 2)^2 = (kd1 / 4) * D^2
+        // A_reg(D) = (pi / 4) * fe^2 * D^2
+        // Exact integral over [dc_min, dc_max]:
+        //   int_{dc_min}^{dc_max} (kd1 / 4 * D^2) * (pi / 4 * fe^2 * D^2) * (3 * A * D^-4) dD
+        //   = 3 * A * (pi * fe^2 * kd1 / 16) * (dc_max - dc_min)
+        let dc_min = SUBPIXEL_DC_MIN_M;
+        let dc_max = 250.0_f64;
+        let fe = 20.0_f64;
+        let kd1 = 0.0125_f64;
+        let coeff_a = 5.429e-3_f64;
+
+        let params = DegradationParams {
+            fe,
+            rb: 500.0,
+            psi_1: 2.0,
+            psi_2: 2.0,
+            kd1: Some(kd1),
+            ..DegradationParams::default()
+        };
+        let (d_lo, d_hi, wt_diff) =
+            subpixel_degradation_log_diff_quadrature_with_params(dc_min, dc_max, &params);
+        assert_eq!(d_lo.len(), d_hi.len());
+        assert_eq!(d_lo.len(), wt_diff.len());
+
+        let csfd = |d: f64| coeff_a * d.powi(-3);
+        let approx: f64 = (0..wt_diff.len())
+            .map(|i| wt_diff[i] * (csfd(d_lo[i]) - csfd(d_hi[i])).max(0.0))
+            .sum();
+        let exact = 3.0 * coeff_a * (PI * fe * fe * kd1 / 16.0) * (dc_max - dc_min);
+        let rel_err = (approx - exact).abs() / exact;
+        assert!(
+            rel_err < 1.0e-6,
+            "log-diff quadrature relative error {rel_err} >= 1e-6 (approx={approx}, exact={exact})"
+        );
+
+        // Also verify projectile-to-crater Jacobian: d_p(D) = 0.05 * D^1.25, N_p(>d_p) = B * d_p^-2.4
+        // => composite N(>D) = B * 0.05^-2.4 * D^-3.0, identical to coeff_a_proj * D^-3!
+        let b_proj = 1.0e-6_f64;
+        let dp_of_d = |d: f64| 0.05 * d.powf(1.25);
+        let csfd_proj = |dp: f64| b_proj * dp.powf(-2.4);
+        let approx_proj: f64 = (0..wt_diff.len())
+            .map(|i| {
+                wt_diff[i] * (csfd_proj(dp_of_d(d_lo[i])) - csfd_proj(dp_of_d(d_hi[i]))).max(0.0)
+            })
+            .sum();
+        let coeff_equiv = b_proj * 0.05_f64.powf(-2.4);
+        let exact_proj = 3.0 * coeff_equiv * (PI * fe * fe * kd1 / 16.0) * (dc_max - dc_min);
+        let rel_err_proj = (approx_proj - exact_proj).abs() / exact_proj;
+        assert!(
+            rel_err_proj < 1.0e-6,
+            "projectile Jacobian relative error {rel_err_proj} >= 1e-6"
         );
     }
 }

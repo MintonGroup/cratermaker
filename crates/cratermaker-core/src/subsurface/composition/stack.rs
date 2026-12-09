@@ -11,9 +11,69 @@ use super::types::{
     TransportMode, default_albedo, hash_unit_f64, non_positive_or_nan,
 };
 use crate::math::linspace;
+use crate::surface::ragged::{RaggedCol, RaggedCsr, RaggedDtype, RaggedSchema};
 use crate::{CratermakerError, Result};
 use ndarray::{Array1, ArrayView1};
 use rayon::prelude::*;
+use std::collections::BTreeMap;
+use xxhash_rust::xxh3::Xxh3;
+
+/// Mix `cols[f - col_offset]` in parallel across strictly-increasing sparse `(f, z_mix)` pairs
+/// using safe divide-and-conquer `split_at_mut` without any `O(n_face)` allocation.
+fn mix_sparse_sorted(
+    cols: &mut [FaceColumn],
+    col_offset: usize,
+    sampled: &[(usize, f64)],
+    nm: usize,
+    merge_tol: f64,
+    min_thick: f64,
+    max_layers: usize,
+) {
+    if sampled.len() < 64 {
+        for &(f, z) in sampled {
+            cols[f - col_offset].mix_top(z, nm, merge_tol, min_thick, max_layers);
+        }
+        return;
+    }
+    let mid = sampled.len() / 2;
+    let split_face = sampled[mid].0;
+    let (left_cols, right_cols) = cols.split_at_mut(split_face - col_offset);
+    let (left_s, right_s) = sampled.split_at(mid);
+    rayon::join(
+        || {
+            mix_sparse_sorted(
+                left_cols, col_offset, left_s, nm, merge_tol, min_thick, max_layers,
+            )
+        },
+        || {
+            mix_sparse_sorted(
+                right_cols, split_face, right_s, nm, merge_tol, min_thick, max_layers,
+            )
+        },
+    );
+}
+
+fn sort_and_coalesce_sparse_mix(sampled: &mut Vec<(usize, f64)>) {
+    if sampled.len() <= 1 {
+        return;
+    }
+    if sampled.windows(2).all(|w| w[0].0 < w[1].0) {
+        return;
+    }
+    sampled.sort_unstable_by_key(|&(f, _)| f);
+    let mut write = 0usize;
+    for i in 1..sampled.len() {
+        if sampled[i].0 == sampled[write].0 {
+            if sampled[i].1 > sampled[write].1 {
+                sampled[write].1 = sampled[i].1;
+            }
+        } else {
+            write += 1;
+            sampled[write] = sampled[i];
+        }
+    }
+    sampled.truncate(write + 1);
+}
 
 /// Summary of a single explicit stratigraphic layer in a 1D borehole column, ordered top-down.
 #[derive(Clone, Debug, PartialEq)]
@@ -618,6 +678,30 @@ impl CompositionStack {
         Ok(())
     }
 
+    /// Compute contiguous surface regolith thickness (m) on a subset of global `face_indices`
+    /// without scanning or allocating across the full mesh.
+    pub fn regolith_thickness_subset(&self, threshold: f64, face_indices: &[usize]) -> Vec<f64> {
+        if face_indices.len() >= 1024 {
+            face_indices
+                .par_iter()
+                .map(|&fi| {
+                    self.columns
+                        .get(fi)
+                        .map_or(0.0, |col| col.regolith_thickness(threshold))
+                })
+                .collect()
+        } else {
+            face_indices
+                .iter()
+                .map(|&fi| {
+                    self.columns
+                        .get(fi)
+                        .map_or(0.0, |col| col.regolith_thickness(threshold))
+                })
+                .collect()
+        }
+    }
+
     /// Compute contiguous surface regolith thickness (m) per face (layers with
     /// `fragmented_fraction >= threshold` summed top-down).
     pub fn regolith_thickness(
@@ -632,10 +716,7 @@ impl CompositionStack {
                 .par_iter()
                 .map(|col| col.regolith_thickness(threshold))
                 .collect(),
-            Some(indices) => indices
-                .par_iter()
-                .map(|&fi| self.columns[fi].regolith_thickness(threshold))
-                .collect(),
+            Some(indices) => self.regolith_thickness_subset(threshold, indices),
         };
         Ok(Array1::from_vec(out))
     }
@@ -945,24 +1026,17 @@ impl CompositionStack {
         if n_mixed == 0 {
             return Ok(0);
         }
-        if n_mixed >= 64 {
-            let mut z_mix = vec![0.0_f64; self.n_face];
-            for &(f, z) in &sampled {
-                z_mix[f] = z;
-            }
-            self.columns
-                .par_iter_mut()
-                .zip(z_mix.par_iter())
-                .for_each(|(col, &z)| {
-                    if z > 0.0 {
-                        col.mix_top(z, nm, merge_tol, min_thick, max_layers);
-                    }
-                });
-        } else {
-            for (f, z_mix) in sampled {
-                self.columns[f].mix_top(z_mix, nm, merge_tol, min_thick, max_layers);
-            }
-        }
+        let mut sparse = sampled;
+        sort_and_coalesce_sparse_mix(&mut sparse);
+        mix_sparse_sorted(
+            &mut self.columns,
+            0,
+            &sparse,
+            nm,
+            merge_tol,
+            min_thick,
+            max_layers,
+        );
         Ok(n_mixed)
     }
 
@@ -986,7 +1060,7 @@ impl CompositionStack {
         let merge_tol = self.merge_tolerance;
         let min_thick = self.min_layer_thickness;
         let max_layers = self.max_layers_per_face;
-        let mut z_mix = vec![0.0_f64; self.n_face];
+        let mut all_sampled: Vec<(usize, f64)> = Vec::new();
         let mut total_sampled = 0usize;
 
         for (b, ((fi, depths), probs)) in bin_indices
@@ -1049,20 +1123,17 @@ impl CompositionStack {
                 Some((f, z))
             };
 
-            let sampled: Vec<(usize, f64)> = if fi.len() >= 1024 {
-                fi.par_iter()
+            if fi.len() >= 1024 {
+                let sampled: Vec<(usize, f64)> = fi
+                    .par_iter()
                     .filter_map(|&face_i| sample_face(face_i))
-                    .collect()
+                    .collect();
+                total_sampled += sampled.len();
+                all_sampled.extend(sampled);
             } else {
-                fi.iter()
-                    .filter_map(|&face_i| sample_face(face_i))
-                    .collect()
-            };
-            total_sampled += sampled.len();
-            for (f, z) in sampled {
-                if z > z_mix[f] {
-                    z_mix[f] = z;
-                }
+                let before = all_sampled.len();
+                all_sampled.extend(fi.iter().filter_map(|&face_i| sample_face(face_i)));
+                total_sampled += all_sampled.len() - before;
             }
         }
 
@@ -1070,14 +1141,16 @@ impl CompositionStack {
             return Ok(0);
         }
 
-        self.columns
-            .par_iter_mut()
-            .zip(z_mix.par_iter())
-            .for_each(|(col, &z)| {
-                if z > 0.0 {
-                    col.mix_top(z, nm, merge_tol, min_thick, max_layers);
-                }
-            });
+        sort_and_coalesce_sparse_mix(&mut all_sampled);
+        mix_sparse_sorted(
+            &mut self.columns,
+            0,
+            &all_sampled,
+            nm,
+            merge_tol,
+            min_thick,
+            max_layers,
+        );
         Ok(total_sampled)
     }
 
@@ -1248,5 +1321,463 @@ impl CompositionStack {
                 apply_lateral_transport(&mut self.columns, face_area, transfers, &cfg);
             }
         }
+    }
+
+    /// Return `true` if any layer across the mesh carries sparse age entries.
+    pub fn has_any_ages(&self) -> bool {
+        if self.columns.len() >= 2048 {
+            self.columns
+                .par_iter()
+                .any(|col| col.layers.iter().any(|l| !l.age_bins.is_empty()))
+        } else {
+            self.columns
+                .iter()
+                .any(|col| col.layers.iter().any(|l| !l.age_bins.is_empty()))
+        }
+    }
+
+    /// Build the JSON metadata attributes dictionary describing this `CompositionStack`.
+    pub fn metadata_attrs(&self) -> serde_json::Map<String, serde_json::Value> {
+        use serde_json::Value;
+        let mut attrs = serde_json::Map::new();
+        if let Ok(v) = serde_json::to_value(&self.materials) {
+            attrs.insert("materials".to_string(), v);
+        }
+        if let Ok(v) = serde_json::to_value(self.transport_mode) {
+            attrs.insert("transport_mode".to_string(), v);
+        }
+        attrs.insert(
+            "merge_tolerance".to_string(),
+            Value::from(self.merge_tolerance),
+        );
+        attrs.insert(
+            "min_layer_thickness".to_string(),
+            Value::from(self.min_layer_thickness),
+        );
+        attrs.insert(
+            "max_layers_per_face".to_string(),
+            Value::from(self.max_layers_per_face as u64),
+        );
+        attrs.insert(
+            "secondary_mixing_factor".to_string(),
+            Value::from(self.secondary_mixing_factor),
+        );
+        if let Ok(v) = serde_json::to_value(self.secondary_mixing_params) {
+            attrs.insert("secondary_mixing_params".to_string(), v);
+        }
+        if let Some(ab) = self.age_bin_config
+            && let Ok(v) = serde_json::to_value(ab)
+        {
+            attrs.insert("age_bin_config".to_string(), v);
+        }
+        if !self.glass_productions.is_empty()
+            && let Ok(v) = serde_json::to_value(&self.glass_productions)
+        {
+            attrs.insert("glass_productions".to_string(), v);
+        }
+        if let Some(eid) = self.ejecta_material_id {
+            attrs.insert("ejecta_material_id".to_string(), Value::from(eid as u64));
+        }
+        if let Some(bid) = self.breccia_material_id {
+            attrs.insert("breccia_material_id".to_string(), Value::from(bid as u64));
+        }
+        let first_base = self.columns.first().map(|c| c.basement_id).unwrap_or(0);
+        if self.columns.iter().all(|c| c.basement_id == first_base) {
+            attrs.insert(
+                "basement_uniform".to_string(),
+                Value::from(first_base as u64),
+            );
+        } else {
+            let bases: Vec<u64> = self.columns.iter().map(|c| c.basement_id as u64).collect();
+            if let Ok(v) = serde_json::to_value(bases) {
+                attrs.insert("basement_per_face".to_string(), v);
+            }
+        }
+        let first_frag = self
+            .columns
+            .first()
+            .map(|c| c.basement_fragmented)
+            .unwrap_or(0.0);
+        if self
+            .columns
+            .iter()
+            .all(|c| (c.basement_fragmented - first_frag).abs() <= 1e-12)
+        {
+            attrs.insert(
+                "basement_fragmented_uniform".to_string(),
+                Value::from(first_frag),
+            );
+        } else {
+            let frags: Vec<f64> = self.columns.iter().map(|c| c.basement_fragmented).collect();
+            if let Ok(v) = serde_json::to_value(frags) {
+                attrs.insert("basement_fragmented_per_face".to_string(), v);
+            }
+        }
+        attrs
+    }
+
+    fn resolve_mat_names<'a>(&'a self, material_names: &'a [String]) -> Vec<&'a str> {
+        let nm = self.n_materials();
+        if material_names.len() == nm {
+            material_names.iter().map(String::as_str).collect()
+        } else {
+            self.materials.iter().map(|m| m.name.as_str()).collect()
+        }
+    }
+
+    /// Return the [`RaggedSchema`] corresponding to [`Self::to_csr`].
+    pub fn ragged_schema(&self, material_names: &[String], has_any_ages: bool) -> RaggedSchema {
+        let names = self.resolve_mat_names(material_names);
+        let mut fields = BTreeMap::new();
+        fields.insert("thickness".to_string(), RaggedDtype::F64);
+        fields.insert("fragmented".to_string(), RaggedDtype::F32);
+        for name in names {
+            fields.insert(name.to_string(), RaggedDtype::F32);
+        }
+        if has_any_ages {
+            let mut inner_fields = BTreeMap::new();
+            inner_fields.insert("key".to_string(), RaggedDtype::U32);
+            inner_fields.insert("frac".to_string(), RaggedDtype::F32);
+            RaggedSchema::NestedRecord {
+                outer_fields: fields,
+                inner_field_name: "age_entries".to_string(),
+                inner_fields,
+            }
+        } else {
+            RaggedSchema::Record { fields }
+        }
+    }
+
+    /// Compute canonical 128-bit per-face hashes matching [`crate::surface::ragged::RaggedFaceData::face_hashes`]
+    /// without constructing a `RaggedFaceData` or `RaggedCsr`.
+    pub fn ragged_face_hashes(&self, material_names: &[String], has_any_ages: bool) -> Vec<u128> {
+        #[derive(Clone, Copy)]
+        enum FieldKind {
+            Thickness,
+            Fragmented,
+            Material(usize),
+        }
+        let names = self.resolve_mat_names(material_names);
+        let mut ordered: Vec<(&str, FieldKind)> = Vec::with_capacity(names.len() + 2);
+        ordered.push(("thickness", FieldKind::Thickness));
+        ordered.push(("fragmented", FieldKind::Fragmented));
+        for (m, &nm_str) in names.iter().enumerate() {
+            ordered.push((nm_str, FieldKind::Material(m)));
+        }
+        ordered.sort_unstable_by(|a, b| a.0.cmp(b.0));
+
+        let hash_col = |col: &FaceColumn| -> u128 {
+            let n_l = col.layers.len();
+            if n_l == 0 {
+                return 0;
+            }
+            let mut h = Xxh3::new();
+            h.update(&(n_l as u64).to_le_bytes());
+            for &(_, kind) in &ordered {
+                match kind {
+                    FieldKind::Thickness => {
+                        for l in &col.layers {
+                            h.update(&l.thickness.to_bits().to_le_bytes());
+                        }
+                    }
+                    FieldKind::Fragmented => {
+                        for l in &col.layers {
+                            h.update(&(l.fragmented_fraction as f32).to_bits().to_le_bytes());
+                        }
+                    }
+                    FieldKind::Material(m) => {
+                        for l in &col.layers {
+                            let v = l.fractions.get(m).copied().unwrap_or(0.0) as f32;
+                            h.update(&v.to_bits().to_le_bytes());
+                        }
+                    }
+                }
+            }
+            if has_any_ages {
+                let mut ioff = 0u64;
+                h.update(&0u64.to_le_bytes());
+                for l in &col.layers {
+                    ioff += l.age_bins.len() as u64;
+                    h.update(&ioff.to_le_bytes());
+                }
+                // Sorted inner_fields order: "frac" (F32) then "key" (U32)
+                for l in &col.layers {
+                    for e in l.age_bins.iter() {
+                        h.update(&e.val.to_bits().to_le_bytes());
+                    }
+                }
+                for l in &col.layers {
+                    for e in l.age_bins.iter() {
+                        h.update(&e.key.to_le_bytes());
+                    }
+                }
+            }
+            let d = h.digest128();
+            if d == 0 { 1 } else { d }
+        };
+
+        if self.n_face >= 2048 {
+            self.columns.par_iter().map(hash_col).collect()
+        } else {
+            self.columns.iter().map(hash_col).collect()
+        }
+    }
+
+    /// Pack all face columns directly into a [`RaggedCsr`] in parallel via Rayon without materializing
+    /// intermediate per-face `BTreeMap`s or `RaggedFaceData`.
+    pub fn to_csr(
+        &self,
+        material_names: &[String],
+        attrs: serde_json::Map<String, serde_json::Value>,
+    ) -> RaggedCsr {
+        let has_any_ages = self.has_any_ages();
+        self.to_csr_with_mode(material_names, attrs, has_any_ages)
+    }
+
+    pub(crate) fn to_csr_with_mode(
+        &self,
+        material_names: &[String],
+        attrs: serde_json::Map<String, serde_json::Value>,
+        has_any_ages: bool,
+    ) -> RaggedCsr {
+        let mut full_attrs = self.metadata_attrs();
+        for (k, v) in attrs {
+            full_attrs.insert(k, v);
+        }
+        let nm = self.n_materials();
+        let names = self.resolve_mat_names(material_names);
+        let schema = self.ragged_schema(material_names, has_any_ages);
+
+        const CHUNK_SIZE: usize = 4096;
+        struct ChunkBuf {
+            layer_counts: Vec<u64>,
+            thicks: Vec<f64>,
+            frags: Vec<f32>,
+            mats: Vec<Vec<f32>>,
+            inner_counts: Vec<u64>,
+            keys: Vec<u32>,
+            vals: Vec<f32>,
+        }
+
+        let pack_chunk = |slice: &[FaceColumn]| -> ChunkBuf {
+            let mut layer_counts = Vec::with_capacity(slice.len());
+            let total_l: usize = slice.iter().map(|c| c.layers.len()).sum();
+            let mut thicks = Vec::with_capacity(total_l);
+            let mut frags = Vec::with_capacity(total_l);
+            let mut mats: Vec<Vec<f32>> = (0..nm).map(|_| Vec::with_capacity(total_l)).collect();
+            let total_e: usize = if has_any_ages {
+                slice
+                    .iter()
+                    .flat_map(|c| c.layers.iter())
+                    .map(|l| l.age_bins.len())
+                    .sum()
+            } else {
+                0
+            };
+            let mut inner_counts = if has_any_ages {
+                Vec::with_capacity(total_l)
+            } else {
+                Vec::new()
+            };
+            let mut keys = Vec::with_capacity(total_e);
+            let mut vals = Vec::with_capacity(total_e);
+
+            for col in slice {
+                layer_counts.push(col.layers.len() as u64);
+                for l in &col.layers {
+                    thicks.push(l.thickness);
+                    frags.push(l.fragmented_fraction as f32);
+                    for (m, mv) in mats.iter_mut().enumerate() {
+                        mv.push(l.fractions.get(m).copied().unwrap_or(0.0) as f32);
+                    }
+                    if has_any_ages {
+                        inner_counts.push(l.age_bins.len() as u64);
+                        for &e in l.age_bins.iter() {
+                            keys.push(e.key);
+                            vals.push(e.val);
+                        }
+                    }
+                }
+            }
+            ChunkBuf {
+                layer_counts,
+                thicks,
+                frags,
+                mats,
+                inner_counts,
+                keys,
+                vals,
+            }
+        };
+
+        let chunks: Vec<ChunkBuf> = if self.n_face >= CHUNK_SIZE {
+            self.columns
+                .par_chunks(CHUNK_SIZE)
+                .map(pack_chunk)
+                .collect()
+        } else {
+            vec![pack_chunk(&self.columns)]
+        };
+
+        let total_layers: usize = chunks.iter().map(|c| c.thicks.len()).sum();
+        let mut outer_offsets = Vec::with_capacity(self.n_face + 1);
+        outer_offsets.push(0u64);
+        let mut acc = 0u64;
+        for c in &chunks {
+            for &cnt in &c.layer_counts {
+                acc += cnt;
+                outer_offsets.push(acc);
+            }
+        }
+
+        let mut thicks = Vec::with_capacity(total_layers);
+        let mut frags = Vec::with_capacity(total_layers);
+        let mut mats: Vec<Vec<f32>> = (0..nm).map(|_| Vec::with_capacity(total_layers)).collect();
+        for c in &chunks {
+            thicks.extend_from_slice(&c.thicks);
+            frags.extend_from_slice(&c.frags);
+            for (m, mv) in mats.iter_mut().enumerate() {
+                mv.extend_from_slice(&c.mats[m]);
+            }
+        }
+
+        let mut outer_cols = BTreeMap::new();
+        outer_cols.insert("thickness".to_string(), RaggedCol::F64(thicks));
+        outer_cols.insert("fragmented".to_string(), RaggedCol::F32(frags));
+        for (name, mv) in names.into_iter().zip(mats) {
+            outer_cols.insert(name.to_string(), RaggedCol::F32(mv));
+        }
+
+        let (inner_offsets, inner_cols) = if has_any_ages {
+            let total_entries: usize = chunks.iter().map(|c| c.keys.len()).sum();
+            let mut ioff = Vec::with_capacity(total_layers + 1);
+            ioff.push(0u64);
+            let mut iacc = 0u64;
+            for c in &chunks {
+                for &ic in &c.inner_counts {
+                    iacc += ic;
+                    ioff.push(iacc);
+                }
+            }
+            let mut keys = Vec::with_capacity(total_entries);
+            let mut vals = Vec::with_capacity(total_entries);
+            for c in &chunks {
+                keys.extend_from_slice(&c.keys);
+                vals.extend_from_slice(&c.vals);
+            }
+            let mut icols = BTreeMap::new();
+            icols.insert("key".to_string(), RaggedCol::U32(keys));
+            icols.insert("frac".to_string(), RaggedCol::F32(vals));
+            (Some(ioff), icols)
+        } else {
+            (None, BTreeMap::new())
+        };
+
+        RaggedCsr {
+            schema,
+            n_face: self.n_face,
+            attrs: full_attrs,
+            outer_offsets,
+            outer_cols,
+            inner_offsets,
+            inner_cols,
+        }
+    }
+
+    /// Pack only `face_indices` into a sparse patch [`RaggedCsr`] without touching unchanged faces.
+    pub fn to_csr_subset(
+        &self,
+        face_indices: &[usize],
+        material_names: &[String],
+        attrs: serde_json::Map<String, serde_json::Value>,
+        has_any_ages: bool,
+    ) -> Result<RaggedCsr> {
+        self.check_face_indices(Some(face_indices))?;
+        let mut full_attrs = self.metadata_attrs();
+        for (k, v) in attrs {
+            full_attrs.insert(k, v);
+        }
+        let nm = self.n_materials();
+        let names = self.resolve_mat_names(material_names);
+        let schema = self.ragged_schema(material_names, has_any_ages);
+
+        let n_out = face_indices.len();
+        let total_l: usize = face_indices
+            .iter()
+            .map(|&fi| self.columns[fi].layers.len())
+            .sum();
+        let mut outer_offsets = Vec::with_capacity(n_out + 1);
+        outer_offsets.push(0u64);
+        let mut thicks = Vec::with_capacity(total_l);
+        let mut frags = Vec::with_capacity(total_l);
+        let mut mats: Vec<Vec<f32>> = (0..nm).map(|_| Vec::with_capacity(total_l)).collect();
+
+        let total_e: usize = if has_any_ages {
+            face_indices
+                .iter()
+                .flat_map(|&fi| self.columns[fi].layers.iter())
+                .map(|l| l.age_bins.len())
+                .sum()
+        } else {
+            0
+        };
+        let mut ioff = if has_any_ages {
+            let mut v = Vec::with_capacity(total_l + 1);
+            v.push(0u64);
+            v
+        } else {
+            Vec::new()
+        };
+        let mut keys = Vec::with_capacity(total_e);
+        let mut vals = Vec::with_capacity(total_e);
+
+        let mut oacc = 0u64;
+        let mut iacc = 0u64;
+        for &fi in face_indices {
+            let col = &self.columns[fi];
+            oacc += col.layers.len() as u64;
+            outer_offsets.push(oacc);
+            for l in &col.layers {
+                thicks.push(l.thickness);
+                frags.push(l.fragmented_fraction as f32);
+                for (m, mv) in mats.iter_mut().enumerate() {
+                    mv.push(l.fractions.get(m).copied().unwrap_or(0.0) as f32);
+                }
+                if has_any_ages {
+                    iacc += l.age_bins.len() as u64;
+                    ioff.push(iacc);
+                    for &e in l.age_bins.iter() {
+                        keys.push(e.key);
+                        vals.push(e.val);
+                    }
+                }
+            }
+        }
+
+        let mut outer_cols = BTreeMap::new();
+        outer_cols.insert("thickness".to_string(), RaggedCol::F64(thicks));
+        outer_cols.insert("fragmented".to_string(), RaggedCol::F32(frags));
+        for (name, mv) in names.into_iter().zip(mats) {
+            outer_cols.insert(name.to_string(), RaggedCol::F32(mv));
+        }
+
+        let (inner_offsets, inner_cols) = if has_any_ages {
+            let mut icols = BTreeMap::new();
+            icols.insert("key".to_string(), RaggedCol::U32(keys));
+            icols.insert("frac".to_string(), RaggedCol::F32(vals));
+            (Some(ioff), icols)
+        } else {
+            (None, BTreeMap::new())
+        };
+
+        Ok(RaggedCsr {
+            schema,
+            n_face: n_out,
+            attrs: full_attrs,
+            outer_offsets,
+            outer_cols,
+            inner_offsets,
+            inner_cols,
+        })
     }
 }

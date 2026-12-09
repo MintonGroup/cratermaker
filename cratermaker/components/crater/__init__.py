@@ -39,6 +39,17 @@ _CRATER_ID_FIELDS = rng_bindings.crater_id_fields()
 _TALLY_LONG_NAME = "Unique crater identification number"
 
 
+def _is_normalized_lonlat(value: Any) -> bool:
+    return (
+        isinstance(value, tuple)
+        and len(value) == 2
+        and type(value[0]) is float
+        and type(value[1]) is float
+        and -180.0 <= value[0] < 180.0
+        and -89.99999 <= value[1] <= 89.99999
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class CraterFixed:
     id: np.uint64 = None
@@ -330,6 +341,9 @@ class CraterVariable:
         if value is None:
             self._measured_location = None
             return
+        if _is_normalized_lonlat(value):
+            self._measured_location = value
+            return
         self._measured_location = validate_and_normalize_location(value)
         return
 
@@ -484,8 +498,10 @@ class Crater(_CraterGISMixin, _CraterIOMixin, ComponentBase, metaclass=_CraterMe
                 fixed_fields[f.name] = kwargs.pop(f.name)
 
         var_fields.update({k: v for k, v in kwargs.items() if k not in fixed_fields})
-        location = fixed_fields.pop("location", None)
-        if location is not None:
+        location = fixed_fields.get("location")
+        if location is not None and not (
+            isinstance(location, tuple) and len(location) == 2 and type(location[0]) is float and type(location[1]) is float
+        ):
             fixed_fields["location"] = (float(location[0]), float(location[1]))
         self._fixed = fixed_cls(**fixed_fields)
         self._var = variable_cls(**var_fields)
@@ -937,8 +953,11 @@ class Crater(_CraterGISMixin, _CraterIOMixin, ComponentBase, metaclass=_CraterMe
         if ray_rotation is not None:
             args["ray_rotation"] = float(ray_rotation)
         if ray_target is not None:
-            norm_rt = validate_and_normalize_location(ray_target)
-            args["ray_target"] = (float(norm_rt[0]), float(norm_rt[1]))
+            if _is_normalized_lonlat(ray_target):
+                args["ray_target"] = ray_target
+            else:
+                norm_rt = validate_and_normalize_location(ray_target)
+                args["ray_target"] = (float(norm_rt[0]), float(norm_rt[1]))
         if morphology_type is not None:
             args["morphology_type"] = morphology_type
         if name is not None:
@@ -1048,7 +1067,9 @@ class Crater(_CraterGISMixin, _CraterIOMixin, ComponentBase, metaclass=_CraterMe
                 rng_state=rng_state,
                 **kwargs,
             )
+            orig_scaling_projectile = None
             if scaling is not None and isinstance(scaling, Scaling):
+                orig_scaling_projectile = scaling.projectile
                 if projectile is None:
                     projectile = scaling.projectile
                 if target is None:
@@ -1082,118 +1103,123 @@ class Crater(_CraterGISMixin, _CraterIOMixin, ComponentBase, metaclass=_CraterMe
                 projectile=projectile,
                 **kwargs,
             )
-            if monte_carlo is not None:  # Override the built-in monte_carlo flags
-                scaling_monte_carlo_orig = scaling.monte_carlo
-                projectile_monte_carlo_orig = projectile.monte_carlo
-                scaling.monte_carlo = monte_carlo
-                projectile.monte_carlo = monte_carlo
-                if not monte_carlo and projectile_monte_carlo_orig:
-                    # Turning off Monte Carlo sampling for this crater gives the nominal impact: 45 deg and due north, unless
-                    # an angle or direction was given. (The projectile model's own angle and direction were drawn for an
-                    # earlier crater, so they are not nominal.)
-                    if projectile_args["projectile_angle"] is None:
-                        projectile_args["projectile_angle"] = float(projectile_bindings.DEFAULT_NOMINAL_ANGLE)
-                    if projectile_args["projectile_direction"] is None:
-                        projectile_args["projectile_direction"] = float(projectile_bindings.DEFAULT_NOMINAL_DIRECTION)
-
+            orig_projectile = orig_scaling_projectile if orig_scaling_projectile is not None else scaling.projectile
+            scaling_monte_carlo_orig = scaling.monte_carlo
+            projectile_monte_carlo_orig = projectile.monte_carlo
+            orig_projectile_mc_orig = orig_projectile.monte_carlo
             try:
-                scaling.projectile = scaling.projectile.new_projectile(
-                    **projectile_args,
-                )
+                if monte_carlo is not None:  # Override the built-in monte_carlo flags
+                    scaling.monte_carlo = monte_carlo
+                    projectile.monte_carlo = monte_carlo
+                    if not monte_carlo and projectile_monte_carlo_orig:
+                        # Turning off Monte Carlo sampling for this crater gives the nominal impact: 45 deg and due north, unless
+                        # an angle or direction was given. (The projectile model's own angle and direction were drawn for an
+                        # earlier crater, so they are not nominal.)
+                        if projectile_args["projectile_angle"] is None:
+                            projectile_args["projectile_angle"] = float(projectile_bindings.DEFAULT_NOMINAL_ANGLE)
+                        if projectile_args["projectile_direction"] is None:
+                            projectile_args["projectile_direction"] = float(projectile_bindings.DEFAULT_NOMINAL_DIRECTION)
+
+                try:
+                    scaling.projectile = scaling.projectile.new_projectile(
+                        **projectile_args,
+                    )
+                finally:
+                    if orig_proj_mean_vel is not None:
+                        projectile.mean_velocity = orig_proj_mean_vel
+                sampled_projectile = scaling.projectile
+                if (
+                    projectile_vertical_velocity is not None
+                    and args["projectile_velocity"] is None
+                    and args["projectile_angle"] is None
+                ):
+                    sin_ang = math.sin(math.radians(float(sampled_projectile.angle)))
+                    if sin_ang <= 0.0:
+                        raise ValueError("Sampled projectile_angle must be positive to infer velocity from vertical velocity.")
+                    object.__setattr__(sampled_projectile, "_velocity", float(projectile_vertical_velocity) / sin_ang)
+
+                scaling.recompute()
+                target = scaling.target
+                pv = sampled_projectile.velocity
+                pvv = sampled_projectile.vertical_velocity
+                pang = sampled_projectile.angle
+                pdir = sampled_projectile.direction
+                prho = sampled_projectile.density
+                location = sampled_projectile.location
+
+                # --- Ensure velocity/angle are all set ---
+                n_set = sum(x is not None for x in [pv, pvv, pang])
+                if n_set != 3:
+                    raise ValueError("Not enough information to infer a projectile velocity.")
+
+                # --- Compute derived quantities ---
+                fr = radius
+                fd = diameter
+                a = args["semimajor_axis"]
+                b = args["semiminor_axis"]
+                if a is not None and b is not None:
+                    fr = math.sqrt(a * b)
+
+                if fr is not None:
+                    fd = 2 * fr
+                elif fd is not None:
+                    fr = fd / 2.0
+
+                td = args["transient_diameter"]
+                tr = transient_radius
+                pd = args["projectile_diameter"]
+                pr = projectile_radius
+                pm = projectile_mass
+                mt = args.get("morphology_type") if "morphology_type" in args else None
+
+                if pr is not None:
+                    pd = 2 * pr
+                if fr is not None:
+                    fd = 2 * fr
+                if tr is not None:
+                    td = 2 * tr
+
+                if fd is not None:
+                    td, mt = scaling.final_to_transient(final_diameter=fd, morphology_type=mt)
+                    pd = scaling.transient_to_projectile(td)
+                elif td is not None:
+                    fd, mt = scaling.transient_to_final(td)
+                    pd = scaling.transient_to_projectile(td)
+
+                elif pd is not None:
+                    td = scaling.projectile_to_transient(pd)
+                    fd, mt = scaling.transient_to_final(td)
+
+                elif pm is not None:
+                    pr = ((3.0 * pm) / (4.0 * math.pi * prho)) ** (1.0 / 3.0)
+                    pd = 2.0 * pr
+                    td = scaling.projectile_to_transient(pd)
+                    fd, mt = scaling.transient_to_final(td)
+
+                pr = pd / 2
+                tr = td / 2
+                fr = fd / 2
+                pm = (4.0 / 3.0) * math.pi * (pr * pr * pr) * prho
+
+                if a is None:
+                    a = fr
+                if b is None:
+                    b = fr
+
+                if a < 0 or b < 0 or td < 0 or pd < 0:
+                    raise ValueError("Crater and projectile sizes must be non-negative.")
+                if pv < 0:
+                    raise ValueError("Projectile velocity must be non-negative.")
+                if prho < 0:
+                    raise ValueError("Projectile density must be non-negative.")
+
+                name = args.pop("name", None) if name is None else name
             finally:
-                if orig_proj_mean_vel is not None:
-                    projectile.mean_velocity = orig_proj_mean_vel
-            projectile = scaling.projectile
-            if (
-                projectile_vertical_velocity is not None
-                and args["projectile_velocity"] is None
-                and args["projectile_angle"] is None
-            ):
-                sin_ang = math.sin(math.radians(float(projectile.angle)))
-                if sin_ang <= 0.0:
-                    raise ValueError("Sampled projectile_angle must be positive to infer velocity from vertical velocity.")
-                object.__setattr__(projectile, "_velocity", float(projectile_vertical_velocity) / sin_ang)
-
-            scaling.recompute()
-            target = scaling.target
-            pv = projectile.velocity
-            pvv = projectile.vertical_velocity
-            pang = projectile.angle
-            pdir = projectile.direction
-            prho = projectile.density
-            location = projectile.location
-
-            # --- Ensure velocity/angle are all set ---
-            n_set = sum(x is not None for x in [pv, pvv, pang])
-            if n_set != 3:
-                raise ValueError("Not enough information to infer a projectile velocity.")
-
-            # --- Compute derived quantities ---
-            fr = radius
-            fd = diameter
-            a = args["semimajor_axis"]
-            b = args["semiminor_axis"]
-            if a is not None and b is not None:
-                fr = math.sqrt(a * b)
-
-            if fr is not None:
-                fd = 2 * fr
-            elif fd is not None:
-                fr = fd / 2.0
-
-            td = args["transient_diameter"]
-            tr = transient_radius
-            pd = args["projectile_diameter"]
-            pr = projectile_radius
-            pm = projectile_mass
-            mt = args.get("morphology_type") if "morphology_type" in args else None
-
-            if pr is not None:
-                pd = 2 * pr
-            if fr is not None:
-                fd = 2 * fr
-            if tr is not None:
-                td = 2 * tr
-
-            if fd is not None:
-                td, mt = scaling.final_to_transient(final_diameter=fd, morphology_type=mt)
-                pd = scaling.transient_to_projectile(td)
-            elif td is not None:
-                fd, mt = scaling.transient_to_final(td)
-                pd = scaling.transient_to_projectile(td)
-
-            elif pd is not None:
-                td = scaling.projectile_to_transient(pd)
-                fd, mt = scaling.transient_to_final(td)
-
-            elif pm is not None:
-                pr = ((3.0 * pm) / (4.0 * math.pi * prho)) ** (1.0 / 3.0)
-                pd = 2.0 * pr
-                td = scaling.projectile_to_transient(pd)
-                fd, mt = scaling.transient_to_final(td)
-
-            pr = pd / 2
-            tr = td / 2
-            fr = fd / 2
-            pm = (4.0 / 3.0) * math.pi * (pr * pr * pr) * prho
-
-            if a is None:
-                a = fr
-            if b is None:
-                b = fr
-
-            if a < 0 or b < 0 or td < 0 or pd < 0:
-                raise ValueError("Crater and projectile sizes must be non-negative.")
-            if pv < 0:
-                raise ValueError("Projectile velocity must be non-negative.")
-            if prho < 0:
-                raise ValueError("Projectile density must be non-negative.")
-
-            name = args.pop("name", None) if name is None else name
-
-            if monte_carlo is not None:
-                scaling.monte_carlo = scaling_monte_carlo_orig
-                projectile.monte_carlo = projectile_monte_carlo_orig
+                scaling.projectile = orig_projectile
+                if monte_carlo is not None:
+                    scaling.monte_carlo = scaling_monte_carlo_orig
+                    projectile.monte_carlo = projectile_monte_carlo_orig
+                    orig_projectile.monte_carlo = orig_projectile_mc_orig
 
         if check_redundant_inputs and measured_radius is not None and measured_diameter is not None:
             raise ValueError("Only one of measured_diameter or measured_radius may be set.")

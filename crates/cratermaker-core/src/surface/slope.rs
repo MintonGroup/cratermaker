@@ -1,10 +1,10 @@
 //! Directional face gradients and critical-slope mass-wasting collapse.
 
 use super::diffusion::{
-    ActiveDiffusionScratch, DIFFUSION_MIN_PAR_LEN, DiffusionTopology,
+    ActiveDiffusionScratch, DIFFUSION_MIN_PAR_LEN, DiffusionTopology, GradHalfEdge,
     diffuse_active_edges_cancellable, edge_volumes_to_transfers,
 };
-use super::geodesy::{compute_dt_max, compute_one_bearing, extract_edge_faces};
+use super::geodesy::{compute_one_bearing, extract_edge_faces};
 use super::{EdgeTransfer, LocalSurfaceView, extract_usize_face_indices};
 use crate::{ArrayResult, CratermakerError, Result, check_cancelled};
 use ndarray::prelude::*;
@@ -207,19 +207,86 @@ fn compute_one_face_gradient(
     (0.0, 0.0)
 }
 
+/// Evaluates the local tangent-plane gradient `(∂h/∂x, ∂h/∂y)` at face `f` using the precomputed
+/// linear least-squares half-edge weights stored on [`DiffusionTopology`].
+///
+/// Falls back to [`compute_one_face_gradient`] only if any incident neighbor carries a non-finite
+/// value (`NaN` or `±∞`), preserving exact parity for partial/masked fields.
+#[inline(always)]
+fn compute_one_face_gradient_with_topology(
+    f: usize,
+    variable: ArrayView1<'_, f64>,
+    region: &LocalSurfaceView<'_>,
+    topology: &DiffusionTopology,
+    stencils: &[GradHalfEdge],
+) -> (f64, f64) {
+    let var_f = variable[f];
+    if !var_f.is_finite() {
+        return (0.0, 0.0);
+    }
+    let mut gz = 0.0_f64;
+    let mut gm = 0.0_f64;
+    for he in &stencils[topology.offsets[f]..topology.offsets[f + 1]] {
+        let var_other = variable[he.neighbor];
+        if !var_other.is_finite() {
+            return compute_one_face_gradient(f, variable, region);
+        }
+        let dh = var_other - var_f;
+        gz = dh.mul_add(he.w_zonal, gz);
+        gm = dh.mul_add(he.w_meridional, gm);
+    }
+    (gz, gm)
+}
+
+#[inline(always)]
+fn compute_face_slope_squared_with_topology(
+    f: usize,
+    face_elevation: ArrayView1<'_, f64>,
+    region: &LocalSurfaceView<'_>,
+    topology: &DiffusionTopology,
+    stencils: &[GradHalfEdge],
+) -> f64 {
+    let (dh_dx, dh_dy) =
+        compute_one_face_gradient_with_topology(f, face_elevation, region, topology, stencils);
+    dh_dx * dh_dx + dh_dy * dh_dy
+}
+
 /// Computes the local surface gradient magnitude `|∇h| = sqrt((∂h/∂x)² + (∂h/∂y)²)` (rise over run)
 /// at every face in `region` using the edge-length-weighted 2×2 least-squares directional-derivative
 /// solver in [`compute_one_face_gradient`].
 pub fn compute_slope(region: &LocalSurfaceView<'_>) -> ArrayResult {
+    compute_slope_with_topology(region, None)
+}
+
+/// Same as [`compute_slope`], optionally reusing precomputed half-edge gradient weights on [`DiffusionTopology`].
+pub fn compute_slope_with_topology(
+    region: &LocalSurfaceView<'_>,
+    topology: Option<&DiffusionTopology>,
+) -> ArrayResult {
     let n_face = region.n_face;
-    let slope_vec: Vec<_> = (0..n_face)
-        .into_par_iter()
-        .with_min_len(512)
-        .map(|f| {
-            let slope_sq = compute_face_slope_squared(f, region.face_elevation.view(), region);
-            slope_sq.sqrt()
-        })
-        .collect();
+    let slope_vec: Vec<_> = if let Some(topo) = topology {
+        let stencils = topo.grad_stencils(region);
+        (0..n_face)
+            .into_par_iter()
+            .with_min_len(512)
+            .map(|f| {
+                compute_face_slope_squared_with_topology(
+                    f,
+                    region.face_elevation.view(),
+                    region,
+                    topo,
+                    stencils,
+                )
+                .sqrt()
+            })
+            .collect()
+    } else {
+        (0..n_face)
+            .into_par_iter()
+            .with_min_len(512)
+            .map(|f| compute_face_slope_squared(f, region.face_elevation.view(), region).sqrt())
+            .collect()
+    };
     Ok(Array1::from_vec(slope_vec))
 }
 
@@ -242,8 +309,17 @@ pub fn compute_slope(region: &LocalSurfaceView<'_>) -> ArrayResult {
 ///
 /// The change in elevation of each face.
 pub fn slope_collapse(critical_slope: f64, region: &LocalSurfaceView<'_>) -> ArrayResult {
-    let critical = Array1::<f64>::from_elem(region.n_face, critical_slope);
-    slope_collapse_field(critical.view(), region)
+    let mut topo = None;
+    let (delta, _) = slope_collapse_inner(
+        CriticalSlope::Uniform {
+            crit_sq: critical_slope * critical_slope,
+        },
+        region,
+        TopoSource::Owned(&mut topo),
+        false,
+        None,
+    )?;
+    Ok(delta)
 }
 
 /// Same as [`slope_collapse`], additionally returning the exact net directed volume transfers
@@ -252,8 +328,16 @@ pub fn slope_collapse_with_transfers(
     critical_slope: f64,
     region: &LocalSurfaceView<'_>,
 ) -> Result<(Array1<f64>, Vec<EdgeTransfer>)> {
-    let critical = Array1::<f64>::from_elem(region.n_face, critical_slope);
-    slope_collapse_field_with_transfers(critical.view(), region)
+    let mut topo = None;
+    slope_collapse_inner(
+        CriticalSlope::Uniform {
+            crit_sq: critical_slope * critical_slope,
+        },
+        region,
+        TopoSource::Owned(&mut topo),
+        true,
+        None,
+    )
 }
 
 /// Collapse slopes steeper than `critical_slope` over `region`, optionally transporting subsurface
@@ -278,6 +362,45 @@ pub fn slope_collapse_step(
     }
 }
 
+/// Same as [`slope_collapse_step`], reusing a prebuilt [`DiffusionTopology`].
+pub fn slope_collapse_step_with_topology(
+    critical_slope: f64,
+    region: &LocalSurfaceView<'_>,
+    topology: &DiffusionTopology,
+    composition: Option<&mut crate::subsurface::CompositionStack>,
+) -> ArrayResult {
+    if let Some(comp) = composition {
+        let (delta, transfers) = slope_collapse_inner(
+            CriticalSlope::Uniform {
+                crit_sq: critical_slope * critical_slope,
+            },
+            region,
+            TopoSource::Borrowed(topology),
+            true,
+            None,
+        )?;
+        if comp.n_materials() > 0 && !transfers.is_empty() {
+            let indices = region
+                .face_indices
+                .map(extract_usize_face_indices)
+                .transpose()?;
+            comp.apply_lateral_transport_subset(indices.as_deref(), region.face_area, &transfers);
+        }
+        Ok(delta)
+    } else {
+        let (delta, _) = slope_collapse_inner(
+            CriticalSlope::Uniform {
+                crit_sq: critical_slope * critical_slope,
+            },
+            region,
+            TopoSource::Borrowed(topology),
+            false,
+            None,
+        )?;
+        Ok(delta)
+    }
+}
+
 pub(crate) fn slope_collapse_with_topology_cancellable(
     critical_slope: f64,
     region: &LocalSurfaceView<'_>,
@@ -285,8 +408,15 @@ pub(crate) fn slope_collapse_with_topology_cancellable(
     record_transfers: bool,
     cancel: Option<&AtomicBool>,
 ) -> Result<(Array1<f64>, Vec<EdgeTransfer>)> {
-    let critical = Array1::<f64>::from_elem(region.n_face, critical_slope);
-    slope_collapse_field_inner(critical.view(), region, topology, record_transfers, cancel)
+    slope_collapse_inner(
+        CriticalSlope::Uniform {
+            crit_sq: critical_slope * critical_slope,
+        },
+        region,
+        TopoSource::Owned(topology),
+        record_transfers,
+        cancel,
+    )
 }
 
 /// The upper envelope of cones dropping from each face at a slope that varies from face to face.
@@ -360,6 +490,46 @@ pub fn slope_limited_envelope(
     Ok(h)
 }
 
+#[derive(Clone, Copy)]
+enum CriticalSlope<'a> {
+    Uniform { crit_sq: f64 },
+    Field(ArrayView1<'a, f64>),
+}
+
+impl CriticalSlope<'_> {
+    #[inline(always)]
+    fn sq_at(self, f: usize) -> f64 {
+        match self {
+            Self::Uniform { crit_sq } => crit_sq,
+            Self::Field(v) => {
+                let c = v[f];
+                c * c
+            }
+        }
+    }
+}
+
+enum TopoSource<'t> {
+    Borrowed(&'t DiffusionTopology),
+    Owned(&'t mut Option<DiffusionTopology>),
+}
+
+impl<'t> TopoSource<'t> {
+    fn as_existing(&self) -> Option<&DiffusionTopology> {
+        match self {
+            Self::Borrowed(t) => Some(*t),
+            Self::Owned(opt) => opt.as_ref(),
+        }
+    }
+
+    fn get_or_build(self, region: &LocalSurfaceView<'_>) -> &'t DiffusionTopology {
+        match self {
+            Self::Borrowed(t) => t,
+            Self::Owned(opt) => opt.get_or_insert_with(|| DiffusionTopology::new(region)),
+        }
+    }
+}
+
 /// Collapses slopes steeper than a critical slope that varies from face to face (see [`slope_collapse`]).
 ///
 /// # Arguments
@@ -374,7 +544,30 @@ pub fn slope_collapse_field(
     critical_slope: ArrayView1<'_, f64>,
     region: &LocalSurfaceView<'_>,
 ) -> ArrayResult {
-    let (delta, _) = slope_collapse_field_inner(critical_slope, region, &mut None, false, None)?;
+    let mut topo = None;
+    let (delta, _) = slope_collapse_inner(
+        CriticalSlope::Field(critical_slope),
+        region,
+        TopoSource::Owned(&mut topo),
+        false,
+        None,
+    )?;
+    Ok(delta)
+}
+
+/// Same as [`slope_collapse_field`], reusing a prebuilt [`DiffusionTopology`].
+pub fn slope_collapse_field_with_topology(
+    critical_slope: ArrayView1<'_, f64>,
+    region: &LocalSurfaceView<'_>,
+    topology: &DiffusionTopology,
+) -> ArrayResult {
+    let (delta, _) = slope_collapse_inner(
+        CriticalSlope::Field(critical_slope),
+        region,
+        TopoSource::Borrowed(topology),
+        false,
+        None,
+    )?;
     Ok(delta)
 }
 
@@ -384,44 +577,103 @@ pub fn slope_collapse_field_with_transfers(
     critical_slope: ArrayView1<'_, f64>,
     region: &LocalSurfaceView<'_>,
 ) -> Result<(Array1<f64>, Vec<EdgeTransfer>)> {
-    slope_collapse_field_inner(critical_slope, region, &mut None, true, None)
+    let mut topo = None;
+    slope_collapse_inner(
+        CriticalSlope::Field(critical_slope),
+        region,
+        TopoSource::Owned(&mut topo),
+        true,
+        None,
+    )
 }
 
-fn slope_collapse_field_inner(
-    critical_slope: ArrayView1<'_, f64>,
+fn slope_collapse_inner(
+    crit: CriticalSlope<'_>,
     region: &LocalSurfaceView<'_>,
-    topology: &mut Option<DiffusionTopology>,
+    topo_source: TopoSource<'_>,
     record_transfers: bool,
     cancel: Option<&AtomicBool>,
 ) -> Result<(Array1<f64>, Vec<EdgeTransfer>)> {
     check_cancelled(cancel)?;
     const LOOP_LIMIT: usize = 1000;
     let n_face = region.n_face;
-    if critical_slope.len() != n_face {
+    if let CriticalSlope::Field(v) = crit
+        && v.len() != n_face
+    {
         return Err(CratermakerError::DimensionMismatch(
             "critical_slope must have one value per face".into(),
         ));
     }
-    let critical_slope_sq: Vec<f64> = critical_slope.iter().map(|&c| c * c).collect();
-    // The diffusivity that is stable with a time step of 1
-    let diffmax = compute_dt_max(Array1::<f64>::ones(n_face).view(), region);
-
-    let base = region.face_elevation;
-    let mut total_delta = Array1::<f64>::zeros(n_face);
-    let mut elevation = base.to_owned();
-    let mut slope_sq: Vec<f64> = (0..n_face)
-        .into_par_iter()
-        .with_min_len(DIFFUSION_MIN_PAR_LEN)
-        .map(|f| compute_face_slope_squared(f, elevation.view(), region))
-        .collect();
-    let mut steep: Vec<usize> = (0..n_face)
-        .filter(|&f| slope_sq[f] > critical_slope_sq[f])
-        .collect();
-    if steep.is_empty() {
-        return Ok((total_delta, Vec::new()));
+    if n_face <= 1 {
+        return Ok((Array1::<f64>::zeros(n_face), Vec::new()));
     }
 
-    let topology = topology.get_or_insert_with(|| DiffusionTopology::new(region));
+    let base = region.face_elevation;
+    let first_h = base[0];
+    if first_h.is_finite() && base.iter().all(|&h| h == first_h) {
+        return Ok((Array1::<f64>::zeros(n_face), Vec::new()));
+    }
+
+    // Check initial gradients BEFORE allocating O(n_face) work buffers (`elevation`, `slope_sq`, `kappa`, `face_mark`, `scratch`).
+    let steep_pairs: Vec<(usize, f64)> = if let Some(topo) = topo_source.as_existing() {
+        let stencils = topo.grad_stencils(region);
+        if n_face >= DIFFUSION_MIN_PAR_LEN {
+            (0..n_face)
+                .into_par_iter()
+                .with_min_len(DIFFUSION_MIN_PAR_LEN)
+                .filter_map(|f| {
+                    let s =
+                        compute_face_slope_squared_with_topology(f, base, region, topo, stencils);
+                    (s > crit.sq_at(f)).then_some((f, s))
+                })
+                .collect()
+        } else {
+            let mut pairs = Vec::new();
+            for f in 0..n_face {
+                let s = compute_face_slope_squared_with_topology(f, base, region, topo, stencils);
+                if s > crit.sq_at(f) {
+                    pairs.push((f, s));
+                }
+            }
+            pairs
+        }
+    } else if n_face >= DIFFUSION_MIN_PAR_LEN {
+        (0..n_face)
+            .into_par_iter()
+            .with_min_len(DIFFUSION_MIN_PAR_LEN)
+            .filter_map(|f| {
+                let s = compute_face_slope_squared(f, base, region);
+                (s > crit.sq_at(f)).then_some((f, s))
+            })
+            .collect()
+    } else {
+        let mut pairs = Vec::new();
+        for f in 0..n_face {
+            let s = compute_face_slope_squared(f, base, region);
+            if s > crit.sq_at(f) {
+                pairs.push((f, s));
+            }
+        }
+        pairs
+    };
+
+    if steep_pairs.is_empty() {
+        return Ok((Array1::<f64>::zeros(n_face), Vec::new()));
+    }
+
+    let topology = topo_source.get_or_build(region);
+    let stencils = topology.grad_stencils(region);
+    let diffmax = topology.unit_dt_max(region);
+
+    let mut total_delta = Array1::<f64>::zeros(n_face);
+    let mut elevation = base.to_owned();
+    let mut slope_sq = vec![0.0_f64; n_face];
+    let mut steep = Vec::with_capacity(steep_pairs.len());
+    for (f, s) in steep_pairs {
+        slope_sq[f] = s;
+        steep.push(f);
+    }
+
     let mut scratch = ActiveDiffusionScratch::new(n_face, topology.edge_faces.len());
     let mut net_edge_vol = if record_transfers {
         vec![0.0f64; topology.edge_faces.len()]
@@ -440,7 +692,7 @@ fn slope_collapse_field_inner(
             break;
         }
         for &f in &steep {
-            let ratio = (slope_sq[f] / critical_slope_sq[f]).min(25.0);
+            let ratio = (slope_sq[f] / crit.sq_at(f)).min(25.0);
             kappa[f] = diffmax * (1.0 + ratio) * 10.0;
         }
         diffuse_active_edges_cancellable(
@@ -489,12 +741,20 @@ fn slope_collapse_field_inner(
         candidates
             .par_iter()
             .with_min_len(DIFFUSION_MIN_PAR_LEN)
-            .map(|&f| compute_face_slope_squared(f, elevation.view(), region))
+            .map(|&f| {
+                compute_face_slope_squared_with_topology(
+                    f,
+                    elevation.view(),
+                    region,
+                    topology,
+                    stencils,
+                )
+            })
             .collect_into_vec(&mut new_slopes);
         steep.clear();
         for (&f, &s) in candidates.iter().zip(new_slopes.iter()) {
             slope_sq[f] = s;
-            if s > critical_slope_sq[f] {
+            if s > crit.sq_at(f) {
                 steep.push(f);
             }
         }
@@ -592,5 +852,175 @@ mod tests {
             .copied()
             .fold(0.0_f64, f64::max);
         assert!(post_max <= crit * 1.001);
+
+        // Gentle terrain (below critical slope) exits early with exact zeros
+        let gentle = grid.face_lat.mapv(|lat| 10.0 * lat.to_radians().sin());
+        let gentle_region = LocalSurfaceView {
+            face_elevation: gentle.view(),
+            ..flat_region
+        };
+        let mut topo_opt = None;
+        let (gentle_delta, gentle_tr) = slope_collapse_with_topology_cancellable(
+            crit,
+            &gentle_region,
+            &mut topo_opt,
+            true,
+            None,
+        )
+        .unwrap();
+        assert!(
+            topo_opt.is_none(),
+            "no topology should be allocated when no face is steep"
+        );
+        assert!(gentle_tr.is_empty());
+        assert!(gentle_delta.iter().all(|&d| d == 0.0));
+    }
+
+    #[test]
+    fn precomputed_topology_gradient_weights_match_exact_solver_to_1e_13() {
+        use crate::surface::kdtree::SphericalKDTree;
+        use crate::surface::region::{
+            GlobalConnectivity, build_local_connectivity, build_region_indices,
+        };
+
+        let body_r = 1_737_400.0;
+        let ico = build_icosphere_voronoi(3, INT_FILL_VALUE);
+        let fnc =
+            ndarray::Array2::from_shape_vec((ico.n_face, 6), ico.face_node_connectivity).unwrap();
+        let grid = SurfaceGrid::from_topology(
+            Array1::from_vec(ico.node_lon),
+            Array1::from_vec(ico.node_lat),
+            fnc,
+        )
+        .unwrap();
+        let face_area = grid.face_area.mapv(|a| a * body_r * body_r);
+        let edge_length = compute_edge_distances(
+            grid.edge_node_connectivity.view(),
+            grid.node_lon.mapv(f64::to_radians).view(),
+            grid.node_lat.mapv(f64::to_radians).view(),
+            body_r,
+        )
+        .unwrap();
+        let edge_face_distance = compute_edge_distances(
+            grid.edge_face_connectivity.view(),
+            grid.face_lon.mapv(f64::to_radians).view(),
+            grid.face_lat.mapv(f64::to_radians).view(),
+            body_r,
+        )
+        .unwrap();
+
+        // Non-trivial multi-harmonic elevation field over the sphere
+        let field: Array1<f64> = (0..grid.n_face)
+            .map(|f| {
+                let lon = grid.face_lon[f].to_radians();
+                let lat = grid.face_lat[f].to_radians();
+                1500.0 * (2.3 * lon).sin() * lat.cos() + 900.0 * (3.7 * lat).sin()
+                    - 420.0 * (lon - 0.8 * lat).cos()
+            })
+            .collect();
+
+        // 1. Verify on global mesh (5- and 6-sided Voronoi cells including poles)
+        let global_view = LocalSurfaceView {
+            n_face: grid.n_face,
+            face_area: face_area.view(),
+            face_elevation: field.view(),
+            face_indices: None,
+            face_lon: grid.face_lon.view(),
+            face_lat: grid.face_lat.view(),
+            n_node: grid.n_node,
+            edge_length: edge_length.view(),
+            face_edge_connectivity: grid.face_edge_connectivity.view(),
+            node_face_connectivity: grid.node_face_connectivity.view(),
+            edge_face_connectivity: grid.edge_face_connectivity.view(),
+            edge_face_distance: edge_face_distance.view(),
+            face_bearing: None,
+            location: None,
+        };
+        let global_topo = DiffusionTopology::new(&global_view);
+        let global_stencils = global_topo.grad_stencils(&global_view);
+        for f in 0..grid.n_face {
+            let (ex_x, ex_y) = compute_one_face_gradient(f, field.view(), &global_view);
+            let (pr_x, pr_y) = compute_one_face_gradient_with_topology(
+                f,
+                field.view(),
+                &global_view,
+                &global_topo,
+                global_stencils,
+            );
+            assert!(
+                (ex_x - pr_x).abs() < 1e-13 && (ex_y - pr_y).abs() < 1e-13,
+                "global face {f} mismatch: exact=({ex_x}, {ex_y}) vs precomputed=({pr_x}, {pr_y})"
+            );
+        }
+
+        // 2. Verify on a clipped local region (includes rank-1 boundary faces with 1-2 interior edges)
+        let kdtree = SphericalKDTree::from_xyz(
+            grid.face_x.as_slice().unwrap(),
+            grid.face_y.as_slice().unwrap(),
+            grid.face_z.as_slice().unwrap(),
+            1.0,
+        );
+        let seeds = kdtree.query_radius(23.5, -41.2, 0.25);
+        let gconn = GlobalConnectivity {
+            face_edge: grid.face_edge_connectivity.view(),
+            face_node: grid.face_node_connectivity.view(),
+            face_face: grid.face_face_connectivity.view(),
+            node_face: grid.node_face_connectivity.view(),
+            edge_face: grid.edge_face_connectivity.view(),
+            edge_node: grid.edge_node_connectivity.view(),
+            n_face: grid.n_face,
+            n_node: grid.n_node,
+            n_edge: grid.n_edge,
+            fill_value: INT_FILL_VALUE,
+        };
+        let (fi, ni, ei) = build_region_indices(ArrayView1::from(&seeds), &gconn).unwrap();
+        let fi_arr = Array1::from_vec(fi);
+        let ni_arr = Array1::from_vec(ni);
+        let ei_arr = Array1::from_vec(ei);
+        let lconn =
+            build_local_connectivity(fi_arr.view(), ni_arr.view(), ei_arr.view(), &gconn).unwrap();
+
+        let loc_area: Array1<f64> = fi_arr.iter().map(|&i| face_area[i as usize]).collect();
+        let loc_elev: Array1<f64> = fi_arr.iter().map(|&i| field[i as usize]).collect();
+        let loc_lon: Array1<f64> = fi_arr.iter().map(|&i| grid.face_lon[i as usize]).collect();
+        let loc_lat: Array1<f64> = fi_arr.iter().map(|&i| grid.face_lat[i as usize]).collect();
+        let loc_elen: Array1<f64> = ei_arr.iter().map(|&i| edge_length[i as usize]).collect();
+        let loc_edist: Array1<f64> = ei_arr
+            .iter()
+            .map(|&i| edge_face_distance[i as usize])
+            .collect();
+
+        let local_view = LocalSurfaceView {
+            n_face: fi_arr.len(),
+            face_area: loc_area.view(),
+            face_elevation: loc_elev.view(),
+            face_indices: Some(fi_arr.view()),
+            face_lon: loc_lon.view(),
+            face_lat: loc_lat.view(),
+            n_node: ni_arr.len(),
+            edge_length: loc_elen.view(),
+            face_edge_connectivity: lconn.face_edge.view(),
+            node_face_connectivity: lconn.node_face.view(),
+            edge_face_connectivity: lconn.edge_face.view(),
+            edge_face_distance: loc_edist.view(),
+            face_bearing: None,
+            location: Some((23.5, -41.2)),
+        };
+        let local_topo = DiffusionTopology::new(&local_view);
+        let local_stencils = local_topo.grad_stencils(&local_view);
+        for f in 0..local_view.n_face {
+            let (ex_x, ex_y) = compute_one_face_gradient(f, loc_elev.view(), &local_view);
+            let (pr_x, pr_y) = compute_one_face_gradient_with_topology(
+                f,
+                loc_elev.view(),
+                &local_view,
+                &local_topo,
+                local_stencils,
+            );
+            assert!(
+                (ex_x - pr_x).abs() < 1e-13 && (ex_y - pr_y).abs() < 1e-13,
+                "local face {f} mismatch: exact=({ex_x}, {ex_y}) vs precomputed=({pr_x}, {pr_y})"
+            );
+        }
     }
 }

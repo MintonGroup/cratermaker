@@ -1,5 +1,6 @@
+import functools
 import math
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -15,6 +16,21 @@ from cratermaker.utils.general_utils import (
     format_large_units,
     parameter,
 )
+
+
+@functools.cache
+def _cls_supports_rust_impact_model(cls: type) -> bool:
+    for name in (
+        "recompute",
+        "_get_morphology_type",
+        "final_to_transient",
+        "transient_to_final",
+        "projectile_to_transient",
+        "transient_to_projectile",
+    ):
+        if getattr(cls, name) is not getattr(MonteCarloScaling, name):
+            return False
+    return True
 
 
 @Scaling.register("montecarlo")
@@ -107,6 +123,9 @@ class MonteCarloScaling(Scaling):
         object.__setattr__(self, "_monte_carlo", monte_carlo)
         object.__setattr__(self, "_multiring_transition", None)
         object.__setattr__(self, "_final_scaling", None)
+        object.__setattr__(self, "_final_scaling_key", None)
+        object.__setattr__(self, "_cached_impact_model", None)
+        object.__setattr__(self, "_cached_impact_model_key", None)
 
         if material is None:
             self.material = self.target.material
@@ -308,6 +327,42 @@ class MonteCarloScaling(Scaling):
             return float(out[0])
         return out.reshape(arr.shape)
 
+    def diameter_limit(
+        self,
+        limit: Literal["smallest", "largest"],
+        crater_diameter: FloatLike | None = None,
+        projectile_diameter: FloatLike | None = None,
+        min_crater_d: float = 0.0,
+        max_crater_d: float = math.inf,
+    ) -> float:
+        """
+        Compute the deterministic extreme crater or projectile diameter limit in Rust.
+
+        Does not advance ``self.rng`` or mutate ``self.projectile``.
+        """
+        if (crater_diameter is None) == (projectile_diameter is None):
+            raise ValueError("Must provide exactly one of either crater_diameter or projectile_diameter")
+        if limit not in ("smallest", "largest"):
+            raise ValueError("limit must either be 'smallest' or 'largest'")
+        model = self._impact_model()
+        if model is not None:
+            return float(
+                model.diameter_limit(
+                    limit == "smallest",
+                    None if crater_diameter is None else float(crater_diameter),
+                    None if projectile_diameter is None else float(projectile_diameter),
+                    float(min_crater_d),
+                    float(max_crater_d),
+                )
+            )
+        return super().diameter_limit(
+            limit=limit,
+            crater_diameter=crater_diameter,
+            projectile_diameter=projectile_diameter,
+            min_crater_d=min_crater_d,
+            max_crater_d=max_crater_d,
+        )
+
     def _transient_scaling_args(self) -> dict[str, float]:
         """The target, projectile, and material properties used by the compiled transient crater scaling functions."""
         return {
@@ -339,13 +394,33 @@ class MonteCarloScaling(Scaling):
             self._material_catalogue = scaling_bindings.material_catalogue()
         return self._material_catalogue
 
+    def _invalidate_caches(self) -> None:
+        object.__setattr__(self, "_final_scaling", None)
+        object.__setattr__(self, "_final_scaling_key", None)
+        object.__setattr__(self, "_cached_impact_model", None)
+        object.__setattr__(self, "_cached_impact_model_key", None)
+
+    def _ensure_final_scaling(self) -> scaling_bindings.FinalScaling:
+        key = (
+            type(self),
+            float(self.target.gravity),
+            str(self.target.transition_scale_type),
+            self._multiring_transition,
+        )
+        fs = getattr(self, "_final_scaling", None)
+        if fs is None or getattr(self, "_final_scaling_key", None) != key:
+            fs = self._final_scaling_model()
+            object.__setattr__(self, "_final_scaling", fs)
+            object.__setattr__(self, "_final_scaling_key", key)
+            self._transition_nominal = fs.nominal()[0]
+        return fs
+
     def recompute(self):
         """
         Draws the scaling factors of a new crater (or sets them to their nominal values without Monte Carlo scaling).
         """
-        object.__setattr__(self, "_final_scaling", self._final_scaling_model())
-        self._transition_nominal = self._final_scaling.nominal()[0]
-        factors = self._final_scaling.draw(self.rng) if self.monte_carlo else self._final_scaling.nominal()
+        fs = self._ensure_final_scaling()
+        factors = fs.draw(self.rng) if self.monte_carlo else fs.nominal()
         (
             self._transition_diameter,
             self._simple_enlargement_factor,
@@ -390,22 +465,32 @@ class MonteCarloScaling(Scaling):
         Returns None if either has Python behavior the Rust model does not have: a subclass that overrides how impacts are drawn
         or converted.
         """
-        cls = type(self)
-        for name in (
-            "recompute",
-            "_get_morphology_type",
-            "final_to_transient",
-            "transient_to_final",
-            "projectile_to_transient",
-            "transient_to_projectile",
-        ):
-            if getattr(cls, name) is not getattr(MonteCarloScaling, name):
-                return None
+        if not _cls_supports_rust_impact_model(type(self)):
+            return None
         projectile = self.projectile
         if type(projectile).new_projectile is not Projectile.new_projectile:
             return None
-        return scaling_bindings.ImpactModel(
-            self._final_scaling_model(),
+        key = (
+            type(self),
+            self._K1,
+            self._mu,
+            self._Ybar,
+            self.target._density,
+            self.target.gravity,
+            self.target.escape_velocity,
+            self.target._transition_scale_type,
+            self._multiring_transition,
+            projectile._density,
+            projectile._mean_velocity,
+            self._monte_carlo,
+            projectile._angle,
+            projectile._direction,
+        )
+        cached = getattr(self, "_cached_impact_model", None)
+        if cached is not None and getattr(self, "_cached_impact_model_key", None) == key:
+            return cached
+        model = scaling_bindings.ImpactModel(
+            self._ensure_final_scaling(),
             k1=float(self.K1),
             mu=float(self.mu),
             ybar=float(self.Ybar),
@@ -426,6 +511,9 @@ class MonteCarloScaling(Scaling):
                 else float(projectile.projectile_direction)
             ),
         )
+        object.__setattr__(self, "_cached_impact_model", model)
+        object.__setattr__(self, "_cached_impact_model_key", key)
+        return model
 
     @property
     def transition_diameter(self) -> float:
@@ -464,6 +552,7 @@ class MonteCarloScaling(Scaling):
         if value is not None and value < 0:
             raise ValueError("K1 must be a positive number")
         self._K1 = float(value)
+        self._cached_impact_model = None
 
     @parameter
     def mu(self):
@@ -477,6 +566,7 @@ class MonteCarloScaling(Scaling):
         if value is not None and value < 0:
             raise ValueError("mu must be a positive number")
         self._mu = float(value)
+        self._cached_impact_model = None
 
     @parameter
     def Ybar(self):
@@ -490,6 +580,7 @@ class MonteCarloScaling(Scaling):
         if value is not None and value < 0:
             raise ValueError("Ybar must be a positive number")
         self._Ybar = float(value)
+        self._cached_impact_model = None
 
     @property
     def catalogue_key(self):
@@ -524,3 +615,4 @@ class MonteCarloScaling(Scaling):
         if not isinstance(value, bool):
             raise TypeError("monte_carlo must be a boolean")
         self._monte_carlo = value
+        self._cached_impact_model = None

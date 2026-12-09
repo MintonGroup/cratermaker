@@ -6,16 +6,17 @@ use crate::counting::depthcount::{CountedCrater, CountedType, DepthCountModel};
 use crate::counting::storage::{ColData, CountingStore, CraterTable};
 use crate::counting::{
     MeasuredMorphometry, MorphometryCraterInput, MorphometryMeasureOptions, TAG_EXTENT,
-    TallyCraterInput, measure_single_crater_morphometry_bfs, tally_craters_ragged_cancellable,
+    TallyCraterInput, TallyExecutionCrater, measure_single_crater_morphometry_bfs,
+    tally_craters_ragged_cancellable,
 };
 use crate::crater::crater_id;
 use crate::gis::{ExportCraterRecord, RasterQuantity, extract_local_dem_patch, sample_raster};
 use crate::impact::{Given, ImpactModel, SizeKind};
-use crate::montecarlo::{ProductionTable, population_grids, random_locations_on_faces};
+use crate::montecarlo::random_locations_on_faces;
 use crate::morphology::basicmoon::{
     BasicMoonCrater, MorphometryOverrides, MorphometrySettings, NewCrater, RealMoonPeakGiven,
     VALID_DIAMETER_MAX, VALID_DIAMETER_MIN, rmax_with_degradation, sample_basicmoon_morphometry,
-    sample_new_craters, sample_realmoon_peak, subpixel_degradation_quadrature_with_params,
+    sample_realmoon_peak_scaled,
 };
 use crate::morphology::form_crater::{
     BasicMoonModel, CraterProfile, CraterRegionView, CraterSurfaceState, FormCraterOptions,
@@ -24,11 +25,14 @@ use crate::morphology::form_crater::{
 use crate::morphology::realmoon::{RealMoonField, WallLevels, compute_min_wavelength_rho};
 use crate::morphology::realmoon_texture::HfieldModel;
 use crate::production::GeneratorType;
-use crate::quasimc::{
-    DSTD_M, ProtectedZone, protected_zone_mask, quasimc_merge_order, solve_quasimc_times_with,
-};
+use crate::quasimc::{DSTD_M, ProtectedZone, solve_quasimc_times_model};
 use crate::rng::{SimRng, from_state, get_state, integer as rng_integer, new_rng};
 use crate::scaling::{FinalScaling, LUNAR_TRANSITION_DIAMETER, MorphologyType};
+use crate::simulation::batch::{
+    BatchCountingState, BatchObservedEntry, BatchObservedOrigin, BatchQueueConfig,
+    DEFAULT_TALLY_CADENCE, FaceBinPartition, QueuedCraterSpec, SubpixelDegradationRunner,
+    execute_crater_queue_batch, sample_interval_population_binned,
+};
 use crate::simulation::config::{
     DEFAULT_MATERIAL_ALBEDO, DEFAULT_MATERIAL_CONDUCTIVITY, DEFAULT_MATERIAL_DENSITY,
     MAX_SAFE_GRID_FACES, ManualCraterSpec, MorphologyModelKind, QuasiMcEntry, RasterApplySpec,
@@ -37,12 +41,12 @@ use crate::simulation::config::{
 };
 use crate::simulation::polygon::{RegionShape, select_faces_and_area};
 use crate::subsurface::composition::{
-    CompositionStack, CraterTransportConfig, FaceColumn, MaterialSpec,
+    CompositionStack, CraterTransportConfig, FaceColumn, MaterialSpec, PoissonMixingPlan,
 };
 use crate::surface::geodesy::location_extents_deg;
 use crate::surface::grid::{
-    GridRegion, INT_FILL_VALUE, SurfaceGrid, read_grid_region, read_grid_store, write_grid_region,
-    write_grid_store,
+    GRID_BUILDER_VERSION, GridRegion, INT_FILL_VALUE, SurfaceGrid, read_grid_region,
+    read_grid_store, write_grid_region, write_grid_store,
 };
 use crate::surface::hull::build_spherical_voronoi_cancellable;
 use crate::surface::kdtree::{SphericalKDTree, lonlat_deg_to_unit_xyz};
@@ -53,22 +57,25 @@ use crate::surface::meshgen::{
     fit_superdomain_parameters, rotate_point_cloud_from_north_pole, superdomain_pix,
 };
 use crate::surface::ragged::{RaggedDtype, RaggedFaceData};
-use crate::surface::storage::{SurfaceStore, VarData, VarPayload};
+use crate::surface::storage::{
+    RaggedInput, SurfaceStore, VarData, VarDataRef, VarPayload, VarPayloadRef,
+};
 use crate::surface::{
-    GlobalConnectivity, LocalSurfaceView, apply_diffusion_step_cancellable,
-    build_local_connectivity, build_region_indices, compute_distances_and_bearings,
-    compute_edge_distances, compute_one_distance, interpolate_node_elevation_from_faces,
+    DiffusionTopology, GlobalConnectivity, LocalSurfaceView, build_local_connectivity,
+    build_region_indices, compute_distances_and_bearings, compute_edge_distances,
+    compute_one_distance, interpolate_node_elevation_from_faces,
 };
 use crate::{CratermakerError, Result, check_cancelled};
 use ndarray::{Array1, Array2, ArrayView1};
 use rand::distr::Distribution;
 use rand_distr::weighted::WeightedIndex;
+use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 /// Canonical Zarr ragged dataset key used by Cratermaker for subsurface stratigraphy (`surface.ragged["subsurface_composition"]`).
 pub const SUBSURFACE_COMPOSITION_KEY: &str = "subsurface_composition";
@@ -239,15 +246,10 @@ pub struct PausedIntervalState {
     pub time_end_ma: f64,
     pub subpixel_applied: bool,
     pub track_chronology: bool,
-    pub sampled_rng: Vec<NewCrater>,
-    pub kept_rng_indices: Vec<usize>,
-    pub rng_lons: Vec<f64>,
-    pub rng_lats: Vec<f64>,
-    pub rng_times: Vec<f64>,
-    pub qmc_active: Vec<QuasiMcEntry>,
-    pub qmc_times: Vec<f64>,
-    pub merged_order: Vec<(bool, usize)>,
+    pub queue: Vec<QueuedCraterSpec>,
     pub next_step_idx: usize,
+    pub cursor_time_ma: Option<f64>,
+    pub kdiff_bins: Vec<f64>,
     pub emplaced_so_far: Vec<SimCraterRecord>,
 }
 
@@ -268,10 +270,15 @@ pub struct Simulation {
     pub local_region: Option<GridRegion>,
     pub face_area_m2: Array1<f64>,
     pub min_face_area_m2: f64,
+    pub face_bins: FaceBinPartition,
     face_area_sampler: WeightedIndex<f64>,
     pub edge_length_m: Array1<f64>,
     pub edge_face_distance_m: Array1<f64>,
     pub face_kdtree: SphericalKDTree,
+    diffusion_topology: OnceLock<DiffusionTopology>,
+    local_face_mask: Option<Vec<bool>>,
+    local_face_indices_usize: Option<Vec<usize>>,
+    solved_quasimc: Option<(Vec<QuasiMcEntry>, Vec<f64>)>,
     pub face_elevation: Array1<f64>,
     pub node_elevation: Array1<f64>,
     pub regolith_thickness: Array1<f64>,
@@ -296,10 +303,30 @@ pub struct Simulation {
 struct DerivedGridMetrics {
     face_area_m2: Array1<f64>,
     min_face_area_m2: f64,
+    face_bins: FaceBinPartition,
     face_area_sampler: WeightedIndex<f64>,
     edge_length_m: Array1<f64>,
     edge_face_distance_m: Array1<f64>,
     face_kdtree: SphericalKDTree,
+}
+
+fn build_local_face_caches(
+    local_region: Option<&GridRegion>,
+    n_face: usize,
+) -> (Option<Vec<bool>>, Option<Vec<usize>>) {
+    let Some(reg) = local_region else {
+        return (None, None);
+    };
+    let mut mask = vec![false; n_face];
+    let mut indices = Vec::with_capacity(reg.face_indices.len());
+    for &fi in reg.face_indices.iter() {
+        if fi >= 0 && (fi as usize) < n_face {
+            let u = fi as usize;
+            mask[u] = true;
+            indices.push(u);
+        }
+    }
+    (Some(mask), Some(indices))
 }
 
 fn compute_grid_metrics_cancellable(
@@ -309,12 +336,10 @@ fn compute_grid_metrics_cancellable(
 ) -> Result<DerivedGridMetrics> {
     check_cancelled(cancel)?;
     let face_area_m2 = grid.face_area.mapv(|sr| sr * body_radius_m * body_radius_m);
-    let min_face_area_m2 = face_area_m2
-        .iter()
-        .copied()
-        .fold(f64::INFINITY, f64::min)
-        .max(f64::MIN_POSITIVE);
-    let face_area_sampler = WeightedIndex::new(face_area_m2.as_slice().unwrap_or(&[]))
+    let fa_slice = face_area_m2.as_slice().unwrap_or(&[]);
+    let face_bins = FaceBinPartition::from_face_area(fa_slice);
+    let min_face_area_m2 = face_bins.min_face_area_m2;
+    let face_area_sampler = WeightedIndex::new(fa_slice)
         .map_err(|e| CratermakerError::InvalidInput(format!("Invalid mesh face areas: {e}")))?;
     check_cancelled(cancel)?;
 
@@ -347,6 +372,7 @@ fn compute_grid_metrics_cancellable(
     Ok(DerivedGridMetrics {
         face_area_m2,
         min_face_area_m2,
+        face_bins,
         face_area_sampler,
         edge_length_m,
         edge_face_distance_m,
@@ -496,11 +522,14 @@ impl Simulation {
         let DerivedGridMetrics {
             face_area_m2,
             min_face_area_m2,
+            face_bins,
             face_area_sampler,
             edge_length_m,
             edge_face_distance_m,
             face_kdtree,
         } = compute_grid_metrics_cancellable(&grid, config.target.radius_m, cancel)?;
+        let (local_face_mask, local_face_indices_usize) =
+            build_local_face_caches(local_region.as_ref(), grid.n_face);
 
         check_cancelled(cancel)?;
         let face_elevation = initial_face_elev.unwrap_or_else(|| Array1::zeros(grid.n_face));
@@ -572,6 +601,10 @@ impl Simulation {
             "target_radius".into(),
             serde_json::Value::from(config.target.radius_m),
         );
+        gattrs.insert(
+            "grid_builder_version".into(),
+            serde_json::Value::String(GRID_BUILDER_VERSION.to_string()),
+        );
         write_grid_store(
             &staging_grid_zarr,
             grid.node_lon.view(),
@@ -637,10 +670,15 @@ impl Simulation {
             local_region,
             face_area_m2,
             min_face_area_m2,
+            face_bins,
             face_area_sampler,
             edge_length_m,
             edge_face_distance_m,
             face_kdtree,
+            diffusion_topology: OnceLock::new(),
+            local_face_mask,
+            local_face_indices_usize,
+            solved_quasimc: None,
             face_elevation,
             node_elevation,
             regolith_thickness,
@@ -690,16 +728,37 @@ impl Simulation {
             topo.face_node_connectivity,
             cancel,
         )?;
-        let local_region = read_grid_region(&grid_path, "local")?;
+        let local_region = match read_grid_region(&grid_path, "local")? {
+            Some(reg) if reg.is_valid_for(&grid) => Some(reg),
+            Some(_) => {
+                let rebuilt = build_local_cap_region(
+                    &grid,
+                    config.surface.local_location.0,
+                    config.surface.local_location.1,
+                    config
+                        .surface
+                        .local_radius
+                        .max(2.0 * config.surface.pix.max(1.0)),
+                    config.target.radius_m,
+                    config.surface.pix.max(1.0),
+                )?;
+                let _ = write_grid_region(&grid_path, "local", &rebuilt);
+                Some(rebuilt)
+            }
+            None => None,
+        };
 
         let DerivedGridMetrics {
             face_area_m2,
             min_face_area_m2,
+            face_bins,
             face_area_sampler,
             edge_length_m,
             edge_face_distance_m,
             face_kdtree,
         } = compute_grid_metrics_cancellable(&grid, config.target.radius_m, cancel)?;
+        let (local_face_mask, local_face_indices_usize) =
+            build_local_face_caches(local_region.as_ref(), grid.n_face);
 
         let surface_store = SurfaceStore::open_or_create(
             &surf_path,
@@ -727,10 +786,15 @@ impl Simulation {
             local_region,
             face_area_m2,
             min_face_area_m2,
+            face_bins,
             face_area_sampler,
             edge_length_m,
             edge_face_distance_m,
             face_kdtree,
+            diffusion_topology: OnceLock::new(),
+            local_face_mask,
+            local_face_indices_usize,
+            solved_quasimc: None,
             face_elevation: Array1::zeros(nf),
             node_elevation: Array1::zeros(nn),
             regolith_thickness: Array1::zeros(nf),
@@ -1121,7 +1185,7 @@ impl Simulation {
             valid_d_min: VALID_DIAMETER_MIN,
             valid_d_max: VALID_DIAMETER_MAX,
             compute_nominal: !impact_model.monte_carlo,
-            conserve_volume: self.config.morphology.conserve_volume && !realmoon,
+            conserve_volume: self.config.morphology.conserve_volume,
             peak_in_profile: !realmoon,
             ejecta_truncation: 20.0,
             transition_diameter: dtr,
@@ -1140,9 +1204,10 @@ impl Simulation {
             morph_seed,
         );
         let peak = if realmoon {
-            Some(sample_realmoon_peak(
+            Some(sample_realmoon_peak_scaled(
                 &mut self.rng,
                 impact.diameter,
+                dtr,
                 mtype_str,
                 &morph,
                 impact_model.monte_carlo,
@@ -1233,7 +1298,6 @@ impl Simulation {
             });
         }
         self.ensure_hfield_model()?;
-        let rng_entry = self.rng.clone();
 
         let prod_model = self
             .config
@@ -1255,77 +1319,18 @@ impl Simulation {
             .unwrap_or(2.0 * body_r)
             .max(d_min_crater * 1.05);
 
-        let (gen_lo, gen_hi, size_kind) = match prod_model.generator_kind() {
-            GeneratorType::Crater => (d_min_crater, d_max_crater, SizeKind::Final),
-            GeneratorType::Projectile => {
-                let mut tmp_rng = new_rng(Some(0), 0);
-                let g = Given::default();
-                let p_lo = impact_model
-                    .sample(&mut tmp_rng, SizeKind::Final, d_min_crater, &g)
-                    .map(|imp| imp.projectile_diameter * 0.7)
-                    .unwrap_or(d_min_crater * 0.02)
-                    .max(1e-3);
-                let p_hi = impact_model
-                    .sample(&mut tmp_rng, SizeKind::Final, d_max_crater, &g)
-                    .map(|imp| imp.projectile_diameter * 1.3)
-                    .unwrap_or(d_max_crater * 0.5)
-                    .max(p_lo * 1.05);
-                (p_lo, p_hi, SizeKind::Projectile)
-            }
-        };
-
-        let sphere_area = 4.0 * PI * body_r * body_r;
-        let (t_grid, d_grid) = population_grids(time_start_ma, time_end_ma, gen_lo, gen_hi)?;
-        let mut cum = Array2::<f64>::zeros((t_grid.len() - 1, d_grid.len()));
-        for k in 0..t_grid.len() - 1 {
-            let t_old = t_grid[k + 1];
-            let t_young = t_grid[k];
-            for (j, &d) in d_grid.iter().enumerate() {
-                cum[[k, j]] = prod_model.function(d, t_old, t_young);
-            }
-        }
-        let table = ProductionTable::new(t_grid, &d_grid, cum)?;
-        let (mut rng_sizes, mut rng_times) = table.sample(&mut self.rng, sphere_area)?;
-
-        if let Some(cap) = max_craters
-            && rng_sizes.len() > cap
-        {
-            rng_sizes.truncate(cap);
-            rng_times.truncate(cap);
-        }
-
-        let chosen_faces: Vec<usize> = (0..rng_sizes.len())
-            .map(|_| self.face_area_sampler.sample(&mut self.rng))
-            .collect();
-        let (rng_lons, rng_lats) = random_locations_on_faces(
-            &mut self.rng,
-            self.grid.face_node_connectivity.view(),
-            self.grid.node_x.as_slice().unwrap_or(&[]),
-            self.grid.node_y.as_slice().unwrap_or(&[]),
-            self.grid.node_z.as_slice().unwrap_or(&[]),
-            &chosen_faces,
-        )?;
-
         let realmoon = self.config.morphology.model == MorphologyModelKind::RealMoon
             && self.hfield_model.is_some();
+        let dtr = impact_model.final_scaling.transition_nominal;
         let morph_settings = MorphometrySettings {
             valid_d_min: VALID_DIAMETER_MIN,
             valid_d_max: VALID_DIAMETER_MAX,
             compute_nominal: !impact_model.monte_carlo,
-            conserve_volume: self.config.morphology.conserve_volume && !realmoon,
+            conserve_volume: self.config.morphology.conserve_volume,
             peak_in_profile: !realmoon,
             ejecta_truncation: 20.0,
-            transition_diameter: impact_model.final_scaling.transition_nominal,
+            transition_diameter: dtr,
         };
-        let sampled_rng = sample_new_craters(
-            &mut self.rng,
-            &impact_model,
-            size_kind,
-            &rng_sizes,
-            &morph_settings,
-            realmoon,
-        )?;
-        let rng_final_diams: Vec<f64> = sampled_rng.iter().map(|c| c.impact.diameter).collect();
 
         let zones: Vec<ProtectedZone> = self
             .config
@@ -1335,180 +1340,126 @@ impl Simulation {
             .copied()
             .map(ProtectedZone::from)
             .collect();
-        let blocked = protected_zone_mask(
-            &rng_final_diams,
-            &rng_lons,
-            &rng_lats,
-            Some(&rng_times),
-            &zones,
-            body_r,
-        )?;
-
-        let mut kept_rng_indices = Vec::with_capacity(sampled_rng.len());
-        let mut kept_rng_diams = Vec::with_capacity(sampled_rng.len());
-        let mut kept_rng_times = Vec::with_capacity(sampled_rng.len());
-        for i in 0..sampled_rng.len() {
-            let d = rng_final_diams[i];
-            if !blocked[i] && d >= d_min_crater && d <= d_max_crater {
-                kept_rng_indices.push(i);
-                kept_rng_diams.push(d);
-                kept_rng_times.push(rng_times[i]);
-            }
-        }
 
         // Resolve any Quasi-Monte Carlo craters falling within `[time_end_ma, time_start_ma]`
-        let mut qmc_active = Vec::new();
-        let mut qmc_diams = Vec::new();
-        let mut qmc_times = Vec::new();
-        let mut qmc_in_zone = Vec::new();
-        if !self.config.production.quasimc_craters.is_empty() {
-            let records: Vec<_> = self
-                .config
-                .production
-                .quasimc_craters
-                .iter()
-                .map(|e| e.to_record())
-                .collect();
-            let valid_max = prod_model.valid_time().1;
-            if let Ok(solved_ages) = solve_quasimc_times_with(
-                &mut self.rng,
-                &records,
-                valid_max,
-                |age| Ok(prod_model.function(DSTD_M, age, 0.0)),
-                |n1| prod_model.age_from_d_n(DSTD_M, n1),
-            ) {
-                for (entry, age) in self
+        let has_quasimc = !self.config.production.quasimc_craters.is_empty();
+        let mut qmc_specs: Vec<QueuedCraterSpec> = Vec::new();
+        if has_quasimc {
+            let needs_solve = self
+                .solved_quasimc
+                .as_ref()
+                .is_none_or(|(entries, _)| entries != &self.config.production.quasimc_craters);
+            if needs_solve {
+                let records: Vec<_> = self
                     .config
                     .production
                     .quasimc_craters
                     .iter()
-                    .zip(solved_ages)
-                {
-                    if age <= time_start_ma && age > time_end_ma {
-                        let zmask = protected_zone_mask(
-                            &[entry.diameter_m],
-                            &[entry.lon_deg],
-                            &[entry.lat_deg],
-                            Some(&[age]),
-                            &zones,
-                            body_r,
-                        )?;
-                        qmc_active.push(entry.clone());
-                        qmc_diams.push(entry.diameter_m);
-                        qmc_times.push(age);
-                        qmc_in_zone.push(zmask[0]);
-                    }
-                }
+                    .map(|e| e.to_record())
+                    .collect();
+                let ages = solve_quasimc_times_model(&mut self.rng, &prod_model, &records)?;
+                self.solved_quasimc = Some((self.config.production.quasimc_craters.clone(), ages));
+            }
+            let active_qmc: Vec<(QuasiMcEntry, f64)> = self
+                .solved_quasimc
+                .as_ref()
+                .map(|(entries, ages)| {
+                    entries
+                        .iter()
+                        .zip(ages.iter())
+                        .filter(|&(_, &age)| age <= time_start_ma && age > time_end_ma)
+                        .map(|(entry, &age)| (entry.clone(), age))
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let given = Given::default();
+            for (entry, age) in active_qmc {
+                let impact = impact_model.sample(
+                    &mut self.rng,
+                    SizeKind::Final,
+                    entry.diameter_m,
+                    &given,
+                )?;
+                let mseed = if impact_model.monte_carlo {
+                    rng_integer(&mut self.rng, 0, 1i128 << 63)? as u64
+                } else {
+                    0
+                };
+                let mtype_str = impact.morphology_type.as_str();
+                let morph = sample_basicmoon_morphometry(
+                    impact.diameter,
+                    mtype_str,
+                    &morph_settings,
+                    &MorphometryOverrides::default(),
+                    mseed,
+                );
+                let peak = if realmoon {
+                    Some(sample_realmoon_peak_scaled(
+                        &mut self.rng,
+                        impact.diameter,
+                        dtr,
+                        mtype_str,
+                        &morph,
+                        impact_model.monte_carlo,
+                        &RealMoonPeakGiven::default(),
+                    )?)
+                } else {
+                    None
+                };
+                let nc = NewCrater {
+                    impact,
+                    morphometry: morph,
+                    peak,
+                };
+                let mut spec =
+                    QueuedCraterSpec::from_sampled(entry.lon_deg, entry.lat_deg, Some(age), &nc)?;
+                spec.name = Some(entry.name);
+                spec.production_sequence = entry.sequence;
+                spec.production_time = entry.time_ma.map(|t| (t, entry.time_stdev_ma));
+                spec.production_nd = entry
+                    .prod_d_m
+                    .zip(entry.prod_n_si)
+                    .map(|(d, n)| (d, n, entry.prod_n_stdev_si));
+                qmc_specs.push(spec);
             }
         }
 
-        let merged_order = quasimc_merge_order(
-            &kept_rng_diams,
-            &kept_rng_times,
-            &qmc_diams,
-            &qmc_times,
-            &qmc_in_zone,
+        let queue = sample_interval_population_binned(
+            &mut self.rng,
+            &self.grid,
+            &self.face_bins,
+            self.face_area_m2.as_slice().unwrap_or(&[]),
+            body_r,
+            &prod_model,
+            &impact_model,
+            &morph_settings,
+            realmoon,
+            time_start_ma,
+            time_end_ma,
+            d_min_crater,
+            d_max_crater,
+            None,
+            None,
+            d_min_crater,
+            d_max_crater,
+            &zones,
+            &qmc_specs,
+            has_quasimc,
+            max_craters,
         )?;
-
-        // Subpixel diffusive degradation for unresolved small craters (`< 2 * face_pix`)
-        let mut subpixel_applied = false;
-        if self.config.morphology.do_subpixel_degradation
-            && prod_model.generator_kind() == GeneratorType::Crater
-        {
-            let d_sub_lo = 0.01_f64;
-            let d_sub_hi = d_min_crater;
-            if d_sub_hi > d_sub_lo * 1.05 {
-                let deg_params = self.config.morphology.degradation_params();
-                let (d_pts, wt_kernel) =
-                    subpixel_degradation_quadrature_with_params(d_sub_lo, d_sub_hi, &deg_params);
-                let mut k_sub = 0.0_f64;
-                for (&d, &wt) in d_pts.iter().zip(wt_kernel.iter()) {
-                    // Finite-difference differential density `-dN/dD(d)` per m^2 per m
-                    let n_lo = prod_model.function(d * 0.999, time_start_ma, time_end_ma);
-                    let n_hi = prod_model.function(d * 1.001, time_start_ma, time_end_ma);
-                    let dn_dd = ((n_lo - n_hi) / (0.002 * d)).max(0.0);
-                    if dn_dd.is_finite() {
-                        k_sub += wt * dn_dd;
-                    }
-                }
-                if k_sub > 0.0 && k_sub.is_finite() {
-                    if cancel.is_some_and(|f| f.load(Ordering::Relaxed)) {
-                        self.rng = rng_entry;
-                        return Ok(IntervalSummary {
-                            interval: self.config.interval,
-                            time_start_ma,
-                            time_end_ma,
-                            emplaced_count: 0,
-                            observed_count: self.observed_craters.len(),
-                            subpixel_applied: false,
-                            cancelled: true,
-                        });
-                    }
-                    let k_arr = Array1::from_elem(self.grid.n_face, k_sub);
-                    let comp_backup = self.composition.clone();
-                    let delta_res = {
-                        let kview = make_global_kernel_view(
-                            &self.grid,
-                            &self.face_area_m2,
-                            &self.face_elevation,
-                            &self.edge_length_m,
-                            &self.edge_face_distance_m,
-                        );
-                        apply_diffusion_step_cancellable(
-                            k_arr.view(),
-                            self.face_elevation.view(),
-                            &kview,
-                            self.composition.as_mut(),
-                            cancel,
-                        )
-                    };
-                    let delta = match delta_res {
-                        Ok(d) => d,
-                        Err(CratermakerError::Cancelled(_)) => {
-                            self.composition = comp_backup;
-                            self.rng = rng_entry;
-                            return Ok(IntervalSummary {
-                                interval: self.config.interval,
-                                time_start_ma,
-                                time_end_ma,
-                                emplaced_count: 0,
-                                observed_count: self.observed_craters.len(),
-                                subpixel_applied: false,
-                                cancelled: true,
-                            });
-                        }
-                        Err(e) => return Err(e),
-                    };
-                    self.face_elevation += &delta;
-                    if self.config.morphology.regolith_diffusion {
-                        for f in 0..self.grid.n_face {
-                            self.regolith_thickness[f] =
-                                (self.regolith_thickness[f] + delta[f].abs()).max(0.0);
-                        }
-                    }
-                    let kview = self.global_kernel_view();
-                    self.node_elevation = interpolate_node_elevation_from_faces(&kview)?;
-                    subpixel_applied = true;
-                }
-            }
-        }
 
         let next_interval = self.config.interval + 1;
         let state = PausedIntervalState {
             next_interval,
             time_start_ma,
             time_end_ma,
-            subpixel_applied,
+            subpixel_applied: false,
             track_chronology,
-            sampled_rng,
-            kept_rng_indices,
-            rng_lons,
-            rng_lats,
-            rng_times,
-            qmc_active,
-            qmc_times,
-            merged_order,
+            queue,
             next_step_idx: 0,
+            cursor_time_ma: Some(time_start_ma),
+            kdiff_bins: vec![0.0_f64; self.face_bins.bin_indices.len()],
             emplaced_so_far: Vec::new(),
         };
         self.execute_interval_state(state, cancel, on_progress)
@@ -1530,7 +1481,7 @@ impl Simulation {
         if let Some(ref iv) = p.active_interval {
             Some((
                 iv.next_step_idx,
-                iv.merged_order.len(),
+                iv.queue.len(),
                 p.remaining_intervals.len() + 1,
             ))
         } else {
@@ -1586,142 +1537,321 @@ impl Simulation {
         &mut self,
         mut state: PausedIntervalState,
         cancel: Option<&AtomicBool>,
-        mut on_progress: Option<ProgressCallback<'_>>,
+        on_progress: Option<ProgressCallback<'_>>,
     ) -> Result<IntervalSummary> {
         self.ensure_hfield_model()?;
+        let body_r = self.config.target.radius_m;
         let prod_model = self
             .config
             .production
-            .build_model(&self.config.target.name, self.config.target.radius_m)?;
+            .build_model(&self.config.target.name, body_r)?;
         let impact_model = build_impact_model(&self.config)?;
         let realmoon = self.config.morphology.model == MorphologyModelKind::RealMoon
             && self.hfield_model.is_some();
+        let dtr = impact_model.final_scaling.transition_nominal;
         let morph_settings = MorphometrySettings {
             valid_d_min: VALID_DIAMETER_MIN,
             valid_d_max: VALID_DIAMETER_MAX,
             compute_nominal: !impact_model.monte_carlo,
-            conserve_volume: self.config.morphology.conserve_volume && !realmoon,
+            conserve_volume: self.config.morphology.conserve_volume,
             peak_in_profile: !realmoon,
             ejecta_truncation: 20.0,
-            transition_diameter: impact_model.final_scaling.transition_nominal,
+            transition_diameter: dtr,
         };
 
-        let total = state.merged_order.len();
-        let mut cancelled = false;
-        let mut paused_at = total;
+        let _ = self.diffusion_topology.get_or_init(|| {
+            DiffusionTopology::new(&make_global_kernel_view(
+                &self.grid,
+                &self.face_area_m2,
+                &self.face_elevation,
+                &self.edge_length_m,
+                &self.edge_face_distance_m,
+            ))
+        });
+        let global_topo = self
+            .diffusion_topology
+            .get()
+            .expect("diffusion topology initialized");
 
-        for step_idx in state.next_step_idx..total {
-            if let Some(flag) = cancel
-                && flag.load(Ordering::Relaxed)
-            {
-                cancelled = true;
-                paused_at = step_idx;
-                break;
-            }
+        let deg_params = self.config.morphology.degradation_params();
+        let poisson_plan_opt = if self.config.morphology.do_subpixel_degradation
+            && let Some(ref comp) = self.composition
+            && comp.n_materials() > 0
+        {
+            Some(PoissonMixingPlan::build(
+                self.face_bins.bin_indices_usize.clone(),
+                &self.face_bins.bin_max_sizes,
+                self.face_bins.smallest_length_m,
+                body_r,
+                0.1,
+                comp.secondary_mixing_factor > 0.0,
+                comp.secondary_mixing_factor,
+                &comp.secondary_mixing_params,
+                &deg_params,
+                None,
+                None,
+            ))
+        } else {
+            None
+        };
 
-            let rng_before = self.rng.clone();
-            let (is_qmc, orig_idx) = state.merged_order[step_idx];
-            let form_res = if is_qmc {
-                let entry = &state.qmc_active[orig_idx];
-                let age = state.qmc_times[orig_idx];
-                let given = Given::default();
-                let impact = impact_model.sample(
-                    &mut self.rng,
-                    SizeKind::Final,
-                    entry.diameter_m,
-                    &given,
-                )?;
-                let mseed = if impact_model.monte_carlo {
-                    rng_integer(&mut self.rng, 0, 1i128 << 63)? as u64
+        let mut subpixel_runner = if self.config.morphology.do_subpixel_degradation {
+            Some(SubpixelDegradationRunner::new(
+                &self.face_bins,
+                &prod_model,
+                &impact_model,
+                &deg_params,
+                poisson_plan_opt.as_ref(),
+                Some(state.kdiff_bins.clone()),
+            )?)
+        } else {
+            None
+        };
+
+        let depth_model = DepthCountModel {
+            d_over_d_cutoff: self.config.counting.d_over_d_cutoff,
+            kv1: None,
+            gamma: self.config.morphology.deg_gamma,
+            transition_diameter: dtr,
+        };
+
+        let prev_observed = self.observed_craters.clone();
+        let mut counting_state_opt = if self.config.counting.enabled {
+            let mut obs_map =
+                FxHashMap::with_capacity_and_hasher(prev_observed.len(), Default::default());
+            for (idx, rec) in prev_observed.iter().enumerate() {
+                let init_d_over_d = rec
+                    .initial_morphometry
+                    .map(|bm| (bm.rim_height - bm.floor_elevation).max(0.0) / rec.diameter)
+                    .or_else(|| rec.depth.filter(|&d| d > 0.0).map(|d| d / rec.diameter));
+                let ctype = if rec.morphology_type == "simple" {
+                    CountedType::Simple
                 } else {
-                    0
+                    CountedType::NonSimple
                 };
-                let mtype_str = impact.morphology_type.as_str();
-                let morph = sample_basicmoon_morphometry(
-                    impact.diameter,
-                    mtype_str,
-                    &morph_settings,
-                    &MorphometryOverrides::default(),
-                    mseed,
+                obs_map.insert(
+                    rec.id,
+                    BatchObservedEntry {
+                        tally_spec: TallyExecutionCrater {
+                            id: rec.id,
+                            lon_deg: rec.longitude,
+                            lat_deg: rec.latitude,
+                            radius: 0.5 * rec.diameter,
+                            diameter: rec.diameter,
+                            multiring: rec.morphology_type == "multiring",
+                            initial_d_over_d: init_d_over_d,
+                            morphology: ctype,
+                            measured_d_scale: 1.0,
+                        },
+                        origin: BatchObservedOrigin::PreExisting(idx),
+                        measured_radius: rec.measured_diameter.map(|d| 0.5 * d),
+                        measured_rim_height: None,
+                        measured_floor_elevation: None,
+                        degradation_state: rec.degradation_state,
+                    },
                 );
-                let peak = if realmoon {
-                    Some(sample_realmoon_peak(
-                        &mut self.rng,
-                        impact.diameter,
-                        mtype_str,
-                        &morph,
-                        impact_model.monte_carlo,
-                        &RealMoonPeakGiven::default(),
-                    )?)
-                } else {
-                    None
-                };
-                self.form_single_sampled_crater(
-                    (entry.lon_deg, entry.lat_deg),
-                    &impact,
-                    &morph,
-                    peak.as_ref(),
-                    Some(age),
-                    Some(entry.name.as_str()),
-                    cancel,
-                )
-            } else {
-                let r_i = state.kept_rng_indices[orig_idx];
-                let nc = &state.sampled_rng[r_i];
-                let age = state.rng_times[r_i];
-                self.form_single_sampled_crater(
-                    (state.rng_lons[r_i], state.rng_lats[r_i]),
-                    &nc.impact,
-                    &nc.morphometry,
-                    nc.peak.as_ref(),
-                    Some(age),
-                    None,
-                    cancel,
-                )
-            };
-            let formed_opt = match form_res {
-                Ok(f) => f,
-                Err(CratermakerError::Cancelled(_)) => {
-                    self.rng = rng_before;
-                    cancelled = true;
-                    paused_at = step_idx;
-                    break;
-                }
-                Err(e) => return Err(e),
-            };
-
-            let last_diam = formed_opt.as_ref().map_or(0.0, |r| r.diameter);
-            if let Some(rec) = formed_opt {
-                self.catalog_craters.insert(rec.id, rec.clone());
-                state.emplaced_so_far.push(rec);
             }
+            Some(BatchCountingState {
+                save_observed: self.config.counting.save_observed,
+                save_emplaced: self.config.counting.save_emplaced,
+                count_superdomain: self.config.counting.count_superdomain,
+                has_superdomain_tags: self.config.counting.count_superdomain,
+                is_local_face: self.local_face_mask.as_deref(),
+                local_face_indices: self.local_region.as_ref().map(|r| r.face_indices.view()),
+                prune_faces: self.local_face_indices_usize.as_deref(),
+                depth_model: Some(&depth_model),
+                observed: obs_map,
+                tagged_faces: FxHashMap::default(),
+                tally_cadence: DEFAULT_TALLY_CADENCE,
+            })
+        } else {
+            None
+        };
 
-            if let Some(cb) = on_progress.as_deref_mut() {
+        let local_loc = matches!(
+            self.config.surface.model,
+            SurfaceModelKind::HiResLocal | SurfaceModelKind::DataSurface
+        )
+        .then_some(self.config.surface.local_location);
+        let critical_slope = self.config.morphology.do_slope_collapse.then(|| {
+            self.config
+                .morphology
+                .critical_slope_angle_deg
+                .to_radians()
+                .tan()
+        });
+        let total = state.queue.len();
+        let max_batch_size = if on_progress.is_some() {
+            if total <= 32 { Some(2) } else { Some(64) }
+        } else {
+            None
+        };
+
+        let batch_cfg = BatchQueueConfig {
+            body_radius_m: body_r,
+            local_location_deg: local_loc,
+            ejecta_truncation: Some(morph_settings.ejecta_truncation),
+            do_rays: self.config.morphology.do_rays,
+            conserve_volume: self.config.morphology.conserve_volume,
+            critical_slope,
+            regolith_sources: self.config.morphology.regolith_sources(),
+            degradation_params: deg_params,
+            ray_params: self.config.morphology.ray_params(),
+            ejecta_soften_factor: self.config.morphology.ejecta_soften_factor,
+            hfield_model: realmoon.then_some(self.hfield_model.as_deref()).flatten(),
+            hfield_pix: None,
+            impact_model: &impact_model,
+            morph_settings,
+            prod_model: Some(&prod_model),
+            subpixel_time_start: Some(state.time_start_ma),
+            subpixel_time_end: Some(state.time_end_ma),
+            max_batch_size,
+        };
+
+        let next_iv = state.next_interval;
+        let t_end = state.time_end_ma;
+        let face_elev_slice = self.face_elevation.as_slice_mut().ok_or_else(|| {
+            CratermakerError::DimensionMismatch("face_elevation must be contiguous".into())
+        })?;
+        let node_elev_slice = self.node_elevation.as_slice_mut().ok_or_else(|| {
+            CratermakerError::DimensionMismatch("node_elevation must be contiguous".into())
+        })?;
+        let reg_slice = self.regolith_thickness.as_slice_mut().ok_or_else(|| {
+            CratermakerError::DimensionMismatch("regolith_thickness must be contiguous".into())
+        })?;
+
+        let outcome = if let Some(cb) = on_progress {
+            let mut batch_cb = |done: usize, tot: usize, last_d: f64, fe: &[f64], ne: &[f64]| {
                 let prog = SimulationProgress {
-                    interval: state.next_interval,
-                    crater_index: step_idx + 1,
-                    total_craters: total,
-                    time_ma: state.time_end_ma,
-                    last_diameter_m: last_diam,
+                    interval: next_iv,
+                    crater_index: done,
+                    total_craters: tot,
+                    time_ma: t_end,
+                    last_diameter_m: last_d,
                 };
-                cb(
-                    &prog,
-                    self.face_elevation_slice(),
-                    self.node_elevation_slice(),
-                );
+                cb(&prog, fe, ne);
+            };
+            execute_crater_queue_batch(
+                &mut self.rng,
+                &self.grid,
+                &self.face_kdtree,
+                &self.face_bins,
+                &self.face_area_m2,
+                &self.edge_length_m,
+                &self.edge_face_distance_m,
+                global_topo,
+                &mut state.queue,
+                state.next_step_idx,
+                state.cursor_time_ma,
+                &batch_cfg,
+                subpixel_runner.as_mut(),
+                face_elev_slice,
+                node_elev_slice,
+                reg_slice,
+                self.composition.as_mut(),
+                counting_state_opt.as_mut(),
+                self.config
+                    .counting
+                    .enabled
+                    .then_some(&mut self.crater_tags),
+                cancel,
+                Some(&mut batch_cb),
+            )?
+        } else {
+            execute_crater_queue_batch(
+                &mut self.rng,
+                &self.grid,
+                &self.face_kdtree,
+                &self.face_bins,
+                &self.face_area_m2,
+                &self.edge_length_m,
+                &self.edge_face_distance_m,
+                global_topo,
+                &mut state.queue,
+                state.next_step_idx,
+                state.cursor_time_ma,
+                &batch_cfg,
+                subpixel_runner.as_mut(),
+                face_elev_slice,
+                node_elev_slice,
+                reg_slice,
+                self.composition.as_mut(),
+                counting_state_opt.as_mut(),
+                self.config
+                    .counting
+                    .enabled
+                    .then_some(&mut self.crater_tags),
+                cancel,
+                None,
+            )?
+        };
+
+        let mut batch_records = Vec::with_capacity(outcome.emplaced.len());
+        for emp in &outcome.emplaced {
+            let rec = emp.to_sim_crater_record();
+            self.catalog_craters.insert(rec.id, rec.clone());
+            state.emplaced_so_far.push(rec.clone());
+            batch_records.push(rec);
+        }
+
+        if let Some(ref mut cnt) = counting_state_opt {
+            if !cnt.save_observed {
+                self.observed_craters.clear();
+            } else {
+                if outcome.cancelled {
+                    cnt.run_tally_pass(
+                        &self.grid,
+                        self.face_elevation.as_slice().unwrap_or(&[]),
+                        &self.face_area_m2,
+                        &mut self.crater_tags,
+                        body_r,
+                        None,
+                    )?;
+                }
+                let mut surviving = Vec::with_capacity(cnt.observed.len());
+                for entry in cnt.observed.values() {
+                    let mut rec = match entry.origin {
+                        BatchObservedOrigin::PreExisting(idx) => prev_observed[idx].clone(),
+                        BatchObservedOrigin::NewlyEmplaced(idx) => batch_records[idx].clone(),
+                    };
+                    if let Some(mr) = entry.measured_radius {
+                        rec.measured_longitude = Some(rec.longitude);
+                        rec.measured_latitude = Some(rec.latitude);
+                        rec.measured_diameter = Some(2.0 * mr);
+                        rec.measured_semimajor_axis = Some(mr);
+                        rec.measured_semiminor_axis = Some(mr);
+                        rec.measured_orientation = Some(rec.orientation.rem_euclid(360.0));
+                    }
+                    if let (Some(rh), Some(fe)) =
+                        (entry.measured_rim_height, entry.measured_floor_elevation)
+                    {
+                        rec.depth = Some((rh - fe).max(0.0));
+                    }
+                    if let Some(kd) = entry.degradation_state {
+                        rec.degradation_state = Some(kd);
+                    }
+                    surviving.push(rec);
+                }
+                surviving.sort_unstable_by_key(|r| r.id);
+                self.observed_craters = surviving;
             }
+        } else {
+            self.observed_craters.clear();
         }
 
         let time_start_ma = state.time_start_ma;
         let time_end_ma = state.time_end_ma;
-        let subpixel_applied = state.subpixel_applied;
+        let subpixel_applied = state.subpixel_applied || outcome.subpixel_applied;
+        let cancelled = outcome.cancelled;
 
         if cancelled {
-            // Keep all craters formed so far on the surface & tally them so the user can inspect
-            // and seamlessly resume without losing work!
-            state.next_step_idx = paused_at;
+            state.next_step_idx = outcome.next_queue_idx;
+            state.cursor_time_ma = outcome.cursor_time_ma;
+            state.subpixel_applied = subpixel_applied;
+            if let Some(ref sub) = subpixel_runner {
+                state.kdiff_bins = sub.kdiff_bins.clone();
+            }
             self.emplaced_craters = state.emplaced_so_far.clone();
-            self.retally_observed()?;
             let track_chronology = state.track_chronology;
             self.paused_run = Some(PausedRunState {
                 active_interval: Some(state),
@@ -1741,7 +1871,6 @@ impl Simulation {
             }
             self.config.rng_state = Some(get_state(&self.rng));
             self.emplaced_craters = state.emplaced_so_far;
-            self.retally_observed()?;
             self.persist_current_interval(state.next_interval)?;
         }
 
@@ -1858,6 +1987,7 @@ impl Simulation {
     /// while preserving `grid.zarr`.
     pub fn reset_keep_grid(&mut self) -> Result<()> {
         self.paused_run = None;
+        self.solved_quasimc = None;
         self.surface_store.truncate_from(1)?;
         self.counting_store.truncate_from(1)?;
         self.catalog_craters.clear();
@@ -1876,6 +2006,7 @@ impl Simulation {
     /// Destructively truncate all saved intervals `> interval` and load `interval` as the active state.
     pub fn truncate_after(&mut self, interval: i64) -> Result<()> {
         self.paused_run = None;
+        self.solved_quasimc = None;
         let cut = interval + 1;
         self.surface_store.truncate_from(cut)?;
         self.counting_store.truncate_from(cut)?;
@@ -1970,7 +2101,6 @@ impl Simulation {
             .face_kdtree
             .query_nearest(location.0, location.1)
             .max(0) as usize;
-        let local_pix = self.face_area_m2[center_face].sqrt().max(1.0);
         let min_area = self.min_face_area_m2;
 
         let r_reach = rmax_with_degradation(
@@ -2093,7 +2223,7 @@ impl Simulation {
         };
 
         let ray_seed = if self.config.morphology.do_rays {
-            Some(rng_integer(&mut self.rng, 0, 1i128 << 63)? as u64)
+            Some(rng_integer(&mut self.rng, 0, (1i128 << 32) - 1)? as u64)
         } else {
             None
         };
@@ -2147,8 +2277,9 @@ impl Simulation {
             .iter()
             .copied()
             .fold(f64::INFINITY, f64::min)
+            .max(0.0)
             .sqrt()
-            .max(local_pix);
+            .max(1.0);
         let outcome_res = if self.config.morphology.model == MorphologyModelKind::RealMoon
             && let Some(hmodel) = self.hfield_model.clone()
         {
@@ -2516,37 +2647,36 @@ impl Simulation {
     }
 
     fn persist_current_interval(&mut self, interval: i64) -> Result<()> {
-        let mut vars = BTreeMap::new();
-        vars.insert(
-            "face_elevation".to_string(),
-            VarPayload {
+        let mut vars_ref: BTreeMap<&str, VarPayloadRef<'_>> = BTreeMap::new();
+        vars_ref.insert(
+            "face_elevation",
+            VarPayloadRef {
                 dims: vec!["n_face".to_string()],
                 shape: vec![self.grid.n_face],
                 attrs: serde_json::Map::new(),
-                data: VarData::F64(self.face_elevation.to_vec()),
+                data: VarDataRef::F64(self.face_elevation.as_slice().unwrap_or(&[])),
             },
         );
-        vars.insert(
-            "node_elevation".to_string(),
-            VarPayload {
+        vars_ref.insert(
+            "node_elevation",
+            VarPayloadRef {
                 dims: vec!["n_node".to_string()],
                 shape: vec![self.grid.n_node],
                 attrs: serde_json::Map::new(),
-                data: VarData::F64(self.node_elevation.to_vec()),
+                data: VarDataRef::F64(self.node_elevation.as_slice().unwrap_or(&[])),
             },
         );
-        vars.insert(
-            "regolith_thickness".to_string(),
-            VarPayload {
+        vars_ref.insert(
+            "regolith_thickness",
+            VarPayloadRef {
                 dims: vec!["n_face".to_string()],
                 shape: vec![self.grid.n_face],
                 attrs: serde_json::Map::new(),
-                data: VarData::F64(self.regolith_thickness.to_vec()),
+                data: VarDataRef::F64(self.regolith_thickness.as_slice().unwrap_or(&[])),
             },
         );
-
         for (name, layer) in &self.data_layers {
-            vars.insert(name.clone(), layer.clone());
+            vars_ref.insert(name.as_str(), layer.as_ref());
         }
 
         let mut tv = BTreeMap::new();
@@ -2554,17 +2684,16 @@ impl Simulation {
         tv.insert("elapsed_time".to_string(), self.config.elapsed_time_ma);
         tv.insert("elapsed_n1".to_string(), self.config.elapsed_n1);
 
-        self.surface_store.save_interval(interval, &vars, &tv)?;
+        self.surface_store
+            .save_interval_borrowed(interval, &vars_ref, &tv)?;
 
-        let mut ragged = BTreeMap::new();
-        ragged.insert("crater_id".to_string(), self.crater_tags.clone());
+        let mut ragged_inputs: BTreeMap<&str, RaggedInput<'_>> = BTreeMap::new();
+        ragged_inputs.insert("crater_id", RaggedInput::FaceData(&self.crater_tags));
         if let Some(ref stack) = self.composition {
-            ragged.insert(
-                SUBSURFACE_COMPOSITION_KEY.to_string(),
-                stack.to_ragged_face_data()?,
-            );
+            ragged_inputs.insert(SUBSURFACE_COMPOSITION_KEY, RaggedInput::Composition(stack));
         }
-        self.surface_store.save_ragged_interval(interval, &ragged)?;
+        self.surface_store
+            .save_ragged_inputs(interval, &ragged_inputs)?;
 
         if self.config.counting.enabled {
             let obs_tbl = self

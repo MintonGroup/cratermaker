@@ -92,23 +92,149 @@ pub fn projectile_to_transient(projectile_diameter: f64, s: &TransientScaling) -
     transient_diameter.max(projectile_diameter)
 }
 
-/// Computes the diameter of the projectile that makes a transient crater of the given diameter, by inverting
-/// [`projectile_to_transient`] with Brent's method over projectile diameters from 1e-5 to 1.2 times the crater diameter.
-///
-/// # Arguments
-///
-/// * `transient_diameter` - The transient crater diameter (m).
-/// * `s` - The scaling properties.
-///
-/// # Returns
-///
-/// The projectile diameter (m), or an error if the crater cannot be made by a projectile in the search range.
-pub fn transient_to_projectile(transient_diameter: f64, s: &TransientScaling) -> Result<f64> {
-    if !(transient_diameter > 0.0 && transient_diameter.is_finite()) {
-        return Err(CratermakerError::InvalidInput(format!(
-            "transient_diameter must be positive and finite, got {transient_diameter}"
-        )));
+/// Precomputed projectile-diameter-independent constants for fast evaluation and inversion of
+/// [`projectile_to_transient`].
+struct PreparedTransientScaling {
+    a: f64,
+    b: f64,
+    p: f64,
+    s_fac: f64,
+    ln_s: f64,
+    ln_a: f64,
+    ln_b: f64,
+    inv_1_plus_p: f64,
+}
+
+impl PreparedTransientScaling {
+    #[inline]
+    fn new(s: &TransientScaling) -> Option<Self> {
+        let vv2 = s.vertical_velocity * s.vertical_velocity;
+        let pifour = s.target_density / s.projectile_density;
+        if !(vv2 > 0.0
+            && vv2.is_finite()
+            && pifour > 0.0
+            && pifour.is_finite()
+            && s.k1 > 0.0
+            && s.k1.is_finite()
+            && s.mu >= 0.0
+            && s.mu.is_finite()
+            && s.gravity >= 0.0
+            && s.gravity.is_finite()
+            && s.ybar >= 0.0
+            && s.ybar.is_finite()
+            && s.target_density > 0.0
+            && s.target_density.is_finite())
+        {
+            return None;
+        }
+        let c1 = 1.0 + 0.5 * s.mu;
+        let p = -s.mu / (2.0 + s.mu);
+        let a = (0.5 * s.gravity / vv2) / pifour.cbrt();
+        let pithree = s.ybar / (s.target_density * vv2);
+        let b = if pithree > 0.0 { pithree.powf(c1) } else { 0.0 };
+        if !(a > 0.0 || b > 0.0) || !a.is_finite() || !b.is_finite() {
+            return None;
+        }
+        let s_fac = 2.0 * (0.5 * s.k1 / pifour).cbrt();
+        if !(s_fac > 0.0 && s_fac.is_finite()) {
+            return None;
+        }
+        Some(Self {
+            a,
+            b,
+            p,
+            s_fac,
+            ln_s: s_fac.ln(),
+            ln_a: if a > 0.0 { a.ln() } else { f64::NEG_INFINITY },
+            ln_b: if b > 0.0 { b.ln() } else { f64::NEG_INFINITY },
+            inv_1_plus_p: 1.0 / (1.0 + p),
+        })
     }
+
+    #[inline]
+    fn eval_raw(&self, d: f64) -> f64 {
+        self.s_fac * d * (self.a * d + self.b).powf(self.p)
+    }
+
+    #[inline]
+    fn eval(&self, d: f64) -> f64 {
+        self.eval_raw(d).max(d)
+    }
+
+    fn invert(&self, transient_diameter: f64, fallback_s: &TransientScaling) -> Result<f64> {
+        let lo_bound = 1e-5 * transient_diameter;
+        let hi_bound = 1.2 * transient_diameter;
+        let f_lo = self.eval(lo_bound) - transient_diameter;
+        let f_hi = self.eval(hi_bound) - transient_diameter;
+        if !f_lo.is_finite() || !f_hi.is_finite() {
+            return transient_to_projectile_brentq(transient_diameter, fallback_s);
+        }
+        if f_lo == 0.0 {
+            return Ok(lo_bound);
+        }
+        if f_hi == 0.0 {
+            return Ok(hi_bound);
+        }
+        if (f_lo > 0.0) == (f_hi > 0.0) {
+            return Err(CratermakerError::InvalidInput(format!(
+                "no projectile between {:e} and {:e} m makes a transient crater of diameter {transient_diameter:e} m",
+                lo_bound, hi_bound
+            )));
+        }
+        // If raw(D_tr) <= D_tr, the `.max(d)` floor dominates at `d = D_tr` and `d = D_tr` is the exact unique root.
+        if self.eval_raw(transient_diameter) <= transient_diameter {
+            return Ok(transient_diameter);
+        }
+
+        // Smooth root `raw(d) = D_tr` strictly inside `(lo_bound, transient_diameter)`.
+        let ln_dt = transient_diameter.ln();
+        let mut u_lo = lo_bound.ln();
+        let mut u_hi = transient_diameter.ln();
+        let u_grav = if self.a > 0.0 {
+            (ln_dt - self.ln_s - self.p * self.ln_a) * self.inv_1_plus_p
+        } else {
+            f64::NEG_INFINITY
+        };
+        let u_str = if self.b > 0.0 {
+            ln_dt - self.ln_s - self.p * self.ln_b
+        } else {
+            f64::NEG_INFINITY
+        };
+        let mut u = u_grav.max(u_str).clamp(u_lo, u_hi);
+
+        for _ in 0..8 {
+            let d = u.exp();
+            let adb = self.a * d + self.b;
+            let h = self.ln_s + u + self.p * adb.ln() - ln_dt;
+            if h == 0.0 {
+                return Ok(d);
+            }
+            if h < 0.0 {
+                u_lo = u;
+            } else {
+                u_hi = u;
+            }
+            let dh = 1.0 + self.p * self.a * d / adb;
+            let du = h / dh;
+            let u_cand = u - du;
+            let tol_u = BRENTQ_RTOL + BRENTQ_XTOL / d.max(f64::MIN_POSITIVE);
+            if du.abs() <= tol_u {
+                return Ok(u_cand.clamp(u_lo, u_hi).exp());
+            }
+            if (u_hi - u_lo) <= tol_u {
+                return Ok((0.5 * (u_lo + u_hi)).exp());
+            }
+            u = if u_cand > u_lo && u_cand < u_hi {
+                u_cand
+            } else {
+                0.5 * (u_lo + u_hi)
+            };
+        }
+        transient_to_projectile_brentq(transient_diameter, fallback_s)
+    }
+}
+
+fn transient_to_projectile_brentq(transient_diameter: f64, s: &TransientScaling) -> Result<f64> {
     let f = |d: f64| Ok(projectile_to_transient(d, s) - transient_diameter);
     match brentq(
         f,
@@ -127,6 +253,31 @@ pub fn transient_to_projectile(transient_diameter: f64, s: &TransientScaling) ->
             1e-5 * transient_diameter,
             1.2 * transient_diameter
         ))),
+    }
+}
+
+/// Computes the diameter of the projectile that makes a transient crater of the given diameter, by inverting
+/// [`projectile_to_transient`] over projectile diameters from 1e-5 to 1.2 times the crater diameter using
+/// safeguarded log-space Newton-Raphson (falling back to Brent's method for degenerate inputs).
+///
+/// # Arguments
+///
+/// * `transient_diameter` - The transient crater diameter (m).
+/// * `s` - The scaling properties.
+///
+/// # Returns
+///
+/// The projectile diameter (m), or an error if the crater cannot be made by a projectile in the search range.
+pub fn transient_to_projectile(transient_diameter: f64, s: &TransientScaling) -> Result<f64> {
+    if !(transient_diameter > 0.0 && transient_diameter.is_finite()) {
+        return Err(CratermakerError::InvalidInput(format!(
+            "transient_diameter must be positive and finite, got {transient_diameter}"
+        )));
+    }
+    if let Some(prep) = PreparedTransientScaling::new(s) {
+        prep.invert(transient_diameter, s)
+    } else {
+        transient_to_projectile_brentq(transient_diameter, s)
     }
 }
 
@@ -297,17 +448,158 @@ impl FinalScaling {
         ts: &TransientScaling,
     ) -> Result<Vec<f64>> {
         let nom = self.nominal();
+        let prep = PreparedTransientScaling::new(ts);
         let mut out = Vec::with_capacity(final_diameters.len());
         for &d_f in final_diameters {
+            if !(d_f > 0.0 && d_f.is_finite()) {
+                return Err(CratermakerError::InvalidInput(format!(
+                    "final_diameter must be positive and finite, got {d_f}"
+                )));
+            }
             let mtype = if d_f < nom.transition_diameter {
                 MorphologyType::Simple
             } else {
                 MorphologyType::Complex
             };
             let dt = nom.final_to_transient(d_f, mtype);
-            out.push(transient_to_projectile(dt, ts)?);
+            let dp = match &prep {
+                Some(p) => p.invert(dt, ts)?,
+                None => transient_to_projectile_brentq(dt, ts)?,
+            };
+            out.push(dp);
         }
         Ok(out)
+    }
+
+    /// Deterministic nominal morphology type of a crater of final diameter `diameter` (m) without touching an RNG.
+    #[inline]
+    pub fn morphology_type_nominal(&self, diameter: f64) -> MorphologyType {
+        if self.multiring_transition.is_some_and(|d| diameter >= d) {
+            return MorphologyType::Multiring;
+        }
+        let x = (diameter / self.transition_nominal).ln();
+        if x < 0.0 {
+            MorphologyType::Simple
+        } else if x < COMPLEX_TRANSITION_RATIO.ln() {
+            MorphologyType::Transitional
+        } else {
+            MorphologyType::Complex
+        }
+    }
+
+    /// Deterministic nominal `(final_diameter, morphology_type)` from `transient_diameter` (m) without touching an RNG.
+    #[inline]
+    pub fn transient_to_final_nominal(
+        &self,
+        factors: &ScalingFactors,
+        transient_diameter: f64,
+    ) -> (f64, MorphologyType) {
+        let simple = transient_diameter * factors.simple_enlargement_factor;
+        let complex = factors.complex_transient_to_final(transient_diameter);
+        let simple_type = self.morphology_type_nominal(simple);
+        let complex_type = self.morphology_type_nominal(complex);
+        if simple_type == complex_type {
+            let d = if simple_type == MorphologyType::Simple {
+                simple
+            } else {
+                complex
+            };
+            return (d, simple_type);
+        }
+        if simple_type == MorphologyType::Simple || complex_type == MorphologyType::Simple {
+            let denom = (simple - complex).abs();
+            let is_simple =
+                denom == 0.0 || 0.5 < (complex - factors.transition_diameter).abs() / denom;
+            return if is_simple {
+                (simple, simple_type)
+            } else {
+                (complex, complex_type)
+            };
+        }
+        (complex, complex_type)
+    }
+
+    /// Pure-math extreme diameter bound matching `Simulation._get_diameter_limit` (`monte_carlo = false`)
+    /// without instantiating `Crater` objects or mutating scaling/projectile state:
+    /// * Forward (`projectile_diameter = Some(pd)`): `limit_smallest` uses `(angle = 1 deg, v = 0.1 * mean_velocity)`;
+    ///   `!limit_smallest` uses `(angle = 90 deg, v = 10.0 * mean_velocity)`; result clamped to `[min_crater_d, max_crater_d]`.
+    /// * Inverse (`crater_diameter = Some(cd)`): `limit_smallest` uses `(angle = 90 deg, v = 10.0 * mean_velocity)` on
+    ///   `cd.max(min_crater_d)`; `!limit_smallest` uses `(angle = 1 deg, v = 0.1 * mean_velocity)` on `cd.min(max_crater_d)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn diameter_limit(
+        &self,
+        limit_smallest: bool,
+        crater_diameter: Option<f64>,
+        projectile_diameter: Option<f64>,
+        min_crater_d: f64,
+        max_crater_d: f64,
+        k1: f64,
+        mu: f64,
+        ybar: f64,
+        target_density: f64,
+        projectile_density: f64,
+        gravity: f64,
+        mean_velocity: f64,
+    ) -> Result<f64> {
+        if crater_diameter.is_some() == projectile_diameter.is_some() {
+            return Err(CratermakerError::InvalidInput(
+                "Must provide exactly one of either crater_diameter or projectile_diameter".into(),
+            ));
+        }
+        if !(mean_velocity > 0.0 && mean_velocity.is_finite()) {
+            return Err(CratermakerError::InvalidInput(format!(
+                "mean_velocity must be positive and finite, got {mean_velocity}"
+            )));
+        }
+        let factors = self.nominal();
+        if let Some(pd) = projectile_diameter {
+            if !(pd > 0.0 && pd.is_finite()) {
+                return Err(CratermakerError::InvalidInput(format!(
+                    "projectile_diameter must be positive and finite, got {pd}"
+                )));
+            }
+            let (angle_deg, vel) = if limit_smallest {
+                (1.0_f64, 0.1 * mean_velocity)
+            } else {
+                (90.0_f64, 10.0 * mean_velocity)
+            };
+            let ts = TransientScaling {
+                k1,
+                mu,
+                ybar,
+                target_density,
+                projectile_density,
+                gravity,
+                vertical_velocity: vel * angle_deg.to_radians().sin(),
+            };
+            let td = projectile_to_transient(pd, &ts);
+            let (fd, _) = self.transient_to_final_nominal(&factors, td);
+            return Ok(fd.clamp(min_crater_d, max_crater_d));
+        }
+
+        let raw_cd = crater_diameter.unwrap();
+        let (angle_deg, vel, cd) = if limit_smallest {
+            (90.0_f64, 10.0 * mean_velocity, raw_cd.max(min_crater_d))
+        } else {
+            (1.0_f64, 0.1 * mean_velocity, raw_cd.min(max_crater_d))
+        };
+        if !(cd > 0.0 && cd.is_finite()) {
+            return Err(CratermakerError::InvalidInput(format!(
+                "crater_diameter must be positive and finite, got {cd}"
+            )));
+        }
+        let ts = TransientScaling {
+            k1,
+            mu,
+            ybar,
+            target_density,
+            projectile_density,
+            gravity,
+            vertical_velocity: vel * angle_deg.to_radians().sin(),
+        };
+        let mt = self.morphology_type_nominal(cd);
+        let td = factors.final_to_transient(cd, mt);
+        transient_to_projectile(td, &ts)
     }
 
     /// The nominal factors.
@@ -519,13 +811,43 @@ mod tests {
     #[test]
     fn inverse_recovers_projectile() {
         let s = moon();
-        for &pd in &[1.0, 30.0, 1e3, 3e4] {
+        for &pd in &[1e-2, 1.0, 30.0, 1e3, 3e4, 5e5] {
             let td = projectile_to_transient(pd, &s);
             let back = transient_to_projectile(td, &s).unwrap();
+            let brent = transient_to_projectile_brentq(td, &s).unwrap();
             assert!(
-                (back - pd).abs() <= 1e-9 * pd,
+                (back - pd).abs() <= 1e-12 * pd,
                 "pd={pd} td={td} back={back}"
             );
+            assert!(
+                (back - brent).abs() <= 1e-12 * brent,
+                "pd={pd} back={back} brent={brent}"
+            );
+        }
+
+        // Verify all materials (including strengthless Water/Sand and high-strength Hard Rock/Ice)
+        // and the ultra-slow clamped `td == pd` regime.
+        for &(_, k1, mu, ybar, rho_t) in &MATERIAL_CATALOGUE {
+            for &vv in &[0.5, 500.0, 20_000.0] {
+                let ts = TransientScaling {
+                    k1,
+                    mu,
+                    ybar,
+                    target_density: rho_t,
+                    projectile_density: 2500.0,
+                    gravity: 1.62,
+                    vertical_velocity: vv,
+                };
+                for &pd in &[0.1, 50.0, 1e4] {
+                    let td = projectile_to_transient(pd, &ts);
+                    let back = transient_to_projectile(td, &ts).unwrap();
+                    let td_check = projectile_to_transient(back, &ts);
+                    assert!(
+                        (td_check - td).abs() <= 1e-11 * td,
+                        "td={td} td_check={td_check} vv={vv} ybar={ybar}"
+                    );
+                }
+            }
         }
     }
 }
