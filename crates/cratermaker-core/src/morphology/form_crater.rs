@@ -24,10 +24,10 @@ use crate::morphology::realmoon::{
     RealMoonField, compute_min_wavelength_rho, realmoon_crater_and_ejecta_deltas, realmoon_profile,
 };
 use crate::subsurface::composition::{
-    CraterEventInfo, CraterTransportConfig, DEFAULT_REGOLITH_THRESHOLD,
-    DEFAULT_SECONDARY_MIXING_FACTOR, FaceColumn, apply_crater_transport, apply_interior_melt_sheet,
-    apply_lateral_transport, apply_structural_deformation, oberbeck_mixing_ratio,
-    sample_secondary_poisson_depth_with_params,
+    AgeEntry, CraterEventInfo, CraterTransportConfig, DEFAULT_REGOLITH_THRESHOLD,
+    DEFAULT_SECONDARY_MIXING_FACTOR, FaceColumn, PreparedSecondarySampler, apply_crater_transport,
+    apply_interior_melt_sheet, apply_lateral_transport, apply_structural_deformation,
+    oberbeck_mixing_ratio,
 };
 use crate::surface::reference::fit_reference_plane_slices;
 use crate::surface::{
@@ -1217,9 +1217,25 @@ pub fn form_crater_cancellable<P: CraterProfile + ?Sized>(
                 (cfg.secondary_mixing_factor / DEFAULT_SECONDARY_MIXING_FACTOR).max(0.0);
             let primary_diam = 2.0 * radius;
             let seed_base = options.ray_seed.unwrap_or(0) ^ radius.to_bits();
+            let sec_sampler = PreparedSecondarySampler::new(
+                primary_diam,
+                sec_scale,
+                cfg.min_layer_thickness,
+                &cfg.secondary_mixing_params,
+            );
+            let mut mix_pop_buf = vec![0.0_f64; cfg.n_materials];
+            let mut mix_pop_ages: Vec<(u32, f64)> = Vec::new();
+            let mut mix_age_scratch: Vec<(u32, f64)> = Vec::new();
+            let mut mix_norm_ages: Vec<AgeEntry> = Vec::new();
             for f in 0..nf {
                 let dist = region.face_distance[f];
                 if dist <= radius {
+                    continue;
+                }
+                let col = &mut cols[f];
+                if col.layers.is_empty()
+                    && (col.basement_fragmented - 1.0).abs() <= cfg.merge_tolerance
+                {
                     continue;
                 }
                 let et = thickness[f];
@@ -1229,27 +1245,32 @@ pub fn form_crater_cancellable<P: CraterProfile + ?Sized>(
                 } else {
                     0.0
                 };
-                let z_sec = if kd > 0.0 {
-                    sample_secondary_poisson_depth_with_params(
-                        kd,
-                        primary_diam,
-                        sec_scale,
-                        cfg.min_layer_thickness,
-                        seed_base,
-                        f,
-                        &cfg.secondary_mixing_params,
-                    )
+                let z_sec = if kd > 0.0
+                    && let Some(ref sampler) = sec_sampler
+                {
+                    let max_possible = et + z_bs.max(sampler.z_max);
+                    if let Some(top) = col.layers.last()
+                        && top.thickness >= max_possible
+                        && (top.fragmented_fraction - 1.0).abs() <= cfg.merge_tolerance
+                    {
+                        continue;
+                    }
+                    sampler.sample(kd, seed_base, f)
                 } else {
                     0.0
                 };
                 let z_sub = z_bs.max(z_sec);
                 if z_sub > 0.0 {
-                    cols[f].mix_top(
+                    col.mix_top_with_scratch(
                         et + z_sub,
                         cfg.n_materials,
                         cfg.merge_tolerance,
                         cfg.min_layer_thickness,
                         cfg.max_layers_per_face,
+                        &mut mix_pop_buf,
+                        &mut mix_pop_ages,
+                        &mut mix_age_scratch,
+                        &mut mix_norm_ages,
                     );
                 }
             }
@@ -1730,14 +1751,26 @@ pub fn form_craters_batch_cancellable<P: CraterProfile>(
         restore_on_drop: !clone_cols,
     };
 
-    let outcomes = guard
-        .states
-        .par_iter_mut()
-        .enumerate()
-        .map(|(k, state)| {
-            form_crater_cancellable(&models[k], &views[k], state, &options[k], cancel)
-        })
-        .collect::<crate::Result<Vec<_>>>()?;
+    let total_batch_faces: usize = faces.iter().map(Vec::len).sum();
+    let outcomes = if n <= 1 || (n <= 4 && total_batch_faces < 512) {
+        guard
+            .states
+            .iter_mut()
+            .enumerate()
+            .map(|(k, state)| {
+                form_crater_cancellable(&models[k], &views[k], state, &options[k], cancel)
+            })
+            .collect::<crate::Result<Vec<_>>>()?
+    } else {
+        guard
+            .states
+            .par_iter_mut()
+            .enumerate()
+            .map(|(k, state)| {
+                form_crater_cancellable(&models[k], &views[k], state, &options[k], cancel)
+            })
+            .collect::<crate::Result<Vec<_>>>()?
+    };
 
     if clone_cols && let Some(comp) = guard.composition.as_deref_mut() {
         for (state, f) in guard.states.iter_mut().zip(faces.iter()) {

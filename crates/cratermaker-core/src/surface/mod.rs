@@ -19,7 +19,7 @@ pub(crate) use diffusion::apply_diffusion_with_topology_cancellable;
 pub use diffusion::{
     DiffusionTopology, apply_diffusion, apply_diffusion_step, apply_diffusion_step_cancellable,
     apply_diffusion_step_with_topology, apply_diffusion_step_with_topology_cancellable,
-    apply_diffusion_with_transfers,
+    apply_diffusion_with_transfers, compute_diffusion_step_with_topology_cancellable,
 };
 pub use geodesy::*;
 pub use noise::{

@@ -942,6 +942,17 @@ class subsurface_bindings:
             NDArray[np.float64],
             NDArray[np.float64],
         ]: ...
+        @staticmethod
+        def average_age_distributions_pdf(
+            centers: NDArray[np.float64],
+            runs: Sequence[NDArray[np.float64]],
+            sigma: float = 50.0,
+            n_points: int = 601,
+        ) -> tuple[
+            NDArray[np.float64],
+            NDArray[np.float64],
+            NDArray[np.float64],
+        ]: ...
         def surface_fraction(
             self,
             material: str,

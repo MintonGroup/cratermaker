@@ -30,13 +30,16 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 import cratermaker as cm
+from cratermaker.components.subsurface.composition import CompositionModel
+from cratermaker.utils.plotting_utils import AgeDistributionPlot
 
 
-def run_glass_ensemble(
+def run_huang2018_ensemble(
     *,
-    onset_radius_ratio: float = 10.0,
-    n_runs: int = 4,
+    onset_values: tuple[float, ...] = (0.0, 3.0, 10.0, 20.0),
     depths: tuple[float, ...] = (0.10, 1.0, 3.0),
+    reference_onset: float = 10.0,
+    n_runs: int = 4,
     time_start: float = 3000.0,
     bin_width: float = 50.0,
     sigma: float = 50.0,
@@ -44,14 +47,14 @@ def run_glass_ensemble(
     pix: float = 25.0,
     largest_crater: float = 30e3,
     base_seed: int = 100,
-) -> dict[float, dict[str, np.ndarray]]:
-    """Run an ensemble of independent 3 Ga simulations and average the impact-glass age PDFs."""
-    accum_abund: dict[float, np.ndarray | None] = {d: None for d in depths}
-    bin_centers = None
-    ages_grid = None
+) -> tuple[dict[float, dict[str, np.ndarray]], dict[float, dict[str, np.ndarray]]]:
+    """Run a 4-seed ensemble of 3 Ga simulations tracking all glass onset distances simultaneously."""
+    depth_runs: dict[float, list[dict[str, np.ndarray]]] = {d: [] for d in depths}
+    onset_runs: dict[float, list[dict[str, np.ndarray]]] = {onset: [] for onset in onset_values}
+    mat_names = {onset: f"impact glass ({onset:g} R)" for onset in onset_values}
 
-    for i in range(n_runs):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+        for i in range(n_runs):
             sim = cm.Simulation(
                 sim_dir=simdir,
                 surface="hireslocal",
@@ -59,6 +62,8 @@ def run_glass_ensemble(
                 local_radius=local_radius,
                 resolution=pix,
                 do_rays=True,
+                save_observed=False,
+                save_emplaced=False,
                 subsurface=["composition"],
                 seed=base_seed + i,
                 overwrite=True,
@@ -67,66 +72,46 @@ def run_glass_ensemble(
             )
             comp = sim.subsurface.composition
             comp.add_material("regolith", bulk_density=2700.0, albedo=0.20)
-            comp.add_material("impact glass", bulk_density=2800.0, albedo=0.15, track_age=True)
+            for onset in onset_values:
+                comp.add_material(mat_names[onset], bulk_density=2800.0, albedo=0.15, track_age=True)
             comp.set_basement("regolith")
             comp.set_age_bins(time_start=time_start, time_end=0.0, bin_width=bin_width)
-            comp.set_production(
-                "impact glass",
-                model="huang2018_glass",
-                glass_fraction=0.05,
-                onset_radius_ratio=onset_radius_ratio,
-            )
+            for onset in onset_values:
+                comp.set_production(
+                    mat_names[onset],
+                    model="huang2018_glass",
+                    glass_fraction=0.05,
+                    onset_radius_ratio=onset,
+                )
             comp.set_mixing("hybrid", excavation_ratio=0.1, secondary_factor=0.1)
 
             sim.largest_crater = largest_crater
-            sim.run(time_start=time_start, time_end=0.0, n_intervals=6)
+            sim.run(time_start=time_start, time_end=0.0, n_intervals=1)
 
+            ref_mat = mat_names[reference_onset]
             for d in depths:
-                res = comp.age_distribution("impact glass", depth=d, sigma=sigma)
-                bin_centers = res["bin_centers"]
-                ages_grid = res["ages"]
-                if accum_abund[d] is None:
-                    accum_abund[d] = res["abundances"].copy()
+                depth_runs[d].append(comp.age_distribution(ref_mat, depth=d, sigma=sigma))
+            for onset in onset_values:
+                if onset == reference_onset and 0.10 in depths:
+                    onset_runs[onset].append(depth_runs[0.10][-1])
                 else:
-                    accum_abund[d] += res["abundances"]
+                    onset_runs[onset].append(comp.age_distribution(mat_names[onset], depth=0.10, sigma=sigma))
 
-    out: dict[float, dict[str, np.ndarray]] = {}
-    for d in depths:
-        mean_ab = accum_abund[d] / n_runs
-        total = float(mean_ab.sum())
-        rel_prob = np.zeros_like(ages_grid)
-        if total > 0.0:
-            weights = mean_ab / total
-            diff = ages_grid[:, None] - bin_centers[None, :]
-            rel_prob = np.sum(
-                weights[None, :] * np.exp(-0.5 * (diff / sigma) ** 2) / (np.sqrt(2.0 * np.pi) * sigma),
-                axis=1,
-            )
-            area = float(np.trapezoid(rel_prob, ages_grid))
-            if area > 0.0:
-                rel_prob /= area
-        out[d] = {
-            "bin_centers": bin_centers,
-            "abundances": mean_ab,
-            "ages": ages_grid,
-            "relative_probability": rel_prob,
-        }
-    return out
+    depth_results = {
+        d: CompositionModel.average_age_distributions(runs, sigma=sigma) for d, runs in depth_runs.items()
+    }
+    onset_results = {
+        onset: (
+            depth_results[0.10]
+            if (onset == reference_onset and 0.10 in depth_results)
+            else CompositionModel.average_age_distributions(runs, sigma=sigma)
+        )
+        for onset, runs in onset_runs.items()
+    }
+    return depth_results, onset_results
 
 
-# 1. Sampling-depth sweep at onset = 10 R (Huang et al., 2018, Fig. 4a-b vs 4e-f)
-depth_results = run_glass_ensemble(onset_radius_ratio=10.0, n_runs=4, depths=(0.10, 1.0, 3.0))
-
-# 2. Onset-distance sweep at 10 cm sampling depth (Fig. 4c-f)
-onset_values = (0.0, 3.0, 10.0, 20.0)
-onset_results: dict[float, dict[str, np.ndarray]] = {}
-for onset in onset_values:
-    if onset == 10.0:
-        onset_results[onset] = depth_results[0.10]
-    else:
-        onset_results[onset] = run_glass_ensemble(onset_radius_ratio=onset, n_runs=4, depths=(0.10,))[0.10]
-
-from cratermaker.utils.plotting_utils import AgeDistributionPlot
+depth_results, onset_results = run_huang2018_ensemble()
 
 fig, (ax_depth, ax_onset) = plt.subplots(1, 2, figsize=(11.5, 4.6), constrained_layout=True)
 

@@ -541,6 +541,91 @@ class TestSubsurfaceComposition(unittest.TestCase):
             self.assertGreater(m_mid, m_prox, f"Mid-range melt ({m_mid:.4f}) must exceed proximal ({m_prox:.4f})")
             self.assertGreater(m_dist, m_mid, f"Distal melt ({m_dist:.4f}) must exceed mid-range ({m_mid:.4f})")
 
+    def test_mixing_none_skips_native_subpixel_poisson(self):
+        """Verify comp.set_mixing(None) disables subpixel Poisson vertical overturning in native Simulation.run."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                sim_dir=simdir,
+                surface="icosphere",
+                grid_level=3,
+                morphology="basicmoon",
+                do_subpixel_degradation=True,
+                save_observed=False,
+                save_emplaced=False,
+                subsurface=["composition"],
+                seed=123,
+                overwrite=True,
+                save_actions=[],
+                quiet=True,
+            )
+            comp = sim.subsurface.composition
+            comp.add_material("anorthosite", bulk_density=2700.0, albedo=0.35)
+            comp.add_material("basalt", bulk_density=3000.0, albedo=0.10)
+            comp.set_basement("anorthosite")
+            comp.add_initial_layer("basalt", thickness=0.20, fragmented=False)
+            comp.set_mixing(None)
+            # At grid_level=3, smallest_crater ~ 229 km so 50 Ma produces 0 resolved craters while subpixel runs
+            sim.run(time_start=50.0, time_end=0.0, n_intervals=1)
+
+            basalt_top = comp.surface_fraction("basalt", depth=0.10)
+            np.testing.assert_allclose(basalt_top, 1.0, atol=1e-12)
+
+    def test_lazy_subpixel_poisson_and_ensemble_age_averaging(self):
+        """Verify lazy subpixel Poisson gardening + lateral transport conserve volume and average age PDFs in Rust."""
+        from cratermaker.components.subsurface.composition import CompositionModel
+
+        runs = []
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            for seed in (201, 202):
+                sim = Simulation(
+                    sim_dir=simdir,
+                    surface="hireslocal",
+                    local_location=(0.0, 0.0),
+                    local_radius=2e3,
+                    resolution=100.0,
+                    morphology="basicmoon",
+                    do_rays=True,
+                    do_subpixel_degradation=True,
+                    save_observed=False,
+                    save_emplaced=False,
+                    subsurface=["composition"],
+                    seed=seed,
+                    overwrite=True,
+                    save_actions=[],
+                    quiet=True,
+                )
+                comp = sim.subsurface.composition
+                comp.add_material("regolith", bulk_density=2700.0, albedo=0.20)
+                comp.add_material("impact glass", bulk_density=2800.0, albedo=0.15, track_age=True)
+                comp.set_basement("regolith")
+                comp.set_age_bins(time_start=1000.0, time_end=0.0, bin_width=100.0)
+                comp.set_production("impact glass", model="huang2018_glass", glass_fraction=0.05, onset_radius_ratio=3.0)
+                comp.set_mixing("hybrid", excavation_ratio=0.1, secondary_factor=0.1)
+                sim.largest_crater = 5e3
+
+                vols_before = comp.material_volumes(datum=-2000.0, superdomain=True)
+                total_before = sum(vols_before.values())
+                elev_before = float(
+                    np.sum(np.asarray(sim.surface.face_elevation) * np.asarray(sim.surface.face_area))
+                )
+
+                sim.run(time_start=1000.0, time_end=0.0, n_intervals=1)
+
+                vols_after = comp.material_volumes(datum=-2000.0, superdomain=True)
+                elev_after = float(
+                    np.sum(np.asarray(sim.surface.face_elevation) * np.asarray(sim.surface.face_area))
+                )
+                expected_after = total_before + (elev_after - elev_before)
+                self.assertAlmostEqual(sum(vols_after.values()) / expected_after, 1.0, places=6)
+
+                dist = comp.age_distribution("impact glass", depth=0.10, sigma=50.0)
+                self.assertGreater(float(dist["abundances"].sum()), 0.0)
+                runs.append(dist)
+
+        avg = CompositionModel.average_age_distributions(runs, sigma=50.0)
+        area = float(np.trapezoid(avg["relative_probability"], avg["ages"]))
+        self.assertAlmostEqual(area, 1.0, places=3)
+
 
 if __name__ == "__main__":
     unittest.main()

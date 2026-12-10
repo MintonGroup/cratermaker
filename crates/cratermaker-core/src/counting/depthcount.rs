@@ -13,16 +13,16 @@ const D_BASIN_MAX: f64 = 650.0e3;
 // Empirically calibrated diffusive depth-decay parameters from `calibrate_degradation_measurement` for
 // d/d_orig = (a / (K/r² + a))^P0 across simple, transitional, complex, peak-ring, and multiring craters, with d the rim-to-floor
 // depth over the diameter of the rim crest measured by `counting::rim` and r the radius the crater formed at.
-const P0: f64 = 2.466044628243285;
-const S0: f64 = 0.1237598774528829;
-const S1: f64 = 0.00590666341599587;
-const C1: f64 = 0.02562053070820024;
-const C2: f64 = -0.00754720521516688;
+const P0: f64 = 2.389618398014373;
+const S0: f64 = 0.103362628764052;
+const S1: f64 = 0.007148949033624064;
+const C1: f64 = 0.01771094496328656;
+const C2: f64 = -0.005832091730166964;
 
 /// The human recognition depth-to-diameter threshold for simple craters (provisional, pending a crater-counting calibration).
 pub const D_OVER_D_CUTOFF: f64 = 0.025;
 /// The fractional relief retention at the simple-to-complex transition that matches [`D_OVER_D_CUTOFF`].
-const F_COMPLEX_NOM: f64 = 0.12076638085489855;
+const F_COMPLEX_NOM: f64 = 0.1201151770894215;
 /// Smallest positive denominator floor used to keep ratios finite.
 const SAFE_TINY: f64 = 10.0 * f64::MIN_POSITIVE;
 

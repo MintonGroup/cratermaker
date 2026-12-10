@@ -771,6 +771,39 @@ impl PyCompositionStack {
         ))
     }
 
+    /// Average an ensemble of age-bin `runs` sharing `centers` and compute the unit-area Gaussian PDF
+    /// `(mean_abundances, ages_grid, relative_probability)` in Rust.
+    #[staticmethod]
+    #[pyo3(signature = (centers, runs, sigma=DEFAULT_AGE_SIGMA_MA, n_points=DEFAULT_AGE_PDF_POINTS))]
+    #[allow(clippy::type_complexity)]
+    pub fn average_age_distributions_pdf<'py>(
+        py: Python<'py>,
+        centers: PyReadonlyArray1<'py, f64>,
+        runs: Vec<PyReadonlyArray1<'py, f64>>,
+        sigma: f64,
+        n_points: usize,
+    ) -> PyResult<(
+        Bound<'py, PyArray1<f64>>,
+        Bound<'py, PyArray1<f64>>,
+        Bound<'py, PyArray1<f64>>,
+    )> {
+        let c_slice = centers.as_slice()?;
+        let mut r_slices: Vec<&[f64]> = Vec::with_capacity(runs.len());
+        for r in &runs {
+            r_slices.push(r.as_slice()?);
+        }
+        let (mean_ab, ages, rel_prob) = py
+            .detach(|| {
+                CompositionStack::average_age_distributions_pdf(c_slice, &r_slices, sigma, n_points)
+            })
+            .map_err(to_py_err)?;
+        Ok((
+            PyArray1::from_vec(py, mean_ab),
+            PyArray1::from_vec(py, ages),
+            PyArray1::from_vec(py, rel_prob),
+        ))
+    }
+
     /// Pack directly into CSR arrays `(outer_offsets, outer_cols, inner_offsets, inner_cols, awkward_form_json, attrs)`
     /// without constructing an intermediate [`PyRaggedFaceData`].
     #[pyo3(signature = (face_indices=None))]

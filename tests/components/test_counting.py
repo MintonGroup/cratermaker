@@ -600,6 +600,110 @@ class TestCountingParquetStore(unittest.TestCase):
             self.assertAlmostEqual(m_big.floor_tilt, 1.9, delta=0.15)
             self.assertAlmostEqual(m_big.floor_tilt_bearing, 55.0, delta=4.0)
 
+    def test_degraded_or_erased_crater_returns_zero_not_nan(self):
+        """When a crater's rim cannot be fit due to degradation, breach, or tag erasure, measured rim/floor/d_over_D return 0.0 (not NaN)."""
+        import numpy as np
+
+        from cratermaker import Simulation
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                target="Moon",
+                morphology="basicmoon",
+                counting="depthcount",
+                surface="hireslocal",
+                sim_dir=simdir,
+                local_location=(0.0, 0.0),
+                local_radius=2000.0,
+                resolution=20.0,
+                overwrite=True,
+                seed=101,
+                do_slope_collapse=False,
+            )
+            c_small = sim.emplace(diameter=800.0, location=(0.0, 0.0), monte_carlo=False)[0]
+            self.assertGreater(c_small.measured_rim_height, 0.0)
+            self.assertGreater(c_small.measured_depth_to_diameter, 0.0)
+
+            # Case 1: >180 deg rim breach (leaving < 180 deg of western tags before tally purges them)
+            # so `measure_rim` cannot fit a closed outline -> fast morphometry returns 0.0, not NaN.
+            sim.surface.local.apply_diffusion(5.0 * c_small.radius**2)
+            east_loc = sim.surface.compute_location_from_distance_bearing(
+                distances=350.0, bearings=90.0, reference_location=(0.0, 0.0)
+            )
+            c_breach = sim.morphology.Crater(diameter=1350.0, location=east_loc, monte_carlo=False)
+            sim.morphology.form_craters([c_breach])
+            c_small.reset()
+
+            m_breached = c_small.measure_morphometry(fast=True)
+            self.assertGreater(m_breached.n_tagged_faces, 0)
+            self.assertFalse(m_breached.converged)
+            self.assertEqual(m_breached.rim_height, 0.0)
+            self.assertEqual(m_breached.floor_elevation, 0.0)
+            self.assertEqual(m_breached.depth_to_diameter, 0.0)
+            self.assertEqual(c_small.measured_rim_height, 0.0)
+            self.assertEqual(c_small.measured_floor_elevation, 0.0)
+            self.assertEqual(c_small.measured_depth_to_diameter, 0.0)
+            self.assertFalse(np.isnan(c_small.measured_rim_height))
+            self.assertGreater(
+                sim.counting.measure_degradation_state(c_small),
+                sim.counting.visibility_function(c_small),
+            )
+
+            # Case 2: After tally() / complete cookie-cutting (0 surviving crater_id tags on the surface),
+            # measured properties also return 0.0 (never NaN) and report a fully degraded state.
+            sim.counting.tally(quiet=True)
+            self.assertNotIn(int(c_small.id), sim.counting.observed)
+            c_small.reset()
+            self.assertEqual(c_small.measured_rim_height, 0.0)
+            self.assertEqual(c_small.measured_floor_elevation, 0.0)
+            self.assertEqual(c_small.measured_depth_to_diameter, 0.0)
+            self.assertGreater(
+                sim.counting.measure_degradation_state(c_small),
+                sim.counting.visibility_function(c_small),
+            )
+
+    def test_emplace_volume_retry_updates_returned_crater_in_place(self):
+        """When sim.emplace redraws a crater that fails initial volume conservation, the returned Crater reflects the emplaced draw."""
+        import numpy as np
+
+        from cratermaker import Simulation
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                target="Moon",
+                morphology="basicmoon",
+                counting="depthcount",
+                surface="hireslocal",
+                sim_dir=simdir,
+                local_location=(0.0, 0.0),
+                local_radius=80.0,
+                resolution=2.0,
+                overwrite=True,
+                seed=71234325,
+            )
+            # Construct a 20-face-wide crater (< 50 faces, >= 8 faces) whose exaggerated rim uplift yields
+            # excavated_volume <= 0, forcing a Monte Carlo retry.
+            unbalanced = sim.morphology.Crater(
+                diameter=40.0,
+                location=(0.0, 0.0),
+                morphology_type="simple",
+                rim_height=12.0,
+                rim_width=18.0,
+                floor_elevation=-0.5,
+                floor_radius=2.0,
+                morphology=sim.morphology,
+                conserve_volume=False,
+            )
+            old_id = int(unbalanced.id)
+            emplaced = sim.emplace(unbalanced)[0]
+
+            self.assertIs(emplaced, unbalanced)
+            self.assertNotEqual(int(emplaced.id), old_id)
+            self.assertIn(int(emplaced.id), sim.counting.observed)
+            self.assertTrue(np.isfinite(emplaced.measured_rim_height))
+            self.assertGreater(emplaced.measured_rim_height, 0.0)
+            self.assertGreater(emplaced.measured_depth_to_diameter, 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

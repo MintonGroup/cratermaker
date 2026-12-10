@@ -1487,7 +1487,7 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
             comp_obj = getattr(subsurface, "_composition", None) if subsurface is not None else None
             if comp_obj is not None and comp_obj.n_materials > 0:
                 comp_stack = comp_obj._stack
-                if morph.do_subpixel_degradation:
+                if morph.do_subpixel_degradation and comp_obj._mixing_mode != "none":
                     poisson_plan, _ = comp_obj._get_poisson_mixing_cache(
                         production=prod,
                         degradation_function=None,
@@ -1543,7 +1543,7 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
         hfield_pix = float(morph._hfield_pix) if (is_realmoon and morph._hfield_pix is not None) else None
         conserve_vol = bool(kwargs.get("conserve_volume", morph.conserve_volume))
         crit_slope = float(np.tan(np.deg2rad(morph._CRITICAL_SLOPE_ANGLE))) if morph.do_slope_collapse else None
-        ej_trunc = None if morph._ejecta_truncation_radii == float("inf") else float(morph._ejecta_truncation_radii)
+        ej_trunc = None if morph.ejecta_truncation is None else float(morph.ejecta_truncation)
         local_loc = getattr(surf, "local_location", None)
         if local_loc is not None:
             local_loc = (float(local_loc[0]), float(local_loc[1]))

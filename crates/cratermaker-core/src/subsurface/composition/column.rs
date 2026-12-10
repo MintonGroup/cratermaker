@@ -1,10 +1,70 @@
 //! Per-face stratigraphic layer column (`Layer` and `FaceColumn`).
 
 use super::age::{
-    AGE_ENTRY_EPS, AgeEntry, add_age_entries_to_vol, age_entries_l1_diff, merge_age_entries,
-    normalize_age_vols,
+    AGE_ENTRY_EPS, AgeEntry, add_age_entries_to_vol_with_scratch, age_entries_l1_diff,
+    merge_age_entries_in_place, normalize_age_vols_into,
 };
 use super::types::{DEFAULT_MATERIAL_ALBEDO, non_positive_or_nan};
+
+#[inline]
+fn build_normalized_fractions_box(fractions: &[f64], inv: f64) -> Box<[f64]> {
+    if fractions.len() <= 16 {
+        let mut buf = [0.0_f64; 16];
+        for (dst, &v) in buf[..fractions.len()].iter_mut().zip(fractions.iter()) {
+            *dst = v.max(0.0) * inv;
+        }
+        Box::from(&buf[..fractions.len()])
+    } else {
+        let vec: Vec<f64> = fractions.iter().map(|&v| v.max(0.0) * inv).collect();
+        Box::from(vec.as_slice())
+    }
+}
+
+#[inline]
+fn build_normalized_ages_box(age_bins: &[AgeEntry], inv: f64) -> Box<[AgeEntry]> {
+    if age_bins.is_empty() {
+        return Box::default();
+    }
+    if age_bins.len() <= 128 {
+        let mut buf = [AgeEntry { key: 0, val: 0.0 }; 128];
+        let mut m = 0usize;
+        for e in age_bins {
+            let nv = (e.val as f64 * inv) as f32;
+            if nv > AGE_ENTRY_EPS {
+                buf[m] = AgeEntry {
+                    key: e.key,
+                    val: nv,
+                };
+                m += 1;
+            }
+        }
+        if m == 0 {
+            Box::default()
+        } else {
+            Box::from(&buf[..m])
+        }
+    } else {
+        let vec: Vec<AgeEntry> = age_bins
+            .iter()
+            .filter_map(|e| {
+                let nv = (e.val as f64 * inv) as f32;
+                if nv > AGE_ENTRY_EPS {
+                    Some(AgeEntry {
+                        key: e.key,
+                        val: nv,
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if vec.is_empty() {
+            Box::default()
+        } else {
+            Box::from(vec.as_slice())
+        }
+    }
+}
 
 /// A single compositional stratum inside a [`FaceColumn`].
 #[derive(Clone, Debug, PartialEq)]
@@ -191,37 +251,15 @@ impl FaceColumn {
                 top.fragmented_fraction =
                     (top.fragmented_fraction * w_old + frag * w_new).clamp(0.0, 1.0);
                 if has_ages || !top.age_bins.is_empty() {
-                    top.age_bins = merge_age_entries(&top.age_bins, w_old, age_bins, w_new * inv);
+                    merge_age_entries_in_place(&mut top.age_bins, w_old, age_bins, w_new * inv);
                 }
                 top.thickness = new_t;
                 return;
             }
         }
 
-        let norm_fracs: Box<[f64]> = fractions
-            .iter()
-            .map(|&v| v.max(0.0) * inv)
-            .collect::<Vec<f64>>()
-            .into_boxed_slice();
-        let norm_ages: Box<[AgeEntry]> = if has_ages {
-            age_bins
-                .iter()
-                .filter_map(|e| {
-                    let nv = (e.val as f64 * inv) as f32;
-                    if nv > AGE_ENTRY_EPS {
-                        Some(AgeEntry {
-                            key: e.key,
-                            val: nv,
-                        })
-                    } else {
-                        None
-                    }
-                })
-                .collect::<Vec<AgeEntry>>()
-                .into_boxed_slice()
-        } else {
-            Box::default()
-        };
+        let norm_fracs = build_normalized_fractions_box(fractions, inv);
+        let norm_ages = build_normalized_ages_box(age_bins, inv);
         self.layers.push(Layer {
             thickness,
             fractions: norm_fracs,
@@ -309,37 +347,15 @@ impl FaceColumn {
                 bot.fragmented_fraction =
                     (bot.fragmented_fraction * w_old + frag * w_new).clamp(0.0, 1.0);
                 if has_ages || !bot.age_bins.is_empty() {
-                    bot.age_bins = merge_age_entries(&bot.age_bins, w_old, age_bins, w_new * inv);
+                    merge_age_entries_in_place(&mut bot.age_bins, w_old, age_bins, w_new * inv);
                 }
                 bot.thickness = new_t;
                 return;
             }
         }
 
-        let norm_fracs: Box<[f64]> = fractions
-            .iter()
-            .map(|&v| v.max(0.0) * inv)
-            .collect::<Vec<f64>>()
-            .into_boxed_slice();
-        let norm_ages: Box<[AgeEntry]> = if has_ages {
-            age_bins
-                .iter()
-                .filter_map(|e| {
-                    let nv = (e.val as f64 * inv) as f32;
-                    if nv > AGE_ENTRY_EPS {
-                        Some(AgeEntry {
-                            key: e.key,
-                            val: nv,
-                        })
-                    } else {
-                        None
-                    }
-                })
-                .collect::<Vec<AgeEntry>>()
-                .into_boxed_slice()
-        } else {
-            Box::default()
-        };
+        let norm_fracs = build_normalized_fractions_box(fractions, inv);
+        let norm_ages = build_normalized_ages_box(age_bins, inv);
         self.layers.insert(
             0,
             Layer {
@@ -367,6 +383,7 @@ impl FaceColumn {
         if !depth.is_finite() || depth <= 0.0 || n_materials == 0 {
             return (out, out_ages);
         }
+        let mut age_scratch: Vec<(u32, f64)> = Vec::new();
         let mut rem = depth;
         while rem > 0.0 {
             if let Some(bot) = self.layers.first_mut() {
@@ -375,7 +392,12 @@ impl FaceColumn {
                     out[m] += take * f;
                 }
                 if !bot.age_bins.is_empty() {
-                    add_age_entries_to_vol(&mut out_ages, &bot.age_bins, take);
+                    add_age_entries_to_vol_with_scratch(
+                        &mut out_ages,
+                        &bot.age_bins,
+                        take,
+                        &mut age_scratch,
+                    );
                 }
                 if bot.thickness <= rem {
                     rem -= take;
@@ -437,7 +459,7 @@ impl FaceColumn {
                 + upper.fragmented_fraction * w_hi)
                 .clamp(0.0, 1.0);
             if !lower.age_bins.is_empty() || !upper.age_bins.is_empty() {
-                lower.age_bins = merge_age_entries(&lower.age_bins, w_lo, &upper.age_bins, w_hi);
+                merge_age_entries_in_place(&mut lower.age_bins, w_lo, &upper.age_bins, w_hi);
             }
             lower.thickness = new_t;
         }
@@ -450,13 +472,20 @@ impl FaceColumn {
         self.pop_with_ages(depth, n_materials).0
     }
 
-    /// Excavate `depth` meters from the top of the column, returning both per-material thicknesses
-    /// and flat sorted sparse age-bin thicknesses (`(key, thickness_m)`).
-    pub fn pop_with_ages(&mut self, depth: f64, n_materials: usize) -> (Vec<f64>, Vec<(u32, f64)>) {
-        let mut out = vec![0.0_f64; n_materials];
-        let mut out_ages: Vec<(u32, f64)> = Vec::new();
+    /// Excavate `depth` meters from the top of the column into caller-owned buffers `out`, `out_ages`,
+    /// and ping-pong `age_scratch` without per-face heap allocations.
+    pub(super) fn pop_with_ages_into(
+        &mut self,
+        depth: f64,
+        n_materials: usize,
+        out: &mut [f64],
+        out_ages: &mut Vec<(u32, f64)>,
+        age_scratch: &mut Vec<(u32, f64)>,
+    ) {
+        out[..n_materials].fill(0.0);
+        out_ages.clear();
         if !depth.is_finite() || depth <= 0.0 || n_materials == 0 {
-            return (out, out_ages);
+            return;
         }
         let mut rem = depth;
         while rem > 0.0 {
@@ -466,7 +495,7 @@ impl FaceColumn {
                     out[m] += take * f;
                 }
                 if !top.age_bins.is_empty() {
-                    add_age_entries_to_vol(&mut out_ages, &top.age_bins, take);
+                    add_age_entries_to_vol_with_scratch(out_ages, &top.age_bins, take, age_scratch);
                 }
                 if top.thickness <= rem {
                     rem -= take;
@@ -482,7 +511,79 @@ impl FaceColumn {
                 rem = 0.0;
             }
         }
+    }
+
+    /// Excavate `depth` meters from the top of the column, returning both per-material thicknesses
+    /// and flat sorted sparse age-bin thicknesses (`(key, thickness_m)`).
+    pub fn pop_with_ages(&mut self, depth: f64, n_materials: usize) -> (Vec<f64>, Vec<(u32, f64)>) {
+        let mut out = vec![0.0_f64; n_materials];
+        let mut out_ages: Vec<(u32, f64)> = Vec::new();
+        let mut age_scratch: Vec<(u32, f64)> = Vec::new();
+        self.pop_with_ages_into(
+            depth,
+            n_materials,
+            &mut out,
+            &mut out_ages,
+            &mut age_scratch,
+        );
         (out, out_ages)
+    }
+
+    /// Homogenize and fragment the top `depth` meters of the column in place using caller-provided
+    /// reusable scratch buffers so repeated calls perform zero steady-state heap allocations.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mix_top_with_scratch(
+        &mut self,
+        depth: f64,
+        n_materials: usize,
+        merge_tolerance: f64,
+        min_layer_thickness: f64,
+        max_layers: usize,
+        popped_buf: &mut Vec<f64>,
+        popped_ages: &mut Vec<(u32, f64)>,
+        age_scratch: &mut Vec<(u32, f64)>,
+        norm_ages: &mut Vec<AgeEntry>,
+    ) {
+        if !depth.is_finite() || depth <= 0.0 || n_materials == 0 {
+            return;
+        }
+        if self.layers.is_empty() && (self.basement_fragmented - 1.0).abs() <= merge_tolerance {
+            return;
+        }
+        if let Some(top) = self.layers.last()
+            && top.thickness >= depth
+            && (top.fragmented_fraction - 1.0).abs() <= merge_tolerance
+        {
+            return;
+        }
+        if popped_buf.len() < n_materials {
+            popped_buf.resize(n_materials, 0.0);
+        }
+        self.pop_with_ages_into(
+            depth,
+            n_materials,
+            &mut popped_buf[..n_materials],
+            popped_ages,
+            age_scratch,
+        );
+        let sum: f64 = popped_buf[..n_materials].iter().sum();
+        if non_positive_or_nan(sum) {
+            return;
+        }
+        let inv = 1.0 / sum;
+        for v in &mut popped_buf[..n_materials] {
+            *v *= inv;
+        }
+        normalize_age_vols_into(popped_ages, sum, norm_ages);
+        self.push_with_ages(
+            sum,
+            &popped_buf[..n_materials],
+            1.0,
+            norm_ages,
+            merge_tolerance,
+            min_layer_thickness,
+            max_layers,
+        );
     }
 
     /// Homogenize and fragment the top `depth` meters of the column in place (vertical impact gardening).
@@ -502,34 +603,74 @@ impl FaceColumn {
         if !depth.is_finite() || depth <= 0.0 || n_materials == 0 {
             return;
         }
-        // Fast path: if the column is bare already-fragmented basement, no-op.
         if self.layers.is_empty() && (self.basement_fragmented - 1.0).abs() <= merge_tolerance {
             return;
         }
-        // Fast path: if the top layer is already thicker than `depth` AND already fragmented, no-op.
         if let Some(top) = self.layers.last()
             && top.thickness >= depth
             && (top.fragmented_fraction - 1.0).abs() <= merge_tolerance
         {
             return;
         }
-        let (popped, popped_ages) = self.pop_with_ages(depth, n_materials);
-        let sum: f64 = popped.iter().sum();
-        if non_positive_or_nan(sum) {
-            return;
+        if n_materials <= 16 {
+            let mut fracs = [0.0_f64; 16];
+            let mut popped_ages: Vec<(u32, f64)> = Vec::new();
+            let mut age_scratch: Vec<(u32, f64)> = Vec::new();
+            self.pop_with_ages_into(
+                depth,
+                n_materials,
+                &mut fracs[..n_materials],
+                &mut popped_ages,
+                &mut age_scratch,
+            );
+            let sum: f64 = fracs[..n_materials].iter().sum();
+            if non_positive_or_nan(sum) {
+                return;
+            }
+            let inv = 1.0 / sum;
+            for v in &mut fracs[..n_materials] {
+                *v *= inv;
+            }
+            if popped_ages.is_empty() {
+                self.push_with_ages(
+                    sum,
+                    &fracs[..n_materials],
+                    1.0,
+                    &[],
+                    merge_tolerance,
+                    min_layer_thickness,
+                    max_layers,
+                );
+            } else {
+                let mut norm_ages = Vec::with_capacity(popped_ages.len());
+                normalize_age_vols_into(&popped_ages, sum, &mut norm_ages);
+                self.push_with_ages(
+                    sum,
+                    &fracs[..n_materials],
+                    1.0,
+                    &norm_ages,
+                    merge_tolerance,
+                    min_layer_thickness,
+                    max_layers,
+                );
+            }
+        } else {
+            let mut popped_buf = vec![0.0_f64; n_materials];
+            let mut popped_ages = Vec::new();
+            let mut age_scratch = Vec::new();
+            let mut norm_ages = Vec::new();
+            self.mix_top_with_scratch(
+                depth,
+                n_materials,
+                merge_tolerance,
+                min_layer_thickness,
+                max_layers,
+                &mut popped_buf,
+                &mut popped_ages,
+                &mut age_scratch,
+                &mut norm_ages,
+            );
         }
-        let inv = 1.0 / sum;
-        let fracs: Vec<f64> = popped.into_iter().map(|v| v * inv).collect();
-        let norm_ages = normalize_age_vols(&popped_ages, sum);
-        self.push_with_ages(
-            sum,
-            &fracs,
-            1.0,
-            &norm_ages,
-            merge_tolerance,
-            min_layer_thickness,
-            max_layers,
-        );
     }
 
     /// Thickness-weighted age histogram for `material_id` averaged over the top `depth` meters

@@ -370,7 +370,11 @@ def validate_and_normalize_location(location):
                 validated_loc.append(validate_and_normalize_location(loc))
             return validated_loc
 
-    if isinstance(location, (tuple | list | np.ndarray)) and len(location) == 2:
+    if (
+        isinstance(location, (tuple | list | np.ndarray))
+        and len(location) == 2
+        and not isinstance(location[0], (tuple | list | np.ndarray))
+    ):
         return _normalize_input_location(location)
 
     if (

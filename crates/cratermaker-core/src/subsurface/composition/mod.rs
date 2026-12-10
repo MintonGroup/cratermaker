@@ -20,9 +20,10 @@ mod types;
 pub use age::AgeEntry;
 pub use column::{FaceColumn, Layer};
 pub use physics::{
-    PoissonMixingBin, PoissonMixingPlan, PoissonMixingTerm, SEC_D_MIN, SEC_H_RATIO, SEC_KP1,
-    SEC_MAX_FRAC, SecondaryMixingParams, abramov_melt_fraction, ejected_melt_fraction,
-    maxwell_z_melt_u, maxwell_z_streamtube_melt_fraction, minton_costello_secondary_lambda,
+    LazyPoissonTracker, PoissonMixingBin, PoissonMixingPlan, PoissonMixingTerm,
+    PreparedSecondarySampler, SEC_D_MIN, SEC_H_RATIO, SEC_KP1, SEC_MAX_FRAC, SecondaryMixingParams,
+    abramov_melt_fraction, ejected_melt_fraction, maxwell_z_melt_u,
+    maxwell_z_streamtube_melt_fraction, minton_costello_secondary_lambda,
     minton_costello_secondary_lambda_with_params, oberbeck_mixing_ratio,
     sample_secondary_poisson_depth, sample_secondary_poisson_depth_with_params,
 };

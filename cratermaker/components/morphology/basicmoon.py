@@ -21,6 +21,7 @@ from cratermaker.utils.general_utils import (
     validate_and_normalize_location,
 )
 
+_MIN_VOLUME_RETRY_FACES = 8
 _SKIP_WARNING_FACES = 50
 _CRATER_MAKER_NON_NONE_OVERRIDES = frozenset(
     {
@@ -922,9 +923,8 @@ class BasicMoonMorphology(Morphology):
         for crater, region, (excavated_volume, conservation_factor) in zip(formed, regions, results, strict=True):
             # A crater that removes no net volume on the mesh is not formed, and is not recorded. This is expected of a crater the
             # mesh barely resolves; for a well-resolved crater, silently redraw fresh morphometry/H-field parameters before giving up.
-            if conservation_factor is None and crater.diameter >= _SKIP_WARNING_FACES * math.sqrt(
-                self.surface.face_area[crater.face_index]
-            ):
+            face_width = math.sqrt(self.surface.face_area[crater.face_index])
+            if conservation_factor is None and crater.diameter >= _MIN_VOLUME_RETRY_FACES * face_width:
                 if _retry_depth < _max_volume_retries:
                     if not had_retry and batch_craters and self.counting is not None:
                         self.counting.add_batch(
@@ -944,6 +944,8 @@ class BasicMoonMorphology(Morphology):
                         "morphology_type": crater.morphology_type,
                         "morphology": self,
                     }
+                    if "monte_carlo" in kwargs:
+                        redraw_kwargs["monte_carlo"] = kwargs["monte_carlo"]
                     if getattr(crater, "name", None) is not None:
                         redraw_kwargs["name"] = crater.name
                     if getattr(crater, "projectile_velocity", None) is not None:
@@ -952,14 +954,17 @@ class BasicMoonMorphology(Morphology):
                         redraw_kwargs["projectile_angle"] = crater.projectile_angle
                     crater.reset()
                     redrawn = self.Crater.maker(**redraw_kwargs)
-                    self.form_craters([redrawn], _volume_retry_depth=_retry_depth + 1, **kwargs)
+                    crater._fixed = redrawn._fixed
+                    crater._var = redrawn._var
+                    self.form_craters([crater], _volume_retry_depth=_retry_depth + 1, **kwargs)
                     continue
-                warnings.warn(
-                    f"A crater {crater.diameter / 1e3:.3g} km across at {crater.location} was not formed after "
-                    f"{_max_volume_retries} retries: its shape relative to its reference plane removes no net volume "
-                    f"({excavated_volume:.3g} m3), so its ejecta could not balance it",
-                    stacklevel=2,
-                )
+                if crater.diameter >= _SKIP_WARNING_FACES * face_width:
+                    warnings.warn(
+                        f"A crater {crater.diameter / 1e3:.3g} km across at {crater.location} was not formed after "
+                        f"{_max_volume_retries} retries: its shape relative to its reference plane removes no net volume "
+                        f"({excavated_volume:.3g} m3), so its ejecta could not balance it",
+                        stacklevel=2,
+                    )
             if conservation_factor is not None:
                 self._scale_ejecta_rim(crater, conservation_factor)
                 if self.counting is not None:

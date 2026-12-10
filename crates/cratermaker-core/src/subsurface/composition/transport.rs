@@ -1,7 +1,8 @@
 //! Crater excavation, Maxwell-Z ejecta deposition, melt-sheet ponding, and lateral edge transport.
 
 use super::age::{
-    AGE_ENTRY_EPS, AgeEntry, add_age_entry_in_place, add_vol_pairs_in_place, normalize_age_vols,
+    AGE_ENTRY_EPS, AgeEntry, add_age_entry_in_place, add_vol_pairs_in_place,
+    add_vol_pairs_with_scratch, normalize_age_vols,
 };
 use super::column::FaceColumn;
 use super::physics::{
@@ -12,6 +13,7 @@ use super::types::{
     AgeBinConfig, CraterEventInfo, GlassProductionConfig, TransportMode, non_positive_or_nan,
 };
 use ndarray::ArrayView1;
+use std::cell::RefCell;
 
 /// Configuration passed into [`apply_crater_transport`] for a single crater.
 #[derive(Clone, Debug)]
@@ -66,14 +68,10 @@ fn azimuth_sectors(
     }
 
     // Midpoint cumulative-volume fraction of each element, measured clockwise from bearing 0.
-    let midpoint_fractions = |items: &[(f64, f64)]| -> (Vec<f64>, Vec<usize>, f64) {
+    let midpoint_fractions = |items: &[(f64, f64)]| -> (Vec<f64>, Vec<f64>, Vec<usize>, f64) {
+        let bearings: Vec<f64> = items.iter().map(|it| it.0.rem_euclid(360.0)).collect();
         let mut order: Vec<usize> = (0..items.len()).collect();
-        order.sort_unstable_by(|&a, &b| {
-            items[a]
-                .0
-                .rem_euclid(360.0)
-                .total_cmp(&items[b].0.rem_euclid(360.0))
-        });
+        order.sort_unstable_by(|&a, &b| bearings[a].total_cmp(&bearings[b]));
         let total: f64 = items.iter().map(|it| it.1).sum();
         let mut mid = vec![0.0_f64; items.len()];
         let mut cum = 0.0_f64;
@@ -81,22 +79,22 @@ fn azimuth_sectors(
             mid[i] = (cum + 0.5 * items[i].1) / total;
             cum += items[i].1;
         }
-        (mid, order, total)
+        (bearings, mid, order, total)
     };
-    let (_, exc_order, exc_total) = midpoint_fractions(exc);
-    let (dep_mid, dep_order, dep_total) = midpoint_fractions(dep);
+    let (exc_bearings, _, exc_order, exc_total) = midpoint_fractions(exc);
+    let (dep_bearings, dep_mid, dep_order, dep_total) = midpoint_fractions(dep);
 
     // Median over bearing of the step function D(phi) = F_dep(phi) - F_exc(phi).
     let mut events: Vec<(f64, f64)> = Vec::with_capacity(exc.len() + dep.len());
     events.extend(
         exc_order
             .iter()
-            .map(|&i| (exc[i].0.rem_euclid(360.0), -exc[i].1 / exc_total)),
+            .map(|&i| (exc_bearings[i], -exc[i].1 / exc_total)),
     );
     events.extend(
         dep_order
             .iter()
-            .map(|&i| (dep[i].0.rem_euclid(360.0), dep[i].1 / dep_total)),
+            .map(|&i| (dep_bearings[i], dep[i].1 / dep_total)),
     );
     events.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
     let mut steps: Vec<(f64, f64)> = Vec::with_capacity(events.len() + 1);
@@ -317,6 +315,9 @@ pub fn apply_crater_transport(
     let mut disp_mat = vec![0.0_f64; nm];
     let mut disp_ages: Vec<(u32, f64)> = Vec::new();
     let mut total_disp_vol = 0.0_f64;
+    let mut popped_buf = vec![0.0_f64; nm];
+    let mut popped_ages_buf: Vec<(u32, f64)> = Vec::new();
+    let mut age_merge_scratch: Vec<(u32, f64)> = Vec::new();
 
     for f in 0..nf {
         let dz = crater_elevation_change[f];
@@ -331,23 +332,35 @@ pub fn apply_crater_transport(
             let basement_id = columns[f].basement_id;
 
             if d_ej > 0.0 {
-                let (mut popped, mut popped_ages) = columns[f].pop_with_ages(d_ej, nm);
-                destroy_shocked_glass(f, basement_id, &mut popped, &mut popped_ages);
+                columns[f].pop_with_ages_into(
+                    d_ej,
+                    nm,
+                    &mut popped_buf,
+                    &mut popped_ages_buf,
+                    &mut age_merge_scratch,
+                );
+                destroy_shocked_glass(f, basement_id, &mut popped_buf, &mut popped_ages_buf);
 
                 let mut vol_mat = vec![0.0_f64; nm];
                 let mut v_tot = 0.0;
                 for m in 0..nm {
-                    let vm = popped[m] * area;
+                    let vm = popped_buf[m] * area;
                     vol_mat[m] = vm;
                     total_exc_mat[m] += vm;
                     v_tot += vm;
                 }
-                let vol_ages: Vec<(u32, f64)> = if track_any_ages && !popped_ages.is_empty() {
-                    for (_, h) in &mut popped_ages {
-                        *h *= area;
+                let vol_ages: Vec<(u32, f64)> = if track_any_ages && !popped_ages_buf.is_empty() {
+                    let mut scaled = Vec::with_capacity(popped_ages_buf.len());
+                    for &(k, h) in &popped_ages_buf {
+                        scaled.push((k, h * area));
                     }
-                    add_vol_pairs_in_place(&mut total_exc_ages, &popped_ages, 1.0);
-                    popped_ages
+                    add_vol_pairs_with_scratch(
+                        &mut total_exc_ages,
+                        &scaled,
+                        1.0,
+                        &mut age_merge_scratch,
+                    );
+                    scaled
                 } else {
                     Vec::new()
                 };
@@ -364,15 +377,26 @@ pub fn apply_crater_transport(
             }
 
             if d_disp > 0.0 {
-                let (mut popped, mut popped_ages) = columns[f].pop_with_ages(d_disp, nm);
-                destroy_shocked_glass(f, basement_id, &mut popped, &mut popped_ages);
+                columns[f].pop_with_ages_into(
+                    d_disp,
+                    nm,
+                    &mut popped_buf,
+                    &mut popped_ages_buf,
+                    &mut age_merge_scratch,
+                );
+                destroy_shocked_glass(f, basement_id, &mut popped_buf, &mut popped_ages_buf);
                 for m in 0..nm {
-                    let vm = popped[m] * area;
+                    let vm = popped_buf[m] * area;
                     disp_mat[m] += vm;
                     total_disp_vol += vm;
                 }
-                if track_any_ages && !popped_ages.is_empty() {
-                    add_vol_pairs_in_place(&mut disp_ages, &popped_ages, area);
+                if track_any_ages && !popped_ages_buf.is_empty() {
+                    add_vol_pairs_with_scratch(
+                        &mut disp_ages,
+                        &popped_ages_buf,
+                        area,
+                        &mut age_merge_scratch,
+                    );
                 }
             }
         }
@@ -425,15 +449,26 @@ pub fn apply_crater_transport(
             let area = face_area[f];
             if bt > 0.0 && area > 0.0 {
                 let basement_id = columns[f].basement_id;
-                let (mut popped, mut popped_ages) = columns[f].pop_with_ages(bt, nm);
-                destroy_shocked_glass(f, basement_id, &mut popped, &mut popped_ages);
+                columns[f].pop_with_ages_into(
+                    bt,
+                    nm,
+                    &mut popped_buf,
+                    &mut popped_ages_buf,
+                    &mut age_merge_scratch,
+                );
+                destroy_shocked_glass(f, basement_id, &mut popped_buf, &mut popped_ages_buf);
                 for m in 0..nm {
-                    let vm = popped[m] * area;
+                    let vm = popped_buf[m] * area;
                     breccia_mat[m] += vm;
                     breccia_vol += vm;
                 }
-                if track_any_ages && !popped_ages.is_empty() {
-                    add_vol_pairs_in_place(&mut breccia_ages, &popped_ages, area);
+                if track_any_ages && !popped_ages_buf.is_empty() {
+                    add_vol_pairs_with_scratch(
+                        &mut breccia_ages,
+                        &popped_ages_buf,
+                        area,
+                        &mut age_merge_scratch,
+                    );
                 }
             }
         }
@@ -693,11 +728,14 @@ pub fn apply_crater_transport(
     // 3. Ejecta deposition
     match cfg.transport_mode {
         TransportMode::WellMixed => {
+            let mut fracs = vec![0.0_f64; nm];
+            let mut ages: Vec<AgeEntry> = Vec::with_capacity(mixed_ages.len() + 4);
             for f in 0..nf {
                 let et = ejecta_thickness[f];
                 if et > 0.0 {
-                    let mut fracs = mixed_frac.clone();
-                    let mut ages = mixed_ages.clone();
+                    fracs.copy_from_slice(&mixed_frac);
+                    ages.clear();
+                    ages.extend_from_slice(&mixed_ages);
                     convert_ejecta_material(&mut fracs, &mut ages);
                     inject_new_glass(face_distance[f], None, &mut fracs, &mut ages);
                     columns[f].push_with_ages(
@@ -791,7 +829,12 @@ pub fn apply_crater_transport(
                             *df += vm * ratio;
                         }
                         if track_any_ages && !item.vol_ages.is_empty() {
-                            add_vol_pairs_in_place(&mut dep_age_vols, &item.vol_ages, ratio);
+                            add_vol_pairs_with_scratch(
+                                &mut dep_age_vols,
+                                &item.vol_ages,
+                                ratio,
+                                &mut age_merge_scratch,
+                            );
                         }
                     }
                     need -= take;
@@ -1142,6 +1185,328 @@ pub fn apply_structural_deformation(
     }
 }
 
+#[derive(Default)]
+struct LateralScratch {
+    epoch: u32,
+    donor_stamp: Vec<u32>,
+    donor_slot: Vec<u32>,
+    recv_stamp: Vec<u32>,
+    recv_slot: Vec<u32>,
+    active_donors: Vec<usize>,
+    donor_out_vol: Vec<f64>,
+    active_recvs: Vec<usize>,
+    recv_in_deg: Vec<u32>,
+    donor_mat_vol: Vec<f64>,
+    donor_has_popped: Vec<bool>,
+    donor_age_offsets: Vec<usize>,
+    donor_age_data: Vec<(u32, f64)>,
+    recv_edge_offsets: Vec<usize>,
+    recv_edge_cursor: Vec<usize>,
+    recv_edges: Vec<(u32, f64)>,
+    pop_mat_buf: Vec<f64>,
+    pop_age_buf: Vec<(u32, f64)>,
+    age_merge_scratch: Vec<(u32, f64)>,
+    recv_age_acc: Vec<(u32, f64)>,
+    dense_age_vol: Vec<f64>,
+    dirty_keys: Vec<u32>,
+    frac_buf: Vec<f64>,
+    ages_buf: Vec<AgeEntry>,
+}
+
+impl LateralScratch {
+    #[inline]
+    fn next_epoch(&mut self, nf: usize) -> u32 {
+        if self.donor_stamp.len() < nf {
+            self.donor_stamp.resize(nf, 0);
+            self.donor_slot.resize(nf, 0);
+            self.recv_stamp.resize(nf, 0);
+            self.recv_slot.resize(nf, 0);
+        }
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.donor_stamp.fill(0);
+            self.recv_stamp.fill(0);
+            self.epoch = 1;
+        }
+        self.epoch
+    }
+}
+
+thread_local! {
+    static LATERAL_SCRATCH: RefCell<LateralScratch> = RefCell::new(LateralScratch::default());
+}
+
+fn apply_lateral_transport_with_scratch(
+    columns: &mut [FaceColumn],
+    face_area: ArrayView1<'_, f64>,
+    transfers: &[crate::surface::EdgeTransfer],
+    cfg: &CraterTransportConfig,
+    sc: &mut LateralScratch,
+) {
+    let nf = columns.len();
+    let nm = cfg.n_materials;
+    if nf == 0 || nm == 0 || transfers.is_empty() {
+        return;
+    }
+
+    let epoch = sc.next_epoch(nf);
+    sc.active_donors.clear();
+    sc.donor_out_vol.clear();
+    sc.active_recvs.clear();
+    sc.recv_in_deg.clear();
+
+    // 1. Discover unique active donor and receiver faces touched by `transfers` in `O(transfers.len())`
+    for t in transfers {
+        if t.volume > 0.0 && t.src < nf && t.dst < nf {
+            let d_idx = if sc.donor_stamp[t.src] == epoch {
+                sc.donor_slot[t.src] as usize
+            } else {
+                let idx = sc.active_donors.len();
+                sc.donor_stamp[t.src] = epoch;
+                sc.donor_slot[t.src] = idx as u32;
+                sc.active_donors.push(t.src);
+                sc.donor_out_vol.push(0.0);
+                idx
+            };
+            sc.donor_out_vol[d_idx] += t.volume;
+
+            let r_idx = if sc.recv_stamp[t.dst] == epoch {
+                sc.recv_slot[t.dst] as usize
+            } else {
+                let idx = sc.active_recvs.len();
+                sc.recv_stamp[t.dst] = epoch;
+                sc.recv_slot[t.dst] = idx as u32;
+                sc.active_recvs.push(t.dst);
+                sc.recv_in_deg.push(0);
+                idx
+            };
+            sc.recv_in_deg[r_idx] += 1;
+        }
+    }
+
+    if sc.active_donors.is_empty() || sc.active_recvs.is_empty() {
+        return;
+    }
+
+    // 2. Pop total outgoing thickness from each active donor face into flat reusable CSR buffers
+    let n_donors = sc.active_donors.len();
+    let track_any_ages = cfg.age_bin_config.is_some();
+    let n_age_bins = cfg.age_bin_config.map_or(0, |ab| ab.n_bins());
+    sc.donor_mat_vol.clear();
+    sc.donor_mat_vol.resize(n_donors * nm, 0.0);
+    sc.donor_has_popped.clear();
+    sc.donor_has_popped.resize(n_donors, false);
+    sc.donor_age_offsets.clear();
+    sc.donor_age_data.clear();
+    if track_any_ages {
+        sc.donor_age_offsets.reserve(n_donors + 1);
+        sc.donor_age_offsets.push(0);
+    }
+    if sc.pop_mat_buf.len() < nm {
+        sc.pop_mat_buf.resize(nm, 0.0);
+    }
+
+    let mut all_keys_in_dense_bounds =
+        track_any_ages && n_age_bins > 0 && nm.saturating_mul(n_age_bins) <= 16_384;
+
+    for d_idx in 0..n_donors {
+        let f = sc.active_donors[d_idx];
+        let vo = sc.donor_out_vol[d_idx];
+        let area = face_area[f];
+        if vo > 0.0 && area > 0.0 {
+            let depth = vo / area;
+            columns[f].pop_with_ages_into(
+                depth,
+                nm,
+                &mut sc.pop_mat_buf[..nm],
+                &mut sc.pop_age_buf,
+                &mut sc.age_merge_scratch,
+            );
+            let base = d_idx * nm;
+            for m in 0..nm {
+                sc.donor_mat_vol[base + m] = sc.pop_mat_buf[m] * area;
+            }
+            sc.donor_has_popped[d_idx] = true;
+            if track_any_ages {
+                for &(k, h) in &sc.pop_age_buf {
+                    if all_keys_in_dense_bounds
+                        && (((k >> 16) as usize) >= nm || ((k & 0xFFFF) as usize) >= n_age_bins)
+                    {
+                        all_keys_in_dense_bounds = false;
+                    }
+                    sc.donor_age_data.push((k, h * area));
+                }
+            }
+        }
+        if track_any_ages {
+            sc.donor_age_offsets.push(sc.donor_age_data.len());
+        }
+    }
+
+    // 3. Group incoming `(donor_idx, share)` edges per active receiver in CSR order
+    let n_recvs = sc.active_recvs.len();
+    sc.recv_edge_offsets.clear();
+    sc.recv_edge_offsets.reserve(n_recvs + 1);
+    sc.recv_edge_offsets.push(0);
+    let mut total_edges = 0usize;
+    for &deg in &sc.recv_in_deg {
+        total_edges += deg as usize;
+        sc.recv_edge_offsets.push(total_edges);
+    }
+    sc.recv_edge_cursor.clear();
+    sc.recv_edge_cursor
+        .extend_from_slice(&sc.recv_edge_offsets[..n_recvs]);
+    sc.recv_edges.clear();
+    sc.recv_edges.resize(total_edges, (u32::MAX, 0.0));
+
+    for t in transfers {
+        if t.volume > 0.0 && t.src < nf && t.dst < nf {
+            let d_idx = sc.donor_slot[t.src] as usize;
+            let vo = sc.donor_out_vol[d_idx];
+            if non_positive_or_nan(vo) || !sc.donor_has_popped[d_idx] {
+                continue;
+            }
+            let r_idx = sc.recv_slot[t.dst] as usize;
+            let pos = sc.recv_edge_cursor[r_idx];
+            sc.recv_edge_cursor[r_idx] = pos + 1;
+            sc.recv_edges[pos] = (d_idx as u32, t.volume / vo);
+        }
+    }
+
+    // 4. Accumulate incoming material & age volumes per active receiver and push onto `columns[f]`
+    let use_dense_ages =
+        track_any_ages && !sc.donor_age_data.is_empty() && all_keys_in_dense_bounds;
+    if use_dense_ages {
+        let dense_len = nm * n_age_bins;
+        if sc.dense_age_vol.len() < dense_len {
+            sc.dense_age_vol.resize(dense_len, 0.0);
+        }
+    }
+    if sc.frac_buf.len() < nm {
+        sc.frac_buf.resize(nm, 0.0);
+    }
+
+    for r_idx in 0..n_recvs {
+        let e_start = sc.recv_edge_offsets[r_idx];
+        let e_end = sc.recv_edge_cursor[r_idx];
+        if e_start >= e_end {
+            continue;
+        }
+        let f = sc.active_recvs[r_idx];
+        let area = face_area[f];
+        if non_positive_or_nan(area) {
+            continue;
+        }
+
+        sc.frac_buf[..nm].fill(0.0);
+        sc.ages_buf.clear();
+
+        if use_dense_ages {
+            sc.dirty_keys.clear();
+            for &(d_u32, share) in &sc.recv_edges[e_start..e_end] {
+                let d_idx = d_u32 as usize;
+                let d_base = d_idx * nm;
+                for m in 0..nm {
+                    sc.frac_buf[m] += sc.donor_mat_vol[d_base + m] * share;
+                }
+                let a_start = sc.donor_age_offsets[d_idx];
+                let a_end = sc.donor_age_offsets[d_idx + 1];
+                for &(key, vol) in &sc.donor_age_data[a_start..a_end] {
+                    let sv = vol * share;
+                    if sv > 1e-18 {
+                        let slot = ((key >> 16) as usize) * n_age_bins + ((key & 0xFFFF) as usize);
+                        if sc.dense_age_vol[slot] == 0.0 {
+                            sc.dirty_keys.push(key);
+                        }
+                        sc.dense_age_vol[slot] += sv;
+                    }
+                }
+            }
+            let tot_vol: f64 = sc.frac_buf[..nm].iter().sum();
+            if non_positive_or_nan(tot_vol) {
+                for &key in &sc.dirty_keys {
+                    let slot = ((key >> 16) as usize) * n_age_bins + ((key & 0xFFFF) as usize);
+                    sc.dense_age_vol[slot] = 0.0;
+                }
+                sc.dirty_keys.clear();
+                continue;
+            }
+            let inv_tot = 1.0 / tot_vol;
+            for frac in sc.frac_buf.iter_mut().take(nm) {
+                *frac *= inv_tot;
+            }
+            if !sc.dirty_keys.is_empty() {
+                sc.dirty_keys.sort_unstable();
+                for &key in &sc.dirty_keys {
+                    let slot = ((key >> 16) as usize) * n_age_bins + ((key & 0xFFFF) as usize);
+                    let v = sc.dense_age_vol[slot];
+                    sc.dense_age_vol[slot] = 0.0;
+                    let fv = (v * inv_tot) as f32;
+                    if fv > AGE_ENTRY_EPS {
+                        sc.ages_buf.push(AgeEntry { key, val: fv });
+                    }
+                }
+                sc.dirty_keys.clear();
+            }
+            columns[f].push_with_ages(
+                tot_vol / area,
+                &sc.frac_buf[..nm],
+                1.0,
+                &sc.ages_buf,
+                cfg.merge_tolerance,
+                cfg.min_layer_thickness,
+                cfg.max_layers_per_face,
+            );
+        } else {
+            sc.recv_age_acc.clear();
+            for &(d_u32, share) in &sc.recv_edges[e_start..e_end] {
+                let d_idx = d_u32 as usize;
+                let d_base = d_idx * nm;
+                for m in 0..nm {
+                    sc.frac_buf[m] += sc.donor_mat_vol[d_base + m] * share;
+                }
+                if track_any_ages && !sc.donor_age_data.is_empty() {
+                    let a_start = sc.donor_age_offsets[d_idx];
+                    let a_end = sc.donor_age_offsets[d_idx + 1];
+                    if a_start < a_end {
+                        add_vol_pairs_with_scratch(
+                            &mut sc.recv_age_acc,
+                            &sc.donor_age_data[a_start..a_end],
+                            share,
+                            &mut sc.age_merge_scratch,
+                        );
+                    }
+                }
+            }
+            let tot_vol: f64 = sc.frac_buf[..nm].iter().sum();
+            if non_positive_or_nan(tot_vol) {
+                continue;
+            }
+            let inv_tot = 1.0 / tot_vol;
+            for frac in sc.frac_buf.iter_mut().take(nm) {
+                *frac *= inv_tot;
+            }
+            if track_any_ages && !sc.recv_age_acc.is_empty() {
+                for &(key, v) in &sc.recv_age_acc {
+                    let fv = (v * inv_tot) as f32;
+                    if fv > AGE_ENTRY_EPS {
+                        sc.ages_buf.push(AgeEntry { key, val: fv });
+                    }
+                }
+            }
+            columns[f].push_with_ages(
+                tot_vol / area,
+                &sc.frac_buf[..nm],
+                1.0,
+                &sc.ages_buf,
+                cfg.merge_tolerance,
+                cfg.min_layer_thickness,
+                cfg.max_layers_per_face,
+            );
+        }
+    }
+}
+
 /// Apply exact volume-conserving lateral material transport across mesh edges from a diffusion
 /// or slope-collapse step (preserving both material fractions and sparse age histograms).
 pub fn apply_lateral_transport(
@@ -1150,119 +1515,18 @@ pub fn apply_lateral_transport(
     transfers: &[crate::surface::EdgeTransfer],
     cfg: &CraterTransportConfig,
 ) {
-    let nf = columns.len();
-    let nm = cfg.n_materials;
-    if nf == 0 || nm == 0 || transfers.is_empty() {
+    if columns.is_empty() || cfg.n_materials == 0 || transfers.is_empty() {
         return;
     }
-    let track_any_ages = cfg.age_bin_config.is_some();
-
-    // 1. Accumulate total outgoing volume per donor face
-    let mut out_vol = vec![0.0_f64; nf];
-    for t in transfers {
-        if t.volume > 0.0 && t.src < nf && t.dst < nf {
-            out_vol[t.src] += t.volume;
+    LATERAL_SCRATCH.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut sc) => {
+            apply_lateral_transport_with_scratch(columns, face_area, transfers, cfg, &mut sc)
         }
-    }
-
-    // 2. Pop total outgoing thickness from each donor face -> exact popped material volumes & age volumes [m^3]
-    let mut popped_mat_vol = vec![0.0_f64; nf * nm];
-    let mut has_popped = vec![false; nf];
-    let mut popped_age_vol: Vec<Vec<(u32, f64)>> = if track_any_ages {
-        vec![Vec::new(); nf]
-    } else {
-        Vec::new()
-    };
-    for f in 0..nf {
-        let vo = out_vol[f];
-        let area = face_area[f];
-        if vo > 0.0 && area > 0.0 {
-            let depth = vo / area;
-            let (popped, mut popped_ages) = columns[f].pop_with_ages(depth, nm);
-            let base = f * nm;
-            for m in 0..nm {
-                popped_mat_vol[base + m] = popped[m] * area;
-            }
-            has_popped[f] = true;
-            if track_any_ages && !popped_ages.is_empty() {
-                for (_, h) in &mut popped_ages {
-                    *h *= area;
-                }
-                popped_age_vol[f] = popped_ages;
-            }
+        Err(_) => {
+            let mut fallback = LateralScratch::default();
+            apply_lateral_transport_with_scratch(columns, face_area, transfers, cfg, &mut fallback);
         }
-    }
-
-    // 3. Route each edge's exact fractional share of donor material & age volume to its receiver face
-    let mut in_mat_vol = vec![0.0_f64; nf * nm];
-    let mut has_in = vec![false; nf];
-    let mut in_age_vol: Vec<Vec<(u32, f64)>> = if track_any_ages {
-        vec![Vec::new(); nf]
-    } else {
-        Vec::new()
-    };
-    for t in transfers {
-        if non_positive_or_nan(t.volume) || t.src >= nf || t.dst >= nf {
-            continue;
-        }
-        let vo = out_vol[t.src];
-        if non_positive_or_nan(vo) || !has_popped[t.src] {
-            continue;
-        }
-        let share = t.volume / vo;
-        let src_base = t.src * nm;
-        let dst_base = t.dst * nm;
-        for m in 0..nm {
-            in_mat_vol[dst_base + m] += popped_mat_vol[src_base + m] * share;
-        }
-        has_in[t.dst] = true;
-        if track_any_ages && !popped_age_vol[t.src].is_empty() {
-            add_vol_pairs_in_place(&mut in_age_vol[t.dst], &popped_age_vol[t.src], share);
-        }
-    }
-
-    // 4. Push combined incoming deposit onto each receiver face
-    let mut frac = vec![0.0_f64; nm];
-    let mut ages_buf: Vec<AgeEntry> = Vec::new();
-    for f in 0..nf {
-        if !has_in[f] {
-            continue;
-        }
-        let area = face_area[f];
-        if non_positive_or_nan(area) {
-            continue;
-        }
-        let base = f * nm;
-        let mut tot_vol = 0.0_f64;
-        for m in 0..nm {
-            tot_vol += in_mat_vol[base + m];
-        }
-        if non_positive_or_nan(tot_vol) {
-            continue;
-        }
-        let thickness = tot_vol / area;
-        for m in 0..nm {
-            frac[m] = in_mat_vol[base + m] / tot_vol;
-        }
-        ages_buf.clear();
-        if track_any_ages && !in_age_vol[f].is_empty() {
-            for &(key, v) in &in_age_vol[f] {
-                let fv = (v / tot_vol) as f32;
-                if fv > AGE_ENTRY_EPS {
-                    ages_buf.push(AgeEntry { key, val: fv });
-                }
-            }
-        }
-        columns[f].push_with_ages(
-            thickness,
-            &frac,
-            1.0,
-            &ages_buf,
-            cfg.merge_tolerance,
-            cfg.min_layer_thickness,
-            cfg.max_layers_per_face,
-        );
-    }
+    });
 }
 
 #[cfg(test)]
