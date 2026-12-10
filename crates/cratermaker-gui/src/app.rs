@@ -1784,6 +1784,17 @@ impl CratermakerApp {
             LeftMsg::MorphologyModelSelected(m) => {
                 self.set_config_and_sim(|c| c.morphology.model = m);
             }
+            LeftMsg::RayModelSelected(m) => {
+                self.set_config_and_sim(|c| {
+                    let defaults = cratermaker_core::morphology::basicmoon::RayParams::for_model(m);
+                    c.morphology.ray_model = m;
+                    c.morphology.ray_nmax = defaults.nmax;
+                    c.morphology.ray_npatt = defaults.npatt;
+                    c.morphology.ray_reduction = defaults.reduction;
+                    c.morphology.ray_p = defaults.p;
+                    c.morphology.ray_q = defaults.q;
+                });
+            }
             LeftMsg::ToggleRays(b) => {
                 self.set_config_and_sim(|c| c.morphology.do_rays = b);
             }

@@ -86,17 +86,6 @@ In this example, we register custom ``save_action`` functions that run at every 
 
 
 
-.. rst-class:: sphx-glr-script-out
-
- .. code-block:: none
-
-    Creating a new grid
-    Center of local region: (0.0, 0.0)
-    Radius of local region: 250.0 km
-    Local region pixel size: 500.0 m
-    Generated 785349 points in the local region.
-    Generated 86132 points in the superdomain region.
-
 
 
 
@@ -441,7 +430,7 @@ Each animation is also saved as an MP4 file in the simulation's plot directory (
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (15 minutes 54.505 seconds)
+   **Total running time of the script:** (17 minutes 4.032 seconds)
 
 
 .. _sphx_glr_download_auto_examples_01-simulation_and_visualization_1.10-save_actions.py:

@@ -418,18 +418,6 @@ class DataSurface(HiResLocalSurface):
                 except Exception:
                     regrid = True
 
-                # On reset/overwrite, if the grid ID matches, also verify stored local-region closure so a
-                # corrupted regions/local cache cannot leave coarse global DEM samples on local nodes/faces.
-                allow_leg = bool(kwargs.get("allow_legacy", False)) and not bool(kwargs.get("reset", False))
-                if not regrid and not allow_leg and self._check_same_grid(allow_legacy=False):
-                    region = surface_bindings.load_grid_region(self.grid_file, "local")
-                    if region is None or not self._get_grid_handle().is_region_valid(
-                        np.ascontiguousarray(region["face_indices"], dtype=np.int64),
-                        np.ascontiguousarray(region["node_indices"], dtype=np.int64),
-                        np.ascontiguousarray(region["edge_indices"], dtype=np.int64),
-                    ):
-                        regrid = True
-
         did_regrid = super()._regrid_if_needed(regrid=regrid, **kwargs)
         if did_regrid:
             (self.output_dir / self._dem_output_file).unlink(missing_ok=True)

@@ -1221,6 +1221,91 @@ class TestRealMoon(unittest.TestCase):
                 self.assertLess(np.ptp(floor_elev), 1e-6)
                 sim.close()
 
+    def test_ray_models_blevins25_minton19_huang17(self):
+        """All three CTEM ray models ('Blevins25', 'Minton19', 'Huang17') expose model-aware defaults, 1-to-1 degradation modulation, ray_target alignment, and volume-conserving emplacement."""
+        surf = Surface("icosphere", grid_level=3)
+        morph = Morphology("realmoon", surface=surf)
+        self.assertEqual(morph.ray_model, "Blevins25")
+        self.assertEqual((morph.ray_nmax, morph.ray_npatt, morph.ray_reduction), (5, 8, 0.5))
+
+        morph.ray_model = "minton19"
+        self.assertEqual(morph.ray_model, "Minton19")
+        self.assertEqual((morph.ray_nmax, morph.ray_npatt, morph.ray_reduction), (16, 1, 1.0))
+
+        morph.ray_model = "huang2017"
+        self.assertEqual(morph.ray_model, "Huang17")
+
+        morph.ray_model = "blevins2025"
+        self.assertEqual(morph.ray_model, "Blevins25")
+        self.assertEqual((morph.ray_nmax, morph.ray_npatt, morph.ray_reduction), (5, 8, 0.5))
+
+        # Explicit ray_nmax override sticks across model switches.
+        morph_custom = Morphology("realmoon", surface=surf, ray_model="Minton19", ray_nmax=20)
+        self.assertEqual((morph_custom.ray_model, morph_custom.ray_nmax, morph_custom.ray_npatt), ("Minton19", 20, 1))
+        morph_custom.ray_model = "Blevins25"
+        self.assertEqual((morph_custom.ray_nmax, morph_custom.ray_npatt), (20, 8))
+
+        with self.assertRaises(TypeError):
+            morph.ray_model = 123  # type: ignore[assignment]
+        with self.assertRaises(ValueError):
+            morph.ray_model = "NotARayModel"
+
+        bearings = np.linspace(0.0, 360.0, 720, endpoint=False)
+        radii = np.full_like(bearings, 4.0e3)
+        c_base = morph.Crater(diameter=2.0e3, location=(0.0, 0.0), ray_seed=42, monte_carlo=False)
+
+        patterns = {}
+        for model_name in ("Blevins25", "Minton19", "Huang17"):
+            m = Morphology("basicmoon", surface=surf, do_rays=True, ray_model=model_name)
+            ej, diff = m.ray_patterns(c_base, radii, bearings)
+            ej_only = m.ray_intensity(c_base, radii, bearings)
+            np.testing.assert_array_equal(ej, ej_only)
+            self.assertAlmostEqual(float(np.mean(ej)), 1.0, delta=0.05)
+            self.assertTrue(np.all(diff >= 0.0))
+            if model_name in ("Minton19", "Huang17"):
+                ej_far, diff_far = m.ray_patterns(c_base, np.full_like(bearings, 8.0e3), bearings)
+                np.testing.assert_array_equal(diff_far[ej_far == 0.0], 0.0)
+            patterns[model_name] = ej
+
+        self.assertFalse(np.array_equal(patterns["Blevins25"], patterns["Minton19"]))
+        self.assertFalse(np.array_equal(patterns["Blevins25"], patterns["Huang17"]))
+        self.assertFalse(np.array_equal(patterns["Minton19"], patterns["Huang17"]))
+
+        # Verify emplacement & ray_target alignment on a mesh for all three models.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            for model_name in ("Blevins25", "Minton19", "Huang17"):
+                sim = Simulation(
+                    sim_dir=f"{simdir}/{model_name}",
+                    grid_level=5,
+                    morphology="realmoon",
+                    do_rays=True,
+                    ray_model=model_name,
+                    overwrite=True,
+                    seed=17,
+                    quiet=True,
+                    save_actions=[],
+                )
+                self.assertEqual(sim.morphology.ray_model, model_name)
+                vol_before = float(np.dot(sim.surface.face_elevation, sim.surface.face_area))
+                target_loc = (6.6, 0.0)
+                crater = sim.Crater(
+                    diameter=80e3,
+                    location=(0.0, 0.0),
+                    ray_seed=99,
+                    ray_target=target_loc,
+                    monte_carlo=False,
+                )
+                r_target = float(np.atleast_1d(sim.surface.compute_distances(np.asarray(target_loc), (0.0, 0.0)))[0])
+                b_target = float(np.atleast_1d(sim.surface.compute_bearings(np.asarray(target_loc), (0.0, 0.0)))[0])
+                target_int = float(sim.morphology.ray_intensity(crater, [r_target], [b_target])[0])
+                ring_int = sim.morphology.ray_intensity(crater, np.full(360, r_target), np.arange(360, dtype=float))
+                self.assertGreaterEqual(target_int, 0.99 * float(np.max(ring_int)))
+
+                sim.emplace(crater)
+                vol_after = float(np.dot(sim.surface.face_elevation, sim.surface.face_area))
+                self.assertLess(abs(vol_after - vol_before), 1e5)
+                sim.close()
+
 
 if __name__ == "__main__":
     unittest.main()

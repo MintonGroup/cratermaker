@@ -604,6 +604,7 @@ class BasicMoonMorphology(Morphology):
         deg_beta: FloatLike | None = None,
         deg_kd1: FloatLike | None = None,
         ejecta_soften_factor: FloatLike | None = None,
+        ray_model: str | None = None,
         ray_nmax: int | None = None,
         ray_npatt: int | None = None,
         ray_reduction: FloatLike | None = None,
@@ -626,6 +627,8 @@ class BasicMoonMorphology(Morphology):
             truncation distance based on where the ejecta thickness reaches a small value.
         do_rays : bool, optional
             A flag to determine if the ray pattern should be used instead of the homogeneous ejecta blanket (alias: ``dorays``). Default is False.
+        ray_model : {"Blevins25", "Minton19", "Huang17"}, optional
+            Ray-system spatial modulation model used when ``do_rays=True``. Default is ``"Blevins25"``.
         rng : cratermaker.Rng | None
             |rng|
         rng_seed : int, optional
@@ -655,14 +658,21 @@ class BasicMoonMorphology(Morphology):
         object.__setattr__(self, "_deg_beta", float(basicmoon_bindings.DEFAULT_DEG_BETA))
         object.__setattr__(self, "_deg_kd1", None)
         object.__setattr__(self, "_ejecta_soften_factor", float(basicmoon_bindings.DEFAULT_EJECTA_SOFTEN_FACTOR))
+        object.__setattr__(self, "_ray_model", str(getattr(basicmoon_bindings, "DEFAULT_RAY_MODEL", "Blevins25")))
         object.__setattr__(self, "_ray_nmax", int(basicmoon_bindings.DEFAULT_RAY_NMAX))
         object.__setattr__(self, "_ray_npatt", int(basicmoon_bindings.DEFAULT_RAY_NPATT))
         object.__setattr__(self, "_ray_reduction", float(basicmoon_bindings.DEFAULT_RAY_REDUCTION))
         object.__setattr__(self, "_ray_p", float(basicmoon_bindings.DEFAULT_RAY_P))
         object.__setattr__(self, "_ray_q", int(basicmoon_bindings.DEFAULT_RAY_Q))
+        object.__setattr__(self, "_ray_nmax_explicit", False)
+        object.__setattr__(self, "_ray_npatt_explicit", False)
+        object.__setattr__(self, "_ray_reduction_explicit", False)
         object.__setattr__(self, "_node", None)
         self.ejecta_truncation = ejecta_truncation
         self.do_rays = rays_val
+        if ray_model is not None:
+            self.ray_model = ray_model
+        model_nmax, model_npatt, model_reduction = self._default_ray_tuple(self._ray_model)
         for name, val in (
             ("fe", fe),
             ("deg_rb", deg_rb),
@@ -684,6 +694,12 @@ class BasicMoonMorphology(Morphology):
         ):
             if val is not None:
                 setattr(self, name, val)
+        if ray_nmax is not None and self._ray_nmax == model_nmax:
+            object.__setattr__(self, "_ray_nmax_explicit", False)
+        if ray_npatt is not None and self._ray_npatt == model_npatt:
+            object.__setattr__(self, "_ray_npatt_explicit", False)
+        if ray_reduction is not None and self._ray_reduction == model_reduction:
+            object.__setattr__(self, "_ray_reduction_explicit", False)
 
         super().__init__(surface=surface, rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
         return
@@ -712,6 +728,8 @@ class BasicMoonMorphology(Morphology):
         else:
             str_repr += "Ejecta Truncation: Off\n"
         str_repr += f"Ejecta Rays: {self.dorays}\n"
+        if self.dorays:
+            str_repr += f"Ray Model: {self.ray_model}\n"
         return str_repr
 
     # The compiled function that forms a batch of craters of this model's crater type. Models with a different crater type
@@ -910,6 +928,7 @@ class BasicMoonMorphology(Morphology):
             degradation_params=self._degradation_params_dict(),
             ray_params=self._ray_params_dict(),
             ejecta_soften_factor=self.ejecta_soften_factor,
+            ray_model=self.ray_model,
         )
 
         _retry_depth = int(kwargs.pop("_volume_retry_depth", 0))
@@ -1159,6 +1178,7 @@ class BasicMoonMorphology(Morphology):
                 int(ray_seed),
                 fe=self.fe,
                 ray_params=self._ray_params_dict(),
+                ray_model=self.ray_model,
             )
         )
 
@@ -1204,6 +1224,7 @@ class BasicMoonMorphology(Morphology):
             seed=seed,
             fe=self.fe,
             ray_params=self._ray_params_dict(),
+            ray_model=self.ray_model,
         )
         thickness = np.reshape(np.array(thickness, dtype=np.float64), r_flat.shape)
         intensity = np.array(intensity, dtype=np.float64)
@@ -1247,9 +1268,54 @@ class BasicMoonMorphology(Morphology):
             seed=seed,
             fe=self.fe,
             ray_params=self._ray_params_dict(),
+            ray_model=self.ray_model,
         )
         intensity = np.array(intensity, dtype=np.float64)
         return np.reshape(intensity, orig_shape)
+
+    def ray_patterns(
+        self, crater: BasicMoonCrater, radial_distances: ArrayLike, bearings: ArrayLike
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """
+        Compute both the ejecta-thickness and distal-degradation ray patterns at each ``(r, theta)`` pair.
+
+        Parameters
+        ----------
+        crater : BasicMoonCrater
+            The crater object containing the parameters for the ray patterns.
+        radial_distances : ArrayLike
+            Radial distances from the crater center (in meters).
+        bearings : ArrayLike
+            Angular bearings from the crater center (in degrees).
+
+        Returns
+        -------
+        ejecta_intensity : NDArray[np.float64]
+            Ray-modulated ejecta thickness multiplier.
+        degradation_intensity : NDArray[np.float64]
+            Ray-modulated distal degradation multiplier conserving the 2D area average over ``fe * R``.
+        """
+        if not isinstance(crater, self._CraterType):
+            crater = self.Crater.maker(crater=crater)
+        r_arr = np.asarray(radial_distances, dtype=np.float64)
+        orig_shape = r_arr.shape
+        r_flat = np.ravel(r_arr)
+        seed = crater.ray_seed if crater.ray_seed is not None else int(self.rng.integers(0, 2**32 - 1))
+        rot_rad = self._resolve_ray_rotation_rad(crater, seed, self.surface)
+        b_flat = (np.ravel(np.radians(bearings)) - rot_rad) % (2.0 * np.pi)
+        ej, diff = basicmoon_bindings.ray_patterns(
+            r_flat,
+            b_flat,
+            crater.diameter,
+            seed=seed,
+            fe=self.fe,
+            ray_params=self._ray_params_dict(),
+            ray_model=self.ray_model,
+        )
+        return (
+            np.reshape(np.array(ej, dtype=np.float64), orig_shape),
+            np.reshape(np.array(diff, dtype=np.float64), orig_shape),
+        )
 
     def _get_subpixel_degradation_cache(
         self,
@@ -1832,6 +1898,29 @@ class BasicMoonMorphology(Morphology):
             params["kd1"] = float(self._deg_kd1)
         return params
 
+    _CANONICAL_RAY_MODELS: dict[str, str] = {
+        "blevins25": "Blevins25",
+        "blevins2025": "Blevins25",
+        "minton19": "Minton19",
+        "minton2019": "Minton19",
+        "huang17": "Huang17",
+        "huang2017": "Huang17",
+    }
+
+    @staticmethod
+    def _default_ray_tuple(model: str) -> tuple[int, int, float]:
+        if model == "Minton19":
+            return (
+                int(getattr(basicmoon_bindings, "DEFAULT_MINTON19_RAY_NMAX", 16)),
+                int(getattr(basicmoon_bindings, "DEFAULT_MINTON19_RAY_NPATT", 1)),
+                1.0,
+            )
+        return (
+            int(basicmoon_bindings.DEFAULT_RAY_NMAX),
+            int(basicmoon_bindings.DEFAULT_RAY_NPATT),
+            float(basicmoon_bindings.DEFAULT_RAY_REDUCTION),
+        )
+
     def _ray_params_dict(self) -> dict[str, float]:
         return {
             "nmax": float(self._ray_nmax),
@@ -2042,9 +2131,40 @@ class BasicMoonMorphology(Morphology):
         self._ejecta_soften_factor = val
 
     @parameter
+    def ray_model(self) -> str:
+        """
+        Ray-system spatial modulation model used when ``do_rays=True``.
+
+        Supported options:
+
+        - ``"Blevins25"`` (default): Layered narrow Gaussian ray model from Blevins et al. (2025).
+        - ``"Minton19"``: Single-layer narrow Gaussian ray model ("Ray Model 2") from Minton et al. (2019).
+        - ``"Huang17"``: Gielis (2003) Superformula spike and flowery ray model from Huang et al. (2017).
+        """
+        return self._ray_model
+
+    @ray_model.setter
+    def ray_model(self, value: str) -> None:
+        if not isinstance(value, str):
+            raise TypeError("ray_model must be a string")
+        canonical = self._CANONICAL_RAY_MODELS.get(value.strip().lower())
+        if canonical is None:
+            raise ValueError(
+                f"Unknown ray_model '{value}'. Valid options are 'Blevins25', 'Minton19', or 'Huang17'"
+            )
+        self._ray_model = canonical
+        def_nmax, def_npatt, def_reduction = self._default_ray_tuple(canonical)
+        if not getattr(self, "_ray_nmax_explicit", False):
+            self._ray_nmax = def_nmax
+        if not getattr(self, "_ray_npatt_explicit", False):
+            self._ray_npatt = def_npatt
+        if not getattr(self, "_ray_reduction_explicit", False):
+            self._ray_reduction = def_reduction
+
+    @parameter
     def ray_nmax(self) -> int:
         """
-        Base ray count offset for the CTEM / Blevins et al. (2025a) [#]_ layered ray pattern model.
+        Ray count parameter for ``"Blevins25"`` (`5` by default) or ``"Minton19"`` (`16` by default).
 
         References
         ----------
@@ -2060,10 +2180,11 @@ class BasicMoonMorphology(Morphology):
         if val < 1:
             raise ValueError("ray_nmax must be >= 1")
         self._ray_nmax = val
+        self._ray_nmax_explicit = True
 
     @parameter
     def ray_npatt(self) -> int:
-        """Number of overlaid ray pattern layers."""
+        """Number of overlaid ray pattern layers (`8` for ``"Blevins25"``, `1` for ``"Minton19"``)."""
         return self._ray_npatt
 
     @ray_npatt.setter
@@ -2074,6 +2195,7 @@ class BasicMoonMorphology(Morphology):
         if val < 1:
             raise ValueError("ray_npatt must be >= 1")
         self._ray_npatt = val
+        self._ray_npatt_explicit = True
 
     @parameter
     def ray_reduction(self) -> float:
@@ -2088,6 +2210,7 @@ class BasicMoonMorphology(Morphology):
         if not (np.isfinite(val) and 0.0 < val <= 1.0):
             raise ValueError("ray_reduction must be finite and in (0, 1]")
         self._ray_reduction = val
+        self._ray_reduction_explicit = True
 
     @parameter
     def ray_p(self) -> float:

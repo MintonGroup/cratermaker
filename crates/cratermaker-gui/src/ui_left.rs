@@ -16,7 +16,7 @@ use cratermaker_core::counting::sfd::STANDARD_REF_DIAMETERS_M;
 use cratermaker_core::scaling::MATERIAL_CATALOGUE;
 use cratermaker_core::simulation::{
     GridResourceEstimate, GridResourceSeverity, IntervalSubdivisionMode, MAX_SAFE_GRID_FACES,
-    MorphologyModelKind, ProductionModelKind, ProjectileModelKind, RunScheduleMode,
+    MorphologyModelKind, ProductionModelKind, ProjectileModelKind, RayModel, RunScheduleMode,
     ScalingModelKind, SurfaceModelKind, format_byte_size, format_element_count,
 };
 use cratermaker_core::subsurface::TransportMode;
@@ -213,6 +213,7 @@ pub enum LeftMsg {
 
     // Morphology (always editable)
     MorphologyModelSelected(MorphologyModelKind),
+    RayModelSelected(RayModel),
     ToggleRays(bool),
     ToggleSlopeCollapse(bool),
     ToggleSubpixelDeg(bool),
@@ -1223,6 +1224,17 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
                 &MorphologyModelKind::ALL[..],
                 Some(v.config.morphology.model),
                 |m| Message::Left(LeftMsg::MorphologyModelSelected(m)),
+            )
+            .width(Length::Fill)
+            .text_size(12)
+            .into(),
+        ),
+        labeled_control(
+            "Ray model",
+            pick_list(
+                &RayModel::ALL[..],
+                Some(v.config.morphology.ray_model),
+                |m| Message::Left(LeftMsg::RayModelSelected(m)),
             )
             .width(Length::Fill)
             .text_size(12)

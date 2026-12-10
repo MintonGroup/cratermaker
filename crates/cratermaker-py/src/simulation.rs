@@ -444,6 +444,7 @@ type NativePopulateReturn<'py> = (Option<PyEmplacedBatch>, Option<Bound<'py, PyL
     emplace=true,
     return_craters=false,
     progress=None,
+    ray_model=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub fn populate_and_emplace_native<'py>(
@@ -500,6 +501,7 @@ pub fn populate_and_emplace_native<'py>(
     emplace: bool,
     return_craters: bool,
     progress: Option<&PyTerminalProgress>,
+    ray_model: Option<&str>,
 ) -> PyResult<NativePopulateReturn<'py>> {
     let grid_arc = Arc::clone(&grid_handle.grid);
     let n_face = grid_arc.n_face;
@@ -515,7 +517,7 @@ pub fn populate_and_emplace_native<'py>(
     }
 
     let deg_params = parse_degradation_params(fe, degradation_params.as_ref())?;
-    let r_params = parse_ray_params(ray_params.as_ref())?;
+    let r_params = parse_ray_params(ray_model, ray_params.as_ref())?;
     let reg_sources = parse_regolith_sources(regolith_sources.as_ref()).map_err(to_py_err)?;
 
     let zones: Vec<ProtectedZone> = protected_zones

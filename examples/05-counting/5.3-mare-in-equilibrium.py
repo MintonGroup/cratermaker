@@ -6,7 +6,7 @@ Simulating the equilibrium size-frequency distribution of small craters in the l
 
 This example demonstrates how the classic equilibrium size-frequency distribution observed in sub-kilometer craters develops in a lunar mare over 3.54 Gyr, reproducing the behavior shown in Minton et al. (2019) Supplemental Movies S11 and S12.
 
-At small diameters, cumulative crater density climbs along the production function until distal ejecta burial, secondary-crater ray degradation, and direct cookie-cutting balance fresh crater production along the :math:`N_{>D} \propto D^{-2}` empirical lunar mare equilibrium curve (:math:`n_{\mathrm{eq},1} = 0.0084`). Individual ray passages from larger regional impacts produce characteristic sawtooth excursions below the equilibrium curve followed by recovery along the production slope.
+At small diameters, cumulative crater density climbs along the production function until distal ejecta burial, secondary-crater ray degradation, and direct cookie-cutting balance fresh crater production along the :math:`N_{>D} \propto D^{-2}` empirical lunar mare equilibrium curve (:math:`n_{\mathrm{eq},1} = 0.0084`). Craters are emplaced using the narrow Gaussian ray model of Minton et al. (2019) (``ray_model="Minton19"``), where individual ray passages from larger regional impacts produce characteristic sawtooth excursions below the equilibrium curve followed by recovery along the production slope.
 
 To keep the :math:`1\text{ km}`-wide mare counting unit representative of an un-obliterated mare patch, we configure four nested tiers of :py:attr:`~cratermaker.core.simulation.Simulation.protected_zones`:
 
@@ -36,6 +36,7 @@ sim = Simulation(
     sim_dir="simdata-5_3",
     resolution=2.0,
     local_radius=500.0,
+    ray_model="Minton19",
     seed=32210964,
     save_observed=True,
     save_emplaced=True,

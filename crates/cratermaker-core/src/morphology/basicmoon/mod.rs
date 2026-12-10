@@ -16,9 +16,12 @@ pub use degradation::{
 pub use params::{
     DEFAULT_CRITICAL_SLOPE_ANGLE, DEFAULT_DEG_BETA, DEFAULT_DEG_DELTA, DEFAULT_DEG_ETA,
     DEFAULT_DEG_GAMMA, DEFAULT_DEG_KV1, DEFAULT_DEG_NEQ1, DEFAULT_DEG_PSI_1, DEFAULT_DEG_PSI_2,
-    DEFAULT_DEG_RB, DEFAULT_DEGRADATION_FE, DEFAULT_EJECTA_SOFTEN_FACTOR, DEFAULT_RAY_NMAX,
-    DEFAULT_RAY_NPATT, DEFAULT_RAY_P, DEFAULT_RAY_Q, DEFAULT_RAY_REDUCTION, DegradationParams,
-    RayParams, VALID_DIAMETER_MAX, VALID_DIAMETER_MIN,
+    DEFAULT_DEG_RB, DEFAULT_DEGRADATION_FE, DEFAULT_EJECTA_SOFTEN_FACTOR,
+    DEFAULT_HUANG17_FLOWER_EXTENT, DEFAULT_HUANG17_FLOWER_M, DEFAULT_HUANG17_SPIKE_MAX,
+    DEFAULT_HUANG17_SPIKE_MIN, DEFAULT_MINTON19_RAY_NMAX, DEFAULT_MINTON19_RAY_NPATT,
+    DEFAULT_RAY_MODEL, DEFAULT_RAY_NMAX, DEFAULT_RAY_NPATT, DEFAULT_RAY_P, DEFAULT_RAY_Q,
+    DEFAULT_RAY_REDUCTION, DegradationParams, RayModel, RayParams, VALID_DIAMETER_MAX,
+    VALID_DIAMETER_MIN,
 };
 pub use profile::{
     SCARP_BACK_SLOPE, basicmoon_parts, basicmoon_parts_one, basicmoon_profile,
@@ -335,14 +338,240 @@ mod tests {
             "expected unit area-average distal degradation over 100R disk, got {area_avg}"
         );
 
-        // Extreme crater sizes (1 m and 1000 km) must remain finite and non-negative.
-        for d in [1.0, 1_000_000.0] {
-            let r_test = Array1::from_vec(vec![0.5 * d, 1.5 * d, 3.0 * d, 10.0 * d]);
-            let b_test = Array1::from_vec(vec![0.0, 1.0, 2.0, 3.0]);
-            let (e, df) = ray_patterns(r_test.view(), b_test.view(), d, 7, 50.0).unwrap();
-            assert!(e.iter().all(|v| v.is_finite() && *v >= 0.0));
-            assert!(df.iter().all(|v| v.is_finite() && *v >= 0.0));
+        // Extreme crater sizes (1 m and 1000 km) and large fe (100) must remain finite and >= 0 across all models.
+        for model in RayModel::ALL {
+            let params = RayParams::for_model(model);
+            for d in [1.0, 1_000_000.0] {
+                let r_test = Array1::from_vec(vec![
+                    0.5 * d,
+                    1.5 * d,
+                    3.0 * d,
+                    10.0 * d,
+                    49.99999999999999 * d,
+                ]);
+                let b_test = Array1::from_vec(vec![0.0, 1.0, 2.0, 3.0, 4.0]);
+                let (e, df) =
+                    ray_patterns_with_params(r_test.view(), b_test.view(), d, 7, 100.0, &params)
+                        .unwrap();
+                assert!(e.iter().all(|v| v.is_finite() && *v >= 0.0));
+                assert!(df.iter().all(|v| v.is_finite() && *v >= 0.0));
+            }
         }
+    }
+
+    #[test]
+    fn test_ray_model_parse_and_defaults() {
+        assert_eq!(RayModel::default(), RayModel::Blevins25);
+        for (input, expected) in [
+            ("Blevins25", RayModel::Blevins25),
+            ("blevins2025", RayModel::Blevins25),
+            ("Minton19", RayModel::Minton19),
+            ("minton2019", RayModel::Minton19),
+            ("Huang17", RayModel::Huang17),
+            ("  huang2017 ", RayModel::Huang17),
+        ] {
+            assert_eq!(RayModel::parse(input).unwrap(), expected);
+        }
+        assert!(RayModel::parse("UnknownModel").is_err());
+
+        let blevins = RayParams::for_model(RayModel::Blevins25);
+        assert_eq!(blevins.nmax, DEFAULT_RAY_NMAX);
+        assert_eq!(blevins.npatt, DEFAULT_RAY_NPATT);
+
+        let minton = RayParams::for_model(RayModel::Minton19);
+        assert_eq!(minton.nmax, DEFAULT_MINTON19_RAY_NMAX);
+        assert_eq!(minton.npatt, DEFAULT_MINTON19_RAY_NPATT);
+        assert_eq!(minton.reduction, 1.0);
+    }
+
+    #[test]
+    fn test_all_ray_models_physics_and_alignment() {
+        let diameter = 4_000.0;
+        let radius = diameter / 2.0;
+        let fe = DEFAULT_DEGRADATION_FE;
+        let n_theta = 720usize;
+        let radii_norm = [0.5, 2.0, 3.0, 5.0, 8.0, 12.0, 25.0];
+        let mut r_vec = Vec::with_capacity(radii_norm.len() * n_theta);
+        let mut b_vec = Vec::with_capacity(radii_norm.len() * n_theta);
+        for &rn in &radii_norm {
+            for k in 0..n_theta {
+                r_vec.push(rn * radius);
+                b_vec.push(TAU * (k as f64) / (n_theta as f64));
+            }
+        }
+        let r_arr = Array1::from_vec(r_vec);
+        let b_arr = Array1::from_vec(b_vec);
+
+        let mut model_ej_outputs = Vec::new();
+        for model in RayModel::ALL {
+            let params = RayParams::for_model(model);
+            let (ej1, diff1) =
+                ray_patterns_with_params(r_arr.view(), b_arr.view(), diameter, 42, fe, &params)
+                    .unwrap();
+            let (ej2, diff2) =
+                ray_patterns_with_params(r_arr.view(), b_arr.view(), diameter, 42, fe, &params)
+                    .unwrap();
+            assert_eq!(ej1, ej2, "{model}: deterministic ejecta");
+            assert_eq!(diff1, diff2, "{model}: deterministic degradation");
+
+            // Interior (0.5 R) -> ej = 1.0, diff = 0.0; exterior beyond fe (25 R) -> (0, 0).
+            for k in 0..n_theta {
+                assert_eq!(ej1[k], 1.0, "{model}: interior ej");
+                assert_eq!(diff1[k], 0.0, "{model}: interior diff");
+                let ext_idx = (radii_norm.len() - 1) * n_theta + k;
+                assert_eq!(ej1[ext_idx], 0.0, "{model}: truncated ej");
+                assert_eq!(diff1[ext_idx], 0.0, "{model}: truncated diff");
+            }
+
+            // Azimuthal mean ~ 1.0 across continuous/proximal ray zone (2..5 R, inside L1).
+            for ring_idx in [1usize, 2, 3] {
+                let start = ring_idx * n_theta;
+                let mean: f64 = ej1.slice(s![start..start + n_theta]).mean().unwrap();
+                assert!(
+                    (mean - 1.0).abs() < 0.05,
+                    "{model}: azimuthal mean at r={}R got {mean}",
+                    radii_norm[ring_idx]
+                );
+            }
+            if model == RayModel::Huang17 {
+                for ring_idx in [4usize, 5] {
+                    let start = ring_idx * n_theta;
+                    let mean: f64 = ej1.slice(s![start..start + n_theta]).mean().unwrap();
+                    assert!(
+                        (mean - 1.0).abs() < 0.05,
+                        "Huang17: azimuthal mean at r={}R got {mean}",
+                        radii_norm[ring_idx]
+                    );
+                }
+            }
+
+            // Monotonic peak ray height decay (r^-3 * ej_max) across 2..12 R.
+            let mut prev_peak = f64::INFINITY;
+            for (ring_idx, &rn) in radii_norm.iter().enumerate().take(6).skip(1) {
+                let start = ring_idx * n_theta;
+                let ej_max = ej1
+                    .slice(s![start..start + n_theta])
+                    .iter()
+                    .copied()
+                    .fold(0.0_f64, f64::max);
+                let peak_h = rn.powi(-3) * ej_max;
+                assert!(
+                    peak_h < prev_peak,
+                    "{model}: non-monotonic peak height at r={rn}R ({peak_h} >= {prev_peak})"
+                );
+                prev_peak = peak_h;
+            }
+
+            // 1-to-1 ejecta/degradation coupling for Minton19 and Huang17:
+            // wherever distal ejecta is zero (r > R), degradation must also be zero.
+            if matches!(model, RayModel::Minton19 | RayModel::Huang17) {
+                for idx in n_theta..ej1.len() {
+                    if ej1[idx] == 0.0 {
+                        assert_eq!(
+                            diff1[idx], 0.0,
+                            "{model}: nonzero diff {} where ej == 0 at idx={idx}",
+                            diff1[idx]
+                        );
+                    }
+                }
+            }
+            if model == RayModel::Huang17 {
+                // Exact 1-to-1 constant ratio diff / ej across all exterior ray points.
+                let mut ref_ratio: Option<f64> = None;
+                for idx in n_theta..(6 * n_theta) {
+                    if ej1[idx] > 1e-6 {
+                        let ratio = diff1[idx] / ej1[idx];
+                        if let Some(r0) = ref_ratio {
+                            assert!(
+                                (ratio - r0).abs() < 1e-12,
+                                "Huang17 diff/ej ratio mismatch: {ratio} vs {r0}"
+                            );
+                        } else {
+                            ref_ratio = Some(ratio);
+                        }
+                    }
+                }
+                assert!(ref_ratio.is_some());
+            }
+
+            // 2D area-average of distal degradation over fe * R disk equals 1.0.
+            let n_r = 120usize;
+            let n_b = 1440usize;
+            let log_lo = 1.001_f64.ln();
+            let log_hi = fe.ln();
+            let d_log = (log_hi - log_lo) / ((n_r - 1) as f64);
+            let mut r_grid = Vec::with_capacity(n_r * n_b);
+            let mut b_grid = Vec::with_capacity(n_r * n_b);
+            for ir in 0..n_r {
+                let r_val = (log_lo + (ir as f64) * d_log).exp() * radius;
+                for ib in 0..n_b {
+                    r_grid.push(r_val);
+                    b_grid.push(TAU * (ib as f64) / (n_b as f64));
+                }
+            }
+            let (_, diff_grid) = ray_patterns_with_params(
+                Array1::from_vec(r_grid).view(),
+                Array1::from_vec(b_grid).view(),
+                diameter,
+                42,
+                fe,
+                &params,
+            )
+            .unwrap();
+            let mut area_int = 0.0;
+            for ir in 0..(n_r - 1) {
+                let r0 = (log_lo + (ir as f64) * d_log).exp();
+                let r1 = (log_lo + ((ir + 1) as f64) * d_log).exp();
+                let m0: f64 = diff_grid
+                    .slice(s![ir * n_b..(ir + 1) * n_b])
+                    .mean()
+                    .unwrap();
+                let m1: f64 = diff_grid
+                    .slice(s![(ir + 1) * n_b..(ir + 2) * n_b])
+                    .mean()
+                    .unwrap();
+                area_int += 0.5 * (m0 * r0 + m1 * r1) * (r1 - r0) * TAU;
+            }
+            let area_avg = area_int / (PI * fe * fe);
+            assert!(
+                (area_avg - 1.0).abs() < 0.02,
+                "{model}: expected unit area-average degradation, got {area_avg}"
+            );
+
+            // Ray alignment solver aligns a peak ray directly onto target_bearing_rad.
+            let target_b = 1.234_f64;
+            let r_target = 5.0 * radius;
+            let rot =
+                resolve_ray_rotation_rad(r_target, target_b, diameter, 42, fe, &params).unwrap();
+            let ring_b = Array1::from_iter(
+                (0..720).map(|k| (TAU * (k as f64) / 720.0 - rot).rem_euclid(TAU)),
+            );
+            let ring_r = Array1::from_elem(720, r_target);
+            let ring_int =
+                ray_intensity_with_params(ring_r.view(), ring_b.view(), diameter, 42, fe, &params)
+                    .unwrap();
+            let ring_max = ring_int.iter().copied().fold(0.0_f64, f64::max);
+            let aligned_int = ray_intensity_with_params(
+                array![r_target].view(),
+                array![(target_b - rot).rem_euclid(TAU)].view(),
+                diameter,
+                42,
+                fe,
+                &params,
+            )
+            .unwrap()[0];
+            assert!(
+                aligned_int >= 0.99 * ring_max,
+                "{model}: aligned intensity {aligned_int} < 0.99 * ring_max {ring_max}"
+            );
+
+            model_ej_outputs.push(ej1);
+        }
+
+        // All three ray models produce distinct spatial patterns.
+        assert_ne!(model_ej_outputs[0], model_ej_outputs[1]);
+        assert_ne!(model_ej_outputs[0], model_ej_outputs[2]);
+        assert_ne!(model_ej_outputs[1], model_ej_outputs[2]);
     }
 
     #[test]

@@ -57,23 +57,8 @@ This example shows how to emplace a crater at a specific distance and bearing fr
 
 
 
-.. rst-class:: sphx-glr-script-out
-
- .. code-block:: none
-
-    Creating a new grid
-    Center of local region: (0.0, 0.0)
-    Radius of local region: 2.000 km
-    Local region pixel size: 4.000 m
-    Generated 785349 points in the local region.
-    Generated 63918 points in the superdomain region.
 
 
-
-
-
-
-|
 
 .. code-block:: Python
 
@@ -111,7 +96,7 @@ This example shows how to emplace a crater at a specific distance and bearing fr
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 34.446 seconds)
+   **Total running time of the script:** (0 minutes 8.359 seconds)
 
 
 .. _sphx_glr_download_auto_examples_01-simulation_and_visualization_1.6-emplace_crater_at_distance.py:

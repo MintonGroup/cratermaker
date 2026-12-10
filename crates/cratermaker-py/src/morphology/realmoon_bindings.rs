@@ -116,7 +116,7 @@ pub fn realmoon_profile<'py>(
 /// * `wall_nominals`, `wall_levels`, `wall_params` - The wall levels of each crater (see `realmoon_profile`; empty for none).
 /// * The other arguments are those of `basicmoon_bindings.form_craters`.
 #[pyfunction]
-#[pyo3(signature = (craters, rims, fields, scarp_radii, scarp_heights, wall_nominals, wall_levels, wall_params, rho_max, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, critical_slope=None, regolith_sources=None, composition=None, crater_ages=None, crater_melt_fractions=None, crater_distances_from_local=None, crater_projectile_diameters=None, crater_impact_velocities=None, gravity=None, crater_names=None, ray_rotations=None, fe=None, degradation_params=None, ray_params=None, ejecta_soften_factor=None))]
+#[pyo3(signature = (craters, rims, fields, scarp_radii, scarp_heights, wall_nominals, wall_levels, wall_params, rho_max, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, critical_slope=None, regolith_sources=None, composition=None, crater_ages=None, crater_melt_fractions=None, crater_distances_from_local=None, crater_projectile_diameters=None, crater_impact_velocities=None, gravity=None, crater_names=None, ray_rotations=None, fe=None, degradation_params=None, ray_params=None, ejecta_soften_factor=None, ray_model=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn form_craters<'py>(
     py: Python<'py>,
@@ -152,6 +152,7 @@ pub fn form_craters<'py>(
     degradation_params: Option<HashMap<String, f64>>,
     ray_params: Option<HashMap<String, f64>>,
     ejecta_soften_factor: Option<f64>,
+    ray_model: Option<&str>,
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
     let craters: Vec<BasicMoonCrater> = craters.into_iter().map(Into::into).collect();
     let n = craters.len();
@@ -218,6 +219,7 @@ pub fn form_craters<'py>(
         degradation_params,
         ray_params,
         ejecta_soften_factor,
+        ray_model,
     )
 }
 
@@ -238,7 +240,7 @@ type PyPrecomputedRealMoon<'py> = (
 /// without ever allocating Python `PyArray2`s) or a pre-existing Python `(rim, field, rho_max, scarp, wall)` tuple
 /// when user code accessed `crater.hfield` beforehand.
 #[pyfunction]
-#[pyo3(signature = (hfield_model, craters, prepared_jobs, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, precomputed=None, critical_slope=None, regolith_sources=None, composition=None, crater_ages=None, crater_melt_fractions=None, crater_distances_from_local=None, crater_projectile_diameters=None, crater_impact_velocities=None, gravity=None, crater_names=None, ray_rotations=None, fe=None, degradation_params=None, ray_params=None, ejecta_soften_factor=None))]
+#[pyo3(signature = (hfield_model, craters, prepared_jobs, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, precomputed=None, critical_slope=None, regolith_sources=None, composition=None, crater_ages=None, crater_melt_fractions=None, crater_distances_from_local=None, crater_projectile_diameters=None, crater_impact_velocities=None, gravity=None, crater_names=None, ray_rotations=None, fe=None, degradation_params=None, ray_params=None, ejecta_soften_factor=None, ray_model=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn form_craters_prepared<'py>(
     py: Python<'py>,
@@ -269,6 +271,7 @@ pub fn form_craters_prepared<'py>(
     degradation_params: Option<HashMap<String, f64>>,
     ray_params: Option<HashMap<String, f64>>,
     ejecta_soften_factor: Option<f64>,
+    ray_model: Option<&str>,
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
     let craters: Vec<BasicMoonCrater> = craters.into_iter().map(Into::into).collect();
     let n = craters.len();
@@ -308,7 +311,7 @@ pub fn form_craters_prepared<'py>(
     }
 
     let deg = parse_degradation_params(fe, degradation_params.as_ref())?;
-    let ray = parse_ray_params(ray_params.as_ref())?;
+    let ray = parse_ray_params(ray_model, ray_params.as_ref())?;
     let regolith_sources = parse_regolith_sources(regolith_sources.as_ref()).map_err(to_py_err)?;
     let regions_py: Vec<PyCraterRegion> = regions
         .iter()

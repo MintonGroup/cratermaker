@@ -81,6 +81,7 @@ def _collect_valid_kwargs(*objects: Any) -> set[str]:
         "deg_beta",
         "deg_kd1",
         "ejecta_soften_factor",
+        "ray_model",
         "ray_nmax",
         "ray_npatt",
         "ray_reduction",
@@ -1622,6 +1623,7 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
                 emplace=emplace,
                 return_craters=return_craters,
                 progress=rust_prog,
+                ray_model=morph.ray_model,
             )
 
         if emplace and cnt is not None:

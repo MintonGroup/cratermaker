@@ -7,6 +7,7 @@ use crate::impact::{
     DEFAULT_GENERIC_VELOCITY, DEFAULT_NOMINAL_ANGLE, DEFAULT_NOMINAL_DIRECTION,
     lookup_asteroid_velocity, lookup_comet_velocity,
 };
+pub use crate::morphology::basicmoon::RayModel;
 use crate::morphology::basicmoon::{
     DEFAULT_CRITICAL_SLOPE_ANGLE, DEFAULT_EJECTA_SOFTEN_FACTOR, DegradationParams, RayParams,
 };
@@ -948,6 +949,7 @@ pub struct MorphologyConfig {
     pub deg_eta: f64,
     pub deg_gamma: f64,
     pub deg_beta: f64,
+    pub ray_model: RayModel,
     pub ray_nmax: usize,
     pub ray_npatt: usize,
     pub ray_reduction: f64,
@@ -981,6 +983,7 @@ impl Default for MorphologyConfig {
             deg_eta: deg.eta,
             deg_gamma: deg.gamma,
             deg_beta: deg.beta,
+            ray_model: ray.model,
             ray_nmax: ray.nmax,
             ray_npatt: ray.npatt,
             ray_reduction: ray.reduction,
@@ -1013,6 +1016,7 @@ impl MorphologyConfig {
 
     pub fn ray_params(&self) -> RayParams {
         RayParams {
+            model: self.ray_model,
             nmax: self.ray_nmax,
             npatt: self.ray_npatt,
             reduction: self.ray_reduction,
@@ -2054,6 +2058,16 @@ impl SimulationConfig {
             if let Some(v) = yaml_f64(mc, "deg_beta") {
                 cfg.morphology.deg_beta = v;
             }
+            if let Some(v) = yaml_str(mc, "ray_model") {
+                let rm = RayModel::parse(&v)?;
+                let defaults = RayParams::for_model(rm);
+                cfg.morphology.ray_model = rm;
+                cfg.morphology.ray_nmax = defaults.nmax;
+                cfg.morphology.ray_npatt = defaults.npatt;
+                cfg.morphology.ray_reduction = defaults.reduction;
+                cfg.morphology.ray_p = defaults.p;
+                cfg.morphology.ray_q = defaults.q;
+            }
             if let Some(v) = yaml_i64(mc, "ray_nmax") {
                 cfg.morphology.ray_nmax = v.max(0) as usize;
             }
@@ -2185,6 +2199,11 @@ impl SimulationConfig {
             self.morphology.ejecta_soften_factor,
         );
         yaml_put_f64(&mut morph_cfg, "fe", self.morphology.fe);
+        yaml_put_str(
+            &mut morph_cfg,
+            "ray_model",
+            self.morphology.ray_model.as_str(),
+        );
         yaml_put_i64(&mut morph_cfg, "ray_nmax", self.morphology.ray_nmax as i64);
         yaml_put_i64(
             &mut morph_cfg,
@@ -3105,6 +3124,7 @@ mod tests {
                 deg_eta: 1.9,
                 deg_gamma: 2.35,
                 deg_beta: 1.75,
+                ray_model: RayModel::Minton19,
                 ray_nmax: 24,
                 ray_npatt: 12,
                 ray_reduction: 0.45,
@@ -3123,8 +3143,17 @@ mod tests {
         assert!(!yaml.contains("deposits_json"));
         assert!(!yaml.contains("protected_zones_json"));
         assert!(yaml.contains("scaling: ctem"));
+        assert!(yaml.contains("ray_model: Minton19"));
 
         let rt = SimulationConfig::from_yaml_str(&yaml).expect("parse lossless yaml");
+        assert_eq!(rt.morphology.ray_model, RayModel::Minton19);
+
+        // Minimal YAML specifying only ray_model should populate that model's published defaults.
+        let min_yaml = "morphology_config:\n  ray_model: minton19\n";
+        let min_cfg = SimulationConfig::from_yaml_str(min_yaml).expect("parse minimal ray_model");
+        assert_eq!(min_cfg.morphology.ray_model, RayModel::Minton19);
+        assert_eq!(min_cfg.morphology.ray_nmax, 16);
+        assert_eq!(min_cfg.morphology.ray_npatt, 1);
         assert_eq!(rt.seed, None);
         assert_eq!(rt.rng_state, cfg.rng_state);
         assert_eq!(rt.target, cfg.target);

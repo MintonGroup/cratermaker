@@ -266,8 +266,11 @@ class basicmoon_bindings:
     DEFAULT_DEG_ETA: float
     DEFAULT_DEG_GAMMA: float
     DEFAULT_DEG_BETA: float
+    DEFAULT_RAY_MODEL: str
     DEFAULT_RAY_NMAX: int
     DEFAULT_RAY_NPATT: int
+    DEFAULT_MINTON19_RAY_NMAX: int
+    DEFAULT_MINTON19_RAY_NPATT: int
     DEFAULT_RAY_REDUCTION: float
     DEFAULT_RAY_P: float
     DEFAULT_RAY_Q: int
@@ -331,6 +334,11 @@ class basicmoon_bindings:
     @staticmethod
     def ray_intensity(*args: Any, **kwargs: Any) -> NDArray[np.float64]: ...
     @staticmethod
+    def ray_patterns(
+        *args: Any,
+        **kwargs: Any,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+    @staticmethod
     def resolve_ray_rotation_rad(
         r_target: float,
         target_bearing_rad: float,
@@ -338,6 +346,7 @@ class basicmoon_bindings:
         seed: int,
         fe: float | None = None,
         ray_params: dict[str, float] | None = None,
+        ray_model: str | None = None,
     ) -> float: ...
     @staticmethod
     def rmax(

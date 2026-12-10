@@ -106,6 +106,15 @@ The ejecta zone of a realmoon crater is the pre-existing terrain, buried under t
 
 The H-field model is distributed with Cratermaker (``hfield_model.nc``). Another model file can be given with the ``hfield_model_file`` argument of the realmoon model, and the resolution the field is drawn to can be set with ``hfield_pix``.
 
+Ejecta Rays and Distal Degradation
+----------------------------------
+
+When ``do_rays=True`` (the default for ``"realmoon"``), distal ejecta thickness and distal secondary-crater diffusive degradation are modulated into discrete crater rays while conserving both the azimuthal mean of the ejecta blanket and the calibrated 2D area-integrated degradation power over the ``fe * R`` disk. Three CTEM ray-system models can be selected via ``ray_model`` (on either |Simulation| or ``Morphology.maker``):
+
+- ``"Blevins25"`` (default): Layered narrow Gaussian ray model from Blevins et al. (2025), superposing ``ray_npatt=8`` geometrically weighted ray layers (with ``6`` through ``13`` rays for ``ray_nmax=5``).
+- ``"Minton19"``: Single-layer narrow Gaussian ray model ("Ray Model 2") from Minton et al. (2019), using ``ray_nmax=16`` narrow rays with power-law length rank decay and 1-to-1 ray-length cutoff on both ejecta and distal degradation.
+- ``"Huang17"``: Superposed Gielis (2003) Superformula model from Huang et al. (2017), combining 6–14 slender spoke rays with 20 proximal flowery lobes and scaling both distal ejecta thickness and degradation intensity inversely with the azimuthal ray coverage fraction $f(r)$.
+
 More Morphology Examples
 ------------------------
 
