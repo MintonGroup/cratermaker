@@ -4,7 +4,7 @@ use super::age::{
     AGE_ENTRY_EPS, AgeEntry, add_age_entries_to_vol_with_scratch, age_entries_l1_diff,
     merge_age_entries_in_place, normalize_age_vols_into,
 };
-use super::types::{DEFAULT_MATERIAL_ALBEDO, non_positive_or_nan};
+use super::types::{DEFAULT_MATERIAL_ALBEDO, not_positive_normal};
 
 #[inline]
 fn build_normalized_fractions_box(fractions: &[f64], inv: f64) -> Box<[f64]> {
@@ -132,7 +132,7 @@ impl FaceColumn {
     /// Thickness-weighted average fragmented fraction over the top `depth` meters (`[0, 1]`).
     /// If `depth <= 0.0`, returns the top explicit layer's fragmented fraction (or `basement_fragmented`).
     pub fn surface_fragmented_fraction(&self, depth: f64) -> f64 {
-        if non_positive_or_nan(depth) {
+        if not_positive_normal(depth) {
             return self
                 .layers
                 .last()
@@ -193,7 +193,7 @@ impl FaceColumn {
         }
         // Normalize fractions defensively
         let sum: f64 = fractions.iter().copied().filter(|v| *v > 0.0).sum();
-        if non_positive_or_nan(sum) {
+        if not_positive_normal(sum) {
             return;
         }
         let inv = 1.0 / sum;
@@ -289,7 +289,7 @@ impl FaceColumn {
             return;
         }
         let sum: f64 = fractions.iter().copied().filter(|v| *v > 0.0).sum();
-        if non_positive_or_nan(sum) {
+        if not_positive_normal(sum) {
             return;
         }
         let inv = 1.0 / sum;
@@ -567,7 +567,7 @@ impl FaceColumn {
             age_scratch,
         );
         let sum: f64 = popped_buf[..n_materials].iter().sum();
-        if non_positive_or_nan(sum) {
+        if not_positive_normal(sum) {
             return;
         }
         let inv = 1.0 / sum;
@@ -624,7 +624,7 @@ impl FaceColumn {
                 &mut age_scratch,
             );
             let sum: f64 = fracs[..n_materials].iter().sum();
-            if non_positive_or_nan(sum) {
+            if not_positive_normal(sum) {
                 return;
             }
             let inv = 1.0 / sum;
@@ -680,7 +680,7 @@ impl FaceColumn {
         if n_bins == 0 {
             return hist;
         }
-        if non_positive_or_nan(depth) {
+        if not_positive_normal(depth) {
             if let Some(top) = self.layers.last() {
                 for &e in top.age_bins.iter() {
                     if e.mat() == material_id {
@@ -723,7 +723,7 @@ impl FaceColumn {
         if n_materials == 0 {
             return out;
         }
-        if non_positive_or_nan(depth) {
+        if not_positive_normal(depth) {
             if let Some(top) = self.layers.last() {
                 out.copy_from_slice(&top.fractions);
             } else if self.basement_id < n_materials {
@@ -757,7 +757,7 @@ impl FaceColumn {
     /// If `depth <= 0.0`, returns the top explicit layer's fraction for `mat_idx` (or `1.0` if bare matching basement).
     #[inline]
     pub fn material_surface_fraction(&self, depth: f64, mat_idx: usize) -> f64 {
-        if non_positive_or_nan(depth) {
+        if not_positive_normal(depth) {
             if let Some(top) = self.layers.last() {
                 return top.fractions.get(mat_idx).copied().unwrap_or(0.0);
             }
@@ -793,7 +793,7 @@ impl FaceColumn {
         if albedos.is_empty() {
             return DEFAULT_MATERIAL_ALBEDO;
         }
-        if non_positive_or_nan(depth) {
+        if not_positive_normal(depth) {
             if let Some(top) = self.layers.last() {
                 return top
                     .fractions
@@ -837,7 +837,7 @@ impl FaceColumn {
     /// Return a top-down virtual drill core down to `max_depth` meters as `(thickness, fractions, fragmented_fraction)`.
     pub fn sample_core(&self, max_depth: f64, n_materials: usize) -> Vec<(f64, Vec<f64>, f64)> {
         let mut core = Vec::new();
-        if non_positive_or_nan(max_depth) || n_materials == 0 {
+        if not_positive_normal(max_depth) || n_materials == 0 {
             return core;
         }
         let mut rem = max_depth;

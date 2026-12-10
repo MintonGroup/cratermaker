@@ -6,6 +6,8 @@ Topographic Diffusion
 
 This example demonstrates how to use the :py:meth:`~cratermaker.components.surface.LocalSurface.apply_diffusion` method of the local region of a :ref:`Surface <ug-surface>` to model topographic diffusion. In this example, we will simulate the change in elevation over time of a hill with a Gaussian profile. This example has an analytical solution, which we will compare against the numerical solution provided by the diffusion method.
 
+The default diffusion model of Cratermaker is transport-length hillslope diffusion, which is nonlinear on steep slopes. The analytical solution is for linear diffusion, so we will select the linear model with ``model="linear"``.
+
 For this example we will use the "hireslocal" surface type, which will give us a high-resolution local region of the surface that will be approximately a flat surface.
 
 """
@@ -72,7 +74,7 @@ for i in range(nsteps + 1):
     nrmse = rmse / np.ptp(h_analytical)
     print(f"{label_num:<7}: Normalized root mean square error = {nrmse:.4%}")
     # apply_diffusion takes the product of diffusivity and time for the step
-    surface.local.apply_diffusion(kappa * dt)
+    surface.local.apply_diffusion(kappa * dt, model="linear")
 
 ax.set_xlabel("Distance (m)")
 ax.set_ylabel("Elevation (m)")

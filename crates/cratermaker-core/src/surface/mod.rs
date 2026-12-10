@@ -13,13 +13,15 @@ pub mod reference;
 pub mod region;
 pub mod slope;
 pub mod storage;
+mod transport_length;
 pub mod vtksz;
 
 pub(crate) use diffusion::apply_diffusion_with_topology_cancellable;
 pub use diffusion::{
-    DiffusionTopology, apply_diffusion, apply_diffusion_step, apply_diffusion_step_cancellable,
-    apply_diffusion_step_with_topology, apply_diffusion_step_with_topology_cancellable,
-    apply_diffusion_with_transfers, compute_diffusion_step_with_topology_cancellable,
+    DEFAULT_DIFFUSION_CRITICAL_SLOPE_ANGLE, DiffusionModel, DiffusionTopology, apply_diffusion,
+    apply_diffusion_step, apply_diffusion_step_cancellable, apply_diffusion_step_with_topology,
+    apply_diffusion_step_with_topology_cancellable, apply_diffusion_with_transfers,
+    compute_diffusion_step_with_topology_cancellable,
 };
 pub use geodesy::*;
 pub use noise::{
@@ -175,7 +177,14 @@ mod tests {
 
         // Diffusion conserves volume to floating-point precision and lowers peak height
         let kappa = Array1::from_elem(g.n_face, 500.0);
-        let delta_diff = apply_diffusion_step(kappa.view(), hill.view(), &view, None).unwrap();
+        let delta_diff = apply_diffusion_step(
+            kappa.view(),
+            hill.view(),
+            &view,
+            DiffusionModel::Linear,
+            None,
+        )
+        .unwrap();
         let net_vol_diff: f64 = delta_diff
             .iter()
             .zip(face_area.iter())

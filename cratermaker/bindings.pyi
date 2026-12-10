@@ -253,6 +253,7 @@ class counting_bindings:
 class basicmoon_bindings:
     SUBPIXEL_DC_MIN_M: float
     DEFAULT_CRITICAL_SLOPE_ANGLE: float
+    DEFAULT_DIFFUSION_CRITICAL_SLOPE_ANGLE: float
     VALID_DIAMETER_MIN: float
     VALID_DIAMETER_MAX: float
     DEFAULT_DEGRADATION_FE: float

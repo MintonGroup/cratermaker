@@ -32,7 +32,7 @@ use crate::subsurface::composition::{
 };
 use crate::surface::reference::fit_reference_plane_slices;
 use crate::surface::{
-    DiffusionTopology, LocalSurfaceView, apply_diffusion_with_topology_cancellable,
+    DiffusionModel, DiffusionTopology, LocalSurfaceView, apply_diffusion_with_topology_cancellable,
     fit_reference_plane, interpolate_node_elevation_from_faces,
     slope_collapse_with_topology_cancellable,
 };
@@ -738,6 +738,8 @@ pub struct FormCraterOptions {
     pub ejecta_soften_factor: f64,
     /// Critical slope (rise over run) for slope collapse. If `None`, slopes are not collapsed.
     pub critical_slope: Option<f64>,
+    /// The model of the ejecta burial and distal degradation diffusion.
+    pub diffusion_model: DiffusionModel,
     /// Which processes contribute to `regolith_thickness`.
     pub regolith_sources: RegolithSources,
     /// Optional subsurface composition transport configuration.
@@ -1235,6 +1237,7 @@ pub fn form_crater_cancellable<P: CraterProfile + ?Sized>(
                 burial.view(),
                 diffused_face.view(),
                 &view,
+                options.diffusion_model,
                 &mut topology,
                 need_transfers,
                 cancel,
@@ -1256,6 +1259,7 @@ pub fn form_crater_cancellable<P: CraterProfile + ?Sized>(
                 degradation.view(),
                 diffused_face.view(),
                 &view,
+                options.diffusion_model,
                 &mut topology,
                 need_transfers,
                 cancel,
@@ -1765,6 +1769,7 @@ pub fn form_craters_batch<P: CraterProfile>(
     degradation: Option<DegradationParams>,
     ray: Option<RayParams>,
     ejecta_soften_factor: Option<f64>,
+    diffusion_model: Option<DiffusionModel>,
 ) -> crate::Result<Vec<(f64, Option<f64>)>> {
     form_craters_batch_cancellable(
         models,
@@ -1784,6 +1789,7 @@ pub fn form_craters_batch<P: CraterProfile>(
         degradation,
         ray,
         ejecta_soften_factor,
+        diffusion_model,
         None,
         None,
     )
@@ -1810,6 +1816,7 @@ pub fn form_craters_batch_cancellable<P: CraterProfile>(
     degradation: Option<DegradationParams>,
     ray: Option<RayParams>,
     ejecta_soften_factor: Option<f64>,
+    diffusion_model: Option<DiffusionModel>,
     scaling_mu: Option<f64>,
     cancel: Option<&AtomicBool>,
 ) -> crate::Result<Vec<(f64, Option<f64>)>> {
@@ -1881,6 +1888,7 @@ pub fn form_craters_batch_cancellable<P: CraterProfile>(
             ray: ray_params,
             ejecta_soften_factor: soften,
             critical_slope,
+            diffusion_model: diffusion_model.unwrap_or_default(),
             regolith_sources,
             composition_config: comp_cfg.clone(),
             crater_event: crater_events.and_then(|evs| evs.get(k).copied()),
@@ -2154,6 +2162,7 @@ mod tests {
             ray: RayParams::default(),
             ejecta_soften_factor: DEFAULT_EJECTA_SOFTEN_FACTOR,
             critical_slope: Some(40.0_f64.to_radians().tan()),
+            diffusion_model: DiffusionModel::default(),
             regolith_sources: RegolithSources::default(),
             composition_config: None,
             crater_event: None,
@@ -2321,6 +2330,7 @@ mod tests {
                 ray: RayParams::default(),
                 ejecta_soften_factor: DEFAULT_EJECTA_SOFTEN_FACTOR,
                 critical_slope: None,
+                diffusion_model: DiffusionModel::default(),
                 regolith_sources: RegolithSources::default(),
                 composition_config: None,
                 crater_event: None,
@@ -2493,6 +2503,7 @@ mod tests {
             ray: RayParams::default(),
             ejecta_soften_factor: 0.0,
             critical_slope: None,
+            diffusion_model: DiffusionModel::default(),
             regolith_sources: RegolithSources::default(),
             composition_config: None,
             crater_event: None,
@@ -2686,6 +2697,7 @@ mod tests {
                     ray: RayParams::default(),
                     ejecta_soften_factor: DEFAULT_EJECTA_SOFTEN_FACTOR,
                     critical_slope: crit,
+                    diffusion_model: DiffusionModel::default(),
                     regolith_sources: RegolithSources {
                         breccia_lens: false,
                         ..RegolithSources::default()
@@ -2862,6 +2874,7 @@ mod tests {
                 ray: RayParams::default(),
                 ejecta_soften_factor: DEFAULT_EJECTA_SOFTEN_FACTOR,
                 critical_slope: None,
+                diffusion_model: DiffusionModel::default(),
                 regolith_sources: RegolithSources {
                     ejecta: true,
                     breccia_lens: false,
@@ -2952,6 +2965,7 @@ mod tests {
                 ray: RayParams::default(),
                 ejecta_soften_factor: 0.0,
                 critical_slope: None,
+                diffusion_model: DiffusionModel::default(),
                 regolith_sources: RegolithSources::default(),
                 composition_config: None,
                 crater_event: None,

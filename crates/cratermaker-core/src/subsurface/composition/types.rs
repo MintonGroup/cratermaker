@@ -297,7 +297,9 @@ impl CraterEventInfo {
 /// Dense `(thicknesses, material_fractions_2d, fragmented_fractions)` drill core arrays.
 pub type SampledCoreArrays = (Vec<f64>, ndarray::Array2<f64>, Vec<f64>);
 
+/// True if `x` is not a positive normal number: zero, negative, NaN, or subnormal (whose reciprocal overflows to infinity, so
+/// that normalizing zero volumes by it would give NaN).
 #[inline]
-pub(super) fn non_positive_or_nan(x: f64) -> bool {
-    x.is_nan() || x <= 0.0
+pub(super) fn not_positive_normal(x: f64) -> bool {
+    x.is_nan() || x < f64::MIN_POSITIVE
 }

@@ -1,6 +1,7 @@
 //! PyO3 bindings for surface diffusion, slope collapse, spherical geodesy, noise, and local region extraction.
 
 use crate::convert::{getattr_optional, to_py_err};
+use crate::morphology::form_crater_bindings::parse_diffusion_model;
 use crate::surface::grid_bindings::PySurfaceGridHandle;
 use cratermaker_core::surface::diffusion::{DiffusionTopology, apply_diffusion_step_with_topology};
 use cratermaker_core::surface::region::{
@@ -209,11 +210,13 @@ impl<'py> PyReadonlyLocalSurface<'py> {
 
 /// Applies one explicit diffusion update step over a surface mesh with variable diffusivity.
 ///
-/// This function computes the change in elevation for each face on the mesh using a
+/// With the linear model, this computes the change in elevation for each face on the mesh using a
 /// face-centered finite-volume formulation of the operator:
 ///     ∂h/∂t = ∇ · (κ ∇h)
 /// where κ varies per face. For each face, the flux with its neighbors is computed
 /// using the expression (κ_f + κ_n)/2 * (h_n - h_f), summing over all neighbors n.
+/// With the transport-length model, part of the material entering each face passes through it
+/// downslope (see `cratermaker_core::surface::transport_length`).
 ///
 /// # Arguments
 ///
@@ -222,12 +225,14 @@ impl<'py> PyReadonlyLocalSurface<'py> {
 /// * `face_variable` - 1D array of per-face field values (e.g. elevation in meters) to diffuse.
 /// * `region` - A Python `LocalSurface` object representing the local mesh region.
 /// * `composition` - Optional [`crate::subsurface::PyCompositionStack`] for coupled lateral material transport.
+/// * `diffusion_model` - `"transport_length"` (the default) or `"linear"`.
+/// * `diffusion_critical_slope_angle` - Critical slope angle (degrees) of the transport-length model.
 ///
 /// # Returns
 ///
 /// A NumPy array of shape `(n_face,)` giving the change in `face_variable` per face of the local mesh for this update step.
 #[pyfunction]
-#[pyo3(signature = (face_kappa, face_variable, region, composition=None, grid_handle=None, radius=None, topology=None))]
+#[pyo3(signature = (face_kappa, face_variable, region, composition=None, grid_handle=None, radius=None, topology=None, diffusion_model=None, diffusion_critical_slope_angle=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn apply_diffusion<'py>(
     py: Python<'py>,
@@ -238,7 +243,10 @@ pub fn apply_diffusion<'py>(
     grid_handle: Option<&PySurfaceGridHandle>,
     radius: Option<f64>,
     topology: Option<&PyDiffusionTopology>,
+    diffusion_model: Option<&str>,
+    diffusion_critical_slope_angle: Option<f64>,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let model = parse_diffusion_model(diffusion_model, diffusion_critical_slope_angle)?;
     let face_kappa_v = face_kappa.as_array();
     let face_variable_v = face_variable.as_array();
     let mut comp_guard = composition.map(|c| c.try_borrow_mut()).transpose()?;
@@ -254,6 +262,7 @@ pub fn apply_diffusion<'py>(
                     face_kappa_v,
                     face_variable_v,
                     &view,
+                    model,
                     topo,
                     comp_ref,
                 )
@@ -271,6 +280,7 @@ pub fn apply_diffusion<'py>(
                 face_kappa_v,
                 face_variable_v,
                 &region_v,
+                model,
                 topo_ref,
                 comp_ref,
             )
@@ -282,6 +292,7 @@ pub fn apply_diffusion<'py>(
                 face_kappa_v,
                 face_variable_v,
                 &region_v,
+                model,
                 comp_ref,
             )
         })

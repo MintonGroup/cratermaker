@@ -206,6 +206,36 @@ mod tests {
     }
 
     #[test]
+    fn test_lateral_transport_of_subnormal_volume_keeps_fractions_finite() {
+        // A subnormal transfer volume (as transport-length diffusion can produce on nearly flat ground) must not normalize
+        // the zero volumes of the other materials by its overflowing reciprocal into NaN fractions
+        let mut stack = CompositionStack::new(2);
+        stack.add_material(MaterialSpec::new("regolith")).unwrap();
+        stack.add_material(MaterialSpec::new("glass")).unwrap();
+        stack.set_basement_uniform("regolith", 0.0).unwrap();
+        stack
+            .add_initial_layer("regolith", &[1.0, 1.0], 1.0)
+            .unwrap();
+        let areas = array![2.0e5, 2.0e5];
+        let transfers = vec![crate::surface::EdgeTransfer {
+            src: 0,
+            dst: 1,
+            volume: 2.3e-316,
+        }];
+        stack.apply_lateral_transport_subset(None, areas.view(), &transfers);
+        for col in &stack.columns {
+            for layer in &col.layers {
+                assert!(layer.thickness.is_finite());
+                assert!(
+                    layer.fractions.iter().all(|f| f.is_finite()),
+                    "fractions {:?}",
+                    layer.fractions
+                );
+            }
+        }
+    }
+
+    #[test]
     fn test_lateral_transport_conserves_volume_exactly() {
         let mut stack = CompositionStack::new(4);
         stack

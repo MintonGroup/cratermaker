@@ -1,7 +1,7 @@
 //! PyO3 bindings for axisymmetric lunar crater profiles, ray patterns, degradation, and morphometry.
 
 use crate::convert::PyBasicMoonCrater;
-use crate::morphology::form_crater_bindings::run_form_craters;
+use crate::morphology::form_crater_bindings::{parse_diffusion_model, run_form_craters};
 use crate::rng::PyRng;
 use crate::scaling::scaling_bindings::{PyImpactModel, impact_columns};
 use crate::subsurface::PyCompositionStack;
@@ -749,7 +749,7 @@ pub fn expand_bin_kdiff<'py>(
 /// * A list of `(excavated_volume, conservation_factor)` for each crater, where `conservation_factor` is None if the crater was
 ///   not formed because its excavated volume was not negative.
 #[pyfunction]
-#[pyo3(signature = (craters, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, critical_slope=None, regolith_sources=None, composition=None, crater_ages=None, crater_melt_fractions=None, crater_distances_from_local=None, crater_projectile_diameters=None, crater_impact_velocities=None, gravity=None, crater_names=None, ray_rotations=None, fe=None, degradation_params=None, ray_params=None, ejecta_soften_factor=None, ray_model=None, scaling_mu=None))]
+#[pyo3(signature = (craters, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, critical_slope=None, regolith_sources=None, composition=None, crater_ages=None, crater_melt_fractions=None, crater_distances_from_local=None, crater_projectile_diameters=None, crater_impact_velocities=None, gravity=None, crater_names=None, ray_rotations=None, fe=None, degradation_params=None, ray_params=None, ejecta_soften_factor=None, ray_model=None, scaling_mu=None, diffusion_model=None, diffusion_critical_slope_angle=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn form_craters<'py>(
     py: Python<'py>,
@@ -779,6 +779,8 @@ pub fn form_craters<'py>(
     ejecta_soften_factor: Option<f64>,
     ray_model: Option<&str>,
     scaling_mu: Option<f64>,
+    diffusion_model: Option<&str>,
+    diffusion_critical_slope_angle: Option<f64>,
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
     let craters: Vec<BasicMoonCrater> = craters.into_iter().map(Into::into).collect();
     let models: Vec<BasicMoonModel> = craters
@@ -817,6 +819,7 @@ pub fn form_craters<'py>(
         ejecta_soften_factor,
         ray_model,
         scaling_mu,
+        parse_diffusion_model(diffusion_model, diffusion_critical_slope_angle)?,
     )
 }
 

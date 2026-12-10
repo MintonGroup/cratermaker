@@ -1,6 +1,6 @@
 //! Impact melt scaling, Maxwell Z-model streamtubes, Oberbeck mixing, and Poisson gardening.
 
-use super::types::{DEFAULT_SECONDARY_MIXING_FACTOR, hash_unit_f64, non_positive_or_nan};
+use super::types::{DEFAULT_SECONDARY_MIXING_FACTOR, hash_unit_f64, not_positive_normal};
 use ndarray::{Array1, Array2};
 use serde::{Deserialize, Serialize};
 
@@ -11,10 +11,10 @@ pub fn abramov_melt_fraction(
     impact_velocity: f64,
     melt_energy: f64,
 ) -> f64 {
-    if non_positive_or_nan(projectile_diameter)
-        || non_positive_or_nan(gravity)
-        || non_positive_or_nan(impact_velocity)
-        || non_positive_or_nan(melt_energy)
+    if not_positive_normal(projectile_diameter)
+        || not_positive_normal(gravity)
+        || not_positive_normal(impact_velocity)
+        || not_positive_normal(melt_energy)
     {
         return 0.0;
     }
@@ -30,7 +30,7 @@ pub fn abramov_melt_fraction(
 /// in large craters (Cintala & Grieve, 1998; Maxwell Z=3 maximum excavation depth `z_exc = 0.25 R_tc`).
 pub fn ejected_melt_fraction(melt_fraction: f64) -> f64 {
     let fm = melt_fraction.clamp(0.0, 1.0);
-    if non_positive_or_nan(fm) {
+    if not_positive_normal(fm) {
         return 0.0;
     }
     let rho_m = fm.cbrt();
@@ -96,7 +96,7 @@ pub fn maxwell_z_melt_u(ejected_melt_frac: f64) -> f64 {
 pub fn maxwell_z_streamtube_melt_fraction(u0: f64, u1: f64, u_m: f64) -> f64 {
     let a = u0.clamp(0.0, 1.0);
     let b = u1.clamp(0.0, 1.0);
-    if non_positive_or_nan(u_m) || a.is_nan() || b.is_nan() || b <= a {
+    if not_positive_normal(u_m) || a.is_nan() || b.is_nan() || b <= a {
         return 0.0;
     }
     if u_m >= 1.0 || b <= u_m {
@@ -225,10 +225,10 @@ pub fn minton_costello_secondary_lambda_with_params(
     scale_factor: f64,
     params: &SecondaryMixingParams,
 ) -> f64 {
-    if non_positive_or_nan(depth)
-        || non_positive_or_nan(delta_k)
-        || non_positive_or_nan(primary_diameter)
-        || non_positive_or_nan(scale_factor)
+    if not_positive_normal(depth)
+        || not_positive_normal(delta_k)
+        || not_positive_normal(primary_diameter)
+        || not_positive_normal(scale_factor)
     {
         return 0.0;
     }
@@ -284,7 +284,7 @@ impl PreparedSecondarySampler {
         min_depth: f64,
         params: &SecondaryMixingParams,
     ) -> Option<Self> {
-        if non_positive_or_nan(primary_diameter) || non_positive_or_nan(scale_factor) {
+        if not_positive_normal(primary_diameter) || not_positive_normal(scale_factor) {
             return None;
         }
         let ds_max = (params.max_frac * primary_diameter).max(2.0 * params.d_min);
@@ -299,7 +299,7 @@ impl PreparedSecondarySampler {
         let q_lo = z_lo / z_max;
         let taper_lo = (1.0 - 3.0 * q_lo * q_lo + 2.0 * q_lo * q_lo * q_lo).max(0.0);
         let lam_lo_per_dk = pref * taper_lo / (z_lo * z_lo);
-        if non_positive_or_nan(lam_lo_per_dk) {
+        if not_positive_normal(lam_lo_per_dk) {
             return None;
         }
         Some(Self {
@@ -312,7 +312,7 @@ impl PreparedSecondarySampler {
 
     #[inline]
     pub fn sample(&self, delta_k: f64, seed: u64, face_id: usize) -> f64 {
-        if non_positive_or_nan(delta_k) {
+        if not_positive_normal(delta_k) {
             return 0.0;
         }
         let face_seed = seed.wrapping_add(0xD1B5_4A32_D192_ED03)
@@ -779,7 +779,7 @@ pub(super) fn sample_lazy_poisson_depth(
         return None;
     }
     let delta_chron = chron_cursor - last_chron;
-    if non_positive_or_nan(delta_chron) {
+    if not_positive_normal(delta_chron) {
         return None;
     }
     let unit_lam = &unit_lambdas[bin_idx];
@@ -789,7 +789,7 @@ pub(super) fn sample_lazy_poisson_depth(
         return None;
     }
     let lam0 = unit_lam[0];
-    if non_positive_or_nan(lam0) {
+    if not_positive_normal(lam0) {
         return None;
     }
 
@@ -838,7 +838,7 @@ pub(super) fn sample_lazy_poisson_depth(
         } else {
             depths[lo]
         };
-        if non_positive_or_nan(z) {
+        if not_positive_normal(z) {
             return None;
         }
         if let Some(top) = col.layers.last()
@@ -860,7 +860,7 @@ pub(super) fn sample_lazy_poisson_depth(
             }
         }
         let z = depths[lo];
-        if non_positive_or_nan(z) {
+        if not_positive_normal(z) {
             return None;
         }
         if let Some(top) = col.layers.last()

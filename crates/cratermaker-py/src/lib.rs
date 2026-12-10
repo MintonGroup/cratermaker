@@ -110,6 +110,9 @@ mod cratermaker {
         const DEFAULT_CRITICAL_SLOPE_ANGLE: f64 =
             cratermaker_core::morphology::basicmoon::DEFAULT_CRITICAL_SLOPE_ANGLE;
         #[pymodule_export]
+        const DEFAULT_DIFFUSION_CRITICAL_SLOPE_ANGLE: f64 =
+            cratermaker_core::surface::DEFAULT_DIFFUSION_CRITICAL_SLOPE_ANGLE;
+        #[pymodule_export]
         const VALID_DIAMETER_MIN: f64 = cratermaker_core::morphology::basicmoon::VALID_DIAMETER_MIN;
         #[pymodule_export]
         const VALID_DIAMETER_MAX: f64 = cratermaker_core::morphology::basicmoon::VALID_DIAMETER_MAX;
