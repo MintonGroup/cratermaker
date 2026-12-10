@@ -1,0 +1,38 @@
+name: dependency_bounds
+
+on:
+  schedule:
+    # Weekly Monday check against minimum declared dependency bounds in pyproject.toml
+    - cron: "0 13 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python_lowest_bounds:
+    name: Python minimum dependency bounds (py3.12)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Fetch packaged data files from Git LFS
+        uses: ./.github/actions/lfs-pull
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+      - name: Create venv and install lowest-direct dependencies
+        run: |
+          uv venv --clear --python 3.12
+          uv pip install "maturin>=1.8,<2.0"
+          uv pip install --resolution lowest-direct --no-build-isolation-package cratermaker -e ".[tests]"
+      - name: Print resolved dependency versions
+        run: uv pip list
+      - name: Run offline test suite
+        env:
+          MPLBACKEND: Agg
+          PYVISTA_OFF_SCREEN: "true"
+        run: .venv/bin/pytest -m "not network"
