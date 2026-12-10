@@ -1,4 +1,5 @@
 import re
+
 from docutils.nodes import fully_normalize_name
 
 _FOOTNOTE_DEF_RE = re.compile(r"^(\s*)\.\.\s+\[#([A-Za-z0-9_.:+-]+)\]\s+")
