@@ -1379,6 +1379,51 @@ class TestRealMoon(unittest.TestCase):
                 )
                 sim.close()
 
+    def test_broken_power_law_degradation_free_parameters(self):
+        """All broken power-law and empirical calibration parameters on Morphology/Simulation scale degradation_function cleanly."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                sim_dir=f"{simdir}/base",
+                grid_level=3,
+                morphology="basicmoon",
+                fe=10.0,
+                deg_factor=1.0,
+                deg_rb=600.0,
+                deg_psi_1=2.0,
+                deg_psi_2=1.0,
+                deg_delta=0.5,
+                overwrite=True,
+                quiet=True,
+                save_actions=[],
+            )
+            m = sim.morphology
+            k_base_small = float(m.degradation_function(20.0))
+            k_base_large = float(m.degradation_function(2.0e5))
+
+            # Empirical deg_factor scales K_d linearly when deg_kd1 is not overridden
+            m.deg_factor = 2.5
+            self.assertAlmostEqual(float(m.degradation_function(20.0)) / k_base_small, 2.5, places=10)
+            self.assertAlmostEqual(float(m.degradation_function(2.0e5)) / k_base_large, 2.5, places=10)
+
+            # Unbroken power law when deg_psi_2 == deg_psi_1
+            m.deg_psi_1 = 2.0
+            m.deg_psi_2 = 2.0
+            slope_unbroken = np.log(m.degradation_function(2.0e5) / m.degradation_function(20.0)) / np.log(2.0e5 / 20.0)
+            self.assertAlmostEqual(float(slope_unbroken), 2.0, places=8)
+
+            # Custom broken power law slopes below and above custom deg_rb
+            m.deg_rb = 1500.0
+            m.deg_psi_1 = 2.15
+            m.deg_psi_2 = 0.85
+            m.deg_delta = 0.35
+            d_lo = np.array([1.0, 2.0])
+            d_hi = np.array([1.0e6, 2.0e6])
+            k_lo = m.degradation_function(d_lo)
+            k_hi = m.degradation_function(d_hi)
+            self.assertAlmostEqual(float(np.log(k_lo[1] / k_lo[0]) / np.log(2.0)), 2.15, places=4)
+            self.assertAlmostEqual(float(np.log(k_hi[1] / k_hi[0]) / np.log(2.0)), 0.85, places=4)
+            sim.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -39,15 +39,17 @@ pub const DEFAULT_DEGRADATION_FE: f64 = 20.0;
 /// Default scaling factor of the ejecta burial degradation, `k = ejecta_soften_factor * thickness^2`.
 pub const DEFAULT_EJECTA_SOFTEN_FACTOR: f64 = 1.50;
 
-/// Default breakpoint crater radius `r_b` (m) in the Minton et al. (2019) / Riedel et al. (2020) degradation law.
-pub const DEFAULT_DEG_RB: f64 = 0.5e3;
+/// Default breakpoint crater radius `r_b` (m) in the smoothly broken power-law degradation function.
+pub const DEFAULT_DEG_RB: f64 = 0.6e3;
 /// Default small-crater degradation exponent `psi_1` below `r_b`.
 pub const DEFAULT_DEG_PSI_1: f64 = 2.0;
-/// Default large-crater degradation exponent `psi_2` above `r_b`.
-pub const DEFAULT_DEG_PSI_2: f64 = 1.2;
+/// Default large-crater degradation exponent `psi_2` above `r_b`, calibrated to preserve highlands complex craters.
+pub const DEFAULT_DEG_PSI_2: f64 = 1.0;
 /// Default smoothness parameter `delta` of the broken power-law transition at `r_b`.
 pub const DEFAULT_DEG_DELTA: f64 = 0.5;
-/// Default normalized visibility degradation state `K_v(r_b) / r_b^2` at `r_b = 500 m` (Minton et al. 2019).
+/// Default empirical calibration multiplier on `K_{d,1}` accounting for diffusive rim expansion and clustered ray overkill.
+pub const DEFAULT_DEG_FACTOR: f64 = 1.70;
+/// Default normalized visibility degradation state `K_v(r_b) / r_b^2` from single-crater diffusion calibration.
 pub const DEFAULT_DEG_KV1: f64 = 0.211194928478787;
 /// Default unit-radius equilibrium cumulative coefficient `N_{eq,1}` (Minton et al. 2019).
 pub const DEFAULT_DEG_NEQ1: f64 = 0.0084;
@@ -71,6 +73,8 @@ pub struct DegradationParams {
     pub psi_2: f64,
     /// Transition smoothness width across `rb`.
     pub delta: f64,
+    /// Empirical calibration multiplier on `K_{d,1}` accounting for rim expansion and ray clustering.
+    pub factor: f64,
     /// Unit-radius visibility degradation state `K_{v,1}`.
     pub kv1: f64,
     /// Unit-radius equilibrium coefficient `N_{eq,1}`.
@@ -94,6 +98,7 @@ impl Default for DegradationParams {
             psi_1: DEFAULT_DEG_PSI_1,
             psi_2: DEFAULT_DEG_PSI_2,
             delta: DEFAULT_DEG_DELTA,
+            factor: DEFAULT_DEG_FACTOR,
             kv1: DEFAULT_DEG_KV1,
             neq1: DEFAULT_DEG_NEQ1,
             eta: DEFAULT_DEG_ETA,
@@ -127,6 +132,7 @@ impl DegradationParams {
                     "psi_1" | "deg_psi_1" => out.psi_1 = val,
                     "psi_2" | "deg_psi_2" => out.psi_2 = val,
                     "delta" | "deg_delta" => out.delta = val,
+                    "factor" | "deg_factor" => out.factor = val,
                     "kv1" | "deg_kv1" => out.kv1 = val,
                     "neq1" | "deg_neq1" => out.neq1 = val,
                     "eta" | "deg_eta" => out.eta = val,
@@ -178,6 +184,11 @@ impl DegradationParams {
             }
             return Ok(());
         }
+        if !(self.factor.is_finite() && self.factor > 0.0) {
+            return Err(CratermakerError::InvalidInput(
+                "deg_factor must be finite and positive".into(),
+            ));
+        }
         if !(self.kv1.is_finite() && self.kv1 > 0.0) {
             return Err(CratermakerError::InvalidInput(
                 "deg_kv1 must be finite and positive".into(),
@@ -218,7 +229,8 @@ impl DegradationParams {
         if let Some(kd1_val) = self.kd1 {
             kd1_val
         } else {
-            self.kv1
+            self.factor
+                * self.kv1
                 * (PI
                     * self.fe.powi(2)
                     * self.neq1

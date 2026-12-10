@@ -22,6 +22,39 @@ const HUANG17_N_THETA: usize = 2048;
 const HUANG17_N_RAD: usize = 256;
 /// Fractional radial half-width used to feather the Superformula ray edge smoothly on arbitrary meshes.
 const HUANG17_FEATHER_FRAC: f64 = 0.08;
+/// Fractional radial half-width used to feather each `Blevins25` ray tip smoothly around its nominal `length`.
+const BLEVINS25_TIP_FEATHER_FRAC: f64 = 0.18;
+/// Fractional outer annulus width over which `Blevins25` rays taper smoothly to zero at `r = rray`.
+const BLEVINS25_OUTER_TAPER_FRAC: f64 = 0.15;
+
+/// Smooth `C^2` radial weight in `[0, 1]` for a `Blevins25` ray of nominal extent `length` inside `rray`.
+#[inline]
+fn blevins25_ray_taper(r: f64, length: f64, rmin: f64, rray: f64) -> f64 {
+    if r >= rray {
+        return 0.0;
+    }
+    let outer_lo = (rray * (1.0 - BLEVINS25_OUTER_TAPER_FRAC)).max(rmin);
+    let outer_w = if r <= outer_lo || rray - outer_lo <= crate::VSMALL {
+        1.0
+    } else {
+        smootherstep((rray - r) / (rray - outer_lo)).clamp(0.0, 1.0)
+    };
+    if outer_w <= 0.0 {
+        return 0.0;
+    }
+
+    let dr = BLEVINS25_TIP_FEATHER_FRAC * length;
+    let r_lo = (length - dr).max(rmin);
+    let r_hi = (length + dr).min(rray);
+    let tip_w = if r <= r_lo || r_hi - r_lo <= crate::VSMALL {
+        if r <= r_hi { 1.0 } else { 0.0 }
+    } else if r >= r_hi {
+        0.0
+    } else {
+        smootherstep((r_hi - r) / (r_hi - r_lo)).clamp(0.0, 1.0)
+    };
+    outer_w * tip_w
+}
 
 /// Precomputed parameters for a single overlaid CTEM Gaussian ray pattern layer.
 struct RayPatternLayer {
@@ -88,17 +121,27 @@ fn ray_patterns_point_gaussian(
             continue;
         }
 
-        // Number of active rays at radius r (CTEM ejecta_ray_pattern_func.f90:64-69).
+        // Number of active rays at radius r: continuous for Blevins25 (eliminating concentric ring
+        // steps across layers) and integer staircase for historical Minton19 parity.
         let nraymax_p = nraymax_f.powf(ray_p);
         let tmp = nraymax_p - (nraymax_p - 1.0) * log_r_over_l1 / log_rray_over_l1;
-        let n = if tmp < 0.0 {
-            layer.nraymax
+        let n_eff = if gate_degradation_by_length {
+            let n_int = if tmp < 0.0 {
+                layer.nraymax
+            } else {
+                (tmp.powf(1.0 / ray_p).floor() as usize).clamp(1, layer.nraymax)
+            };
+            n_int as f64
+        } else if tmp <= 1.0 {
+            1.0
+        } else if r <= l1 || tmp >= nraymax_p {
+            nraymax_f
         } else {
-            (tmp.powf(1.0 / ray_p).floor() as usize).clamp(1, layer.nraymax)
+            tmp.powf(1.0 / ray_p).clamp(1.0, nraymax_f)
         };
 
         // Equation 39 of Minton et al. (2019): Gaussian peak normalization per active ray.
-        let a = TAU.sqrt() / (n as f64 * c * denom);
+        let a = TAU.sqrt() / (n_eff * c * denom);
         let inv_2c2 = 1.0 / (2.0 * c * c);
         let log_vsmall = crate::VSMALL.ln();
 
@@ -106,26 +149,30 @@ fn ray_patterns_point_gaussian(
         let mut diff_pat = 0.0;
 
         for ((&b, &length), &rpeak) in layer.thetari.iter().zip(&layer.lengths).zip(&layer.rpeaks) {
+            let tip_w = if gate_degradation_by_length {
+                if r <= length { 1.0 } else { 0.0 }
+            } else {
+                blevins25_ray_taper(r, length, rmin, rray)
+            };
+            if tip_w <= crate::VSMALL {
+                continue;
+            }
             let diff_b = (bearing - b).abs();
             let dbearing = diff_b.min(TAU - diff_b);
             let logval = -(dbearing * dbearing) * inv_2c2;
             if logval < log_vsmall {
                 continue;
             }
-            let gauss = logval.exp();
-            let in_ray_length = r <= length;
-            if in_ray_length {
-                ej_pat += a * gauss;
-            }
-            // Equation 42 of Minton et al. (2019): distal secondary-crater degradation intensity.
-            if (!gate_degradation_by_length || in_ray_length)
-                && rpeak > crate::VSMALL
-                && rtrans > 0.0
-            {
+            let w_gauss = tip_w * logval.exp();
+            ej_pat += a * w_gauss;
+
+            // Equation 42 of Minton et al. (2019): distal secondary-crater degradation intensity,
+            // modulated 1-to-1 by the ray's radial extent weight `tip_w`.
+            if rpeak > crate::VSMALL && rtrans > 0.0 {
                 let ratio_q = (rtrans / rpeak).powi(ray_q);
                 let f = layer.diff_scale * ratio_q * (inv_rayq * (1.0 - ratio_q)).exp();
                 if f > crate::VSMALL {
-                    diff_pat += f * gauss;
+                    diff_pat += f * w_gauss;
                 }
             }
         }
@@ -557,9 +604,17 @@ pub fn ray_patterns_with_params(
                 let az_gauss = TAU.sqrt() * c * erf(PI / (SQRT_2 * c));
                 let mut f_sum = 0.0;
                 for (&length, &rpeak) in layer.lengths.iter().zip(&layer.rpeaks) {
-                    if (!gate_degradation_by_length || r <= length) && rpeak > crate::VSMALL {
+                    if rpeak <= crate::VSMALL {
+                        continue;
+                    }
+                    let tip_w = if gate_degradation_by_length {
+                        if r <= length { 1.0 } else { 0.0 }
+                    } else {
+                        blevins25_ray_taper(r, length, rmin, rray)
+                    };
+                    if tip_w > crate::VSMALL {
                         let ratio_q = (rtrans / rpeak).powi(ray.q);
-                        let f = ratio_q * (inv_rayq * (1.0 - ratio_q)).exp();
+                        let f = tip_w * ratio_q * (inv_rayq * (1.0 - ratio_q)).exp();
                         if f > crate::VSMALL {
                             f_sum += f;
                         }

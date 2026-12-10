@@ -261,6 +261,7 @@ class basicmoon_bindings:
     DEFAULT_DEG_PSI_1: float
     DEFAULT_DEG_PSI_2: float
     DEFAULT_DEG_DELTA: float
+    DEFAULT_DEG_FACTOR: float
     DEFAULT_DEG_KV1: float
     DEFAULT_DEG_NEQ1: float
     DEFAULT_DEG_ETA: float

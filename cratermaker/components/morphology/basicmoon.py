@@ -593,6 +593,7 @@ class BasicMoonMorphology(Morphology):
         dorays: bool | None = None,
         do_rays: bool | None = None,
         fe: FloatLike | None = None,
+        deg_factor: FloatLike | None = None,
         deg_rb: FloatLike | None = None,
         deg_psi_1: FloatLike | None = None,
         deg_psi_2: FloatLike | None = None,
@@ -615,7 +616,7 @@ class BasicMoonMorphology(Morphology):
         rng_state: dict | None = None,
         **kwargs: Any,
     ):
-        """
+        r"""
         **Warning:** This object should not be instantiated directly. Instead, use the ``.maker()`` method.
 
         Parameters
@@ -629,6 +630,28 @@ class BasicMoonMorphology(Morphology):
             A flag to determine if the ray pattern should be used instead of the homogeneous ejecta blanket (alias: ``dorays``). Default is False.
         ray_model : {"Blevins25", "Minton19", "Huang17"}, optional
             Ray-system spatial modulation model used when ``do_rays=True``. Default is ``"Blevins25"``.
+        fe : float, optional
+            Distal degradation and ray extent factor in crater radii ``R``. Default is ``20.0``.
+        deg_factor : float, optional
+            Empirical calibration multiplier on $K_{d,1}$ accounting for diffusive rim-crest expansion and spatially
+            clustered ray degradation relative to Minton et al. (2019) Eq. 32. Default is ``1.70``.
+        deg_rb : float, optional
+            Breakpoint crater radius $r_b$ (m) in the smoothly broken power-law degradation function. Default is ``600.0``.
+        deg_psi_1 : float, optional
+            Small-crater degradation power-law slope $\psi_1$ below $r_b$. Default is ``2.0``.
+        deg_psi_2 : float, optional
+            Large-crater degradation power-law slope $\psi_2$ above $r_b$ (set equal to ``deg_psi_1`` for an unbroken power law).
+            Default is ``1.0``.
+        deg_delta : float, optional
+            Smoothing width $\Delta$ of the broken power-law transition across $r_b$. Default is ``0.5``.
+        deg_kv1 : float, optional
+            Calibrated single-crater visibility threshold $K_{v,1}$ in Minton et al. (2019) Eq. 32.
+        deg_neq1 : float, optional
+            Empirical mare equilibrium cumulative coefficient $N_{\mathrm{eq},1}$ in Minton et al. (2019) Eq. 32. Default is ``0.0084``.
+        deg_eta, deg_gamma, deg_beta : float, optional
+            Analytical equilibrium scaling exponents $(\eta, \gamma, \beta)$ in Minton et al. (2019) Eq. 32.
+        deg_kd1 : float or None, optional
+            Optional direct override for the small-crater degradation coefficient $K_{d,1}$.
         rng : cratermaker.Rng | None
             |rng|
         rng_seed : int, optional
@@ -647,6 +670,7 @@ class BasicMoonMorphology(Morphology):
         rays_val = do_rays if do_rays is not None else (dorays if dorays is not None else False)
         object.__setattr__(self, "_ejecta_truncation", None)
         object.__setattr__(self, "_fe", float(basicmoon_bindings.DEFAULT_DEGRADATION_FE))
+        object.__setattr__(self, "_deg_factor", float(getattr(basicmoon_bindings, "DEFAULT_DEG_FACTOR", 1.70)))
         object.__setattr__(self, "_deg_rb", float(basicmoon_bindings.DEFAULT_DEG_RB))
         object.__setattr__(self, "_deg_psi_1", float(basicmoon_bindings.DEFAULT_DEG_PSI_1))
         object.__setattr__(self, "_deg_psi_2", float(basicmoon_bindings.DEFAULT_DEG_PSI_2))
@@ -675,6 +699,7 @@ class BasicMoonMorphology(Morphology):
         model_nmax, model_npatt, model_reduction = self._default_ray_tuple(self._ray_model)
         for name, val in (
             ("fe", fe),
+            ("deg_factor", deg_factor),
             ("deg_rb", deg_rb),
             ("deg_psi_1", deg_psi_1),
             ("deg_psi_2", deg_psi_2),
@@ -1885,6 +1910,7 @@ class BasicMoonMorphology(Morphology):
     def _degradation_params_dict(self, fe: float | None = None) -> dict[str, float]:
         params = {
             "fe": float(self._fe if fe is None else fe),
+            "factor": float(self._deg_factor),
             "rb": float(self._deg_rb),
             "psi_1": float(self._deg_psi_1),
             "psi_2": float(self._deg_psi_2),
@@ -1953,6 +1979,21 @@ class BasicMoonMorphology(Morphology):
         if not (np.isfinite(val) and val > 1.0):
             raise ValueError("fe must be finite and greater than 1.0")
         self._fe = val
+        self._invalidate_subpixel_cache()
+
+    @parameter
+    def deg_factor(self) -> float:
+        """Empirical calibration multiplier on $K_{d,1}$ accounting for diffusive rim expansion and clustered ray overkill."""
+        return self._deg_factor
+
+    @deg_factor.setter
+    def deg_factor(self, value: FloatLike) -> None:
+        if not isinstance(value, FloatLike) or isinstance(value, bool):
+            raise TypeError("deg_factor must be a numeric value")
+        val = float(value)
+        if not (np.isfinite(val) and val > 0.0):
+            raise ValueError("deg_factor must be finite and positive")
+        self._deg_factor = val
         self._invalidate_subpixel_cache()
 
     @parameter

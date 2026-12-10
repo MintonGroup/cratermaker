@@ -25,7 +25,7 @@ Simulating the equilibrium size-frequency distribution of small craters in the l
 
 This example demonstrates how the classic equilibrium size-frequency distribution observed in sub-kilometer craters develops in a lunar mare over 3.54 Gyr, reproducing the behavior shown in Minton et al. (2019) Supplemental Movies S11 and S12.
 
-At small diameters, cumulative crater density climbs along the production function until distal ejecta burial, secondary-crater ray degradation, and direct cookie-cutting balance fresh crater production along the :math:`N_{>D} \propto D^{-2}` empirical lunar mare equilibrium curve (:math:`n_{\mathrm{eq},1} = 0.0084`). Craters are emplaced using the narrow Gaussian ray model of Minton et al. (2019) (``ray_model="Minton19"``), where individual ray passages from larger regional impacts produce characteristic sawtooth excursions below the equilibrium curve followed by recovery along the production slope.
+At small diameters, cumulative crater density climbs along the production function until distal ejecta burial, secondary-crater ray degradation, and direct cookie-cutting balance fresh crater production along the :math:`N_{>D} \propto D^{-2}` empirical lunar mare equilibrium curve (:math:`n_{\mathrm{eq},1} = 0.0084`). Craters are emplaced with distal extent :math:`f_e = 10` crater radii using Cratermaker's default layered Gaussian ray model of Blevins et al. (2025) (``ray_model="Blevins25"``) with smoothed radial ray tips, where ray passages from larger regional impacts produce characteristic sawtooth excursions below the equilibrium curve followed by recovery along the production slope.
 
 To keep the :math:`1\text{ km}`-wide mare counting unit representative of an un-obliterated mare patch, we configure four nested tiers of :py:attr:`~cratermaker.core.simulation.Simulation.protected_zones`:
 
@@ -37,8 +37,9 @@ To keep the :math:`1\text{ km}`-wide mare counting unit representative of an un-
 References
 ----------
 .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
+.. [#] Blevins, A.M., Minton, D.A., Huang, Y.-H., Du, J., Tremblay, M.M., Fassett, C.I., 2025. Apollo Impact Melts Record a Rapidly Declining Impact Rate in the Late Imbrian. Journal of Geophysical Research: Planets 130, e2024JE008722. `doi:10.1029/2024JE008722 <https://doi.org/10.1029/2024JE008722>`_
 
-.. GENERATED FROM PYTHON SOURCE LINES 22-121
+.. GENERATED FROM PYTHON SOURCE LINES 23-123
 
 
 
@@ -60,7 +61,7 @@ References
     Radius of local region: 500.0 m
     Local region pixel size: 2.000 m
     Generated 196321 points in the local region.
-    Generated 46099 points in the superdomain region.
+    Generated 46225 points in the superdomain region.
 
 
 
@@ -88,7 +89,8 @@ References
         sim_dir="simdata-5_3",
         resolution=2.0,
         local_radius=500.0,
-        ray_model="Minton19",
+        largest_crater=150.0e3,
+        fe=10.0,
         seed=32210964,
         save_observed=True,
         save_emplaced=True,
@@ -174,7 +176,7 @@ References
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (24 minutes 49.669 seconds)
+   **Total running time of the script:** (48 minutes 50.645 seconds)
 
 
 .. _sphx_glr_download_auto_examples_05-counting_5.3-mare-in-equilibrium.py:

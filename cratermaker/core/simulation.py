@@ -70,6 +70,7 @@ def _collect_valid_kwargs(*objects: Any) -> set[str]:
         "do_rays",
         "dorays",
         "fe",
+        "deg_factor",
         "deg_rb",
         "deg_psi_1",
         "deg_psi_2",

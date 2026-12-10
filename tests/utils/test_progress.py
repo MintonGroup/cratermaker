@@ -74,7 +74,8 @@ def test_non_tty_batch_mode_emits_plain_interval_summaries_without_ansi(tmp_path
     env = {k: v for k, v in os.environ.items() if k not in ("CRATERMAKER_NO_PROGRESS", "TQDM_DISABLE", "PYVISTA_BUILDING_GALLERY")}
     env.setdefault("MPLCONFIGDIR", str(tmp_path / "mpl"))
     proc = subprocess.run(
-        [sys.executable, "-c", script],
+        [sys.executable, "-P", "-c", script],
+        cwd=tmp_path,
         capture_output=True,
         text=True,
         env=env,
@@ -99,7 +100,14 @@ def test_quiet_and_env_disable_suppress_all_progress(tmp_path: Path) -> None:
     )
     env = dict(os.environ)
     env.setdefault("MPLCONFIGDIR", str(tmp_path / "mpl"))
-    proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=env, check=True)
+    proc = subprocess.run(
+        [sys.executable, "-P", "-c", script],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+    )
     assert proc.stdout.strip() == "DONE_OK"
     assert "[Interval" not in proc.stderr
 
@@ -140,7 +148,8 @@ def test_real_pty_simulation_run_with_live_ioctl_resize_and_save_actions(tmp_pat
         env.setdefault("MPLCONFIGDIR", str(tmp_path / "mpl"))
 
         proc = subprocess.Popen(
-            [sys.executable, "-c", script],
+            [sys.executable, "-P", "-c", script],
+            cwd=tmp_path,
             stdin=slave_fd,
             stdout=slave_fd,
             stderr=slave_fd,
@@ -215,7 +224,8 @@ def test_sigint_interrupts_native_populate_mid_interval(tmp_path: Path) -> None:
     env.setdefault("MPLCONFIGDIR", str(tmp_path / "mpl"))
 
     proc = subprocess.Popen(
-        [sys.executable, "-c", script],
+        [sys.executable, "-P", "-c", script],
+        cwd=tmp_path,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,

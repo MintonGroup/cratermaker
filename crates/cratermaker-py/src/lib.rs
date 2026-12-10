@@ -128,6 +128,8 @@ mod cratermaker {
         #[pymodule_export]
         const DEFAULT_DEG_DELTA: f64 = cratermaker_core::morphology::basicmoon::DEFAULT_DEG_DELTA;
         #[pymodule_export]
+        const DEFAULT_DEG_FACTOR: f64 = cratermaker_core::morphology::basicmoon::DEFAULT_DEG_FACTOR;
+        #[pymodule_export]
         const DEFAULT_DEG_KV1: f64 = cratermaker_core::morphology::basicmoon::DEFAULT_DEG_KV1;
         #[pymodule_export]
         const DEFAULT_DEG_NEQ1: f64 = cratermaker_core::morphology::basicmoon::DEFAULT_DEG_NEQ1;

@@ -940,6 +940,7 @@ pub struct MorphologyConfig {
     pub ejecta_soften_factor: f64,
     pub critical_slope_angle_deg: f64,
     pub fe: f64,
+    pub deg_factor: f64,
     pub deg_rb: f64,
     pub deg_psi_1: f64,
     pub deg_psi_2: f64,
@@ -949,6 +950,7 @@ pub struct MorphologyConfig {
     pub deg_eta: f64,
     pub deg_gamma: f64,
     pub deg_beta: f64,
+    pub deg_kd1: Option<f64>,
     pub ray_model: RayModel,
     pub ray_nmax: usize,
     pub ray_npatt: usize,
@@ -974,6 +976,7 @@ impl Default for MorphologyConfig {
             ejecta_soften_factor: DEFAULT_EJECTA_SOFTEN_FACTOR,
             critical_slope_angle_deg: DEFAULT_CRITICAL_SLOPE_ANGLE,
             fe: deg.fe,
+            deg_factor: deg.factor,
             deg_rb: deg.rb,
             deg_psi_1: deg.psi_1,
             deg_psi_2: deg.psi_2,
@@ -983,6 +986,7 @@ impl Default for MorphologyConfig {
             deg_eta: deg.eta,
             deg_gamma: deg.gamma,
             deg_beta: deg.beta,
+            deg_kd1: deg.kd1,
             ray_model: ray.model,
             ray_nmax: ray.nmax,
             ray_npatt: ray.npatt,
@@ -1005,12 +1009,13 @@ impl MorphologyConfig {
             psi_1: self.deg_psi_1,
             psi_2: self.deg_psi_2,
             delta: self.deg_delta,
+            factor: self.deg_factor,
             kv1: self.deg_kv1,
             neq1: self.deg_neq1,
             eta: self.deg_eta,
             gamma: self.deg_gamma,
             beta: self.deg_beta,
-            kd1: None,
+            kd1: self.deg_kd1,
         }
     }
 
@@ -2031,6 +2036,9 @@ impl SimulationConfig {
             if let Some(v) = yaml_f64(mc, "fe") {
                 cfg.morphology.fe = v;
             }
+            if let Some(v) = yaml_f64(mc, "deg_factor") {
+                cfg.morphology.deg_factor = v;
+            }
             if let Some(v) = yaml_f64(mc, "deg_rb") {
                 cfg.morphology.deg_rb = v;
             }
@@ -2057,6 +2065,11 @@ impl SimulationConfig {
             }
             if let Some(v) = yaml_f64(mc, "deg_beta") {
                 cfg.morphology.deg_beta = v;
+            }
+            if let Some(v) = yaml_f64(mc, "deg_kd1") {
+                cfg.morphology.deg_kd1 = Some(v);
+            } else if matches!(yaml_map_get(mc, "deg_kd1"), Some(Yaml::Null)) {
+                cfg.morphology.deg_kd1 = None;
             }
             if let Some(v) = yaml_str(mc, "ray_model") {
                 let rm = RayModel::parse(&v)?;
@@ -2176,7 +2189,11 @@ impl SimulationConfig {
         yaml_put_f64(&mut morph_cfg, "deg_beta", self.morphology.deg_beta);
         yaml_put_f64(&mut morph_cfg, "deg_delta", self.morphology.deg_delta);
         yaml_put_f64(&mut morph_cfg, "deg_eta", self.morphology.deg_eta);
+        yaml_put_f64(&mut morph_cfg, "deg_factor", self.morphology.deg_factor);
         yaml_put_f64(&mut morph_cfg, "deg_gamma", self.morphology.deg_gamma);
+        if let Some(kd1) = self.morphology.deg_kd1 {
+            yaml_put_f64(&mut morph_cfg, "deg_kd1", kd1);
+        }
         yaml_put_f64(&mut morph_cfg, "deg_kv1", self.morphology.deg_kv1);
         yaml_put_f64(&mut morph_cfg, "deg_neq1", self.morphology.deg_neq1);
         yaml_put_f64(&mut morph_cfg, "deg_psi_1", self.morphology.deg_psi_1);
@@ -3115,6 +3132,7 @@ mod tests {
                 ejecta_soften_factor: 0.65,
                 critical_slope_angle_deg: 29.5,
                 fe: 75.0,
+                deg_factor: 1.45,
                 deg_rb: 1200.0,
                 deg_psi_1: 1.8,
                 deg_psi_2: 2.1,
@@ -3124,6 +3142,7 @@ mod tests {
                 deg_eta: 1.9,
                 deg_gamma: 2.35,
                 deg_beta: 1.75,
+                deg_kd1: Some(2.5e-3),
                 ray_model: RayModel::Minton19,
                 ray_nmax: 24,
                 ray_npatt: 12,
