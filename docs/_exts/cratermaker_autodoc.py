@@ -1,3 +1,88 @@
+import re
+from docutils.nodes import fully_normalize_name
+
+_FOOTNOTE_DEF_RE = re.compile(r"^(\s*)\.\.\s+\[#([A-Za-z0-9_.:+-]+)\]\s+")
+
+
+def reset_page_footnotes(app, docname, source):
+    """Track named footnote definitions already present on each Sphinx document so autodoc never emits duplicates."""
+    seen = getattr(app.env, "_cm_seen_footnotes", None)
+    if seen is None:
+        seen = {}
+        app.env._cm_seen_footnotes = seen
+    doc_seen = set()
+    if source:
+        for m in _FOOTNOTE_DEF_RE.finditer(source[0]):
+            doc_seen.add(fully_normalize_name(m.group(2)))
+    seen[docname] = doc_seen
+
+
+def deduplicate_docstring_footnotes(app, what, name, obj, options, lines):
+    """Deduplicate repeated ``.. [#key]`` definitions across multiple autodoc members rendered on the same page."""
+    docname = getattr(app.env, "docname", None)
+    if not docname or not lines:
+        return
+    seen = getattr(app.env, "_cm_seen_footnotes", None)
+    if seen is None:
+        seen = {}
+        app.env._cm_seen_footnotes = seen
+    doc_seen = seen.setdefault(docname, set())
+
+    out = []
+    i = 0
+    n = len(lines)
+    removed_any = False
+    while i < n:
+        m = _FOOTNOTE_DEF_RE.match(lines[i])
+        if m:
+            base_indent = len(m.group(1))
+            norm_key = fully_normalize_name(m.group(2))
+            j = i + 1
+            while j < n:
+                stripped = lines[j].strip()
+                if stripped == "":
+                    # Peek ahead: only include blank line if followed by an indented continuation line
+                    k = j + 1
+                    while k < n and lines[k].strip() == "":
+                        k += 1
+                    if k < n and (len(lines[k]) - len(lines[k].lstrip())) > base_indent and not _FOOTNOTE_DEF_RE.match(lines[k]):
+                        j = k + 1
+                        continue
+                    break
+                if (len(lines[j]) - len(lines[j].lstrip())) > base_indent and not _FOOTNOTE_DEF_RE.match(lines[j]):
+                    j += 1
+                else:
+                    break
+            if norm_key in doc_seen:
+                removed_any = True
+            else:
+                doc_seen.add(norm_key)
+                out.extend(lines[i:j])
+            i = j
+            continue
+        out.append(lines[i])
+        i += 1
+
+    if removed_any:
+        # Strip any `.. rubric:: References` section left empty after deduplicating all of its footnotes
+        cleaned = []
+        idx = 0
+        m_len = len(out)
+        while idx < m_len:
+            if out[idx].strip() == ".. rubric:: References":
+                look = idx + 1
+                while look < m_len and out[look].strip() == "":
+                    look += 1
+                if look >= m_len or out[look].strip().startswith(".. rubric::"):
+                    idx = look
+                    continue
+            cleaned.append(out[idx])
+            idx += 1
+        lines[:] = cleaned
+    else:
+        lines[:] = out
+
+
 def process_component_docstring(app, what, name, obj, options, lines):
     from cratermaker.components.counting import Counting
     from cratermaker.components.morphology import Morphology
@@ -43,5 +128,7 @@ def strip_private_mixins(app, name, obj, options, bases):
 
 
 def setup(app):
+    app.connect("source-read", reset_page_footnotes)
     app.connect("autodoc-process-docstring", process_component_docstring)
+    app.connect("autodoc-process-docstring", deduplicate_docstring_footnotes, priority=600)
     app.connect("autodoc-process-bases", strip_private_mixins)

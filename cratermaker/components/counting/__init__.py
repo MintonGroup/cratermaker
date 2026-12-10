@@ -522,7 +522,7 @@ class Counting(_CountingStorageMixin, _CountingExportMixin, _CountingPlotMixin, 
 
     def tally(self, region: LocalSurface | None = None, quiet: bool = False, **kwargs: Any) -> None:
         """
-        Tally the craters on the surface using the method of Minton et al. (2019) [#]_.
+        Tally the craters on the surface using the method of Minton et al. (2019) [#minton_equilibrium_2019]_.
 
         Parameters
         ----------
@@ -535,7 +535,7 @@ class Counting(_CountingStorageMixin, _CountingExportMixin, _CountingPlotMixin, 
 
         References
         ----------
-        .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
+        .. [#minton_equilibrium_2019] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
 
         """
         from cratermaker.components.surface import LocalSurface, Surface
@@ -854,7 +854,7 @@ def csfd_geometric_saturation(diameter: FloatLike | ArrayLike) -> FloatLike | Ar
     """
     Calculate the cumulative number of craters at geometric saturation for a given diameter.
 
-    We use the definition of geometric saturation from Melosh (1989) [#]_.
+    We use the definition of geometric saturation from Melosh (1989) [#melosh_craterbook_1989]_.
 
     Parameters
     ----------
@@ -868,7 +868,7 @@ def csfd_geometric_saturation(diameter: FloatLike | ArrayLike) -> FloatLike | Ar
 
     References
     ----------
-    .. [#] Melosh, H.J., 1989. Impact Cratering: A Geologic Process. Oxford University Press, New York. `ADS <https://ui.adsabs.harvard.edu/abs/1989icgp.book.....M/abstract>`_
+    .. [#melosh_craterbook_1989] Melosh, H.J., 1989. Impact Cratering: A Geologic Process. Oxford University Press, New York. `ADS <https://ui.adsabs.harvard.edu/abs/1989icgp.book.....M/abstract>`_
 
     """
     from cratermaker.utils.sfd_utils import geometric_saturation_sfd
@@ -887,7 +887,7 @@ def csfd_equilibrium(diameter: FloatLike | ArrayLike, f_geometric: float | str =
         The diameter(s) for which to calculate the cumulative number of craters at equilibrium.
     f_geometric : float or str, optional
         Either a named equilibrium preset (default ``"minton2019"`` -> ``0.0218``) or a float fraction
-        of geometric saturation (Minton et al., 2019 [#]_).
+        of geometric saturation (Minton et al., 2019 [#minton_equilibrium_2019]_).
 
     Returns
     -------
@@ -896,7 +896,7 @@ def csfd_equilibrium(diameter: FloatLike | ArrayLike, f_geometric: float | str =
 
     References
     ----------
-    .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
+    .. [#minton_equilibrium_2019] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
 
     """
     from cratermaker.utils.sfd_utils import equilibrium_sfd

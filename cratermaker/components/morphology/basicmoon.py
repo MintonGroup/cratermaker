@@ -1836,7 +1836,7 @@ class BasicMoonMorphology(Morphology):
         """
         Computes the degradation function, which defines the topographic degradation that each crater contributes to the surface.
 
-        This function implements a combination of the model by Minton et al. (2019) [#bmm_m19]_ for small craters and Riedel et al. (2020) [#bmm_r20]_ for large craters. It is currently not well-constrained, so may change in the future.
+        This function implements a combination of the model by Minton et al. (2019) [#minton_equilibrium_2019]_ for small craters and Riedel et al. (2020) [#riedel_degradation_2020]_ for large craters. It is currently not well-constrained, so may change in the future.
 
         Parameters
         ----------
@@ -1853,8 +1853,8 @@ class BasicMoonMorphology(Morphology):
 
         References
         ----------
-        .. [#bmm_m19] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
-        .. [#bmm_r20] Riedel, C., Minton, D.A., Michael, G., Orgel, C., van der Bogert, C.H., Hiesinger, H., 2020. Degradation of Small Simple and Large Complex Lunar Craters: Not a Simple Scale Dependence. Journal of Geophysical Research: Planets 125, e2019JE006273. `doi:10.1029/2019JE006273 <https://doi.org/10.1029/2019JE006273>`_
+        .. [#minton_equilibrium_2019] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
+        .. [#riedel_degradation_2020] Riedel, C., Minton, D.A., Michael, G., Orgel, C., van der Bogert, C.H., Hiesinger, H., 2020. Degradation of Small Simple and Large Complex Lunar Craters: Not a Simple Scale Dependence. Journal of Geophysical Research: Planets 125, e2019JE006273. `doi:10.1029/2019JE006273 <https://doi.org/10.1029/2019JE006273>`_
         """
         fe_val = float(self.fe if fe is None else fe)
         deg_params = self._degradation_params_dict(fe=fe_val)
@@ -1964,7 +1964,7 @@ class BasicMoonMorphology(Morphology):
     @parameter
     def fe(self) -> float:
         """
-        Distal degradation and ray extent factor (in crater radii ``R``, Minton et al. 2019 [#bmm_m19]_).
+        Distal degradation and ray extent factor (in crater radii ``R``, Minton et al. 2019 [#minton_equilibrium_2019]_).
 
         Controls the outer extent of rays and distal degradation, the normalization of ``ray_patterns``,
         ``degradation_function``, subpixel degradation quadrature, and ``HiResLocalSurface`` superdomain sizing.
@@ -1998,7 +1998,7 @@ class BasicMoonMorphology(Morphology):
 
     @parameter
     def deg_rb(self) -> float:
-        """Breakpoint radius $r_b$ (m) between mare-scale and highlands-scale degradation power laws."""
+        """Breakpoint radius $r_b$ (m) between mare-scale (Minton et al., 2019 [#minton_equilibrium_2019]_) and highlands-scale (Riedel et al., 2020 [#riedel_degradation_2020]_) degradation power laws."""
         return self._deg_rb
 
     @deg_rb.setter
@@ -2058,7 +2058,7 @@ class BasicMoonMorphology(Morphology):
 
     @parameter
     def deg_kv1(self) -> float:
-        """Calibrated visibility threshold coefficient $K_{v,1}$ in Minton et al. (2019) [#bmm_m19]_ Eq. 32."""
+        """Calibrated visibility threshold coefficient $K_{v,1}$ in Minton et al. (2019) [#minton_equilibrium_2019]_ Eq. 32."""
         return self._deg_kv1
 
     @deg_kv1.setter
@@ -2073,7 +2073,7 @@ class BasicMoonMorphology(Morphology):
 
     @parameter
     def deg_neq1(self) -> float:
-        """Mare equilibrium density normalization $N_{eq,1}$ in Minton et al. (2019) [#bmm_m19]_ Eq. 32."""
+        """Mare equilibrium density normalization $N_{eq,1}$ in Minton et al. (2019) [#minton_equilibrium_2019]_ Eq. 32."""
         return self._deg_neq1
 
     @deg_neq1.setter
@@ -2088,7 +2088,7 @@ class BasicMoonMorphology(Morphology):
 
     @parameter
     def deg_eta(self) -> float:
-        r"""Production function slope $\eta$ in Minton et al. (2019) [#bmm_m19]_ Eq. 32."""
+        r"""Production function slope $\eta$ in Minton et al. (2019) [#minton_equilibrium_2019]_ Eq. 32."""
         return self._deg_eta
 
     @deg_eta.setter
@@ -2103,7 +2103,7 @@ class BasicMoonMorphology(Morphology):
 
     @parameter
     def deg_gamma(self) -> float:
-        r"""Visibility power-law exponent $\gamma$ in Minton et al. (2019) [#bmm_m19]_ Eq. 32."""
+        r"""Visibility power-law exponent $\gamma$ in Minton et al. (2019) [#minton_equilibrium_2019]_ Eq. 32."""
         return self._deg_gamma
 
     @deg_gamma.setter
@@ -2118,7 +2118,7 @@ class BasicMoonMorphology(Morphology):
 
     @parameter
     def deg_beta(self) -> float:
-        r"""Crater-to-degradation scaling exponent $\beta$ in Minton et al. (2019) [#bmm_m19]_ Eq. 32."""
+        r"""Crater-to-degradation scaling exponent $\beta$ in Minton et al. (2019) [#minton_equilibrium_2019]_ Eq. 32."""
         return self._deg_beta
 
     @deg_beta.setter
@@ -2133,10 +2133,10 @@ class BasicMoonMorphology(Morphology):
 
     @parameter
     def deg_kd1(self) -> float:
-        r"""Small-crater degradation coefficient $K_{d,1}$ (Minton et al. 2019 [#bmm_m19]_ Eq. 11 & Eq. 32).
+        r"""Small-crater degradation coefficient $K_{d,1}$ (Minton et al. 2019 [#minton_equilibrium_2019]_ Eq. 11 & Eq. 32).
 
         If not explicitly set (or reset to ``None``), computed dynamically from
-        ``(deg_kv1, fe, deg_neq1, deg_eta, deg_gamma, deg_beta)`` via Minton et al. (2019) Eq. 32.
+        ``(deg_kv1, fe, deg_neq1, deg_eta, deg_gamma, deg_beta)`` via Minton et al. (2019) [#minton_equilibrium_2019]_ Eq. 32.
         When set explicitly (e.g., ``3.127e-3`` for Ray Model 2 with ``fe=10`` in Fig. 18),
         overrides Eq. 32 directly so $K_d(r) \to K_{d,1} r^{\psi_1}$ as $r \to 0$.
         """
@@ -2179,9 +2179,16 @@ class BasicMoonMorphology(Morphology):
 
         Supported options:
 
-        - ``"Blevins25"`` (default): Layered narrow Gaussian ray model from Blevins et al. (2025).
-        - ``"Minton19"``: Single-layer narrow Gaussian ray model ("Ray Model 2") from Minton et al. (2019).
-        - ``"Huang17"``: Gielis (2003) Superformula spike and flowery ray model from Huang et al. (2017).
+        - ``"Blevins25"`` (default): Layered narrow Gaussian ray model from Blevins et al. (2025) [#blevins_apollo_2025]_.
+        - ``"Minton19"``: Single-layer narrow Gaussian ray model ("Ray Model 2") from Minton et al. (2019) [#minton_equilibrium_2019]_.
+        - ``"Huang17"``: Gielis (2003) [#gielis_generic_2003]_ Superformula spike and flowery ray model from Huang et al. (2017) [#huang_heterogeneous_2017]_.
+
+        References
+        ----------
+        .. [#blevins_apollo_2025] Blevins, A.M., Minton, D.A., Huang, Y.-H., Du, J., Tremblay, M.M., Fassett, C.I., 2025. Apollo Impact Melts Record a Rapidly Declining Impact Rate in the Late Imbrian. Journal of Geophysical Research: Planets 130, e2024JE008722. `doi:10.1029/2024JE008722 <https://doi.org/10.1029/2024JE008722>`_
+        .. [#minton_equilibrium_2019] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
+        .. [#gielis_generic_2003] Gielis, J., 2003. A generic geometric transformation that unifies a wide range of natural and abstract shapes. American Journal of Botany 90, 333-338. `doi:10.3732/ajb.90.3.333 <https://doi.org/10.3732/ajb.90.3.333>`_
+        .. [#huang_heterogeneous_2017] Huang, Y.-H., Minton, D.A., Hirabayashi, M., Elliott, J.R., Richardson, J.E., Fassett, C.I., Zellner, N.E.B., 2017. Heterogeneous impact transport on the Moon. Journal of Geophysical Research: Planets 122, 1158-1180. `doi:10.1002/2016JE005160 <https://doi.org/10.1002/2016JE005160>`_
         """
         return self._ray_model
 
@@ -2206,11 +2213,12 @@ class BasicMoonMorphology(Morphology):
     @parameter
     def ray_nmax(self) -> int:
         """
-        Ray count parameter for ``"Blevins25"`` (`5` by default) or ``"Minton19"`` (`16` by default).
+        Ray count parameter for ``"Blevins25"`` (`5` by default; Blevins et al., 2025 [#blevins_apollo_2025]_) or ``"Minton19"`` (`16` by default; Minton et al., 2019 [#minton_equilibrium_2019]_).
 
         References
         ----------
-        .. [#] Blevins, A.M., Minton, D.A., Huang, Y.H., Du, J., Tremblay, M.M., Fassett, C.I., 2025. Apollo Impact Melts Record a Rapidly Declining Impact Rate in the Late Imbrian. Journal of Geophysical Research: Planets 130, e2024JE008722. `doi:10.1029/2024JE008722 <https://doi.org/10.1029/2024JE008722>`_
+        .. [#blevins_apollo_2025] Blevins, A.M., Minton, D.A., Huang, Y.H., Du, J., Tremblay, M.M., Fassett, C.I., 2025. Apollo Impact Melts Record a Rapidly Declining Impact Rate in the Late Imbrian. Journal of Geophysical Research: Planets 130, e2024JE008722. `doi:10.1029/2024JE008722 <https://doi.org/10.1029/2024JE008722>`_
+        .. [#minton_equilibrium_2019] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
         """
         return self._ray_nmax
 
@@ -2270,7 +2278,7 @@ class BasicMoonMorphology(Morphology):
 
     @parameter
     def ray_q(self) -> int:
-        """Distal degradation radial rise exponent $q$ in Minton et al. (2019) [#bmm_m19]_ Eq. 42."""
+        """Distal degradation radial rise exponent $q$ in Minton et al. (2019) [#minton_equilibrium_2019]_ Eq. 42."""
         return self._ray_q
 
     @ray_q.setter

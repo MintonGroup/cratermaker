@@ -23,7 +23,7 @@ class DataSurface(HiResLocalSurface):
     """
     A Surface subclass that generates a local region using DEM data.
 
-    Currently implements only lunar LOLA data from the PDS. Other data sources may be added in the future.
+    Currently implements automatic lunar LOLA (Smith et al., 2010 [#smith_initial_2010]_) and SLDEM2015 (Barker et al., 2016 [#barker_new_2016]_) DEM selection from the NASA PDS, as well as arbitrary user-supplied raster files or URLs.
 
     Parameters
     ----------
@@ -61,7 +61,12 @@ class DataSurface(HiResLocalSurface):
 
     Notes
     -----
-    Currently this only uses LOLA DEM data for the Moon.
+    Automatic DEM selection without explicit ``dem_file_list`` currently supports the Moon using LOLA [#smith_initial_2010]_ and SLDEM2015 [#barker_new_2016]_ products.
+
+    References
+    ----------
+    .. [#smith_initial_2010] Smith, D.E., Zuber, M.T., Neumann, G.A., Lemoine, F.G., Mazarico, E., Torrence, M.H., McGarry, J.F., Rowlands, D.D., Head, J.W., Duxbury, T.H., Aharonson, O., Lucey, P.G., Robinson, M.S., Barnouin, O.S., Cavanaugh, J.F., Sun, X., Liiva, P., Mao, D.-d., Smith, J.C., Bartels, A.E., 2010. Initial observations from the Lunar Orbiter Laser Altimeter (LOLA). Geophysical Research Letters 37, L18204. `doi:10.1029/2010GL043751 <https://doi.org/10.1029/2010GL043751>`_
+    .. [#barker_new_2016] Barker, M.K., Mazarico, E., Neumann, G.A., Zuber, M.T., Haruyama, J., Smith, D.E., 2016. A new lunar digital elevation model from the Lunar Orbiter Laser Altimeter and SELENE Terrain Camera. Icarus 273, 346-355. `doi:10.1016/j.icarus.2015.07.039 <https://doi.org/10.1016/j.icarus.2015.07.039>`_
 
     """
 

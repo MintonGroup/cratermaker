@@ -1,34 +1,33 @@
-"""
+r"""
 Depth vs diameter of fresh lunar craters
 ========================================
 
 .. rubric:: By David Minton
 
-This example shows the initial depth-to-diameter ratio of fresh lunar craters in Cratermaker, and compares them with measurements from the literature.
+This example shows the initial rim-to-floor depth and depth-to-diameter ratio of fresh lunar craters in Cratermaker across five orders of magnitude in diameter, and compares them with measurements from the literature.
 
 Sources
 -------
 
-- The model for the rim floor elevations as a function of crater diameter for large craters (diameters larger than ~5km), including their scatter, is taken from Pike (1977) [#]_
-- For small craters (diameters smaller than ~5km), the depth-to-diameter model is taken as a weighted average between two models: 1) A modified version of the profile function given in Fassett and Thomson (2014) [#]_, which takes depth as a variable quantity. 2) The suite of profile functions given in Yang et al. (2021) [#]_. The weighting factor is set such that for craters larger than 5 km, all craters use the Fassett and Thomson profile, and all craters smaller than 50 m use one of the Yang et al. profiles (chosen at random for diameters less than 180 m, otherwise the "normal" version is used). In between, the weighting of the FT14 to Y21 profile models (and their depth) is chosen from a weighted gaussian function that biases the profiles to the shallower Y21 model for small craters and to the deeper FT14 model for large craters within the range.
-- Measurements of depth-to-diameter values for fresh craters are drawn from Pike (1974) [#]_, Stopar et al. (2017) [#]_ (only the Class A craters), and Hoover et al. (2024) [#]_.
-
+- **Simple and complex crater baseline morphometry**: Floor depth and rim height (along with rim width, floor radius, wall curvature, and floor blend) are sampled from heteroskedastic quadratic-in-:math:`\ln D` size relations fitted to the ringless baseline profiles of a curated catalog of fresh lunar craters across simple (:math:`114\text{ m} \le D \le 16.0\text{ km}`) and non-simple (transitional and complex, :math:`12.1\text{ km} \le D \le 138.2\text{ km}`) regimes, building on the fresh lunar crater spectral morphometry dataset of Du et al. (2024, 2025) [#du_spectral_2024]_ [#du_spectral_2025]_. Intrinsic crater-to-crater scatter (modeled as normal or lognormal) is separated from measurement and local terrain-roughness uncertainty, including correlated scatter between rim height and floor depth (:math:`r \approx -0.50` for simple craters on smooth terrain and :math:`r \approx +0.73` for transitional and complex craters). Below :math:`114\text{ m}`, baseline profiles extrapolate by geometric similarity (:math:`d \propto D`).
+- **Simple-to-complex transition**: Each crater's morphology regime is sampled probabilistically across the lunar simple-to-complex transition (:math:`D_{\text{tr}} = 14.4\text{ km}`) using the Monte Carlo scaling model calibrated to solar system crater observations (Pike, 1980 [#pike_control_1980]_; Croft, 1985 [#croft_scaling_1985]_; Schenk et al., 2021 [#schenk_compositional_2021]_).
+- **Post-relaxation basin scaling**: Above the largest fresh complex craters in the baseline fit (:math:`D > 138.2\text{ km}`), floor depth and rim height continue smoothly with the :math:`C^1` tangent power-law slope (:math:`D^{0.258}`), reproducing the modeled post-relaxation, pre-mare equilibrium relief of lunar peak-ring and multiring basins (Freed et al., 2014 [#freed_formation_2014]_; Johnson et al., 2016 [#johnson_formation_2016]_; Trowbridge et al., 2020 [#trowbridge_why_2020]_).
+- **Observational comparison datasets**: Measurements of depth-to-diameter values for fresh lunar craters are drawn from Pike (1974) [#pike_depthdiameter_1974]_, Stopar et al. (2017) [#stopar_relative_2017]_ (only the Class A craters), and Hoover et al. (2024) [#hoover_depth-diameter_2024]_.
 
 References
 ----------
 
-.. [#] Pike, R.J., 1977. Size-dependence in the shape of fresh impact craters on the moon, in: Roddy, D.J., Pepin, R.O., Merrill, R.B. (Eds.), Impact and Explosion Cratering: Planetary and Terrestrial Implications. Pergamon Press, New York, pp. 489-509. `ADS <https://ui.adsabs.harvard.edu/abs/1977iecp.symp..489P/abstract>`__
-.. [#] Fassett, C.I., Thomson, B.J., 2014. Crater degradation on the lunar maria: Topographic diffusion and the rate of erosion on the Moon. Journal of Geophysical Research: Planets 119, 2255-2271. `doi:10.1002/2014JE004698 <https://doi.org/10.1002/2014JE004698>`_
-.. [#] Yang, X., Fa, W., Du, J., Xie, M., Liu, T., 2021. Effect of Topographic Degradation on Small Lunar Craters: Implications for Regolith Thickness Estimation. Geophysical Research Letters 48, e2021GL095537. `doi:10.1029/2021GL095537 <https://doi.org/10.1029/2021GL095537>`_
-.. [#] Pike, R.J., 1974. Depth/diameter relations of fresh lunar craters: Revision from spacecraft data. Geophysical Research Letters 1, 291-294. `doi:10.1029/GL001i007p00291 <https://doi.org/10.1029/GL001i007p00291>`_
-.. [#] Stopar, J.D., Robinson, M.S., Barnouin, O.S., McEwen, A.S., Speyerer, E.J., Henriksen, M.R., Sutton, S.S., 2017. Relative depths of simple craters and the nature of the lunar regolith. Icarus 298, 34-48. `doi:10.1016/j.icarus.2017.05.022 <https://doi.org/10.1016/j.icarus.2017.05.022>`_
-.. [#] Hoover, R.H., Robbins, S.J., Hynek, B.M., Hayne, P.O., 2024. Depth-to-diameter Ratios of Fresh Craters on the Moon and Implications for Surface Age Estimates. The Planetary Science Journal 5, 26. `doi:10.3847/PSJ/ad18d4 <https://doi.org/10.3847/PSJ/ad18d4>`_
-
-
-
-
-
-
+.. [#du_spectral_2024] Du, J., Minton, D.A., Blevins, A.M., Fassett, C.I., Huang, Y.-H., 2024. Spectral Analysis of the Morphology of Fresh Lunar Craters I: Rim Crest, Floor, and Rim Flank Outlines. Journal of Geophysical Research: Planets 129, e2024JE008357. `doi:10.1029/2024JE008357 <https://doi.org/10.1029/2024JE008357>`_
+.. [#du_spectral_2025] Du, J., Minton, D.A., Blevins, A.M., Fassett, C.I., Huang, Y.-H., 2025. Spectral Analysis of the Morphology of Fresh Lunar Craters II: Two-Dimensional Surface Elevations of the Continuous Ejecta, Wall, and Floor. Journal of Geophysical Research: Planets 130, e2024JE008890. `doi:10.1029/2024JE008890 <https://doi.org/10.1029/2024JE008890>`_
+.. [#pike_control_1980] Pike, R.J., 1980. Control of crater morphology by gravity and target type: Mars, Earth, Moon, in: Proceedings of the 11th Lunar and Planetary Science Conference. pp. 2159-2189. `ADS <https://ui.adsabs.harvard.edu/abs/1980LPSC...11.2159P/abstract>`__
+.. [#croft_scaling_1985] Croft, S.K., 1985. The scaling of complex craters. Journal of Geophysical Research: Solid Earth 90, C828-C842. `doi:10.1029/JB090iS02p0C828 <https://doi.org/10.1029/JB090iS02p0C828>`_
+.. [#schenk_compositional_2021] Schenk, P., Castillo-Rogez, J., Otto, K.A., Marchi, S., O'Brien, D., Bland, M., Hughson, K., Schmidt, B., Scully, J., Buczkowski, D., Krohn, K., Hoogenboom, T., Kramer, G., Bray, V., Neesemann, A., Hiesinger, H., Platz, T., De Sanctis, M.C., Schroeder, S., Le Corre, L., McFadden, L., Sykes, M., Raymond, C., Russell, C.T., 2021. Compositional control on impact crater formation on mid-sized planetary bodies: Dawn at Ceres and Vesta, Cassini at Saturn. Icarus 359, 114343. `doi:10.1016/j.icarus.2021.114343 <https://doi.org/10.1016/j.icarus.2021.114343>`_
+.. [#freed_formation_2014] Freed, A.M., Johnson, B.C., Blair, D.M., Melosh, H.J., Neumann, G.A., Phillips, R.J., Solomon, S.C., Wieczorek, M.A., Zuber, M.T., 2014. The formation of lunar mascon basins from impact to contemporary form. Journal of Geophysical Research: Planets 119, 2378-2397. `doi:10.1002/2014JE004657 <https://doi.org/10.1002/2014JE004657>`_
+.. [#johnson_formation_2016] Johnson, B.C., Blair, D.M., Collins, G.S., Melosh, H.J., Freed, A.M., Taylor, G.J., Head, J.W., Wieczorek, M.A., Andrews-Hanna, J.C., Nimmo, F., Keane, J.T., Miljković, K., Soderblom, J.M., Zuber, M.T., 2016. Formation of the Orientale lunar multiring basin. Science 354, 441-444. `doi:10.1126/science.aag0518 <https://doi.org/10.1126/science.aag0518>`_
+.. [#trowbridge_why_2020] Trowbridge, A.J., Johnson, B.C., Freed, A.M., Melosh, H.J., 2020. Why the lunar South Pole-Aitken Basin is not a mascon. Icarus 352, 113995. `doi:10.1016/j.icarus.2020.113995 <https://doi.org/10.1016/j.icarus.2020.113995>`_
+.. [#pike_depthdiameter_1974] Pike, R.J., 1974. Depth/diameter relations of fresh lunar craters: Revision from spacecraft data. Geophysical Research Letters 1, 291-294. `doi:10.1029/GL001i007p00291 <https://doi.org/10.1029/GL001i007p00291>`_
+.. [#stopar_relative_2017] Stopar, J.D., Robinson, M.S., Barnouin, O.S., McEwen, A.S., Speyerer, E.J., Henriksen, M.R., Sutton, S.S., 2017. Relative depths of simple craters and the nature of the lunar regolith. Icarus 298, 34-48. `doi:10.1016/j.icarus.2017.05.022 <https://doi.org/10.1016/j.icarus.2017.05.022>`_
+.. [#hoover_depth-diameter_2024] Hoover, R.H., Robbins, S.J., Hynek, B.M., Hayne, P.O., 2024. Depth-to-diameter Ratios of Fresh Craters on the Moon and Implications for Surface Age Estimates. The Planetary Science Journal 5, 26. `doi:10.3847/PSJ/ad18d4 <https://doi.org/10.3847/PSJ/ad18d4>`_
 """
 
 import matplotlib.pyplot as plt

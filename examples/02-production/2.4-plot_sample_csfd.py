@@ -4,7 +4,12 @@ Sample a power law and lunar Neukum Production Function
 
 .. rubric:: By Austin Blevins and David Minton
 
-In this example, we use the :py:meth:`~cratermaker.components.production.Production.sample` method to sample populations of craters from a production function. For each production function, we sample the craters between 2 km and 10,000 km in diameter that would form over the entire surface of the Moon during 4.1 billion years, and repeat this 100 times. The population samples are then plotted against the expected value given by :py:meth:`~cratermaker.components.production.Production.function`.
+In this example, we use the :py:meth:`~cratermaker.components.production.Production.sample` method to sample populations of craters from both a simple power-law production function and the lunar Neukum production function (Neukum et al., 2001 [#neukum_cratering_2001]_). For each production function, we sample the craters between 2 km and 10,000 km in diameter that would form over the entire surface of the Moon during 4.1 billion years, and repeat this 100 times. The population samples are then plotted against the expected value given by :py:meth:`~cratermaker.components.production.Production.function`.
+
+References
+----------
+
+.. [#neukum_cratering_2001] Neukum, G., Ivanov, B.A., Hartmann, W.K., 2001. Cratering Records in the Inner Solar System in Relation to the Lunar Reference System. Space Science Reviews 96, 55-86. `doi:10.1023/A:1011989004263 <https://doi.org/10.1023/A:1011989004263>`_
 """
 
 import matplotlib.pyplot as plt

@@ -14,11 +14,11 @@ from cratermaker.utils.general_utils import parameter
 @Production.register("kuiperbelt")
 class KuiperBeltProduction(ModelProduction):
     r"""
-    Kuiper Belt knee-and-elbow projectile production model (Singer et al., 2019 [#kb_s19]_; Greenstreet et al., 2019 [#kb_g19]_).
+    Kuiper Belt knee-and-elbow projectile production model (Singer et al., 2019 [#singer_impact_2019]_; Greenstreet et al., 2019 [#greenstreet_crater_2019]_).
 
     Implements the New Horizons Kuiper Belt impactor size-frequency distribution inferred from
-    crater counts on Pluto and Charon (Robbins et al., 2017 [#kb_r17]_; Singer et al., 2019 [#kb_s19]_) and applied
-    to Arrokoth (2014 MU69) by Greenstreet et al. (2019) [#kb_g19]_.
+    crater counts on Pluto and Charon (Robbins et al., 2017 [#robbins_craters_2017]_; Singer et al., 2019 [#singer_impact_2019]_) and applied
+    to Arrokoth (2014 MU69) by Greenstreet et al. (2019) [#greenstreet_crater_2019]_.
 
     Notes
     -----
@@ -33,15 +33,15 @@ class KuiperBeltProduction(ModelProduction):
       below 2 km.
 
     Impact fluxes at the elbow (:math:`d \ge 2\text{ km}`) per :math:`\text{m}^2` per My are
-    calibrated to Greenstreet et al. (2019) [#kb_g19]_ Table 1 (Arrokoth: :math:`0.017\text{ Gyr}^{-1}` on
+    calibrated to Greenstreet et al. (2019) [#greenstreet_crater_2019]_ Table 1 (Arrokoth: :math:`0.017\text{ Gyr}^{-1}` on
     an effective :math:`10\text{ km}` sphere, ~2× Pluto's flux per unit area) and Charon
     (16% of Pluto's total impact rate scaled by surface area).
 
     References
     ----------
-    .. [#kb_s19] Singer, K.N., McKinnon, W.B., Gladman, B., Greenstreet, S., Bierhaus, E.B., Stern, S.A., et al., 2019. Impact craters on Pluto and Charon indicate a deficit of small Kuiper belt objects. Science 363, 955-959. `doi:10.1126/science.aap8628 <https://doi.org/10.1126/science.aap8628>`_
-    .. [#kb_g19] Greenstreet, S., Gladman, B., McKinnon, W.B., Kavelaars, J.J., Singer, K.N., 2019. Crater Density Predictions for New Horizons Flyby Target 2014 MU69. The Astrophysical Journal Letters 872, L5. `doi:10.3847/2041-8213/ab01db <https://doi.org/10.3847/2041-8213/ab01db>`_
-    .. [#kb_r17] Robbins, S.J., Singer, K.N., Bray, V.J., Schenk, P., Lauer, T.R., Weaver, H.A., et al., 2017. Craters of the Pluto-Charon system. Icarus 287, 187-206. `doi:10.1016/j.icarus.2016.09.027 <https://doi.org/10.1016/j.icarus.2016.09.027>`_
+    .. [#singer_impact_2019] Singer, K.N., McKinnon, W.B., Gladman, B., Greenstreet, S., Bierhaus, E.B., Stern, S.A., et al., 2019. Impact craters on Pluto and Charon indicate a deficit of small Kuiper belt objects. Science 363, 955-959. `doi:10.1126/science.aap8628 <https://doi.org/10.1126/science.aap8628>`_
+    .. [#greenstreet_crater_2019] Greenstreet, S., Gladman, B., McKinnon, W.B., Kavelaars, J.J., Singer, K.N., 2019. Crater Density Predictions for New Horizons Flyby Target 2014 MU69. The Astrophysical Journal Letters 872, L5. `doi:10.3847/2041-8213/ab01db <https://doi.org/10.3847/2041-8213/ab01db>`_
+    .. [#robbins_craters_2017] Robbins, S.J., Singer, K.N., Bray, V.J., Schenk, P., Lauer, T.R., Weaver, H.A., et al., 2017. Craters of the Pluto-Charon system. Icarus 287, 187-206. `doi:10.1016/j.icarus.2016.09.027 <https://doi.org/10.1016/j.icarus.2016.09.027>`_
     """
 
     # Cumulative flux of d >= 2 km projectiles per m^2 per My, by body (in Rust: production_bindings.kuiper_belt_elbow_fluxes):

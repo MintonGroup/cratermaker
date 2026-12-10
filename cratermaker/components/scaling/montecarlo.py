@@ -38,7 +38,7 @@ class MonteCarloScaling(Scaling):
     """
     An operations class for computing the scaling relationships between projectiles and craters.
 
-    This class encapsulates the logic for converting between projectile properties and crater properties, as well as determining crater morphology based on size and target properties. This implements the scaling laws similar to those in Richardson (2009) [#mc_r09]_ that were implemented in CTEM. However, unlike in CTEM, we apply monte carlo methods to the scaling laws to account for the uncertainty in the scaling laws. We have also included updated simple-to-complex transition diameter values from Schenk et al. (2021) [#mc_s21]_.
+    This class encapsulates the logic for converting between projectile properties and crater properties, as well as determining crater morphology based on size and target properties. This implements the scaling laws similar to those in Richardson (2009) [#richardson_cratering_2009]_ that were implemented in CTEM. However, unlike in CTEM, we apply monte carlo methods to the scaling laws to account for the uncertainty in the scaling laws. We have also included updated simple-to-complex transition diameter values from Schenk et al. (2021) [#schenk_compositional_2021]_.
 
     Parameters
     ----------
@@ -49,9 +49,9 @@ class MonteCarloScaling(Scaling):
     material : str or None
         Name of the target material composition of the target body to look up from the built-in catalogue. Options include "water", "sand", "dry soil", "wet soil", "soft rock", "hard rock", and "ice".
     K1 : FloatLike, optional
-        Variable used in crater scaling (see Richardson, 2009 [#mc_r09]_)
+        Variable used in crater scaling (see Richardson, 2009 [#richardson_cratering_2009]_)
     mu : FloatLike, optional
-        Variable used in crater scaling (see Richardson, 2009 [#mc_r09]_)
+        Variable used in crater scaling (see Richardson, 2009 [#richardson_cratering_2009]_)
     Ybar : FloatLike, optional
         The strength of the target material, (Pa)
     density : FloatLike, optional
@@ -72,18 +72,18 @@ class MonteCarloScaling(Scaling):
     - The `target` parameter is required and must be an instance of the `Target` class.
     - The `material` parameter is optional. If not provided, it will be retrieved from `target`. Setting it explicitly will override the value in `target`.
     - The `K1`, `mu`, `Ybar`, and `density` parameters are optional. If not provided, they will be retrieved from the material catalogue based on the `material`. Setting them explicitly will override the values in the catalogue.
-    - The built-in material property values are from Holsapple (1993) [#mc_h93]_ and Kraus et al. (2011) [#mc_k11]_.
-    - Complex crater scaling parameters are a synthesis of Pike (1980) [#mc_p80]_, Croft (1985) [#mc_c85]_, and Schenk et al. (2004) [#mc_s04]_, with updated simple-to-complex transition diameter values from Schenk et al. (2021) [#mc_s21]_.
+    - The built-in material property values are from Holsapple (1993) [#holsapple_scaling_1993]_ and Kraus et al. (2011) [#kraus_impacts_2011]_.
+    - Complex crater scaling parameters are a synthesis of Pike (1980) [#pike_control_1980]_, Croft (1985) [#croft_scaling_1985]_, and Schenk et al. (2004) [#schenk_ages_2004]_, with updated simple-to-complex transition diameter values from Schenk et al. (2021) [#schenk_compositional_2021]_.
 
     References
     ----------
-    .. [#mc_r09] Richardson, J.E., 2009. Cratering saturation and equilibrium: A new model looks at an old problem. Icarus 204, 697-715. `doi:10.1016/j.icarus.2009.07.029 <https://doi.org/10.1016/j.icarus.2009.07.029>`_
-    .. [#mc_h93] Holsapple, K.A., 1993. The Scaling of Impact Processes in Planetary Sciences. Annual Review of Earth and Planetary Sciences 21, 333-373. `doi:10.1146/annurev.ea.21.050193.002001 <https://doi.org/10.1146/annurev.ea.21.050193.002001>`_
-    .. [#mc_k11] Kraus, R.G., Senft, L.E., Stewart, S.T., 2011. Impacts onto H2O ice: Scaling laws for melting, vaporization, excavation, and final crater size. Icarus 214, 724-738. `doi:10.1016/j.icarus.2011.05.016 <https://doi.org/10.1016/j.icarus.2011.05.016>`_
-    .. [#mc_p80] Pike, R.J., 1980. Control of crater morphology by gravity and target type - Mars, earth, moon, in: Proceedings of the 11th Lunar and Planetary Science Conference. pp. 2159-2189. `ADS <https://ui.adsabs.harvard.edu/abs/1980LPSC...11.2159P/abstract>`__
-    .. [#mc_c85] Croft, S.K., 1985. The scaling of complex craters. Journal of Geophysical Research: Solid Earth 90, C828-C842. `doi:10.1029/JB090iS02p0C828 <https://doi.org/10.1029/JB090iS02p0C828>`_
-    .. [#mc_s04] Schenk, P.M., Chapman, C.R., Zahnle, K., Moore, J.M., 2004. Ages and interiors: the cratering record of the Galilean satellites, in: Jupiter: The Planet, Satellites and Magnetosphere. Cambridge University Press, Cambridge, UK, pp. 427-456. `ADS <https://ui.adsabs.harvard.edu/abs/2004jpsm.book..427S/abstract>`__
-    .. [#mc_s21] Schenk, P., Castillo-Rogez, J., Otto, K.A., Marchi, S., O'Brien, D., Bland, M., Hughson, K., Schmidt, B., Scully, J., Buczkowski, D., Krohn, K., Hoogenboom, T., Kramer, G., Bray, V., Neesemann, A., Hiesinger, H., Platz, T., De Sanctis, M.C., Schroeder, S., Le Corre, L., McFadden, L., Sykes, M., Raymond, C., Russell, C.T., 2021. Compositional control on impact crater formation on mid-sized planetary bodies: Dawn at Ceres and Vesta, Cassini at Saturn. Icarus 359, 114343. `doi:10.1016/j.icarus.2021.114343 <https://doi.org/10.1016/j.icarus.2021.114343>`_
+    .. [#richardson_cratering_2009] Richardson, J.E., 2009. Cratering saturation and equilibrium: A new model looks at an old problem. Icarus 204, 697-715. `doi:10.1016/j.icarus.2009.07.029 <https://doi.org/10.1016/j.icarus.2009.07.029>`_
+    .. [#holsapple_scaling_1993] Holsapple, K.A., 1993. The Scaling of Impact Processes in Planetary Sciences. Annual Review of Earth and Planetary Sciences 21, 333-373. `doi:10.1146/annurev.ea.21.050193.002001 <https://doi.org/10.1146/annurev.ea.21.050193.002001>`_
+    .. [#kraus_impacts_2011] Kraus, R.G., Senft, L.E., Stewart, S.T., 2011. Impacts onto H2O ice: Scaling laws for melting, vaporization, excavation, and final crater size. Icarus 214, 724-738. `doi:10.1016/j.icarus.2011.05.016 <https://doi.org/10.1016/j.icarus.2011.05.016>`_
+    .. [#pike_control_1980] Pike, R.J., 1980. Control of crater morphology by gravity and target type - Mars, earth, moon, in: Proceedings of the 11th Lunar and Planetary Science Conference. pp. 2159-2189. `ADS <https://ui.adsabs.harvard.edu/abs/1980LPSC...11.2159P/abstract>`__
+    .. [#croft_scaling_1985] Croft, S.K., 1985. The scaling of complex craters. Journal of Geophysical Research: Solid Earth 90, C828-C842. `doi:10.1029/JB090iS02p0C828 <https://doi.org/10.1029/JB090iS02p0C828>`_
+    .. [#schenk_ages_2004] Schenk, P.M., Chapman, C.R., Zahnle, K., Moore, J.M., 2004. Ages and interiors: the cratering record of the Galilean satellites, in: Jupiter: The Planet, Satellites and Magnetosphere. Cambridge University Press, Cambridge, UK, pp. 427-456. `ADS <https://ui.adsabs.harvard.edu/abs/2004jpsm.book..427S/abstract>`__
+    .. [#schenk_compositional_2021] Schenk, P., Castillo-Rogez, J., Otto, K.A., Marchi, S., O'Brien, D., Bland, M., Hughson, K., Schmidt, B., Scully, J., Buczkowski, D., Krohn, K., Hoogenboom, T., Kramer, G., Bray, V., Neesemann, A., Hiesinger, H., Platz, T., De Sanctis, M.C., Schroeder, S., Le Corre, L., McFadden, L., Sykes, M., Raymond, C., Russell, C.T., 2021. Compositional control on impact crater formation on mid-sized planetary bodies: Dawn at Ceres and Vesta, Cassini at Saturn. Icarus 359, 114343. `doi:10.1016/j.icarus.2021.114343 <https://doi.org/10.1016/j.icarus.2021.114343>`_
 
     """
 
@@ -378,7 +378,7 @@ class MonteCarloScaling(Scaling):
     @property
     def material_catalogue(self):
         """
-        The material catalogue used to look up material properties. Material property values are from Holsapple (1993) [#]_ and Kraus et al. (2011) [#]_.
+        The material catalogue used to look up material properties. Material property values are from Holsapple (1993) [#holsapple_scaling_1993]_ and Kraus et al. (2011) [#kraus_impacts_2011]_.
 
         Returns
         -------
@@ -387,8 +387,8 @@ class MonteCarloScaling(Scaling):
 
         References
         ----------
-        .. [#] Holsapple, K.A., 1993. The Scaling of Impact Processes in Planetary Sciences. Annual Review of Earth and Planetary Sciences 21, 333-373. `doi:10.1146/annurev.ea.21.050193.002001 <https://doi.org/10.1146/annurev.ea.21.050193.002001>`_
-        .. [#] Kraus, R.G., Senft, L.E., Stewart, S.T., 2011. Impacts onto H2O ice: Scaling laws for melting, vaporization, excavation, and final crater size. Icarus 214, 724-738. `doi:10.1016/j.icarus.2011.05.016 <https://doi.org/10.1016/j.icarus.2011.05.016>`_
+        .. [#holsapple_scaling_1993] Holsapple, K.A., 1993. The Scaling of Impact Processes in Planetary Sciences. Annual Review of Earth and Planetary Sciences 21, 333-373. `doi:10.1146/annurev.ea.21.050193.002001 <https://doi.org/10.1146/annurev.ea.21.050193.002001>`_
+        .. [#kraus_impacts_2011] Kraus, R.G., Senft, L.E., Stewart, S.T., 2011. Impacts onto H2O ice: Scaling laws for melting, vaporization, excavation, and final crater size. Icarus 214, 724-738. `doi:10.1016/j.icarus.2011.05.016 <https://doi.org/10.1016/j.icarus.2011.05.016>`_
         """
         if self._material_catalogue is None:
             self._material_catalogue = scaling_bindings.material_catalogue()

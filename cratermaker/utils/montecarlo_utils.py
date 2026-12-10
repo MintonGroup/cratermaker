@@ -104,7 +104,7 @@ def get_random_impact_angle(
     """
     Sample impact angles from a distribution centered on 45deg.
 
-    For the theory, see Shoemaker (1962) [#]_ "Interpretation of lunar craters."
+    For the theory, see Shoemaker (1962) [#shoemaker_interpretation_1962]_ "Interpretation of lunar craters."
 
     Parameters
     ----------
@@ -126,7 +126,7 @@ def get_random_impact_angle(
 
     References
     ----------
-    .. [#] Shoemaker, E.M., 1962. Interpretation of lunar craters, in: Kopal, Z. (Ed.), Physics and Astronomy of the Moon. Academic Press, New York, pp. 283-359.
+    .. [#shoemaker_interpretation_1962] Shoemaker, E.M., 1962. Interpretation of lunar craters, in: Kopal, Z. (Ed.), Physics and Astronomy of the Moon. Academic Press, New York, pp. 283-359. `ADS <https://ui.adsabs.harvard.edu/abs/1962pam..book..283S/abstract>`__
     """
     rng, _ = _rng_init(rng=rng, rng_seed=rng_seed, rng_state=rng_state, **kwargs)
     return montecarlo_bindings.impact_angles(rng, int(np.prod(size))).reshape(size)

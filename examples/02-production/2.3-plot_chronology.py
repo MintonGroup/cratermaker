@@ -4,7 +4,13 @@ Plot the NPF Chronology function for the Moon and Mars
 
 .. rubric:: By Austin Blevins and David Minton
 
-Here we plot the chronology component of the Neukum production function for the Moon and Mars. The chronology function gives the cumulative number of craters larger than 1 km in diameter per unit area, N(1), that accumulate on a surface of a given age. The plot shows N(1) per square kilometer as a function of surface age.
+Here we plot the chronology component of the Neukum production function for the Moon (Neukum et al., 2001 [#neukum_cratering_2001]_) and Mars (Ivanov, 2001 [#ivanov_mars-moon_2001]_). The chronology function gives the cumulative number of craters larger than 1 km in diameter per unit area, N(1), that accumulate on a surface of a given age. The plot shows N(1) per square kilometer as a function of surface age.
+
+References
+----------
+
+.. [#neukum_cratering_2001] Neukum, G., Ivanov, B.A., Hartmann, W.K., 2001. Cratering Records in the Inner Solar System in Relation to the Lunar Reference System. Space Science Reviews 96, 55-86. `doi:10.1023/A:1011989004263 <https://doi.org/10.1023/A:1011989004263>`_
+.. [#ivanov_mars-moon_2001] Ivanov, B.A., 2001. Mars/Moon Cratering Rate Ratio Estimates. Space Science Reviews 96, 87-104. `doi:10.1023/A:1011941121102 <https://doi.org/10.1023/A:1011941121102>`_
 """
 
 import matplotlib.pyplot as plt

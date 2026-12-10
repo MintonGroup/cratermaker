@@ -13,18 +13,18 @@ class NeukumProduction(ModelProduction):
 
     Notes
     -----
-    The CSFD is computed using the model of Neukum, Ivanov, and Hartmann (2001) [#]_ for the Moon and Mars, with
+    The CSFD is computed using the model of Neukum, Ivanov, and Hartmann (2001) [#neukum_cratering_2001]_ for the Moon and Mars, with
     minor changes. Notably, there is a typo in the table of coefficients in the original paper. The value of a0 should be -3.0768 and not -3.0876, as the
     linear term of the chronology function is 10^(a0) = 8.38e-4. We change this due to the fact that we compute the linear term of the chronology function from the coefficients
     in our implementation of the chronology function.
 
-    The Mars production function is based on Ivanov (2001) [#]_. The projectile production function is from Ivanov, Neukum, and Wagner (2001) [#]_.
+    The Mars production function is based on Ivanov (2001) [#ivanov_mars-moon_2001]_. The projectile production function is from Ivanov, Neukum, and Wagner (2001) [#ivanov_size-frequency_2001]_.
 
     References
     ----------
-    .. [#] Neukum, G., Ivanov, B.A., Hartmann, W.K., 2001. Cratering Records in the Inner Solar System in Relation to the Lunar Reference System. Space Science Reviews 96, 55-86. `doi:10.1023/A:1011989004263 <https://doi.org/10.1023/A:1011989004263>`_
-    .. [#] Ivanov, B.A., 2001. Mars/Moon Cratering Rate Ratio Estimates. Space Science Reviews 96, 87-104. `doi:10.1023/A:1011941121102 <https://doi.org/10.1023/A:1011941121102>`_
-    .. [#] Ivanov, B.A., Neukum, G., Wagner, R., 2001. Size-Frequency Distributions of Planetary Impact Craters and Asteroids, in: Collisional Processes in the Solar System. Springer Netherlands, Dordrecht, pp. 1-34. `doi:10.1007/978-94-010-0712-2_1 <https://doi.org/10.1007/978-94-010-0712-2_1>`_
+    .. [#neukum_cratering_2001] Neukum, G., Ivanov, B.A., Hartmann, W.K., 2001. Cratering Records in the Inner Solar System in Relation to the Lunar Reference System. Space Science Reviews 96, 55-86. `doi:10.1023/A:1011989004263 <https://doi.org/10.1023/A:1011989004263>`_
+    .. [#ivanov_mars-moon_2001] Ivanov, B.A., 2001. Mars/Moon Cratering Rate Ratio Estimates. Space Science Reviews 96, 87-104. `doi:10.1023/A:1011941121102 <https://doi.org/10.1023/A:1011941121102>`_
+    .. [#ivanov_size-frequency_2001] Ivanov, B.A., Neukum, G., Wagner, R., 2001. Size-Frequency Distributions of Planetary Impact Craters and Asteroids, in: Collisional Processes in the Solar System. Springer Netherlands, Dordrecht, pp. 1-34. `doi:10.1007/978-94-010-0712-2_1 <https://doi.org/10.1007/978-94-010-0712-2_1>`_
 
     """
 
@@ -146,7 +146,15 @@ class NeukumProduction(ModelProduction):
 
     @parameter
     def flux_multiplier(self) -> float:
-        """Dimensionless impact flux multiplier relative to the lunar reference system."""
+        """Dimensionless impact flux multiplier relative to the lunar reference system (Le Feuvre & Wieczorek, 2011 [#le_feuvre_nonuniform_2011]_; Marchi et al., 2012, 2016 [#marchi_violent_2012]_ [#marchi_missing_2016]_; O'Brien et al., 2014 [#o_brien_constraining_2014]_).
+
+        References
+        ----------
+        .. [#le_feuvre_nonuniform_2011] Le Feuvre, M., Wieczorek, M.A., 2011. Nonuniform cratering of the Moon and a revised crater chronology of the inner Solar System. Icarus 214, 1-20. `doi:10.1016/j.icarus.2011.03.010 <https://doi.org/10.1016/j.icarus.2011.03.010>`_
+        .. [#marchi_violent_2012] Marchi, S., McSween, H.Y., O'Brien, D.P., Schenk, P., De Sanctis, M.C., Gaskell, R., Jaumann, R., Mottola, S., Preusker, F., Raymond, C.A., Roatsch, T., Russell, C.T., 2012. The Violent Collisional History of Asteroid 4 Vesta. Science 336, 690-694. `doi:10.1126/science.1218757 <https://doi.org/10.1126/science.1218757>`_
+        .. [#marchi_missing_2016] Marchi, S., Ermakov, A.I., Raymond, C.A., Fu, R.R., O'Brien, D.P., Bland, M.T., Ammannito, E., De Sanctis, M.C., Bowling, T., Schenk, P., Scully, J.E.C., Buczkowski, D.L., Williams, D.A., Hiesinger, H., Russell, C.T., 2016. The missing large impact craters on Ceres. Nature Communications 7, 12257. `doi:10.1038/ncomms12257 <https://doi.org/10.1038/ncomms12257>`_
+        .. [#o_brien_constraining_2014] O'Brien, D.P., Marchi, S., Morbidelli, A., Bottke, W.F., Schenk, P.M., Russell, C.T., Raymond, C.A., 2014. Constraining the cratering chronology of Vesta. Planetary and Space Science 103, 131-142. `doi:10.1016/j.pss.2014.05.013 <https://doi.org/10.1016/j.pss.2014.05.013>`_
+        """
         if self._flux_multiplier is not None:
             return self._flux_multiplier
         if self.version == "Projectile" and self.target is not None:

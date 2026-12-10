@@ -183,11 +183,11 @@ class CompositionModel:
         time_end: float = 0.0,
         bin_width: float = 50.0,
     ) -> CompositionModel:
-        """Configure age bins (Ma) for age-tracked materials (e.g. Huang et al., 2018 [#]_: 50 Ma bins over 3 Ga).
+        """Configure age bins (Ma) for age-tracked materials (e.g. Huang et al., 2018 [#huang_no_2018]_: 50 Ma bins over 3 Ga).
 
         References
         ----------
-        .. [#] Huang, Y.-H., Minton, D.A., Zellner, N.E.B., Hirabayashi, M., Richardson, J.E., Fassett, C.I., 2018. No Change in the Recent Lunar Impact Flux Required Based on Modeling of Impact Glass Spherule Age Distributions. Geophysical Research Letters 45, 6805-6813. `doi:10.1029/2018GL077254 <https://doi.org/10.1029/2018GL077254>`_
+        .. [#huang_no_2018] Huang, Y.-H., Minton, D.A., Zellner, N.E.B., Hirabayashi, M., Richardson, J.E., Fassett, C.I., 2018. No Change in the Recent Lunar Impact Flux Required Based on Modeling of Impact Glass Spherule Age Distributions. Geophysical Research Letters 45, 6805-6813. `doi:10.1029/2018GL077254 <https://doi.org/10.1029/2018GL077254>`_
         """
         self._stack.set_age_bins(float(time_start), float(time_end), float(bin_width))
         return self
@@ -221,7 +221,7 @@ class CompositionModel:
             Registered target glass or impact melt material name.
         model : {"huang2018_glass", "cintala_grieve_glass", "impact_melt"}, optional
             Built-in impact melt / glass production & Zone I/II/III shock-destruction model
-            using Abramov et al. (2012) [#sub_prod_a12]_ & Cintala & Grieve (1998) [#sub_prod_cg98]_ melt scaling:
+            using Abramov et al. (2012) [#abramov_differential_2012]_ & Cintala & Grieve (1998) [#cintala_scaling_1998]_ melt scaling:
 
             - ``"huang2018_glass"`` / ``"cintala_grieve_glass"``: distal impact glass spherules
               only (defaults: ``glass_fraction=0.05``, ``onset_radius_ratio=10.0``; no interior
@@ -241,7 +241,7 @@ class CompositionModel:
             Shock-destruction zone radius as a multiple of the melt-zone radius (Zone III > 5 GPa).
             Default is 1.5.
         melt_energy : float, optional
-            Specific melting energy ``E_m`` (J/kg) in Abramov et al. (2012) [#sub_prod_a12]_. Default is ``3.4e6``.
+            Specific melting energy ``E_m`` (J/kg) in Abramov et al. (2012) [#abramov_differential_2012]_. Default is ``3.4e6``.
         source_material : str | None, optional
             Optional registered parent lithology name (e.g. ``"basalt"`` or ``"anorthosite"``).
             If provided, melt/glass is produced in proportion to that material's volume.
@@ -258,8 +258,8 @@ class CompositionModel:
 
         References
         ----------
-        .. [#sub_prod_a12] Abramov, O., Wong, S.M., Kring, D.A., 2012. Differential melt scaling for oblique impacts on terrestrial planets. Icarus 218, 906-916. `doi:10.1016/j.icarus.2011.12.022 <https://doi.org/10.1016/j.icarus.2011.12.022>`_
-        .. [#sub_prod_cg98] Cintala, M.J., Grieve, R.A.F., 1998. Scaling impact-melt and crater dimensions: Implications for the lunar cratering record. Meteoritics and Planetary Science 33, 889-912. `doi:10.1111/j.1945-5100.1998.tb01695.x <https://doi.org/10.1111/j.1945-5100.1998.tb01695.x>`_
+        .. [#abramov_differential_2012] Abramov, O., Wong, S.M., Kring, D.A., 2012. Differential melt scaling for oblique impacts on terrestrial planets. Icarus 218, 906-916. `doi:10.1016/j.icarus.2011.12.022 <https://doi.org/10.1016/j.icarus.2011.12.022>`_
+        .. [#cintala_scaling_1998] Cintala, M.J., Grieve, R.A.F., 1998. Scaling impact-melt and crater dimensions: Implications for the lunar cratering record. Meteoritics and Planetary Science 33, 889-912. `doi:10.1111/j.1945-5100.1998.tb01695.x <https://doi.org/10.1111/j.1945-5100.1998.tb01695.x>`_
         """
         self._stack.set_glass_production_model(
             str(material),
@@ -342,9 +342,9 @@ class CompositionModel:
             Registered age-tracked material name. Default is ``"impact glass"``.
         depth : float, optional
             Sampling/scoop depth from the surface downward in meters (e.g. ``0.10`` m for Apollo
-            regolith scoops, vs. ``1.0`` m or ``3.0`` m in Huang et al., 2018 [#sub_age_h18]_). Default is 0.10.
+            regolith scoops, vs. ``1.0`` m or ``3.0`` m in Huang et al., 2018 [#huang_no_2018]_). Default is 0.10.
         sigma : float, optional
-            Gaussian smoothing width (Ma) for the relative probability curve (Huang et al., 2018 [#sub_age_h18]_
+            Gaussian smoothing width (Ma) for the relative probability curve (Huang et al., 2018 [#huang_no_2018]_
             uses ``sigma = 50.0`` Ma). Default is 50.0.
         region : LocalSurface, optional
             Specific region to sample. Defaults to ``surface.local`` on ``HiResLocalSurface``.
@@ -356,11 +356,11 @@ class CompositionModel:
         dict[str, NDArray[np.float64]]
             Dictionary with ``"bin_centers"`` (Ma), ``"abundances"`` (mean volume fraction per bin),
             ``"ages"`` (dense Ma grid for smooth PDF), and ``"relative_probability"`` (Gaussian-smoothed
-            relative probability normalized to unit area, matching Huang et al., 2018 [#sub_age_h18]_ Fig. 4).
+            relative probability normalized to unit area, matching Huang et al., 2018 [#huang_no_2018]_ Fig. 4).
 
         References
         ----------
-        .. [#sub_age_h18] Huang, Y.-H., Minton, D.A., Zellner, N.E.B., Hirabayashi, M., Richardson, J.E., Fassett, C.I., 2018. No Change in the Recent Lunar Impact Flux Required Based on Modeling of Impact Glass Spherule Age Distributions. Geophysical Research Letters 45, 6805-6813. `doi:10.1029/2018GL077254 <https://doi.org/10.1029/2018GL077254>`_
+        .. [#huang_no_2018] Huang, Y.-H., Minton, D.A., Zellner, N.E.B., Hirabayashi, M., Richardson, J.E., Fassett, C.I., 2018. No Change in the Recent Lunar Impact Flux Required Based on Modeling of Impact Glass Spherule Age Distributions. Geophysical Research Letters 45, 6805-6813. `doi:10.1029/2018GL077254 <https://doi.org/10.1029/2018GL077254>`_
         """
         face_indices = None
         if region is not None:
@@ -413,11 +413,15 @@ class CompositionModel:
         Parameters
         ----------
         mode : {"maxwell_z", "inverted_stratigraphy", "well_mixed"}
-            ``"maxwell_z"`` / ``"inverted_stratigraphy"`` (default) uses cumulative
+            ``"maxwell_z"`` / ``"inverted_stratigraphy"`` (default, following Maxwell, 1977 [#maxwell_simple_1977]_) uses cumulative
             volume-matched inverted stratigraphy (deep/inner cavity -> distal ejecta/rays),
             applied within azimuthal sectors so ejecta lands on the side of the crater it
             was excavated from.
             ``"well_mixed"`` homogenizes all excavated cavity material.
+
+        References
+        ----------
+        .. [#maxwell_simple_1977] Maxwell, D.E., 1977. Simple Z model for cratering, ejection, and the overturned flap, in: Roddy, D.J., Pepin, R.O., Merrill, R.B. (Eds.), Impact and Explosion Cratering: Planetary and Terrestrial Implications. Pergamon Press, New York, pp. 1003-1008. `ADS <https://ui.adsabs.harvard.edu/abs/1977iecp.symp.1003M/abstract>`__
         """
         self._stack.set_transport_mode(mode)
         return self
@@ -455,27 +459,27 @@ class CompositionModel:
         ----------
         mode : {"hybrid", "poisson", "primary_only", "none", None}, optional
             - ``"hybrid"`` / ``"poisson"`` / ``"costello"`` (default): Full hybrid model combining
-              Gault et al. (1974) [#]_ / Costello et al. (2018) [#]_ subpixel primary Poisson overturning with an
-              equivalent ``D^-4`` secondary population derived from Minton et al. (2019)'s [#]_
+              Gault et al. (1974) [#gault_mixing_1974]_ / Costello et al. (2018) [#costello_mixing_2018]_ subpixel primary Poisson overturning with an
+              equivalent ``D^-4`` secondary population derived from Minton et al. (2019)'s [#minton_equilibrium_2019]_
               degradation function ``K_d(D)`` (both unresolved background secondaries and resolved
-              distal ray secondaries) plus Oberbeck (1975) [#]_ syn-depositional ballistic sedimentation.
+              distal ray secondaries) plus Oberbeck (1975) [#oberbeck_role_1975]_ syn-depositional ballistic sedimentation.
             - ``"primary_only"`` / ``"gault"``: Subpixel primary SFD Poisson overturning only.
             - ``"none"`` or ``None``: Disables both subpixel and secondary vertical mixing.
         excavation_ratio : float, optional
             Simple-crater excavation depth-to-diameter ratio ``alpha = d_exc / D`` used in
-            the primary Gault/Costello Poisson integral. Default is 0.1.
+            the primary Gault et al. (1974) [#gault_mixing_1974]_ / Costello et al. (2018) [#costello_mixing_2018]_ Poisson integral. Default is 0.1.
         secondary_factor : float | None, optional
             Scale factor for secondary-crater / ballistic-sedimentation mixing (`0.1` = 1.0x nominal
-            Minton-Costello secondary rate; `0.0` disables syn-emplacement mixing). Defaults to
+            Minton et al., 2019 [#minton_equilibrium_2019]_ / Costello et al., 2018 [#costello_mixing_2018]_ secondary rate; `0.0` disables syn-emplacement mixing). Defaults to
             ``0.1`` when ``mode`` is ``"hybrid"``/``"poisson"`` and ``0.0`` when ``"primary_only"``
             or ``"none"``.
 
         References
         ----------
-        .. [#] Gault, D.E., Hörz, F., Brownlee, D.E., Hartung, J.B., 1974. Mixing of the lunar regolith, in: Proceedings of the 5th Lunar Science Conference. pp. 2365-2386. `ADS <https://ui.adsabs.harvard.edu/abs/1974LPSC....5.2365G/abstract>`_
-        .. [#] Costello, E.S., Ghent, R.R., Lucey, P.G., 2018. The mixing of lunar regolith: Vital updates to a canonical model. Icarus 314, 327-344. `doi:10.1016/j.icarus.2018.05.023 <https://doi.org/10.1016/j.icarus.2018.05.023>`_
-        .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
-        .. [#] Oberbeck, V.R., 1975. The role of ballistic erosion and sedimentation in lunar stratigraphy. Reviews of Geophysics and Space Physics 13, 337-362. `doi:10.1029/RG013i002p00337 <https://doi.org/10.1029/RG013i002p00337>`_
+        .. [#gault_mixing_1974] Gault, D.E., Hörz, F., Brownlee, D.E., Hartung, J.B., 1974. Mixing of the lunar regolith, in: Proceedings of the 5th Lunar Science Conference. pp. 2365-2386. `ADS <https://ui.adsabs.harvard.edu/abs/1974LPSC....5.2365G/abstract>`_
+        .. [#costello_mixing_2018] Costello, E.S., Ghent, R.R., Lucey, P.G., 2018. The mixing of lunar regolith: Vital updates to a canonical model. Icarus 314, 327-344. `doi:10.1016/j.icarus.2018.05.023 <https://doi.org/10.1016/j.icarus.2018.05.023>`_
+        .. [#minton_equilibrium_2019] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
+        .. [#oberbeck_role_1975] Oberbeck, V.R., 1975. The role of ballistic erosion and sedimentation in lunar stratigraphy. Reviews of Geophysics and Space Physics 13, 337-362. `doi:10.1029/RG013i002p00337 <https://doi.org/10.1029/RG013i002p00337>`_
         """
         if mode is None or str(mode).lower() == "none":
             self._mixing_mode = "none"
@@ -649,12 +653,12 @@ class CompositionModel:
         degradation_params: dict[str, float] | None = None,
     ) -> None:
         """
-        Apply stochastic Poisson overturning for subpixel primaries and (when ``mode="hybrid"``) the equivalent ``D^-4`` secondary population constrained by Minton et al. (2019)'s [#]_ degradation function ``K_d(D)`` (Costello et al., 2018 [#]_).
+        Apply stochastic Poisson overturning for subpixel primaries and (when ``mode="hybrid"``) the equivalent ``D^-4`` secondary population constrained by Minton et al. (2019)'s [#minton_equilibrium_2019]_ degradation function ``K_d(D)`` (Costello et al., 2018 [#costello_mixing_2018]_).
 
         References
         ----------
-        .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
-        .. [#] Costello, E.S., Ghent, R.R., Lucey, P.G., 2018. The mixing of lunar regolith: Vital updates to a canonical model. Icarus 314, 327-344. `doi:10.1016/j.icarus.2018.05.023 <https://doi.org/10.1016/j.icarus.2018.05.023>`_
+        .. [#minton_equilibrium_2019] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
+        .. [#costello_mixing_2018] Costello, E.S., Ghent, R.R., Lucey, P.G., 2018. The mixing of lunar regolith: Vital updates to a canonical model. Icarus 314, 327-344. `doi:10.1016/j.icarus.2018.05.023 <https://doi.org/10.1016/j.icarus.2018.05.023>`_
         """
         if self._mixing_mode == "none" or self.n_materials == 0 or time_end >= time_start:
             return
