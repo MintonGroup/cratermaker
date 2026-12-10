@@ -2195,7 +2195,7 @@ class BasicMoonMorphology(Morphology):
 
     @parameter
     def diffusion_model(self) -> str:
-        """
+        r"""
         The model of the topographic diffusion that degrades the surface (ejecta burial and distal and subpixel degradation).
 
         Supported options:
@@ -2227,7 +2227,7 @@ class BasicMoonMorphology(Morphology):
 
     @parameter
     def diffusion_critical_slope_angle(self) -> float:
-        """
+        r"""
         The critical slope angle $\arctan S_c$ (degrees) of the transport-length diffusion model.
 
         The default, 38.66 degrees, is the value Xie (2026) [#xie_flux_2026]_ adopted for the nonlinear degradation of lunar

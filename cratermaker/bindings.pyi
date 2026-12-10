@@ -279,7 +279,7 @@ class basicmoon_bindings:
     DEFAULT_BALLISTIC_MU: float
 
     @staticmethod
-    def ballistic_ejecta_distances(
+    def ballistic_ejecta_landing(
         radial_distances: NDArray[np.float64],
         proj_x: NDArray[np.float64],
         proj_y: NDArray[np.float64],
@@ -287,7 +287,7 @@ class basicmoon_bindings:
         plane: tuple[float, float, float],
         transient_radius: float,
         mu: float | None = None,
-    ) -> NDArray[np.float64]: ...
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]: ...
 
     @staticmethod
     def basicmoon_profile(*args: Any, **kwargs: Any) -> NDArray[np.float64]: ...

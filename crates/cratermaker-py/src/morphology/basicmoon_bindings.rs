@@ -177,13 +177,14 @@ pub fn resolve_ray_rotation_rad(
     .map_err(crate::convert::to_py_err)
 }
 
-/// Evaluates the slope-warped flat-plane equivalent landing distances `r_eq` (m) for ballistic
-/// ejecta parcels landing at `(radial_distances, proj_x, proj_y, surface_elevation)` relative to
-/// impact-site plane `(plane_a, plane_b, plane_c)` (`f64::INFINITY` where unreachable).
+/// Finds, for each point `(radial_distances, proj_x, proj_y, surface_elevation)` of a crater formed on the impact-site plane
+/// `(plane_a, plane_b, plane_c)`, the distance (m) and bearing (degrees clockwise from north) at which the ejecta that lands
+/// there would land on flat ground, and the ratio of the flat-ground area to the area on the slope (the distance is
+/// `f64::INFINITY` and the ratio `0` where no ejecta lands).
 #[pyfunction]
 #[pyo3(signature = (radial_distances, proj_x, proj_y, surface_elevation, plane, transient_radius, mu=None))]
-#[allow(clippy::too_many_arguments)]
-pub fn ballistic_ejecta_distances<'py>(
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn ballistic_ejecta_landing<'py>(
     py: Python<'py>,
     radial_distances: PyReadonlyArray1<'py, f64>,
     proj_x: PyReadonlyArray1<'py, f64>,
@@ -192,15 +193,19 @@ pub fn ballistic_ejecta_distances<'py>(
     plane: (f64, f64, f64),
     transient_radius: f64,
     mu: Option<f64>,
-) -> PyResult<Bound<'py, PyArray1<f64>>> {
+) -> PyResult<(
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+)> {
     let rd = radial_distances.as_array();
     let px = proj_x.as_array();
     let py_arr = proj_y.as_array();
     let se = surface_elevation.as_array();
     let mu_val = mu.unwrap_or(cratermaker_core::morphology::basicmoon::DEFAULT_BALLISTIC_MU);
-    let out = py
+    let landing = py
         .detach(|| {
-            cratermaker_core::morphology::basicmoon::ballistic_ejecta_distances(
+            cratermaker_core::morphology::basicmoon::ballistic_ejecta_landing(
                 rd,
                 px,
                 py_arr,
@@ -211,7 +216,11 @@ pub fn ballistic_ejecta_distances<'py>(
             )
         })
         .map_err(crate::convert::to_py_err)?;
-    Ok(PyArray1::from_owned_array(py, out))
+    Ok((
+        PyArray1::from_owned_array(py, landing.distance),
+        PyArray1::from_owned_array(py, landing.bearing.mapv(f64::to_degrees)),
+        PyArray1::from_owned_array(py, landing.jacobian),
+    ))
 }
 
 /// The nominal rim-to-floor relief (m) of a fresh crater of the given diameter (m): that of a simple crater if `simple`,

@@ -453,8 +453,11 @@ class TestSurface(unittest.TestCase):
             )
 
     def test_transport_length_diffusion(self):
-        """Transport-length diffusion conserves volume, degrades steep topography faster than linear diffusion, and is linear
-        diffusion when the critical slope is very steep."""
+        """
+        Transport-length diffusion conserves volume and degrades steep topography faster than linear diffusion.
+
+        It is linear diffusion when the critical slope is very steep.
+        """
         h0 = 300.0
         sigma = 250.0  # flanks up to about 0.73, close to the default critical slope of 0.8
         kdiff = 5000.0

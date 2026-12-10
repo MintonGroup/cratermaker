@@ -1307,7 +1307,7 @@ class TestRealMoon(unittest.TestCase):
                 sim.close()
 
     def test_slope_dependent_ballistic_ejecta_warping(self):
-        """Ballistic ejecta warping matches Minton et al. (2019) Fig. 6 on planar slopes and thickens downslope ejecta while conserving volume."""
+        """Ballistic ejecta warping carries the ejecta downslope (Soderblom 1970), close to Minton et al. (2019) Fig. 6 along the fall line, and moves the deposits downslope while conserving volume."""
         from cratermaker.bindings import basicmoon_bindings
 
         r_final = 250.0
@@ -1316,68 +1316,75 @@ class TestRealMoon(unittest.TestCase):
         px = np.array([1.5 * r_final, -1.5 * r_final], dtype=np.float64)
         py = np.zeros(2, dtype=np.float64)
 
-        # Flat plane: unwarped
-        eq_flat = basicmoon_bindings.ballistic_ejecta_distances(
+        # Flat plane: every point is its own landing point
+        eq_flat, bearing_flat, jac_flat = basicmoon_bindings.ballistic_ejecta_landing(
             r_probe, px, py, np.zeros(2, dtype=np.float64), (0.0, 0.0, 0.0), r_trans
         )
         np.testing.assert_allclose(eq_flat, r_probe, rtol=0.0, atol=1e-12)
+        np.testing.assert_allclose(bearing_flat, [90.0, 270.0], rtol=0.0, atol=1e-12)
+        np.testing.assert_allclose(jac_flat, 1.0, rtol=0.0, atol=1e-12)
 
-        # CTEM Minton et al. (2019) Fig. 6 (`z = x * sin(ang)`, `R_t = R / 1.25`, `mu = 0.55`)
+        # Along the fall line, close to CTEM's Minton et al. (2019) Fig. 6 (`z = x * sin(ang)`, `R_t = R / 1.25`, `mu = 0.55`),
+        # which launches the ejecta from a horizontal ring rather than from a ring in the plane
         for deg, expected_ratio in ((10.0, 1.5447), (20.0, 2.5439)):
             slope = -np.sin(np.radians(deg))
-            eq = basicmoon_bindings.ballistic_ejecta_distances(
-                r_probe, px, py, slope * px, (slope, 0.0, 0.0), r_trans
-            )
+            eq, _, _ = basicmoon_bindings.ballistic_ejecta_landing(r_probe, px, py, slope * px, (slope, 0.0, 0.0), r_trans)
             self.assertLess(eq[0], r_probe[0])
             self.assertGreater(eq[1], r_probe[1])
             ratio = (eq[0] / eq[1]) ** (-3.0)
-            self.assertAlmostEqual(float(ratio), expected_ratio, delta=0.005)
+            self.assertAlmostEqual(float(ratio) / expected_ratio, 1.0, delta=0.05)
 
-        # End-to-end emplacement on a 15° tilted HiResLocalSurface for both basicmoon and realmoon
+        # Across the slope (north of a crater on a slope descending to the east), the ejecta drifts downslope as it flies: it was
+        # launched to the west of north
+        _, bearing_cross, _ = basicmoon_bindings.ballistic_ejecta_landing(
+            r_probe, py, r_probe, py, (-np.tan(np.radians(20.0)), 0.0, 0.0), r_trans
+        )
+        self.assertTrue(np.all((bearing_cross > 270.0) & (bearing_cross < 360.0)))
+
+        # End-to-end emplacement of the same crater on a flat and a 15° tilted HiResLocalSurface, for both basicmoon and realmoon.
+        # The first moment of the elevation change (in units of the cavity volume times the diameter, the centroid migration of
+        # Omura et al. 2021) moves downslope on the slope, and its cross-slope component does not change. Comparing the slope
+        # with flat ground removes the random asymmetry of the realmoon crater itself.
         slope_15 = -np.tan(np.radians(15.0))
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
             for morph_name, do_rays in (("basicmoon", False), ("realmoon", True)):
-                sim = Simulation(
-                    sim_dir=f"{simdir}/{morph_name}",
-                    surface="hireslocal",
-                    grid_level=4,
-                    local_location=(0.0, 0.0),
-                    local_radius=8.0e3,
-                    resolution=120.0,
-                    morphology=morph_name,
-                    do_rays=do_rays,
-                    do_slope_collapse=False,
-                    overwrite=True,
-                    seed=31,
-                    quiet=True,
-                    save_actions=[],
-                )
-                surf = sim.surface
-                locs = np.column_stack((surf.face_lon, surf.face_lat))
-                r = np.asarray(surf.compute_distances(locs, (0.0, 0.0)), dtype=np.float64)
-                b_rad = np.radians(np.asarray(surf.compute_bearings(locs, (0.0, 0.0)), dtype=np.float64))
-                fpx = r * np.sin(b_rad)
-                surf.update_elevation(slope_15 * fpx)
+                moments = {}
+                for tilt in (0.0, slope_15):
+                    sim = Simulation(
+                        sim_dir=f"{simdir}/{morph_name}_{tilt:.3f}",
+                        surface="hireslocal",
+                        grid_level=4,
+                        local_location=(0.0, 0.0),
+                        local_radius=8.0e3,
+                        resolution=120.0,
+                        morphology=morph_name,
+                        do_rays=do_rays,
+                        do_slope_collapse=False,
+                        overwrite=True,
+                        seed=31,
+                        quiet=True,
+                        save_actions=[],
+                    )
+                    surf = sim.surface
+                    locs = np.column_stack((surf.face_lon, surf.face_lat))
+                    r = np.asarray(surf.compute_distances(locs, (0.0, 0.0)), dtype=np.float64)
+                    b_rad = np.radians(np.asarray(surf.compute_bearings(locs, (0.0, 0.0)), dtype=np.float64))
+                    fpx = r * np.sin(b_rad)
+                    fpy = r * np.cos(b_rad)
+                    surf.update_elevation(tilt * fpx)
 
-                vol_before = float(np.dot(surf.face_elevation, surf.face_area))
-                crater = sim.Crater(diameter=2.4e3, location=(0.0, 0.0), ray_seed=11, monte_carlo=False)
-                sim.emplace(crater)
-                vol_after = float(np.dot(surf.face_elevation, surf.face_area))
-                self.assertLess(abs(vol_after - vol_before), 1.0e-3 * crater.radius**3)
-
-                reg = np.asarray(surf.regolith_thickness)
-                area = np.asarray(surf.face_area)
-                annulus = (r >= 1.35 * crater.radius) & (r <= 2.4 * crater.radius)
-                down = annulus & (fpx > 0.7 * r)
-                up = annulus & (fpx < -0.7 * r)
-                down_mean = float(np.sum(reg[down] * area[down]) / np.sum(area[down]))
-                up_mean = float(np.sum(reg[up] * area[up]) / np.sum(area[up]))
-                self.assertGreater(
-                    down_mean,
-                    1.6 * up_mean,
-                    f"{morph_name}: expected downslope regolith ({down_mean:.3f} m) > 1.6x upslope ({up_mean:.3f} m)",
-                )
-                sim.close()
+                    pre = np.asarray(surf.face_elevation, dtype=np.float64).copy()
+                    crater = sim.Crater(diameter=2.4e3, location=(0.0, 0.0), ray_seed=11, monte_carlo=False)
+                    sim.emplace(crater)
+                    vol = (np.asarray(surf.face_elevation, dtype=np.float64) - pre) * np.asarray(surf.face_area)
+                    self.assertLess(abs(vol.sum()), 1.0e-3 * crater.radius**3)
+                    local = r < 6.0 * crater.radius
+                    scale = -np.minimum(vol, 0.0).sum() * crater.diameter
+                    moments[tilt] = (float((vol * fpx)[local].sum() / scale), float((vol * fpy)[local].sum() / scale))
+                    sim.close()
+                (x_flat, y_flat), (x_slope, y_slope) = moments[0.0], moments[slope_15]
+                self.assertGreater(x_slope - x_flat, 0.002, f"{morph_name}: centroid should migrate downslope")
+                self.assertLess(abs(y_slope - y_flat), 0.01, f"{morph_name}: centroid should not migrate across the slope")
 
     def test_broken_power_law_degradation_free_parameters(self):
         """All broken power-law and empirical calibration parameters on Morphology/Simulation scale degradation_function cleanly."""
