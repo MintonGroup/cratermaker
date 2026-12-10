@@ -567,9 +567,10 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
             self.protected_zones = protected_zones
         if self.production._Crater is None:
             self.production._Crater = self.Crater
-            if self.production.quasimc_craters is not None:
-                # Trigger a reprocessing to get the craters into the updated Crater class
-                self.quasimc_craters = self.quasimc_craters
+        if self.production.quasimc_craters:
+            # Convert the quasi-MC craters to the morphology's crater class: they are read from their file when the production
+            # is made, before the class is attached to it (here or by the morphology)
+            self.quasimc_craters = self.quasimc_craters
 
         if self.is_new:
             object.__setattr__(self, "_config_readonly", False)
