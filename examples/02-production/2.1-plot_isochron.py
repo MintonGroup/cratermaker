@@ -4,19 +4,20 @@ Plot isochrons for the Moon and Mars for 10 Ma, 1 Ga, and 4 Ga using the Neukum 
 
 .. rubric:: By Austin Blevins and David Minton
 
-In this example, we will be using the "neukum" production model in Cratermaker to plot isochrons for three different age surfaces. We will also format the plots with similar axes as Figure 2 of Neukum, Ivanov, and Hartmann (2001) [#]_, but with a handy logarithmic grid.
+In this example, we will be using the "neukum" production model in Cratermaker to plot isochrons for three different age surfaces. We will also format the plots with similar axes as Figure 2 of Neukum, Ivanov, and Hartmann (2001) [#neukum_cratering_2001]_, but with a handy logarithmic grid.
 
-The Neukum production function (NPF) is only defined over a limited range of crater diameters: from 0.01 km to 1000 km for the Moon, and from 0.015 km to 362 km for Mars. Because Cratermaker is intended to primarily be used for forward modeling of landscape evolution where regolith mixing by small impactors plays a significant role, we require a production function that can extend to much smaller diameters. Therefore we extrapolate the lower end of the NPF with a simple power law with a slope equal to that of the lower end.
+The Neukum production function (NPF) is only defined over a limited range of crater diameters: from 0.01 km to 1000 km for the Moon, and from 0.015 km to 362 km for Mars (Ivanov, 2001 [#ivanov_mars-moon_2001]_). Because Cratermaker is intended to primarily be used for forward modeling of landscape evolution where regolith mixing by small impactors plays a significant role, we require a production function that can extend to much smaller diameters. Therefore we extrapolate the lower end of the NPF with a simple power law with a slope equal to that of the lower end.
 
-The upper range of the NPF must also be extrapolated, but for a different reason. If we truncated the NPF at its upper limit, this would artificially limit the size of the largest craters that could be produced in a simulation, and simulations of the ancient lunar or martian surface would contain dozens of craters at that limiting size. To avoid this, we extrapolate the upper end of the NPF, however we cannot simply extrapolate the upper end with its own slope, as this would result in far too many very large craters. This is similar to the issue that was discussed in Minton et al. (2015) [#]_. Therefore we steepen the slope of the upper end by shifting the power law exponent by -5. Further work would be needed to determine the best fit to the upper end of the NPF.
+The upper range of the NPF must also be extrapolated, but for a different reason. If we truncated the NPF at its upper limit, this would artificially limit the size of the largest craters that could be produced in a simulation, and simulations of the ancient lunar or martian surface would contain dozens of craters at that limiting size. To avoid this, we extrapolate the upper end of the NPF, however we cannot simply extrapolate the upper end with its own slope, as this would result in far too many very large craters. This is similar to the issue that was discussed in Minton et al. (2015) [#minton_re-examining_2015]_. Therefore we steepen the slope of the upper end by shifting the power law exponent by -5. Further work would be needed to determine the best fit to the upper end of the NPF.
 
 For this example, we plot the valid range of the NPF in solid black, and the extrapolations in orange with a dash-dot line style.
 
 References
 ----------
 
-.. [#] Neukum, G., Ivanov, B.A., Hartmann, W.K., 2001. Cratering Records in the Inner Solar System in Relation to the Lunar Reference System. Space Science Reviews 96, 55-86. `doi:10.1023/A:1011989004263 <https://doi.org/10.1023/A:1011989004263>`_
-.. [#] Minton, D.A., Richardson, J.E., Fassett, C.I., 2015. Re-examining the main asteroid belt as the primary source of ancient lunar craters. Icarus 247, 172-190. `doi:10.1016/j.icarus.2014.10.018 <https://doi.org/10.1016/j.icarus.2014.10.018>`_
+.. [#neukum_cratering_2001] Neukum, G., Ivanov, B.A., Hartmann, W.K., 2001. Cratering Records in the Inner Solar System in Relation to the Lunar Reference System. Space Science Reviews 96, 55-86. `doi:10.1023/A:1011989004263 <https://doi.org/10.1023/A:1011989004263>`_
+.. [#ivanov_mars-moon_2001] Ivanov, B.A., 2001. Mars/Moon Cratering Rate Ratio Estimates. Space Science Reviews 96, 87-104. `doi:10.1023/A:1011941121102 <https://doi.org/10.1023/A:1011941121102>`_
+.. [#minton_re-examining_2015] Minton, D.A., Richardson, J.E., Fassett, C.I., 2015. Re-examining the main asteroid belt as the primary source of ancient lunar craters. Icarus 247, 172-190. `doi:10.1016/j.icarus.2014.10.018 <https://doi.org/10.1016/j.icarus.2014.10.018>`_
 
 """
 

@@ -402,7 +402,7 @@ class _CountingPlotMixin:
         """
         Generate a single-panel crater Size-Frequency Distribution (SFD) plot.
 
-        Defaults to the Bell & Robbins (2026) [#]_ cumulative step function with exact Gamma 1-sigma
+        Defaults to the Bell & Robbins (2026) [#bell_theory_2026]_ cumulative step function with exact Gamma 1-sigma
         log-error band and natural length ticks (``100 m``, ``1 km``). Pass a list of methods to
         ``observed`` or ``emplaced`` (e.g. ``observed=["sash", "binned", "kde"]``) to compare
         multiple estimators on the same axes.
@@ -428,7 +428,7 @@ class _CountingPlotMixin:
         equilibrium : bool, str, or float, default=True
             Plot an equilibrium reference curve (``True`` -> ``"minton2019"``, or ``"trask1966"``, ``"hartmann1984"``, or float ``f_geom``).
         saturation : bool, default=True
-            Plot Melosh (1989) [#]_ geometric saturation (automatically skipped on R-plots unless explicitly customized).
+            Plot Melosh (1989) [#melosh_craterbook_1989]_ geometric saturation (automatically skipped on R-plots unless explicitly customized).
         completeness : bool or float, default=False
             Plot a vertical completeness line (``True`` uses ``self.completeness_diameter``, or pass a diameter in meters).
         isochrons : array-like of float, optional
@@ -445,8 +445,8 @@ class _CountingPlotMixin:
 
         References
         ----------
-        .. [#] Bell, S.W., Robbins, S.J., 2026. The theory of cratering statistics: Significant improvements to existing methods for ages, slopes, and plots. ESS Open Archive. `doi:10.22541/essoar.15003583/v1 <https://doi.org/10.22541/essoar.15003583/v1>`_
-        .. [#] Melosh, H.J., 1989. Impact Cratering: A Geologic Process. Oxford University Press, New York. `ADS <https://ui.adsabs.harvard.edu/abs/1989icgp.book.....M/abstract>`_
+        .. [#bell_theory_2026] Bell, S.W., Robbins, S.J., 2026. The theory of cratering statistics: Significant improvements to existing methods for ages, slopes, and plots. ESS Open Archive. `doi:10.22541/essoar.15003583/v1 <https://doi.org/10.22541/essoar.15003583/v1>`_
+        .. [#melosh_craterbook_1989] Melosh, H.J., 1989. Impact Cratering: A Geologic Process. Oxford University Press, New York. `ADS <https://ui.adsabs.harvard.edu/abs/1989icgp.book.....M/abstract>`_
         """
         if close_when_done is None:
             close_when_done = save and not show and not return_plot and ax is None

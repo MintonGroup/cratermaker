@@ -10,12 +10,12 @@ from cratermaker.utils.general_utils import parameter
 @Production.register("robbins")
 class RobbinsProduction(NeukumProduction):
     r"""
-    Lunar crater production and chronology function from Robbins (2014) [#rob_r14]_.
+    Lunar crater production and chronology function from Robbins (2014) [#robbins_new_2014]_.
 
     Uses the lunar Neukum Production Function (NPF) size-frequency distribution shape
-    coupled to the Robbins (2014) [#rob_r14]_ lunar chronology function, which exhibits a steeper
-    decline in impactor flux during the Late Imbrian (~3.0-3.9 Ga) than Neukum et al. (2001) [#rob_n01]_
-    (see also Blevins et al., 2025a [#rob_b25]_).
+    coupled to the Robbins (2014) [#robbins_new_2014]_ lunar chronology function, which exhibits a steeper
+    decline in impactor flux during the Late Imbrian (~3.0-3.9 Ga) than Neukum et al. (2001) [#neukum_cratering_2001]_
+    (see also Blevins et al., 2025a [#blevins_apollo_2025]_).
 
     Notes
     -----
@@ -27,7 +27,7 @@ class RobbinsProduction(NeukumProduction):
         N(1) = \\alpha (\\exp(\\beta T) - 1) + \\gamma T + \\delta T^2
 
     where the recommended ``"quadratic"`` fit to the raw counts ("Original Data" in
-    Table 2 of Robbins, 2014 [#rob_r14]_) uses:
+    Table 2 of Robbins, 2014 [#robbins_new_2014]_) uses:
 
     - :math:`\\alpha = 7.26 \\times 10^{-41}`
     - :math:`\\beta = 22.6`
@@ -40,9 +40,9 @@ class RobbinsProduction(NeukumProduction):
 
     References
     ----------
-    .. [#rob_r14] Robbins, S.J., 2014. New crater calibrations for the lunar crater-age chronology. Earth and Planetary Science Letters 403, 188-198. `doi:10.1016/j.epsl.2014.06.038 <https://doi.org/10.1016/j.epsl.2014.06.038>`_
-    .. [#rob_n01] Neukum, G., Ivanov, B.A., Hartmann, W.K., 2001. Cratering Records in the Inner Solar System in Relation to the Lunar Reference System. Space Science Reviews 96, 55-86. `doi:10.1023/A:1011989004263 <https://doi.org/10.1023/A:1011989004263>`_
-    .. [#rob_b25] Blevins, A.M., Minton, D.A., Huang, Y.H., Du, J., Tremblay, M.M., Fassett, C.I., 2025. Apollo Impact Melts Record a Rapidly Declining Impact Rate in the Late Imbrian. Journal of Geophysical Research: Planets 130, e2024JE008722. `doi:10.1029/2024JE008722 <https://doi.org/10.1029/2024JE008722>`_
+    .. [#robbins_new_2014] Robbins, S.J., 2014. New crater calibrations for the lunar crater-age chronology. Earth and Planetary Science Letters 403, 188-198. `doi:10.1016/j.epsl.2014.06.038 <https://doi.org/10.1016/j.epsl.2014.06.038>`_
+    .. [#neukum_cratering_2001] Neukum, G., Ivanov, B.A., Hartmann, W.K., 2001. Cratering Records in the Inner Solar System in Relation to the Lunar Reference System. Space Science Reviews 96, 55-86. `doi:10.1023/A:1011989004263 <https://doi.org/10.1023/A:1011989004263>`_
+    .. [#blevins_apollo_2025] Blevins, A.M., Minton, D.A., Huang, Y.H., Du, J., Tremblay, M.M., Fassett, C.I., 2025. Apollo Impact Melts Record a Rapidly Declining Impact Rate in the Late Imbrian. Journal of Geophysical Research: Planets 130, e2024JE008722. `doi:10.1029/2024JE008722 <https://doi.org/10.1029/2024JE008722>`_
     """
 
     def __init__(
@@ -96,7 +96,7 @@ class RobbinsProduction(NeukumProduction):
 
     @property
     def valid_fits(self) -> list[str]:
-        """The valid chronology fit forms from Robbins (2014) [#rob_r14]_ Table 2."""
+        """The valid chronology fit forms from Robbins (2014) [#robbins_new_2014]_ Table 2."""
         return list(production_bindings.robbins_fits())
 
     @parameter
@@ -128,20 +128,20 @@ class RobbinsProduction(NeukumProduction):
 
     @property
     def Cexp(self) -> float:
-        """Exponential coefficient (alpha) of the Robbins (2014) [#rob_r14]_ chronology function."""
+        """Exponential coefficient (alpha) of the Robbins (2014) [#robbins_new_2014]_ chronology function."""
         return self._model_parameters["Cexp"]
 
     @property
     def tau(self) -> float:
-        """Exponential decay time constant (1 / beta, in Gyr) of the Robbins (2014) [#rob_r14]_ chronology function."""
+        """Exponential decay time constant (1 / beta, in Gyr) of the Robbins (2014) [#robbins_new_2014]_ chronology function."""
         return self._model_parameters["tau"]
 
     @property
     def Clin(self) -> float:
-        """Linear coefficient (gamma) of the Robbins (2014) [#rob_r14]_ chronology function."""
+        """Linear coefficient (gamma) of the Robbins (2014) [#robbins_new_2014]_ chronology function."""
         return self._model_parameters["Clin"]
 
     @property
     def Cquad(self) -> float:
-        """Quadratic coefficient (delta) of the Robbins (2014) [#rob_r14]_ chronology function."""
+        """Quadratic coefficient (delta) of the Robbins (2014) [#robbins_new_2014]_ chronology function."""
         return self._model_parameters["Cquad"]

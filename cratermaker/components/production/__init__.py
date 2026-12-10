@@ -1321,8 +1321,12 @@ class Production(_ProductionQuasiMCMixin, ComponentBase):
         Plot expected-value isochrons for this production function.
 
         Defaults to cumulative SFD axes (``y_axis="cumulative"``); pass ``y_axis="hartmann"``
-        for Hartmann-style :math:`\sqrt{2}`-binned axes. See
+        for Hartmann-style :math:`\sqrt{2}`-binned axes (CATWG, 1979 [#crater_analysis_techniques_working_group_standard_1979]_). See
         :py:func:`~cratermaker.utils.plotting_utils.plot_isochrons` for full parameter details.
+
+        References
+        ----------
+        .. [#crater_analysis_techniques_working_group_standard_1979] Crater Analysis Techniques Working Group, Arvidson, R.E., Boyce, J., Chapman, C., Cintala, M., Fulchignoni, M., Moore, H., Neukum, G., Schultz, P., Soderblom, L., Strom, R., Woronow, A., Young, R., 1979. Standard techniques for presentation and analysis of crater size-frequency data. Icarus 37, 467-474. `doi:10.1016/0019-1035(79)90009-5 <https://doi.org/10.1016/0019-1035(79)90009-5>`_
         """
         from cratermaker.utils.plotting_utils import plot_isochrons as _plot_isochrons
 

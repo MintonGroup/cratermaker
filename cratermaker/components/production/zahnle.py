@@ -15,17 +15,17 @@ from cratermaker.utils.general_utils import parameter
 @Production.register("zahnle")
 class ZahnleProduction(ModelProduction):
     r"""
-    Outer Solar System ecliptic-comet projectile production and chronology model (Zahnle et al., 2003 [#zahnle_z03]_).
+    Outer Solar System ecliptic-comet projectile production and chronology model (Zahnle et al., 2003 [#zahnle_cratering_2003]_).
 
     Implements the piecewise power-law cumulative projectile size-frequency distributions
-    (Cases A, B, and C; Eqs. 14–16 of Zahnle et al., 2003 [#zahnle_z03]_) scaled to each outer Solar System
+    (Cases A, B, and C; Eqs. 14–16 of Zahnle et al., 2003 [#zahnle_cratering_2003]_) scaled to each outer Solar System
     satellite and Kuiper Belt body via its relative ecliptic-comet impact probability
-    :math:`P_{\mathrm{EC}}` (Table 1 of Zahnle et al., 2003 [#zahnle_z03]_).
+    :math:`P_{\mathrm{EC}}` (Table 1 of Zahnle et al., 2003 [#zahnle_cratering_2003]_).
 
     Case A is the default and recommended outer Solar System model: it reflects the shallow
     small-impactor slope (:math:`b = 1.0` for :math:`d < 1.5\text{ km}`) observed on Europa
     and Ganymede and subsequently confirmed at Pluto and Charon by New Horizons
-    (Singer et al., 2019 [#zahnle_s19]_).
+    (Singer et al., 2019 [#singer_impact_2019]_).
 
     Notes
     -----
@@ -49,7 +49,7 @@ class ZahnleProduction(ModelProduction):
         N_p(>d, 1\text{ My}) = \frac{P_{\mathrm{EC}}\,\dot{N}(>d)\times 10^6}{4\pi R_s^2}.
 
     With ``chronology="decay"`` (default), the impact flux declines as :math:`\tau^{-1}` from
-    :math:`\tau_0 = 4560\text{ My}` (Holman & Wisdom, 1993 [#zahnle_h93]_; Zahnle et al., 2003 [#zahnle_z03]_ Section 5),
+    :math:`\tau_0 = 4560\text{ My}` (Holman & Wisdom, 1993 [#holman_dynamical_1993]_; Zahnle et al., 2003 [#zahnle_cratering_2003]_ Section 5),
     integrating analytically to:
 
     .. math::
@@ -58,9 +58,9 @@ class ZahnleProduction(ModelProduction):
 
     References
     ----------
-    .. [#zahnle_z03] Zahnle, K., Schenk, P., Levison, H., Dones, L., 2003. Cratering rates in the outer Solar System. Icarus 163, 263-289. `doi:10.1016/S0019-1035(03)00048-4 <https://doi.org/10.1016/S0019-1035(03)00048-4>`_
-    .. [#zahnle_s19] Singer, K.N., McKinnon, W.B., Gladman, B., Greenstreet, S., Bierhaus, E.B., Stern, S.A., et al., 2019. Impact craters on Pluto and Charon indicate a deficit of small Kuiper belt objects. Science 363, 955-959. `doi:10.1126/science.aap8628 <https://doi.org/10.1126/science.aap8628>`_
-    .. [#zahnle_h93] Holman, M.J., Wisdom, J., 1993. Dynamical stability in the outer solar system and the delivery of short period comets. Astronomical Journal 105, 1987-1999. `doi:10.1086/116574 <https://doi.org/10.1086/116574>`_
+    .. [#zahnle_cratering_2003] Zahnle, K., Schenk, P., Levison, H., Dones, L., 2003. Cratering rates in the outer Solar System. Icarus 163, 263-289. `doi:10.1016/S0019-1035(03)00048-4 <https://doi.org/10.1016/S0019-1035(03)00048-4>`_
+    .. [#singer_impact_2019] Singer, K.N., McKinnon, W.B., Gladman, B., Greenstreet, S., Bierhaus, E.B., Stern, S.A., et al., 2019. Impact craters on Pluto and Charon indicate a deficit of small Kuiper belt objects. Science 363, 955-959. `doi:10.1126/science.aap8628 <https://doi.org/10.1126/science.aap8628>`_
+    .. [#holman_dynamical_1993] Holman, M.J., Wisdom, J., 1993. Dynamical stability in the outer solar system and the delivery of short period comets. Astronomical Journal 105, 1987-1999. `doi:10.1086/116574 <https://doi.org/10.1086/116574>`_
     """
 
     # Table 1 of Zahnle et al. (2003): ecliptic comet impact probability relative to Jupiter, by body (in Rust:
@@ -152,7 +152,7 @@ class ZahnleProduction(ModelProduction):
 
     @property
     def valid_versions(self) -> list[str]:
-        """Valid target body names supported by the Zahnle et al. (2003) [#zahnle_z03]_ catalogue."""
+        """Valid target body names supported by the Zahnle et al. (2003) [#zahnle_cratering_2003]_ catalogue."""
         return list(self._PEC_CATALOGUE.keys())
 
     @property
@@ -162,7 +162,7 @@ class ZahnleProduction(ModelProduction):
 
     @parameter
     def version(self) -> str:
-        """Target body name in the Zahnle et al. (2003) [#zahnle_z03]_ Table 1 catalogue."""
+        """Target body name in the Zahnle et al. (2003) [#zahnle_cratering_2003]_ Table 1 catalogue."""
         return self._version
 
     @version.setter

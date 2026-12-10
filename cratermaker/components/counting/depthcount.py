@@ -38,7 +38,7 @@ def _crater_arrays(craters: Sequence[Crater]) -> tuple[NDArray, NDArray, NDArray
 @Counting.register("depthcount")
 class DepthCount(Counting):
     """
-    A crater counting model that uses crater depth-to-diameter ratios as a proxy for diffusive degradation state and evaluates crater visibility following Minton et al. (2019) [#]_.
+    A crater counting model that uses crater depth-to-diameter ratios as a proxy for diffusive degradation state and evaluates crater visibility following Minton et al. (2019) [#minton_equilibrium_2019]_.
 
     Parameters
     ----------
@@ -49,7 +49,7 @@ class DepthCount(Counting):
 
     References
     ----------
-    .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
+    .. [#minton_equilibrium_2019] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
     """
 
     def __init__(
@@ -88,7 +88,7 @@ class DepthCount(Counting):
 
     @parameter
     def Kv1(self) -> float | None:
-        """Optional explicit power-law visibility coefficient $K_{v,1}$ (Minton et al. 2019 [#dc_vis_m19]_ Eq. 7)."""
+        """Optional explicit power-law visibility coefficient $K_{v,1}$ (Minton et al. 2019 [#minton_equilibrium_2019]_ Eq. 7)."""
         return self._Kv1
 
     @Kv1.setter
@@ -184,7 +184,7 @@ class DepthCount(Counting):
 
     def measure_degradation_state(self, crater: Crater, **kwargs: Any) -> float:
         """
-        Measure the degradation state of a crater using the calibrated ratio of measured depth-to-diameter to initial depth-to-diameter following Minton et al. (2019) [#]_ and Riedel et al. (2020) [#]_.
+        Measure the degradation state of a crater using the calibrated ratio of measured depth-to-diameter to initial depth-to-diameter following Minton et al. (2019) [#minton_equilibrium_2019]_ and Riedel et al. (2020) [#riedel_degradation_2020]_.
 
         Parameters
         ----------
@@ -201,8 +201,8 @@ class DepthCount(Counting):
 
         References
         ----------
-        .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
-        .. [#] Riedel, C., Minton, D.A., Michael, G., Orgel, C., van der Bogert, C.H., Hiesinger, H., 2020. Degradation of Small Simple and Large Complex Lunar Craters: Not a Simple Scale Dependence. Journal of Geophysical Research: Planets 125, e2019JE006273. `doi:10.1029/2019JE006273 <https://doi.org/10.1029/2019JE006273>`_
+        .. [#minton_equilibrium_2019] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
+        .. [#riedel_degradation_2020] Riedel, C., Minton, D.A., Michael, G., Orgel, C., van der Bogert, C.H., Hiesinger, H., 2020. Degradation of Small Simple and Large Complex Lunar Craters: Not a Simple Scale Dependence. Journal of Geophysical Research: Planets 125, e2019JE006273. `doi:10.1029/2019JE006273 <https://doi.org/10.1029/2019JE006273>`_
         """
         measured = crater.measured_depth_to_diameter
         if measured is None or not math.isfinite(measured):
@@ -219,14 +219,14 @@ class DepthCount(Counting):
         **kwargs: Any,
     ) -> float:
         r"""
-        Calculate the visibility function $K_v$ (degradation state threshold at which a crater is no longer observable) following Minton et al. (2019) [#dc_vis_m19]_.
+        Calculate the visibility function $K_v$ (degradation state threshold at which a crater is no longer observable) following Minton et al. (2019) [#minton_equilibrium_2019]_.
 
         When ``Kv1`` is None (default), $K_v$ is evaluated from the calibrated depth-decay curve at the recognition
         threshold: simple craters become unrecognizable when their depth-to-diameter reaches ``d_over_D_cutoff`` (0.025),
         accounting for both small-crater initial shallowing and per-crater Monte Carlo depth scatter, while non-simple
         craters and basins transition continuously at the target's simple-to-complex transition diameter $D_{tr}$
         ($14.4\\text{ km}$ on the Moon) to a fractional relief retention threshold.
-        If ``Kv1`` is explicitly supplied, the power-law form $K_v = K_{v,1} r^\\gamma$ (eq. 7 of Minton et al., 2019 [#dc_vis_m19]_) is used.
+        If ``Kv1`` is explicitly supplied, the power-law form $K_v = K_{v,1} r^\\gamma$ (eq. 7 of Minton et al., 2019 [#minton_equilibrium_2019]_) is used.
 
         Parameters
         ----------
@@ -250,6 +250,6 @@ class DepthCount(Counting):
 
         References
         ----------
-        .. [#dc_vis_m19] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
+        .. [#minton_equilibrium_2019] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
         """
         return self._one(crater, Kv1=Kv1, gamma=gamma, d_over_D_cutoff=d_over_D_cutoff)[1]

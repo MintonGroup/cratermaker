@@ -303,7 +303,7 @@ class SFDPlot(AnalysisPlot):
     and all data series and reference curves (expected production, equilibrium, geometric saturation,
     isochrons, completeness) transform cleanly into the same units and presentation.
 
-    Default style follows Bell & Robbins (2026) [#]_: cumulative step function with exact Gamma 1-sigma
+    Default style follows Bell & Robbins (2026) [#bell_theory_2026]_: cumulative step function with exact Gamma 1-sigma
     log-error band and Craterstats-style natural length ticks (``100 m``, ``1 km``).
 
     Examples
@@ -317,7 +317,7 @@ class SFDPlot(AnalysisPlot):
 
     References
     ----------
-    .. [#] Bell, S.W., Robbins, S.J., 2026. The theory of cratering statistics: Significant improvements to existing methods for ages, slopes, and plots. ESS Open Archive. `doi:10.22541/essoar.15003583/v1 <https://doi.org/10.22541/essoar.15003583/v1>`_
+    .. [#bell_theory_2026] Bell, S.W., Robbins, S.J., 2026. The theory of cratering statistics: Significant improvements to existing methods for ages, slopes, and plots. ESS Open Archive. `doi:10.22541/essoar.15003583/v1 <https://doi.org/10.22541/essoar.15003583/v1>`_
     """
 
     def __init__(
@@ -748,11 +748,11 @@ class SFDPlot(AnalysisPlot):
         """
         Queue the geometric saturation reference line.
 
-        Uses the Melosh (1989) [#]_ definition of geometric saturation.
+        Uses the Melosh (1989) [#melosh_craterbook_1989]_ definition of geometric saturation.
 
         References
         ----------
-        .. [#] Melosh, H.J., 1989. Impact Cratering: A Geologic Process. Oxford University Press, New York. `ADS <https://ui.adsabs.harvard.edu/abs/1989icgp.book.....M/abstract>`__
+        .. [#melosh_craterbook_1989] Melosh, H.J., 1989. Impact Cratering: A Geologic Process. Oxford University Press, New York. `ADS <https://ui.adsabs.harvard.edu/abs/1989icgp.book.....M/abstract>`__
         """
         self._pending_refs.append(
             {
@@ -1176,11 +1176,11 @@ class TimeSeriesPlot(AnalysisPlot):
     """
     Composable crater density vs. time evolution plot builder.
 
-    Reproduces time-evolution plots such as Minton et al. (2019) [#]_ Fig. 17.
+    Reproduces time-evolution plots such as Minton et al. (2019) [#minton_equilibrium_2019]_ Fig. 17.
 
     References
     ----------
-    .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
+    .. [#minton_equilibrium_2019] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
     """
 
     def __init__(
@@ -1331,7 +1331,7 @@ def plot_isochrons(
     Plot a family of expected-value isochrons for a ``Production`` model.
 
     Defaults to cumulative SFD axes (``y_axis="cumulative"``); pass ``y_axis="hartmann"`` for
-    Hartmann-style :math:`\sqrt{2}`-binned differential axes, or ``"differential"`` / ``"relative"``.
+    Hartmann-style :math:`\sqrt{2}`-binned differential axes (CATWG, 1979 [#crater_analysis_techniques_working_group_standard_1979]_), or ``"differential"`` / ``"relative"``.
 
     Parameters
     ----------
@@ -1365,7 +1365,7 @@ def plot_isochrons(
     equilibrium : bool, str, or float, default=False
         Overlay an equilibrium reference line.
     saturation : bool, default=False
-        Overlay the Melosh (1989) [#]_ geometric saturation line.
+        Overlay the Melosh (1989) [#melosh_craterbook_1989]_ geometric saturation line.
     xlim, ylim : tuple of (float, float), optional
         Explicit axis limits in plot units.
     title : str, optional
@@ -1395,7 +1395,8 @@ def plot_isochrons(
 
     References
     ----------
-    .. [#] Melosh, H.J., 1989. Impact Cratering: A Geologic Process. Oxford University Press, New York. `ADS <https://ui.adsabs.harvard.edu/abs/1989icgp.book.....M/abstract>`__
+    .. [#crater_analysis_techniques_working_group_standard_1979] Crater Analysis Techniques Working Group, Arvidson, R.E., Boyce, J., Chapman, C., Cintala, M., Fulchignoni, M., Moore, H., Neukum, G., Schultz, P., Soderblom, L., Strom, R., Woronow, A., Young, R., 1979. Standard techniques for presentation and analysis of crater size-frequency data. Icarus 37, 467-474. `doi:10.1016/0019-1035(79)90009-5 <https://doi.org/10.1016/0019-1035(79)90009-5>`_
+    .. [#melosh_craterbook_1989] Melosh, H.J., 1989. Impact Cratering: A Geologic Process. Oxford University Press, New York. `ADS <https://ui.adsabs.harvard.edu/abs/1989icgp.book.....M/abstract>`__
     """
     if close_when_done is None:
         close_when_done = save and not show and not return_plot and ax is None

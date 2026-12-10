@@ -25,7 +25,7 @@
 Scaling
 =======
 
-Cratermaker's :py:class:`~cratermaker.components.scaling.Scaling` component provides tools to convert :py:class:`~cratermaker.components.projectile.Projectile` parameters (e.g., projectile diameter, velocity, angle, density), and |Target| properties (material type, target gravity, density) into a final crater diameter. It also categorizes craters by their morphology: **simple**, **transitional**, **complex**, or **multiring**. There are two scaling models available: "montecarlo" and "ctem". The "ctem" model closely resembles the model used in the CTEM code, a Fortran-based ancestor of Cratermaker. The "montecarlo" model is a newer non-deterministic model that includes the intrinsic variability in projectile to crater size scaling relationships. We have also included updated simple-to-complex transition diameter values from Schenk et al. (2021) [#schenk2021]_ that incorporate data from Vesta and Ceres from the Dawn mission.   
+Cratermaker's :py:class:`~cratermaker.components.scaling.Scaling` component provides tools to convert :py:class:`~cratermaker.components.projectile.Projectile` parameters (e.g., projectile diameter, velocity, angle, density), and |Target| properties (material type, target gravity, density) into a final crater diameter. It also categorizes craters by their morphology: **simple**, **transitional**, **complex**, or **multiring**. There are two scaling models available: "montecarlo" and "ctem". The "ctem" model closely resembles the model used in the CTEM code, a Fortran-based ancestor of Cratermaker. The "montecarlo" model is a newer non-deterministic model that includes the intrinsic variability in projectile to crater size scaling relationships. We have also included updated simple-to-complex transition diameter values from Schenk et al. (2021) [#schenk_compositional_2021]_ that incorporate data from Vesta and Ceres from the Dawn mission.   
 
 Setting up a Scaling object
 ---------------------------
@@ -69,7 +69,7 @@ You can also adjust individual scaling parameters manually:
    print(Scaling(target="Moon", Ybar=1e7))
 
 
-You are not limited to using pre-defined materials. For instance, you can specify your own materials with unique properties, but you must specify all of the parameters required by the given model. Both scaling models available in Cratermaker use the same set of required parameters (K1, mu, Ybar, and density), and these must all be set. See Richardson (2009) [#richardson2009]_ and Holsapple (1993) [#holsapple1993]_ for details on the scaling model parameters. 
+You are not limited to using pre-defined materials. For instance, you can specify your own materials with unique properties, but you must specify all of the parameters required by the given model. Both scaling models available in Cratermaker use the same set of required parameters (K1, mu, Ybar, and density), and these must all be set. See Richardson (2009) [#richardson_cratering_2009]_ and Holsapple (1993) [#holsapple_scaling_1993]_ for details on the scaling model parameters. 
 
 .. ipython:: python
     :okwarning:
@@ -129,9 +129,9 @@ See more examples at  :ref:`gal-projectiles_and_scaling`
 References
 ----------
 
-.. [#schenk2021] Schenk, P., Castillo-Rogez, J., Otto, K.A., Marchi, S., O'Brien, D., Bland, M., Hughson, K., Schmidt, B., Scully, J., Buczkowski, D., Krohn, K., Hoogenboom, T., Kramer, G., Bray, V., Neesemann, A., Hiesinger, H., Platz, T., De Sanctis, M.C., Schroeder, S., Le Corre, L., McFadden, L., Sykes, M., Raymond, C., Russell, C.T., 2021. Compositional control on impact crater formation on mid-sized planetary bodies: Dawn at Ceres and Vesta, Cassini at Saturn. Icarus 359, 114343. `doi:10.1016/j.icarus.2021.114343 <https://doi.org/10.1016/j.icarus.2021.114343>`_
-.. [#richardson2009] Richardson, J.E., 2009. Cratering saturation and equilibrium: A new model looks at an old problem. Icarus 204, 697-715. `doi:10.1016/j.icarus.2009.07.029 <https://doi.org/10.1016/j.icarus.2009.07.029>`_
-.. [#holsapple1993] Holsapple, K.A., 1993. The Scaling of Impact Processes in Planetary Sciences. Annual Review of Earth and Planetary Sciences 21, 333-373. `doi:10.1146/annurev.ea.21.050193.002001 <https://doi.org/10.1146/annurev.ea.21.050193.002001>`_
+.. [#schenk_compositional_2021] Schenk, P., Castillo-Rogez, J., Otto, K.A., Marchi, S., O'Brien, D., Bland, M., Hughson, K., Schmidt, B., Scully, J., Buczkowski, D., Krohn, K., Hoogenboom, T., Kramer, G., Bray, V., Neesemann, A., Hiesinger, H., Platz, T., De Sanctis, M.C., Schroeder, S., Le Corre, L., McFadden, L., Sykes, M., Raymond, C., Russell, C.T., 2021. Compositional control on impact crater formation on mid-sized planetary bodies: Dawn at Ceres and Vesta, Cassini at Saturn. Icarus 359, 114343. `doi:10.1016/j.icarus.2021.114343 <https://doi.org/10.1016/j.icarus.2021.114343>`_
+.. [#richardson_cratering_2009] Richardson, J.E., 2009. Cratering saturation and equilibrium: A new model looks at an old problem. Icarus 204, 697-715. `doi:10.1016/j.icarus.2009.07.029 <https://doi.org/10.1016/j.icarus.2009.07.029>`_
+.. [#holsapple_scaling_1993] Holsapple, K.A., 1993. The Scaling of Impact Processes in Planetary Sciences. Annual Review of Earth and Planetary Sciences 21, 333-373. `doi:10.1146/annurev.ea.21.050193.002001 <https://doi.org/10.1146/annurev.ea.21.050193.002001>`_
 
 .. ipython:: python
     :okwarning:

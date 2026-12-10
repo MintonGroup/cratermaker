@@ -163,11 +163,12 @@ class RealMoonMorphology(BasicMoonMorphology):
 
     A crater is the basic lunar crater (its profile and its size relations, with the ejecta and the degradation of the terrain
     under it), warped by an irregular rim outline, plus a random field of variation (terraces, slumps, the texture of the
-    floor and walls, and the texture of the ejecta). The outline and field are drawn from the H-field model of fresh lunar
-    craters: for each morphology type and size, the covariance between warped radii of the azimuthal Fourier components of
-    the variation, decomposed into radial modes (empirical orthogonal functions). Central peaks and peak rings are not part of
-    the field: transitional and complex craters get a central peak, and multiring basins a peak ring, built on the surface as a
-    patchy population of columns, with flanks at the critical slope, to the height `peak_height`.
+    floor and walls, and the texture of the ejecta). Building on Du et al. (2024, 2025) [#du_spectral_2024]_ [#du_spectral_2025]_,
+    the outline and field are drawn from the H-field model of fresh lunar craters: for each morphology type and size, the
+    covariance between warped radii of the azimuthal Fourier components of the variation, decomposed into radial modes
+    (empirical orthogonal functions). Central peaks and peak rings are not part of the field: transitional and complex craters
+    get a central peak, and multiring basins a peak ring, built on the surface as a patchy population of columns, with flanks at
+    the critical slope, to the height `peak_height`.
 
     Parameters
     ----------
@@ -180,6 +181,11 @@ class RealMoonMorphology(BasicMoonMorphology):
         Flag indicating whether to generate ejecta rays. Default is True.
     **kwargs : Any
         Arguments of `BasicMoonMorphology`.
+
+    References
+    ----------
+    .. [#du_spectral_2024] Du, J., Minton, D.A., Blevins, A.M., Fassett, C.I., Huang, Y.-H., 2024. Spectral Analysis of the Morphology of Fresh Lunar Craters I: Rim Crest, Floor, and Rim Flank Outlines. Journal of Geophysical Research: Planets 129, e2024JE008357. `doi:10.1029/2024JE008357 <https://doi.org/10.1029/2024JE008357>`_
+    .. [#du_spectral_2025] Du, J., Minton, D.A., Blevins, A.M., Fassett, C.I., Huang, Y.-H., 2025. Spectral Analysis of the Morphology of Fresh Lunar Craters II: Two-Dimensional Surface Elevations of the Continuous Ejecta, Wall, and Floor. Journal of Geophysical Research: Planets 130, e2024JE008890. `doi:10.1029/2024JE008890 <https://doi.org/10.1029/2024JE008890>`_
     """
 
     peak_in_profile = False

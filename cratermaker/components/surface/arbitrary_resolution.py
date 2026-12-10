@@ -106,7 +106,7 @@ class ArbitraryResolutionSurface(Surface):
         lat_range: PairOfFloats = (-90, 90),
     ) -> NDArray:
         """
-        Distributes points on a sphere using Deserno's algorithm (Deserno, 2004 [#]_).
+        Distributes points on a sphere using Deserno's algorithm (Deserno, 2004 [#deserno_how_2004]_).
 
         Parameters
         ----------
@@ -126,7 +126,7 @@ class ArbitraryResolutionSurface(Surface):
 
         References
         ----------
-        .. [#] Deserno, M., 2004. How to generate equidistributed points on the surface of a sphere. Max-Planck-Institut für Polymerforschung. `PDF <https://www.cmu.edu/biolphys/deserno/pdf/sphere_equi.pdf>`_
+        .. [#deserno_how_2004] Deserno, M., 2004. How to generate equidistributed points on the surface of a sphere. Max-Planck-Institut für Polymerforschung. `PDF <https://www.cmu.edu/biolphys/deserno/pdf/sphere_equi.pdf>`_
 
         """
         from cratermaker.bindings import surface_bindings

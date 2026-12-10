@@ -228,7 +228,14 @@ def compute_hartmann(
     d_min: float | None = None,
     d_max: float | None = None,
 ) -> SFDResult:
-    """Compute a Hartmann incremental crater size-frequency distribution in Rust."""
+    r"""Compute a Hartmann incremental crater size-frequency distribution in Rust.
+
+    Implements the standard :math:`\sqrt{2}`-binned incremental presentation of the Crater Analysis Techniques Working Group (CATWG, 1979 [#crater_analysis_techniques_working_group_standard_1979]_).
+
+    References
+    ----------
+    .. [#crater_analysis_techniques_working_group_standard_1979] Crater Analysis Techniques Working Group, Arvidson, R.E., Boyce, J., Chapman, C., Cintala, M., Fulchignoni, M., Moore, H., Neukum, G., Schultz, P., Soderblom, L., Strom, R., Woronow, A., Young, R., 1979. Standard techniques for presentation and analysis of crater size-frequency data. Icarus 37, 467-474. `doi:10.1016/0019-1035(79)90009-5 <https://doi.org/10.1016/0019-1035(79)90009-5>`_
+    """
     d_arr = np.ascontiguousarray(np.asarray(diameters, dtype=np.float64).ravel(), dtype=np.float64)
     res = counting_bindings.compute_hartmann(
         d_arr,
@@ -303,7 +310,14 @@ def geometric_saturation_sfd(
     diameters_m: ArrayLike,
     presentation: PresentationType = "cumulative",
 ) -> NDArray[np.float64]:
-    """Evaluate Melosh (1989) geometric saturation (``N_>D = 1.54 D^-2``) in any SFD presentation (SI units)."""
+    """Evaluate geometric crater saturation (``N_>D = 1.54 D^-2``) in any SFD presentation (SI units).
+
+    Uses the geometric saturation coefficient derived by Melosh (1989) [#melosh_craterbook_1989]_.
+
+    References
+    ----------
+    .. [#melosh_craterbook_1989] Melosh, H.J., 1989. Impact Cratering: A Geologic Process. Oxford University Press, New York. `ADS <https://ui.adsabs.harvard.edu/abs/1989icgp.book.....M/abstract>`__
+    """
     pres = normalize_presentation(presentation)
     d_in = np.asarray(diameters_m, dtype=np.float64)
     out = counting_bindings.geometric_saturation_sfd(
