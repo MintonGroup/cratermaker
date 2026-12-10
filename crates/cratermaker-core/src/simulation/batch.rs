@@ -1921,6 +1921,7 @@ fn execute_prepared_form_batch(
             Some(cfg.degradation_params),
             Some(cfg.ray_params),
             Some(cfg.ejecta_soften_factor),
+            Some(cfg.impact_model.mu),
             cancel,
         )?
     } else {
@@ -1946,6 +1947,7 @@ fn execute_prepared_form_batch(
             Some(cfg.degradation_params),
             Some(cfg.ray_params),
             Some(cfg.ejecta_soften_factor),
+            Some(cfg.impact_model.mu),
             cancel,
         )?
     };

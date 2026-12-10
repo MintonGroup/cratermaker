@@ -929,6 +929,7 @@ class BasicMoonMorphology(Morphology):
             ray_params=self._ray_params_dict(),
             ejecta_soften_factor=self.ejecta_soften_factor,
             ray_model=self.ray_model,
+            scaling_mu=float(self.scaling.mu) if getattr(self.scaling, "mu", None) is not None else None,
         )
 
         _retry_depth = int(kwargs.pop("_volume_retry_depth", 0))

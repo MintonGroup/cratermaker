@@ -177,6 +177,43 @@ pub fn resolve_ray_rotation_rad(
     .map_err(crate::convert::to_py_err)
 }
 
+/// Evaluates the slope-warped flat-plane equivalent landing distances `r_eq` (m) for ballistic
+/// ejecta parcels landing at `(radial_distances, proj_x, proj_y, surface_elevation)` relative to
+/// impact-site plane `(plane_a, plane_b, plane_c)` (`f64::INFINITY` where unreachable).
+#[pyfunction]
+#[pyo3(signature = (radial_distances, proj_x, proj_y, surface_elevation, plane, transient_radius, mu=None))]
+#[allow(clippy::too_many_arguments)]
+pub fn ballistic_ejecta_distances<'py>(
+    py: Python<'py>,
+    radial_distances: PyReadonlyArray1<'py, f64>,
+    proj_x: PyReadonlyArray1<'py, f64>,
+    proj_y: PyReadonlyArray1<'py, f64>,
+    surface_elevation: PyReadonlyArray1<'py, f64>,
+    plane: (f64, f64, f64),
+    transient_radius: f64,
+    mu: Option<f64>,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let rd = radial_distances.as_array();
+    let px = proj_x.as_array();
+    let py_arr = proj_y.as_array();
+    let se = surface_elevation.as_array();
+    let mu_val = mu.unwrap_or(cratermaker_core::morphology::basicmoon::DEFAULT_BALLISTIC_MU);
+    let out = py
+        .detach(|| {
+            cratermaker_core::morphology::basicmoon::ballistic_ejecta_distances(
+                rd,
+                px,
+                py_arr,
+                se,
+                plane,
+                transient_radius,
+                mu_val,
+            )
+        })
+        .map_err(crate::convert::to_py_err)?;
+    Ok(PyArray1::from_owned_array(py, out))
+}
+
 /// The nominal rim-to-floor relief (m) of a fresh crater of the given diameter (m): that of a simple crater if `simple`,
 /// otherwise the post-relaxation relief of a non-simple crater or basin.
 #[pyfunction]
@@ -712,7 +749,7 @@ pub fn expand_bin_kdiff<'py>(
 /// * A list of `(excavated_volume, conservation_factor)` for each crater, where `conservation_factor` is None if the crater was
 ///   not formed because its excavated volume was not negative.
 #[pyfunction]
-#[pyo3(signature = (craters, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, critical_slope=None, regolith_sources=None, composition=None, crater_ages=None, crater_melt_fractions=None, crater_distances_from_local=None, crater_projectile_diameters=None, crater_impact_velocities=None, gravity=None, crater_names=None, ray_rotations=None, fe=None, degradation_params=None, ray_params=None, ejecta_soften_factor=None, ray_model=None))]
+#[pyo3(signature = (craters, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, critical_slope=None, regolith_sources=None, composition=None, crater_ages=None, crater_melt_fractions=None, crater_distances_from_local=None, crater_projectile_diameters=None, crater_impact_velocities=None, gravity=None, crater_names=None, ray_rotations=None, fe=None, degradation_params=None, ray_params=None, ejecta_soften_factor=None, ray_model=None, scaling_mu=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn form_craters<'py>(
     py: Python<'py>,
@@ -741,6 +778,7 @@ pub fn form_craters<'py>(
     ray_params: Option<HashMap<String, f64>>,
     ejecta_soften_factor: Option<f64>,
     ray_model: Option<&str>,
+    scaling_mu: Option<f64>,
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
     let craters: Vec<BasicMoonCrater> = craters.into_iter().map(Into::into).collect();
     let models: Vec<BasicMoonModel> = craters
@@ -778,6 +816,7 @@ pub fn form_craters<'py>(
         ray_params,
         ejecta_soften_factor,
         ray_model,
+        scaling_mu,
     )
 }
 

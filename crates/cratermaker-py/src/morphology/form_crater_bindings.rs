@@ -136,6 +136,7 @@ pub fn run_form_craters<'py, P: CraterProfile>(
     ray_params: Option<HashMap<String, f64>>,
     ejecta_soften_factor: Option<f64>,
     ray_model: Option<&str>,
+    scaling_mu: Option<f64>,
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
     let deg = parse_degradation_params(fe, degradation_params.as_ref())?;
     let ray = parse_ray_params(ray_model, ray_params.as_ref())?;
@@ -175,6 +176,7 @@ pub fn run_form_craters<'py, P: CraterProfile>(
             Some(deg),
             Some(ray),
             ejecta_soften_factor,
+            scaling_mu,
             Some(cancel),
         )
     })

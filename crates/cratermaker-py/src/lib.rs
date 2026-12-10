@@ -92,14 +92,18 @@ mod cratermaker {
     mod basicmoon_bindings {
         #[pymodule_export]
         use crate::morphology::basicmoon_bindings::{
-            PyOverlapReservationTracker, basicmoon_profile, crater_profile_function, deg_kd1,
-            degradation_function, degradation_function_array, ejecta_profile_function,
-            estimate_volume, expand_bin_kdiff, form_craters, morphometry_parameter_names,
-            nominal_relief, ray_intensity, ray_patterns, resolve_ray_rotation_rad, rmax,
-            rmax_batch, sample_basicmoon_morphometry, sample_new_craters,
-            solve_ejecta_volume_balance, subpixel_degradation_log_diff_quadrature,
-            subpixel_degradation_quadrature, volume_integrand, volume_integrand_fracs,
+            PyOverlapReservationTracker, ballistic_ejecta_distances, basicmoon_profile,
+            crater_profile_function, deg_kd1, degradation_function, degradation_function_array,
+            ejecta_profile_function, estimate_volume, expand_bin_kdiff, form_craters,
+            morphometry_parameter_names, nominal_relief, ray_intensity, ray_patterns,
+            resolve_ray_rotation_rad, rmax, rmax_batch, sample_basicmoon_morphometry,
+            sample_new_craters, solve_ejecta_volume_balance,
+            subpixel_degradation_log_diff_quadrature, subpixel_degradation_quadrature,
+            volume_integrand, volume_integrand_fracs,
         };
+        #[pymodule_export]
+        const DEFAULT_BALLISTIC_MU: f64 =
+            cratermaker_core::morphology::basicmoon::DEFAULT_BALLISTIC_MU;
         #[pymodule_export]
         const SUBPIXEL_DC_MIN_M: f64 = cratermaker_core::morphology::basicmoon::SUBPIXEL_DC_MIN_M;
         #[pymodule_export]

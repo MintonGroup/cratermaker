@@ -1,12 +1,17 @@
 //! Axisymmetric lunar crater morphology profile, rays, and subpixel degradation.
 
+mod ballistic;
 mod crater;
 mod degradation;
 mod params;
 mod profile;
 mod rays;
 
-pub use crater::{BasicMoonCrater, REBOUND_ONSET};
+pub use ballistic::{
+    BALLISTIC_SLOPE_EPSILON, CTEM_KT, DEFAULT_BALLISTIC_MU, ballistic_ejecta_distance_one,
+    ballistic_ejecta_distances,
+};
+pub use crater::{BasicMoonCrater, DEFAULT_SIMPLE_ENLARGEMENT, REBOUND_ONSET};
 pub use degradation::{
     SUBPIXEL_DC_MIN_M, degradation_function, degradation_function_array,
     degradation_function_array_with_params, degradation_function_with_params, expand_bin_kdiff,
@@ -662,6 +667,166 @@ mod tests {
         assert!(
             rel_err_proj < 1.0e-6,
             "projectile Jacobian relative error {rel_err_proj} >= 1e-6"
+        );
+    }
+
+    #[test]
+    fn test_ballistic_ejecta_distances_minton19_fig6() {
+        // Reproduce Minton et al. (2019) Fig. 6 setup: D = 500 m (R = 250 m), R_t = R / 1.18, mu = 0.55.
+        let r_final = 250.0_f64;
+        let r_trans = r_final / DEFAULT_SIMPLE_ENLARGEMENT;
+        let mu = DEFAULT_BALLISTIC_MU;
+
+        // 1. Flat terrain returns radial_distances identically.
+        let r_flat = Array1::from_vec(vec![0.0, 0.5 * r_final, 1.5 * r_final, 10.0 * r_final]);
+        let x_flat = r_flat.clone();
+        let y_flat = Array1::zeros(r_flat.len());
+        let z_flat = Array1::from_elem(r_flat.len(), 125.0);
+        let eq_flat = ballistic_ejecta_distances(
+            r_flat.view(),
+            x_flat.view(),
+            y_flat.view(),
+            z_flat.view(),
+            (0.0, 0.0, 125.0),
+            r_trans,
+            mu,
+        )
+        .unwrap();
+        for (&got, &exp) in eq_flat.iter().zip(r_flat.iter()) {
+            assert!((got - exp).abs() < 1.0e-12, "flat mismatch: {got} vs {exp}");
+        }
+
+        // 2. Cross-slope contour ray (proj_x = 0 on an east-west tilted plane) is unwarped.
+        let slope_20 = -20.0_f64.to_radians().tan();
+        let r_cross = Array1::from_vec(vec![1.2 * r_final, 2.0 * r_final, 5.0 * r_final]);
+        let zero_arr = Array1::zeros(r_cross.len());
+        let eq_cross = ballistic_ejecta_distances(
+            r_cross.view(),
+            zero_arr.view(),
+            r_cross.view(),
+            zero_arr.view(),
+            (slope_20, 0.0, 0.0),
+            r_trans,
+            mu,
+        )
+        .unwrap();
+        for (&got, &exp) in eq_cross.iter().zip(r_cross.iter()) {
+            assert!(
+                (got - exp).abs() < 1.0e-10,
+                "cross-slope mismatch: {got} vs {exp}"
+            );
+        }
+
+        // 3. CTEM Minton et al. (2019) Fig. 6 setup (`z = x * sin(ang)`, `R_t = R / 1.25`, `mu = 0.55`):
+        // empirical ratios from `profile-10deg.dat` and `profile-20deg.dat` at `r = 1.5 R` are
+        // `T_down / T_up = 1.5447` (10°) and `2.5439` (20°).
+        let r_probe = 1.5 * r_final;
+        let r_trans_ctem = r_final / 1.25;
+        let eval_ctem_pair = |deg: f64| -> (f64, f64) {
+            let s = -deg.to_radians().sin();
+            let rd = Array1::from_vec(vec![r_probe, r_probe]);
+            let px = Array1::from_vec(vec![r_probe, -r_probe]);
+            let py = Array1::zeros(2);
+            let pz = px.mapv(|x| s * x);
+            let out = ballistic_ejecta_distances(
+                rd.view(),
+                px.view(),
+                py.view(),
+                pz.view(),
+                (s, 0.0, 0.0),
+                r_trans_ctem,
+                mu,
+            )
+            .unwrap();
+            (out[0], out[1])
+        };
+
+        let (d10_down, d10_up) = eval_ctem_pair(10.0);
+        let (d20_down, d20_up) = eval_ctem_pair(20.0);
+        let (d30_down, d30_up) = eval_ctem_pair(30.0);
+
+        assert!(d30_down < d20_down && d20_down < d10_down && d10_down < r_probe);
+        assert!(r_probe < d10_up && d10_up < d20_up && d20_up < d30_up);
+
+        let ratio_10 = (d10_down / d10_up).powi(-3);
+        let ratio_20 = (d20_down / d20_up).powi(-3);
+        assert!(
+            (ratio_10 - 1.5447).abs() < 0.005,
+            "10 deg downslope/upslope ratio {ratio_10} deviated from CTEM Fig. 6 (1.5447)"
+        );
+        assert!(
+            (ratio_20 - 2.5439).abs() < 0.005,
+            "20 deg downslope/upslope ratio {ratio_20} deviated from CTEM Fig. 6 (2.5439)"
+        );
+
+        // Monotonicity with radial distance along both downslope and upslope rays on a 20° slope.
+        let radii = Array1::from_vec(vec![
+            1.1 * r_final,
+            1.5 * r_final,
+            2.5 * r_final,
+            5.0 * r_final,
+            15.0 * r_final,
+        ]);
+        for sign in [1.0_f64, -1.0_f64] {
+            let px = radii.mapv(|r| sign * r);
+            let py = Array1::zeros(radii.len());
+            let pz = px.mapv(|x| slope_20 * x);
+            let eq = ballistic_ejecta_distances(
+                radii.view(),
+                px.view(),
+                py.view(),
+                pz.view(),
+                (slope_20, 0.0, 0.0),
+                r_trans,
+                mu,
+            )
+            .unwrap();
+            for pair in eq.as_slice().unwrap().windows(2) {
+                assert!(
+                    pair[1] > pair[0],
+                    "expected monotonic r_eq: {} <= {}",
+                    pair[1],
+                    pair[0]
+                );
+            }
+        }
+
+        // 4. Steep upslope (> 55° turnaround) and tall cliff shadowing return f64::INFINITY.
+        let slope_60 = -60.0_f64.to_radians().tan();
+        let rd_shadow = Array1::from_vec(vec![2.0 * r_final, 2.0 * r_final]);
+        let px_shadow = Array1::from_vec(vec![-2.0 * r_final, 2.0 * r_final]);
+        let py_shadow = Array1::zeros(2);
+        let z_steep = px_shadow.mapv(|x| slope_60 * x);
+        let eq_steep = ballistic_ejecta_distances(
+            rd_shadow.view(),
+            px_shadow.view(),
+            py_shadow.view(),
+            z_steep.view(),
+            (slope_60, 0.0, 0.0),
+            r_trans,
+            mu,
+        )
+        .unwrap();
+        assert!(
+            eq_steep[0].is_infinite(),
+            "60° upslope should be unreachable"
+        );
+        assert!(eq_steep[1].is_finite(), "60° downslope should be reachable");
+
+        let z_cliff = Array1::from_vec(vec![10.0 * r_final, 0.0]);
+        let eq_cliff = ballistic_ejecta_distances(
+            rd_shadow.view(),
+            px_shadow.view(),
+            py_shadow.view(),
+            z_cliff.view(),
+            (1.0e-4, 0.0, 0.0),
+            r_trans,
+            mu,
+        )
+        .unwrap();
+        assert!(
+            eq_cliff[0].is_infinite(),
+            "tall vertical cliff sightline > 55° should shadow ballistic landing"
         );
     }
 }

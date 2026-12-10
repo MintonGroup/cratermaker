@@ -2272,6 +2272,7 @@ impl Simulation {
             regolith_sources: self.config.morphology.regolith_sources(),
             composition_config: comp_cfg,
             crater_event: ev_infos.first().copied(),
+            scaling_mu: self.config.scaling.mu,
         };
 
         let reg_min_pix = reg_face_area
