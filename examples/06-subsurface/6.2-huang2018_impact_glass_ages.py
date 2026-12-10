@@ -11,14 +11,14 @@ Each simulation tracks impact glass spherules in 50 Ma age bins (0–3000 Ma), c
 - Abramov et al. (2012) [#]_ melt-zone production (``model="huang2018_glass"``),
 - Zone I (melt) and Zone III (shock > 5 GPa) destruction of preexisting glass vs. Zone II survival,
 - Distal onset-distance cutoff (``onset_radius_ratio`` = 0, 3, 10, and 20 crater radii), and
-- Crater rays as modeled by Blevins et al. (2025a) [#]_ (``do_rays=True``), lateral diffusion/slope collapse, and a hybrid model of vertical gardening based on Costello et al. (2018) [#]_ but with a treatment of ray-like distal/secondary effects derived from the model of Minton et al. (2019) [#]_ vertical gardening.
+- Crater rays as modeled by Huang et al. (2017) [#]_ (``do_rays=True, ray_model="Huang17"``), lateral diffusion/slope collapse, and a hybrid model of vertical gardening based on Costello et al. (2018) [#]_ but with a treatment of ray-like distal/secondary effects derived from the model of Minton et al. (2019) [#]_ vertical gardening.
 
 References
 ----------
 
 .. [#] Huang, Y.-H., Minton, D.A., Zellner, N.E.B., Hirabayashi, M., Richardson, J.E., Fassett, C.I., 2018. No Change in the Recent Lunar Impact Flux Required Based on Modeling of Impact Glass Spherule Age Distributions. Geophysical Research Letters 45, 6805-6813. `doi:10.1029/2018GL077254 <https://doi.org/10.1029/2018GL077254>`_
 .. [#] Abramov, O., Wong, S.M., Kring, D.A., 2012. Differential melt scaling for oblique impacts on terrestrial planets. Icarus 218, 906-916. `doi:10.1016/j.icarus.2011.12.022 <https://doi.org/10.1016/j.icarus.2011.12.022>`_
-.. [#] Blevins, A.M., Minton, D.A., Huang, Y.H., Du, J., Tremblay, M.M., Fassett, C.I., 2025. Apollo Impact Melts Record a Rapidly Declining Impact Rate in the Late Imbrian. Journal of Geophysical Research: Planets 130, e2024JE008722. `doi:10.1029/2024JE008722 <https://doi.org/10.1029/2024JE008722>`_
+.. [#] Huang, Y.-H., Minton, D.A., Hirabayashi, M., Elliott, J.R., Richardson, J.E., Fassett, C.I., Zellner, N.E.B., 2017. Heterogeneous impact transport on the Moon. Journal of Geophysical Research: Planets 122, 1158-1180. `doi:10.1002/2016JE005160 <https://doi.org/10.1002/2016JE005160>`_
 .. [#] Costello, E.S., Ghent, R.R., Lucey, P.G., 2018. The mixing of lunar regolith: Vital updates to a canonical model. Icarus 314, 327-344. `doi:10.1016/j.icarus.2018.05.023 <https://doi.org/10.1016/j.icarus.2018.05.023>`_
 .. [#] Minton, D.A., Fassett, C.I., Hirabayashi, M., Howl, B.A., Richardson, J.E., 2019. The equilibrium size-frequency distribution of small craters reveals the effects of distal ejecta on lunar landscape morphology. Icarus 326, 63-87. `doi:10.1016/j.icarus.2019.02.021 <https://doi.org/10.1016/j.icarus.2019.02.021>`_
 """
@@ -62,6 +62,7 @@ def run_huang2018_ensemble(
                 local_radius=local_radius,
                 resolution=pix,
                 do_rays=True,
+                ray_model="Huang17",
                 save_observed=False,
                 save_emplaced=False,
                 subsurface=["composition"],

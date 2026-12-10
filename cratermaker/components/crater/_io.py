@@ -8,7 +8,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import xarray as xr
-from tqdm import tqdm
+
+from cratermaker.utils.progress import progress_bar
 
 if TYPE_CHECKING:
     from cratermaker.components.crater import Crater
@@ -384,9 +385,19 @@ class _CraterIOMixin:
         col_items = list(columns.items())
 
         craters: dict[Any, Crater] = {}
-        for i in tqdm(
-            range(n_rows), desc="Converting xarray Dataset to Crater objects", unit="crater", position=0, leave=False
-        ):
+        io_quiet = bool(kwargs.get("quiet", False))
+        row_iter = (
+            progress_bar(
+                range(n_rows),
+                desc="Converting xarray Dataset to Crater objects",
+                unit="crater",
+                quiet=io_quiet,
+                leave=False,
+            )
+            if n_rows > 10
+            else range(n_rows)
+        )
+        for i in row_iter:
             if mtype_col is not None and mtype_col[i] == "ring":
                 continue
 

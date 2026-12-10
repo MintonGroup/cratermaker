@@ -14,13 +14,13 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import xarray as xr
-from tqdm import tqdm
 
 if TYPE_CHECKING:
     from pyvista import Plotter
 
 from cratermaker.core.rng import Rng
 from cratermaker.utils.general_utils import _warn_deprecated, _warn_deprecated_maker, parameter
+from cratermaker.utils.progress import progress_bar
 
 # Path objects already produced by the simdir setter, keyed by id(). Components pass their parent's simdir along by reference (e.g. a
 # Simulation's simdir is shared with every crater, projectile, and local surface view), so an identity check lets the setter skip all
@@ -54,6 +54,8 @@ class CommonArgs:
     """Optional RNG state override (left ``None`` in ``CratermakerBase.common_args`` because ``rng`` is shared directly)."""
     ask_overwrite: bool = False
     """Flag indicating whether to prompt the user before overwriting a file."""
+    quiet: bool = False
+    """Flag indicating whether to suppress progress bars."""
 
 
 class CratermakerBase:
@@ -85,6 +87,7 @@ class CratermakerBase:
         seed: int | None = None,
         rng_state: dict | None = None,
         ask_overwrite: bool | None = None,
+        quiet: bool = False,
         **kwargs,
     ):
         if sim_dir is not None and simdir is not None:
@@ -116,11 +119,13 @@ class CratermakerBase:
         object.__setattr__(self, "_plot_dir_name", "plots")
         object.__setattr__(self, "_export_dir_name", "exports")
         object.__setattr__(self, "_ask_overwrite", None)
+        object.__setattr__(self, "_quiet", False)
         object.__setattr__(self, "_save_actions", [])
         object.__setattr__(self, "_driver_to_extension_map", {})
 
         self.sim_dir = simdir
         self.ask_overwrite = ask_overwrite
+        self.quiet = quiet
 
         if rng_seed is not None:
             self.seed = rng_seed
@@ -483,8 +488,13 @@ class CratermakerBase:
             except ValueError:
                 # Fall back when the files cannot be opened together (e.g., because they have different variables ). In this case, we will open each file separately and concatenate them into a list of Datasets.
                 ds = {}
-                for data_file in tqdm(
-                    data_file_list, desc="Reading in files....", unit="files", total=len(data_file_list), position=0, leave=False
+                for data_file in progress_bar(
+                    data_file_list,
+                    desc="Reading in files...",
+                    unit="files",
+                    total=len(data_file_list),
+                    quiet=self.quiet,
+                    leave=False,
                 ):
                     with xr.open_mfdataset(data_file, engine=nc_engine, data_vars=None, combine="nested") as ds_single:
                         ds[ds_single.interval.item()] = ds_single
@@ -650,6 +660,15 @@ class CratermakerBase:
         if not isinstance(value, bool):
             raise TypeError("ask_overwrite must be a bool")
         self._ask_overwrite = value
+
+    @property
+    def quiet(self) -> bool:
+        """Whether terminal progress bars are suppressed for this instance."""
+        return bool(getattr(self, "_quiet", False))
+
+    @quiet.setter
+    def quiet(self, value: bool | None) -> None:
+        object.__setattr__(self, "_quiet", bool(value))
 
     @parameter
     def sim_dir(self) -> Path:
@@ -899,6 +918,7 @@ class CratermakerBase:
             rng=self.rng,
             rng_seed=self.rng_seed,
             ask_overwrite=self.ask_overwrite,
+            quiet=self.quiet,
         )
 
     @property

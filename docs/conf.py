@@ -3,7 +3,7 @@ import os
 import sys
 from pathlib import Path
 
-os.environ.setdefault("TQDM_DISABLE", "1")
+os.environ.setdefault("CRATERMAKER_NO_PROGRESS", "1")
 
 import pyvista
 from pyvista.plotting.utilities.sphinx_gallery import DynamicScraper

@@ -1,6 +1,8 @@
 //! PyO3 bindings for realistic spectral lunar crater profiles, EOF H-field synthesis, and 3-D central peaks.
 
-use crate::convert::{PyBasicMoonCrater, extract_usize_indices, extract_usize_slice, to_py_err};
+use crate::convert::{
+    PyBasicMoonCrater, detach_cancellable, extract_usize_indices, extract_usize_slice, to_py_err,
+};
 use crate::morphology::form_crater_bindings::{
     PyCraterRegion, parse_degradation_params, parse_ray_params, run_form_craters,
 };
@@ -11,7 +13,7 @@ use cratermaker_core::morphology::basicmoon::{
 };
 use cratermaker_core::morphology::central_peak::{CentralPeak, PeakModel};
 use cratermaker_core::morphology::form_crater::{
-    CraterRegionView, RealMoonModel, build_crater_event_infos, form_craters_batch,
+    CraterRegionView, RealMoonModel, build_crater_event_infos, form_craters_batch_cancellable,
     parse_regolith_sources,
 };
 use cratermaker_core::morphology::realmoon::{DrawnWallLevels, RealMoonField, WallLevels};
@@ -114,7 +116,7 @@ pub fn realmoon_profile<'py>(
 /// * `wall_nominals`, `wall_levels`, `wall_params` - The wall levels of each crater (see `realmoon_profile`; empty for none).
 /// * The other arguments are those of `basicmoon_bindings.form_craters`.
 #[pyfunction]
-#[pyo3(signature = (craters, rims, fields, scarp_radii, scarp_heights, wall_nominals, wall_levels, wall_params, rho_max, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, critical_slope=None, regolith_sources=None, composition=None, crater_ages=None, crater_melt_fractions=None, crater_distances_from_local=None, crater_projectile_diameters=None, crater_impact_velocities=None, gravity=None, crater_names=None, ray_rotations=None, fe=None, degradation_params=None, ray_params=None, ejecta_soften_factor=None))]
+#[pyo3(signature = (craters, rims, fields, scarp_radii, scarp_heights, wall_nominals, wall_levels, wall_params, rho_max, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, critical_slope=None, regolith_sources=None, composition=None, crater_ages=None, crater_melt_fractions=None, crater_distances_from_local=None, crater_projectile_diameters=None, crater_impact_velocities=None, gravity=None, crater_names=None, ray_rotations=None, fe=None, degradation_params=None, ray_params=None, ejecta_soften_factor=None, ray_model=None, scaling_mu=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn form_craters<'py>(
     py: Python<'py>,
@@ -150,6 +152,8 @@ pub fn form_craters<'py>(
     degradation_params: Option<HashMap<String, f64>>,
     ray_params: Option<HashMap<String, f64>>,
     ejecta_soften_factor: Option<f64>,
+    ray_model: Option<&str>,
+    scaling_mu: Option<f64>,
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
     let craters: Vec<BasicMoonCrater> = craters.into_iter().map(Into::into).collect();
     let n = craters.len();
@@ -216,6 +220,8 @@ pub fn form_craters<'py>(
         degradation_params,
         ray_params,
         ejecta_soften_factor,
+        ray_model,
+        scaling_mu,
     )
 }
 
@@ -236,7 +242,7 @@ type PyPrecomputedRealMoon<'py> = (
 /// without ever allocating Python `PyArray2`s) or a pre-existing Python `(rim, field, rho_max, scarp, wall)` tuple
 /// when user code accessed `crater.hfield` beforehand.
 #[pyfunction]
-#[pyo3(signature = (hfield_model, craters, prepared_jobs, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, precomputed=None, critical_slope=None, regolith_sources=None, composition=None, crater_ages=None, crater_melt_fractions=None, crater_distances_from_local=None, crater_projectile_diameters=None, crater_impact_velocities=None, gravity=None, crater_names=None, ray_rotations=None, fe=None, degradation_params=None, ray_params=None, ejecta_soften_factor=None))]
+#[pyo3(signature = (hfield_model, craters, prepared_jobs, regions, face_indices, node_indices, ray_seeds, face_elevation, node_elevation, regolith_thickness, conserve_volume, precomputed=None, critical_slope=None, regolith_sources=None, composition=None, crater_ages=None, crater_melt_fractions=None, crater_distances_from_local=None, crater_projectile_diameters=None, crater_impact_velocities=None, gravity=None, crater_names=None, ray_rotations=None, fe=None, degradation_params=None, ray_params=None, ejecta_soften_factor=None, ray_model=None, scaling_mu=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn form_craters_prepared<'py>(
     py: Python<'py>,
@@ -267,6 +273,8 @@ pub fn form_craters_prepared<'py>(
     degradation_params: Option<HashMap<String, f64>>,
     ray_params: Option<HashMap<String, f64>>,
     ejecta_soften_factor: Option<f64>,
+    ray_model: Option<&str>,
+    scaling_mu: Option<f64>,
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
     let craters: Vec<BasicMoonCrater> = craters.into_iter().map(Into::into).collect();
     let n = craters.len();
@@ -306,7 +314,7 @@ pub fn form_craters_prepared<'py>(
     }
 
     let deg = parse_degradation_params(fe, degradation_params.as_ref())?;
-    let ray = parse_ray_params(ray_params.as_ref())?;
+    let ray = parse_ray_params(ray_model, ray_params.as_ref())?;
     let regolith_sources = parse_regolith_sources(regolith_sources.as_ref()).map_err(to_py_err)?;
     let regions_py: Vec<PyCraterRegion> = regions
         .iter()
@@ -340,7 +348,7 @@ pub fn form_craters_prepared<'py>(
         job_refs.iter().map(|j| j.map(|pj| &pj.inner)).collect();
     let hfield_inner = &hfield_model.inner;
 
-    py.detach(|| -> cratermaker_core::Result<Vec<(f64, Option<f64>)>> {
+    detach_cancellable(py, |cancel| {
         let synthesized = hfield_inner.execute_prepared_optional_batch(&core_job_refs)?;
 
         let empty: [f64; 0] = [];
@@ -398,7 +406,7 @@ pub fn form_craters_prepared<'py>(
             }
         }
 
-        form_craters_batch(
+        form_craters_batch_cancellable(
             &models,
             &views,
             &fi_views,
@@ -416,9 +424,10 @@ pub fn form_craters_prepared<'py>(
             Some(deg),
             Some(ray),
             ejecta_soften_factor,
+            scaling_mu,
+            Some(cancel),
         )
     })
-    .map_err(to_py_err)
 }
 
 /// Builds the central peak or peak ring of a realistic lunar crater on a region (see `central_peak.rs`): the peak, less

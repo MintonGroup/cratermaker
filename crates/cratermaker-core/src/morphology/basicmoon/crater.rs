@@ -1,7 +1,8 @@
 //! `BasicMoonCrater` morphometric struct and breccia-lens geometry.
 
-use super::profile::basicmoon_parts_one;
+use super::profile::{SPLIT_RIM_BLEND, basicmoon_parts_one, ejecta_rim_function};
 use crate::morphology::{smootherstep, smoothstep};
+use ndarray::prelude::*;
 
 /// Axisymmetric and 3-D peak/scarp morphometric parameters defining a lunar-like impact crater.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,9 +78,95 @@ pub(super) const COMPLEX_BRECCIA_DEPTH_RATIO: f64 = 0.32 / 0.19 - 1.0;
 const BRECCIA_OUTER_RADIUS_FRACTION: f64 = 0.85;
 
 /// Nominal final-to-transient radius ratio for simple craters, used only if `transient_radius` is absent.
-const DEFAULT_SIMPLE_ENLARGEMENT: f64 = 1.19;
+pub const DEFAULT_SIMPLE_ENLARGEMENT: f64 = 1.19;
 
 impl BasicMoonCrater {
+    /// Effective transient cavity radius `R_t` (m) used for breccia-lens and ballistic ejecta scaling,
+    /// falling back to `radius / DEFAULT_SIMPLE_ENLARGEMENT` when `transient_radius` is absent.
+    #[inline]
+    pub fn effective_transient_radius(&self) -> f64 {
+        let radius = self.radius.max(1e-8);
+        self.transient_radius
+            .filter(|&rt| rt > 0.0 && rt.is_finite())
+            .unwrap_or(radius / DEFAULT_SIMPLE_ENLARGEMENT)
+            .min(0.99 * radius)
+    }
+
+    /// Radius (m) just outside the rim crest (`radius + SPLIT_RIM_BLEND * rim_width`) where
+    /// `smooth_crater_ejecta_split` joins `ejecta_rim_function` identically.
+    #[inline]
+    pub fn ejecta_join_radius(&self) -> f64 {
+        let radius = self.radius.max(1e-8);
+        let rim_width = if self.rim_width.is_nan() {
+            radius * 0.1
+        } else {
+            self.rim_width.max(radius * 1e-3)
+        };
+        radius + SPLIT_RIM_BLEND * rim_width
+    }
+
+    /// Scale `ejecta` thicknesses in place from rim-normalized `base_distances` to ballistically
+    /// warped `warped_distances`, preserving smooth inner-wall masking and setting unreachable
+    /// (`!is_finite()`) points to zero.
+    pub fn scale_warped_ejecta(
+        &self,
+        ejecta: &mut Array1<f64>,
+        base_distances: ArrayView1<'_, f64>,
+        warped_distances: ArrayView1<'_, f64>,
+    ) {
+        let radius = self.radius.max(1e-8);
+        let rim_width = if self.rim_width.is_nan() {
+            radius * 0.1
+        } else {
+            self.rim_width.max(radius * 1e-3)
+        };
+        let rim_height = if self.rim_height.is_nan() {
+            0.0
+        } else {
+            self.rim_height.max(0.0)
+        };
+        let frac_ejrim = if self.frac_ejrim.is_nan() {
+            0.5
+        } else {
+            self.frac_ejrim.clamp(0.0, 1.0)
+        };
+        let ejprofile = if self.ejprofile.is_nan() {
+            -3.0
+        } else {
+            self.ejprofile.clamp(-6.0, -0.25)
+        };
+        if rim_height <= 0.0 || frac_ejrim <= 0.0 {
+            return;
+        }
+        let r_join = radius + SPLIT_RIM_BLEND * rim_width;
+        for ((ej, &r_base), &r_warp) in ejecta
+            .iter_mut()
+            .zip(base_distances.iter())
+            .zip(warped_distances.iter())
+        {
+            if *ej <= 0.0 {
+                continue;
+            }
+            if !r_warp.is_finite() {
+                *ej = 0.0;
+                continue;
+            }
+            let r_num = r_warp.max(r_join);
+            let r_den = r_base.max(r_join);
+            if (r_num - r_den).abs() <= 1.0e-15 * r_den {
+                continue;
+            }
+            let den =
+                ejecta_rim_function(r_den, radius, frac_ejrim, rim_height, ejprofile, rim_width);
+            if den > 0.0 {
+                let num = ejecta_rim_function(
+                    r_num, radius, frac_ejrim, rim_height, ejprofile, rim_width,
+                );
+                *ej *= (num / den).max(0.0);
+            }
+        }
+    }
+
     /// Gradient (dz/dx east, dz/dy north) of the floor: descending at `floor_tilt` degrees towards `floor_tilt_bearing`.
     pub fn floor_gradient(&self) -> (f64, f64) {
         let slope = self.floor_tilt.to_radians().tan();

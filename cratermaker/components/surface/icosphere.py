@@ -114,7 +114,8 @@ class IcosphereSurface(Surface):
 
         from cratermaker.bindings import surface_bindings
 
-        print(f"Generating a mesh with icosphere level {self.gridlevel}.")
+        if not self.quiet:
+            print(f"Generating a mesh with icosphere level {self.gridlevel}.")
         node_lon, node_lat, face_node_conn = surface_bindings.build_icosphere_voronoi(
             self.gridlevel,
             int(INT_FILL_VALUE),

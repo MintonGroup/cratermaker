@@ -261,16 +261,32 @@ class basicmoon_bindings:
     DEFAULT_DEG_PSI_1: float
     DEFAULT_DEG_PSI_2: float
     DEFAULT_DEG_DELTA: float
+    DEFAULT_DEG_FACTOR: float
     DEFAULT_DEG_KV1: float
     DEFAULT_DEG_NEQ1: float
     DEFAULT_DEG_ETA: float
     DEFAULT_DEG_GAMMA: float
     DEFAULT_DEG_BETA: float
+    DEFAULT_RAY_MODEL: str
     DEFAULT_RAY_NMAX: int
     DEFAULT_RAY_NPATT: int
+    DEFAULT_MINTON19_RAY_NMAX: int
+    DEFAULT_MINTON19_RAY_NPATT: int
     DEFAULT_RAY_REDUCTION: float
     DEFAULT_RAY_P: float
     DEFAULT_RAY_Q: int
+    DEFAULT_BALLISTIC_MU: float
+
+    @staticmethod
+    def ballistic_ejecta_distances(
+        radial_distances: NDArray[np.float64],
+        proj_x: NDArray[np.float64],
+        proj_y: NDArray[np.float64],
+        surface_elevation: NDArray[np.float64],
+        plane: tuple[float, float, float],
+        transient_radius: float,
+        mu: float | None = None,
+    ) -> NDArray[np.float64]: ...
 
     @staticmethod
     def basicmoon_profile(*args: Any, **kwargs: Any) -> NDArray[np.float64]: ...
@@ -331,6 +347,11 @@ class basicmoon_bindings:
     @staticmethod
     def ray_intensity(*args: Any, **kwargs: Any) -> NDArray[np.float64]: ...
     @staticmethod
+    def ray_patterns(
+        *args: Any,
+        **kwargs: Any,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+    @staticmethod
     def resolve_ray_rotation_rad(
         r_target: float,
         target_bearing_rad: float,
@@ -338,6 +359,7 @@ class basicmoon_bindings:
         seed: int,
         fe: float | None = None,
         ray_params: dict[str, float] | None = None,
+        ray_model: str | None = None,
     ) -> float: ...
     @staticmethod
     def rmax(
@@ -1466,6 +1488,69 @@ class projectile_bindings:
     def comet_velocities() -> dict[str, float]: ...
     @staticmethod
     def sample_projectile_kinematics(*args: Any, **kwargs: Any) -> tuple[float, float, float]: ...
+
+class progress_bindings:
+    class TerminalProgress:
+        mode: str
+        is_interactive: bool
+
+        @staticmethod
+        def simulation(
+            total_intervals: int,
+            initial_interval: int = 0,
+            quiet: bool = False,
+            leave: bool = True,
+        ) -> progress_bindings.TerminalProgress: ...
+        @staticmethod
+        def task(
+            desc: str,
+            unit: str = "",
+            total: int = 0,
+            quiet: bool = False,
+            leave: bool = False,
+        ) -> progress_bindings.TerminalProgress: ...
+        @staticmethod
+        def simulation_captured(
+            total_intervals: int,
+            initial_interval: int = 0,
+            mode: str = "tty",
+            cols: int = 120,
+            ascii: bool = False,
+            leave: bool = True,
+        ) -> progress_bindings.TerminalProgress: ...
+        @staticmethod
+        def task_captured(
+            desc: str,
+            unit: str = "",
+            total: int = 0,
+            mode: str = "tty",
+            cols: int = 120,
+            ascii: bool = False,
+            leave: bool = False,
+        ) -> progress_bindings.TerminalProgress: ...
+        def begin_interval(self, interval_1based: int, time_label: str | None = None) -> None: ...
+        def begin_emplacement(self, total: int) -> None: ...
+        def set_position(self, done: int, total: int) -> None: ...
+        def advance(self, delta: int = 1) -> None: ...
+        def begin_saving(self, time_label: str | None = None) -> None: ...
+        def finish_interval(self, time_label: str | None = None) -> None: ...
+        def set_description(self, text: str) -> None: ...
+        def log_line(self, text: str, is_stderr: bool = False) -> None: ...
+        def redraw(self) -> None: ...
+        def finish(self, final_time_label: str | None = None) -> None: ...
+        def set_captured_columns(self, cols: int) -> None: ...
+        def take_captured_output(self) -> str: ...
+
+    @staticmethod
+    def log_terminal_message(text: str, is_stderr: bool = False) -> None: ...
+    @staticmethod
+    def has_active_progress() -> bool: ...
+    @staticmethod
+    def is_stderr_interactive_tty() -> bool: ...
+    @staticmethod
+    def is_stdout_interactive_tty() -> bool: ...
+    @staticmethod
+    def terminal_columns() -> int: ...
 
 class simulation_bindings:
     class EmplacedBatch:

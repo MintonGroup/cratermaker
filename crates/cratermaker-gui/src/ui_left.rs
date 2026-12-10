@@ -16,7 +16,7 @@ use cratermaker_core::counting::sfd::STANDARD_REF_DIAMETERS_M;
 use cratermaker_core::scaling::MATERIAL_CATALOGUE;
 use cratermaker_core::simulation::{
     GridResourceEstimate, GridResourceSeverity, IntervalSubdivisionMode, MAX_SAFE_GRID_FACES,
-    MorphologyModelKind, ProductionModelKind, ProjectileModelKind, RunScheduleMode,
+    MorphologyModelKind, ProductionModelKind, ProjectileModelKind, RayModel, RunScheduleMode,
     ScalingModelKind, SurfaceModelKind, format_byte_size, format_element_count,
 };
 use cratermaker_core::subsurface::TransportMode;
@@ -213,12 +213,18 @@ pub enum LeftMsg {
 
     // Morphology (always editable)
     MorphologyModelSelected(MorphologyModelKind),
+    RayModelSelected(RayModel),
     ToggleRays(bool),
     ToggleSlopeCollapse(bool),
     ToggleSubpixelDeg(bool),
     ToggleConserveVolume(bool),
     MorphFeInput(String),
     MorphEjectaSoftenInput(String),
+    MorphDegFactorInput(String),
+    MorphDegRbInput(String),
+    MorphDegPsi1Input(String),
+    MorphDegPsi2Input(String),
+    MorphDegDeltaInput(String),
     ToggleRegEjecta(bool),
     ToggleRegBreccia(bool),
     ToggleRegDiffusion(bool),
@@ -1228,6 +1234,17 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
             .text_size(12)
             .into(),
         ),
+        labeled_control(
+            "Ray model",
+            pick_list(
+                &RayModel::ALL[..],
+                Some(v.config.morphology.ray_model),
+                |m| Message::Left(LeftMsg::RayModelSelected(m)),
+            )
+            .width(Length::Fill)
+            .text_size(12)
+            .into(),
+        ),
         row![
             checkbox(v.config.morphology.do_rays)
                 .label("Rays")
@@ -1263,6 +1280,32 @@ fn build_impactors_cratering_card(app: &CratermakerApp) -> Element<'_, Message> 
             &app.inputs.morph_soften,
             true,
             |s| Message::Left(LeftMsg::MorphEjectaSoftenInput(s)),
+        ),
+        two_col_inputs(
+            "Degradation factor",
+            &app.inputs.morph_deg_factor,
+            true,
+            |s| Message::Left(LeftMsg::MorphDegFactorInput(s)),
+            "Break radius rb (m)",
+            &app.inputs.morph_deg_rb,
+            true,
+            |s| Message::Left(LeftMsg::MorphDegRbInput(s)),
+        ),
+        two_col_inputs(
+            "Slope psi_1 (< rb)",
+            &app.inputs.morph_deg_psi_1,
+            true,
+            |s| Message::Left(LeftMsg::MorphDegPsi1Input(s)),
+            "Slope psi_2 (> rb)",
+            &app.inputs.morph_deg_psi_2,
+            true,
+            |s| Message::Left(LeftMsg::MorphDegPsi2Input(s)),
+        ),
+        single_col_input(
+            "Break width delta",
+            &app.inputs.morph_deg_delta,
+            true,
+            |s| Message::Left(LeftMsg::MorphDegDeltaInput(s)),
         ),
         text("Regolith sources:").size(11).style(text::secondary),
         row![

@@ -12,6 +12,7 @@ pub mod math;
 pub mod montecarlo;
 pub mod morphology;
 pub mod production;
+pub mod progress;
 pub mod quasimc;
 pub mod rng;
 pub mod rootfind;

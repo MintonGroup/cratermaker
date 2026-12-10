@@ -12,13 +12,13 @@ from typing import Any
 
 import numpy as np
 import xarray as xr
-from tqdm import tqdm
 
 from cratermaker.bindings import counting_bindings, surface_bindings
 from cratermaker.components.counting import Counting
 from cratermaker.components.surface import _STATIC_VAR_NAMES
 from cratermaker.components.surface._grid import convert_legacy_grid_file
 from cratermaker.utils.general_utils import default_netcdf_engine
+from cratermaker.utils.progress import progress_bar
 
 _INTERVAL_FILE_RE = re.compile(r"^surface(\d+)\.nc$")
 _OBSERVED_FILE_RE = re.compile(r"^observed_craters(\d+)\.nc$")
@@ -123,7 +123,7 @@ def migrate_surface_storage(
     overwrite : bool, optional
         If True, replaces an existing `surface.zarr` store. Default is False (raises `FileExistsError`).
     show_progress : bool, optional
-        If True, displays a `tqdm` progress bar. Default is True.
+        If True, displays a terminal progress bar. Default is True.
 
     Returns
     -------
@@ -166,7 +166,7 @@ def migrate_surface_storage(
             storage_precision=storage_precision,
         )
 
-        iterator = tqdm(
+        iterator = progress_bar(
             legacy_files,
             desc=f"Migrating {surface_dir.parent.name}",
             unit="interval",
@@ -199,7 +199,7 @@ def migrate_surface_storage(
                     f"Interval count mismatch after migration: expected {len(legacy_files)}, got {len(saved_ivs)}"
                 )
 
-            v_iter = tqdm(
+            v_iter = progress_bar(
                 check_positions,
                 desc="Verifying",
                 unit="interval",
@@ -337,7 +337,7 @@ def migrate_counting_storage(
 
     try:
         store = counting_bindings.CountingStore(str(staging_path), shard_size=shard_size)
-        iterator = tqdm(
+        iterator = progress_bar(
             all_intervals,
             desc=f"Migrating counting ({counting_dir.parent.name})",
             unit="interval",
@@ -365,7 +365,7 @@ def migrate_counting_storage(
                 else sorted(set(np.linspace(0, len(all_intervals) - 1, min(10, len(all_intervals)), dtype=int).tolist()))
             )
             reopened = counting_bindings.CountingStore(str(staging_path), shard_size=shard_size)
-            v_iter = tqdm(
+            v_iter = progress_bar(
                 check_positions,
                 desc="Verifying counting",
                 unit="interval",

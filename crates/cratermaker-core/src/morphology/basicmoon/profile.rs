@@ -22,7 +22,7 @@ const SPLIT_CLAMP_SMOOTHING: f64 = 0.25;
 
 /// Half-width of the blend across the rim from the inside to the outside form of the ejecta part, as a fraction of the rim
 /// width.
-const SPLIT_RIM_BLEND: f64 = 0.05;
+pub(crate) const SPLIT_RIM_BLEND: f64 = 0.05;
 
 /// Evaluate the 1-D axisymmetric lunar crater and/or ejecta profile relative to `reference_elevations`.
 ///

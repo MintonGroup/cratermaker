@@ -84,14 +84,8 @@ We emplace a :math:`D = 40` km complex lunar crater with a central peak and a ti
 
  .. code-block:: none
 
-    Creating a new grid
-    Center of local region: (0.0, 0.0)
-    Radius of local region: 65.00 km
-    Local region pixel size: 350.0 m
-    Generated 107501 points in the local region.
-    Generated 46927 points in the superdomain region.
 
-    [<cratermaker.components.morphology.basicmoon.BasicMoonCrater object at 0x177e4e300>]
+    [<cratermaker.components.morphology.basicmoon.BasicMoonCrater object at 0x7043274210>]
 
 
 
@@ -242,7 +236,7 @@ Plot the hillshaded topography alongside the measured radial profile fit
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 1.246 seconds)
+   **Total running time of the script:** (0 minutes 1.283 seconds)
 
 
 .. _sphx_glr_download_auto_examples_05-counting_5.2-measure-morphometry.py:

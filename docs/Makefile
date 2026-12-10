@@ -3,7 +3,7 @@
 
 # You can set these variables from the command line.
 SPHINXOPTS      =
-SPHINXBUILD     = TQDM_DISABLE=1 sphinx-build
+SPHINXBUILD     = CRATERMAKER_NO_PROGRESS=1 sphinx-build
 SPHINXAUTOBUILD = sphinx-autobuild
 PAPER           =
 BUILDDIR        = _build

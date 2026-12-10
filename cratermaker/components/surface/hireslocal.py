@@ -582,9 +582,10 @@ class HiResLocalSurface(Surface):
         """
         if self.pix / self.target.radius < _PIX_THRESHOLD_FACTOR:
             raise ValueError(f"the value of pix is too small. Must be > {_PIX_THRESHOLD_FACTOR * self.target.radius}")
-        print(f"Center of local region: {self.local_location}")
-        print(f"Radius of local region: {format_large_units(self.local_radius, quantity='length')}")
-        print(f"Local region pixel size: {format_large_units(self.pix, quantity='length')}")
+        if not self.quiet:
+            print(f"Center of local region: {self.local_location}")
+            print(f"Radius of local region: {format_large_units(self.local_radius, quantity='length')}")
+            print(f"Local region pixel size: {format_large_units(self.pix, quantity='length')}")
 
         n_int, n_ext, points = surface_bindings.build_hireslocal_face_distribution(
             float(self.pix),
@@ -595,8 +596,9 @@ class HiResLocalSurface(Surface):
             float(self.superdomain_function_slope),
             float(self.superdomain_function_exponent),
         )
-        print(f"Generated {n_int} points in the local region.")
-        print(f"Generated {n_ext} points in the superdomain region.")
+        if not self.quiet:
+            print(f"Generated {n_int} points in the local region.")
+            print(f"Generated {n_ext} points in the superdomain region.")
         return points
 
     def _load_from_files(self, reset: bool = False, **kwargs: Any):

@@ -78,11 +78,11 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING
 
 from numpy.typing import ArrayLike, NDArray
-from tqdm import tqdm
 
 from cratermaker.constants import FloatLike
 from cratermaker.core.base import ComponentBase, import_components
 from cratermaker.utils.general_utils import parameter
+from cratermaker.utils.progress import progress_bar
 
 if TYPE_CHECKING:
     from cratermaker.components.counting import Counting
@@ -730,18 +730,24 @@ class Morphology(ComponentBase):
         subpixel_time_start = kwargs.pop("subpixel_time_start", None)
         subpixel_time_end = kwargs.pop("subpixel_time_end", None)
 
+        quiet = bool(kwargs.get("quiet", self.quiet))
         if craters is None:
             craters = [self.Crater.maker(**kwargs)]
         elif isinstance(craters, (list | tuple)) and len(craters) > 0:
             processed_craters = []
-            for c in tqdm(
-                craters,
-                total=len(craters),
-                desc="Preparing craters for emplacement",
-                unit="crater",
-                position=0,
-                leave=False,
-            ):
+            c_iter = (
+                progress_bar(
+                    craters,
+                    total=len(craters),
+                    desc="Preparing craters for emplacement",
+                    unit="crater",
+                    quiet=quiet,
+                    leave=False,
+                )
+                if len(craters) > 10
+                else craters
+            )
+            for c in c_iter:
                 if isinstance(c, self._CraterType):
                     processed_craters.append(c)
                 else:
@@ -760,14 +766,19 @@ class Morphology(ComponentBase):
             if self._queue_manager is None:
                 self._init_queue_manager()
 
-            for c in tqdm(
-                craters,
-                total=len(craters),
-                desc="Queueing craters for emplacement",
-                unit="crater",
-                position=0,
-                leave=False,
-            ):
+            q_iter = (
+                progress_bar(
+                    craters,
+                    total=len(craters),
+                    desc="Queueing craters for emplacement",
+                    unit="crater",
+                    quiet=quiet,
+                    leave=False,
+                )
+                if len(craters) > 10
+                else craters
+            )
+            for c in q_iter:
                 self._enqueue_crater(c)
 
         self._process_queue(time_start=subpixel_time_start, time_end=subpixel_time_end, **kwargs)
@@ -922,14 +933,14 @@ class Morphology(ComponentBase):
             return
 
         total_craters = len(self._queue_manager._queue)
-        if total_craters > 10:
-            with tqdm(
+        quiet = bool(kwargs.get("quiet", self.quiet))
+        if total_craters > 10 and not quiet:
+            with progress_bar(
                 total=total_craters,
                 desc="Emplacing craters",
-                position=0,
-                leave=False,
                 unit="craters",
-                smoothing=10 / total_craters,
+                quiet=quiet,
+                leave=False,
             ) as pbar:
                 _batch_process(pbar)
         else:
@@ -1175,17 +1186,18 @@ class Morphology(ComponentBase):
         sizes = np.asarray(sizes, dtype=np.float64).reshape(-1)
         locations = np.asarray(locations, dtype=np.float64).reshape(sizes.size, 2)
         times = np.asarray(times, dtype=np.float64).reshape(sizes.size)
-        return [
-            self.Crater.maker(location=location, time=time, **{kind: size}, **kwargs)
-            for size, location, time in tqdm(
-                zip(sizes.tolist(), locations.tolist(), times.tolist(), strict=True),
+        quiet = bool(kwargs.pop("quiet", self.quiet))
+        pop_iter = zip(sizes.tolist(), locations.tolist(), times.tolist(), strict=True)
+        if sizes.size > 10 and not quiet:
+            pop_iter = progress_bar(
+                pop_iter,
                 total=sizes.size,
                 desc="Generating crater population",
                 unit="crater",
-                position=0,
+                quiet=quiet,
                 leave=False,
             )
-        ]
+        return [self.Crater.maker(location=location, time=time, **{kind: size}, **kwargs) for size, location, time in pop_iter]
 
     class CraterQueueManager:
         """

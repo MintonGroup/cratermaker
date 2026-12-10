@@ -30,6 +30,8 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "CratermakerTheme": ("cratermaker.utils.visualization_utils", "CratermakerTheme"),
     "migrate_counting_storage": ("cratermaker.utils.migrate_storage", "migrate_counting_storage"),
     "migrate_surface_storage": ("cratermaker.utils.migrate_storage", "migrate_surface_storage"),
+    "ProgressBar": ("cratermaker.utils.progress", "ProgressBar"),
+    "progress_bar": ("cratermaker.utils.progress", "progress_bar"),
 }
 
 __all__ = [
@@ -44,6 +46,8 @@ __all__ = [
     "__version__",
     "migrate_counting_storage",
     "migrate_surface_storage",
+    "ProgressBar",
+    "progress_bar",
 ] + [n.capitalize() for n in _COMPONENT_NAMES]
 
 

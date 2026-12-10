@@ -1221,6 +1221,209 @@ class TestRealMoon(unittest.TestCase):
                 self.assertLess(np.ptp(floor_elev), 1e-6)
                 sim.close()
 
+    def test_ray_models_blevins25_minton19_huang17(self):
+        """All three CTEM ray models ('Blevins25', 'Minton19', 'Huang17') expose model-aware defaults, 1-to-1 degradation modulation, ray_target alignment, and volume-conserving emplacement."""
+        surf = Surface("icosphere", grid_level=3)
+        morph = Morphology("realmoon", surface=surf)
+        self.assertEqual(morph.ray_model, "Blevins25")
+        self.assertEqual((morph.ray_nmax, morph.ray_npatt, morph.ray_reduction), (5, 8, 0.5))
+
+        morph.ray_model = "minton19"
+        self.assertEqual(morph.ray_model, "Minton19")
+        self.assertEqual((morph.ray_nmax, morph.ray_npatt, morph.ray_reduction), (16, 1, 1.0))
+
+        morph.ray_model = "huang2017"
+        self.assertEqual(morph.ray_model, "Huang17")
+
+        morph.ray_model = "blevins2025"
+        self.assertEqual(morph.ray_model, "Blevins25")
+        self.assertEqual((morph.ray_nmax, morph.ray_npatt, morph.ray_reduction), (5, 8, 0.5))
+
+        # Explicit ray_nmax override sticks across model switches.
+        morph_custom = Morphology("realmoon", surface=surf, ray_model="Minton19", ray_nmax=20)
+        self.assertEqual((morph_custom.ray_model, morph_custom.ray_nmax, morph_custom.ray_npatt), ("Minton19", 20, 1))
+        morph_custom.ray_model = "Blevins25"
+        self.assertEqual((morph_custom.ray_nmax, morph_custom.ray_npatt), (20, 8))
+
+        with self.assertRaises(TypeError):
+            morph.ray_model = 123  # type: ignore[assignment]
+        with self.assertRaises(ValueError):
+            morph.ray_model = "NotARayModel"
+
+        bearings = np.linspace(0.0, 360.0, 720, endpoint=False)
+        radii = np.full_like(bearings, 4.0e3)
+        c_base = morph.Crater(diameter=2.0e3, location=(0.0, 0.0), ray_seed=42, monte_carlo=False)
+
+        patterns = {}
+        for model_name in ("Blevins25", "Minton19", "Huang17"):
+            m = Morphology("basicmoon", surface=surf, do_rays=True, ray_model=model_name)
+            ej, diff = m.ray_patterns(c_base, radii, bearings)
+            ej_only = m.ray_intensity(c_base, radii, bearings)
+            np.testing.assert_array_equal(ej, ej_only)
+            self.assertAlmostEqual(float(np.mean(ej)), 1.0, delta=0.05)
+            self.assertTrue(np.all(diff >= 0.0))
+            if model_name in ("Minton19", "Huang17"):
+                ej_far, diff_far = m.ray_patterns(c_base, np.full_like(bearings, 8.0e3), bearings)
+                np.testing.assert_array_equal(diff_far[ej_far == 0.0], 0.0)
+            patterns[model_name] = ej
+
+        self.assertFalse(np.array_equal(patterns["Blevins25"], patterns["Minton19"]))
+        self.assertFalse(np.array_equal(patterns["Blevins25"], patterns["Huang17"]))
+        self.assertFalse(np.array_equal(patterns["Minton19"], patterns["Huang17"]))
+
+        # Verify emplacement & ray_target alignment on a mesh for all three models.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            for model_name in ("Blevins25", "Minton19", "Huang17"):
+                sim = Simulation(
+                    sim_dir=f"{simdir}/{model_name}",
+                    grid_level=5,
+                    morphology="realmoon",
+                    do_rays=True,
+                    ray_model=model_name,
+                    overwrite=True,
+                    seed=17,
+                    quiet=True,
+                    save_actions=[],
+                )
+                self.assertEqual(sim.morphology.ray_model, model_name)
+                vol_before = float(np.dot(sim.surface.face_elevation, sim.surface.face_area))
+                target_loc = (6.6, 0.0)
+                crater = sim.Crater(
+                    diameter=80e3,
+                    location=(0.0, 0.0),
+                    ray_seed=99,
+                    ray_target=target_loc,
+                    monte_carlo=False,
+                )
+                r_target = float(np.atleast_1d(sim.surface.compute_distances(np.asarray(target_loc), (0.0, 0.0)))[0])
+                b_target = float(np.atleast_1d(sim.surface.compute_bearings(np.asarray(target_loc), (0.0, 0.0)))[0])
+                target_int = float(sim.morphology.ray_intensity(crater, [r_target], [b_target])[0])
+                ring_int = sim.morphology.ray_intensity(crater, np.full(360, r_target), np.arange(360, dtype=float))
+                self.assertGreaterEqual(target_int, 0.99 * float(np.max(ring_int)))
+
+                sim.emplace(crater)
+                vol_after = float(np.dot(sim.surface.face_elevation, sim.surface.face_area))
+                self.assertLess(abs(vol_after - vol_before), 1e5)
+                sim.close()
+
+    def test_slope_dependent_ballistic_ejecta_warping(self):
+        """Ballistic ejecta warping matches Minton et al. (2019) Fig. 6 on planar slopes and thickens downslope ejecta while conserving volume."""
+        from cratermaker.bindings import basicmoon_bindings
+
+        r_final = 250.0
+        r_trans = r_final / 1.25
+        r_probe = np.array([1.5 * r_final, 1.5 * r_final], dtype=np.float64)
+        px = np.array([1.5 * r_final, -1.5 * r_final], dtype=np.float64)
+        py = np.zeros(2, dtype=np.float64)
+
+        # Flat plane: unwarped
+        eq_flat = basicmoon_bindings.ballistic_ejecta_distances(
+            r_probe, px, py, np.zeros(2, dtype=np.float64), (0.0, 0.0, 0.0), r_trans
+        )
+        np.testing.assert_allclose(eq_flat, r_probe, rtol=0.0, atol=1e-12)
+
+        # CTEM Minton et al. (2019) Fig. 6 (`z = x * sin(ang)`, `R_t = R / 1.25`, `mu = 0.55`)
+        for deg, expected_ratio in ((10.0, 1.5447), (20.0, 2.5439)):
+            slope = -np.sin(np.radians(deg))
+            eq = basicmoon_bindings.ballistic_ejecta_distances(
+                r_probe, px, py, slope * px, (slope, 0.0, 0.0), r_trans
+            )
+            self.assertLess(eq[0], r_probe[0])
+            self.assertGreater(eq[1], r_probe[1])
+            ratio = (eq[0] / eq[1]) ** (-3.0)
+            self.assertAlmostEqual(float(ratio), expected_ratio, delta=0.005)
+
+        # End-to-end emplacement on a 15° tilted HiResLocalSurface for both basicmoon and realmoon
+        slope_15 = -np.tan(np.radians(15.0))
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            for morph_name, do_rays in (("basicmoon", False), ("realmoon", True)):
+                sim = Simulation(
+                    sim_dir=f"{simdir}/{morph_name}",
+                    surface="hireslocal",
+                    grid_level=4,
+                    local_location=(0.0, 0.0),
+                    local_radius=8.0e3,
+                    resolution=120.0,
+                    morphology=morph_name,
+                    do_rays=do_rays,
+                    do_slope_collapse=False,
+                    overwrite=True,
+                    seed=31,
+                    quiet=True,
+                    save_actions=[],
+                )
+                surf = sim.surface
+                locs = np.column_stack((surf.face_lon, surf.face_lat))
+                r = np.asarray(surf.compute_distances(locs, (0.0, 0.0)), dtype=np.float64)
+                b_rad = np.radians(np.asarray(surf.compute_bearings(locs, (0.0, 0.0)), dtype=np.float64))
+                fpx = r * np.sin(b_rad)
+                surf.update_elevation(slope_15 * fpx)
+
+                vol_before = float(np.dot(surf.face_elevation, surf.face_area))
+                crater = sim.Crater(diameter=2.4e3, location=(0.0, 0.0), ray_seed=11, monte_carlo=False)
+                sim.emplace(crater)
+                vol_after = float(np.dot(surf.face_elevation, surf.face_area))
+                self.assertLess(abs(vol_after - vol_before), 1.0e-3 * crater.radius**3)
+
+                reg = np.asarray(surf.regolith_thickness)
+                area = np.asarray(surf.face_area)
+                annulus = (r >= 1.35 * crater.radius) & (r <= 2.4 * crater.radius)
+                down = annulus & (fpx > 0.7 * r)
+                up = annulus & (fpx < -0.7 * r)
+                down_mean = float(np.sum(reg[down] * area[down]) / np.sum(area[down]))
+                up_mean = float(np.sum(reg[up] * area[up]) / np.sum(area[up]))
+                self.assertGreater(
+                    down_mean,
+                    1.6 * up_mean,
+                    f"{morph_name}: expected downslope regolith ({down_mean:.3f} m) > 1.6x upslope ({up_mean:.3f} m)",
+                )
+                sim.close()
+
+    def test_broken_power_law_degradation_free_parameters(self):
+        """All broken power-law and empirical calibration parameters on Morphology/Simulation scale degradation_function cleanly."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                sim_dir=f"{simdir}/base",
+                grid_level=3,
+                morphology="basicmoon",
+                fe=10.0,
+                deg_factor=1.0,
+                deg_rb=600.0,
+                deg_psi_1=2.0,
+                deg_psi_2=1.0,
+                deg_delta=0.5,
+                overwrite=True,
+                quiet=True,
+                save_actions=[],
+            )
+            m = sim.morphology
+            k_base_small = float(m.degradation_function(20.0))
+            k_base_large = float(m.degradation_function(2.0e5))
+
+            # Empirical deg_factor scales K_d linearly when deg_kd1 is not overridden
+            m.deg_factor = 2.5
+            self.assertAlmostEqual(float(m.degradation_function(20.0)) / k_base_small, 2.5, places=10)
+            self.assertAlmostEqual(float(m.degradation_function(2.0e5)) / k_base_large, 2.5, places=10)
+
+            # Unbroken power law when deg_psi_2 == deg_psi_1
+            m.deg_psi_1 = 2.0
+            m.deg_psi_2 = 2.0
+            slope_unbroken = np.log(m.degradation_function(2.0e5) / m.degradation_function(20.0)) / np.log(2.0e5 / 20.0)
+            self.assertAlmostEqual(float(slope_unbroken), 2.0, places=8)
+
+            # Custom broken power law slopes below and above custom deg_rb
+            m.deg_rb = 1500.0
+            m.deg_psi_1 = 2.15
+            m.deg_psi_2 = 0.85
+            m.deg_delta = 0.35
+            d_lo = np.array([1.0, 2.0])
+            d_hi = np.array([1.0e6, 2.0e6])
+            k_lo = m.degradation_function(d_lo)
+            k_hi = m.degradation_function(d_hi)
+            self.assertAlmostEqual(float(np.log(k_lo[1] / k_lo[0]) / np.log(2.0)), 2.15, places=4)
+            self.assertAlmostEqual(float(np.log(k_hi[1] / k_hi[0]) / np.log(2.0)), 0.85, places=4)
+            sim.close()
+
 
 if __name__ == "__main__":
     unittest.main()

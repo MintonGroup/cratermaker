@@ -329,17 +329,20 @@ class DataSurface(HiResLocalSurface):
 
             return points
 
-        print(f"Center of local region: {self.local_location}")
-        print(f"Radius of local region: {format_large_units(self.local_radius, quantity='length')}")
-        print(f"Local region pixel size: {format_large_units(self.pix, quantity='length')}")
+        if not self.quiet:
+            print(f"Center of local region: {self.local_location}")
+            print(f"Radius of local region: {format_large_units(self.local_radius, quantity='length')}")
+            print(f"Local region pixel size: {format_large_units(self.pix, quantity='length')}")
 
         interior_points = _interior_distribution()
-        print(f"Generated {len(interior_points)} points in the local region.")
+        if not self.quiet:
+            print(f"Generated {len(interior_points)} points in the local region.")
 
         theta = (self.local_radius + 0.5 * self.pix) / self.radius
         exterior_points = self._build_superdomain_rings(theta)
 
-        print(f"Generated {len(exterior_points)} points in the superdomain region.")
+        if not self.quiet:
+            print(f"Generated {len(exterior_points)} points in the superdomain region.")
         exterior_points = self._rotate_point_cloud(exterior_points)
 
         points = np.vstack([interior_points, exterior_points])
@@ -414,18 +417,6 @@ class DataSurface(HiResLocalSurface):
                             regrid = True
                 except Exception:
                     regrid = True
-
-                # On reset/overwrite, if the grid ID matches, also verify stored local-region closure so a
-                # corrupted regions/local cache cannot leave coarse global DEM samples on local nodes/faces.
-                allow_leg = bool(kwargs.get("allow_legacy", False)) and not bool(kwargs.get("reset", False))
-                if not regrid and not allow_leg and self._check_same_grid(allow_legacy=False):
-                    region = surface_bindings.load_grid_region(self.grid_file, "local")
-                    if region is None or not self._get_grid_handle().is_region_valid(
-                        np.ascontiguousarray(region["face_indices"], dtype=np.int64),
-                        np.ascontiguousarray(region["node_indices"], dtype=np.int64),
-                        np.ascontiguousarray(region["edge_indices"], dtype=np.int64),
-                    ):
-                        regrid = True
 
         did_regrid = super()._regrid_if_needed(regrid=regrid, **kwargs)
         if did_regrid:

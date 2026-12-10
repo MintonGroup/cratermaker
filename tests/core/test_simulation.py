@@ -769,6 +769,38 @@ class TestPre10API(unittest.TestCase):
             self.assertAlmostEqual(sim.smallest_crater, 200e3, delta=10.0)
             self.assertAlmostEqual(sim.largest_crater, 800e3, delta=100.0)
 
+    def test_ray_model_simulation_and_yaml_persistence(self):
+        """Simulation forwards ray_model to native populate/emplace and persists it across cratermaker.yaml reloads."""
+        for model_name, expected_nmax, expected_npatt in (
+            ("Blevins25", 5, 8),
+            ("Minton19", 16, 1),
+            ("Huang17", 5, 8),
+        ):
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+                sim = cratermaker.Simulation(
+                    sim_dir=simdir,
+                    grid_level=4,
+                    morphology="basicmoon",
+                    do_rays=True,
+                    ray_model=model_name.lower(),
+                    overwrite=True,
+                    seed=23,
+                    save_actions=[],
+                    quiet=True,
+                )
+                self.assertEqual(sim.morphology.ray_model, model_name)
+                self.assertEqual(sim.morphology.ray_nmax, expected_nmax)
+                self.assertEqual(sim.morphology.ray_npatt, expected_npatt)
+                sim.run(age=200.0, n_intervals=1)
+                sim.save()
+                sim.close()
+
+                reloaded = cratermaker.Simulation.load(simdir, quiet=True)
+                self.assertEqual(reloaded.morphology.ray_model, model_name)
+                self.assertEqual(reloaded.morphology.ray_nmax, expected_nmax)
+                self.assertEqual(reloaded.morphology.ray_npatt, expected_npatt)
+                reloaded.close()
+
 
 if __name__ == "__main__":
     unittest.main()

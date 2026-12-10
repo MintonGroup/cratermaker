@@ -1,6 +1,6 @@
 //! Python bindings for the Rust surface grid (`SurfaceGrid`) and its `grid.zarr` store.
 
-use crate::convert::{attrs_from_py, attrs_to_py, to_py_err};
+use crate::convert::{attrs_from_py, attrs_to_py, detach_cancellable, to_py_err};
 use cratermaker_core::simulation::FaceBinPartition;
 use cratermaker_core::surface::LocalSurfaceView;
 use cratermaker_core::surface::diffusion::DiffusionTopology;
@@ -190,9 +190,9 @@ impl PySurfaceGridHandle {
             node_lat.as_array().to_owned(),
             face_node_connectivity.as_array().to_owned(),
         );
-        let grid = py
-            .detach(|| SurfaceGrid::from_topology(lon, lat, fnc))
-            .map_err(to_py_err)?;
+        let grid = detach_cancellable(py, |cancel| {
+            SurfaceGrid::from_topology_cancellable(lon, lat, fnc, Some(cancel))
+        })?;
         Ok(Self::from_arc(Arc::new(grid)))
     }
 
@@ -461,9 +461,9 @@ pub fn build_surface_grid<'py>(
         node_lat.as_array().to_owned(),
         face_node_connectivity.as_array().to_owned(),
     );
-    let grid = py
-        .detach(|| SurfaceGrid::from_topology(lon, lat, fnc))
-        .map_err(to_py_err)?;
+    let grid = detach_cancellable(py, |cancel| {
+        SurfaceGrid::from_topology_cancellable(lon, lat, fnc, Some(cancel))
+    })?;
     grid_to_dict(py, grid)
 }
 
@@ -498,9 +498,9 @@ pub fn build_surface_grid_with_handle<'py>(
         node_lat.as_array().to_owned(),
         face_node_connectivity.as_array().to_owned(),
     );
-    let grid = py
-        .detach(|| SurfaceGrid::from_topology(lon, lat, fnc))
-        .map_err(to_py_err)?;
+    let grid = detach_cancellable(py, |cancel| {
+        SurfaceGrid::from_topology_cancellable(lon, lat, fnc, Some(cancel))
+    })?;
     let handle = Bound::new(py, PySurfaceGridHandle::from_arc(Arc::new(grid)))?;
     let dict = grid_handle_to_dict(py, &handle)?;
     Ok((dict, handle))

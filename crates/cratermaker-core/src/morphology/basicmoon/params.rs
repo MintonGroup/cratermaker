@@ -10,9 +10,11 @@ pub const VALID_DIAMETER_MIN: f64 = 100.0;
 /// Upper bound (m) of the calibrated lunar morphometry diameter range.
 pub const VALID_DIAMETER_MAX: f64 = 3.0e6;
 
+/// Default ray-system model name (`"Blevins25"`).
+pub const DEFAULT_RAY_MODEL: &str = "Blevins25";
 /// Base ray count offset in the CTEM / Blevins et al. (2025) layered ray pattern model.
 pub const DEFAULT_RAY_NMAX: usize = 5;
-/// Default number of overlaid ray pattern layers (`NPATT`).
+/// Default number of overlaid ray pattern layers (`NPATT`) in Blevins et al. (2025).
 pub const DEFAULT_RAY_NPATT: usize = 8;
 /// Default geometric weight reduction factor between successive ray layers.
 pub const DEFAULT_RAY_REDUCTION: f64 = 0.5;
@@ -20,20 +22,34 @@ pub const DEFAULT_RAY_REDUCTION: f64 = 0.5;
 pub const DEFAULT_RAY_P: f64 = 2.0;
 /// Default radial shape exponent of distal secondary-crater degradation along rays.
 pub const DEFAULT_RAY_Q: i32 = 4;
+/// Default ray count (`N_rays = 16`) in the Minton et al. (2019) narrow Gaussian ray model ("Ray Model 2").
+pub const DEFAULT_MINTON19_RAY_NMAX: usize = 16;
+/// Default pattern layer count (`1`) in the Minton et al. (2019) narrow Gaussian ray model.
+pub const DEFAULT_MINTON19_RAY_NPATT: usize = 1;
+/// Minimum spike-like ray count per crater in the Huang et al. (2017) Superformula ray model.
+pub const DEFAULT_HUANG17_SPIKE_MIN: usize = 6;
+/// Maximum spike-like ray count per crater in the Huang et al. (2017) Superformula ray model.
+pub const DEFAULT_HUANG17_SPIKE_MAX: usize = 14;
+/// Flowery ray lobe count (`m = 20`) in the Huang et al. (2017) Superformula ray model.
+pub const DEFAULT_HUANG17_FLOWER_M: usize = 20;
+/// Flowery ray radial scale factor (in crater radii) in the Huang et al. (2017) Superformula ray model.
+pub const DEFAULT_HUANG17_FLOWER_EXTENT: f64 = 4.0;
 /// Default distal degradation & ray extent factor `fe` (in crater radii `R`, Minton et al. 2019).
 pub const DEFAULT_DEGRADATION_FE: f64 = 20.0;
 /// Default scaling factor of the ejecta burial degradation, `k = ejecta_soften_factor * thickness^2`.
 pub const DEFAULT_EJECTA_SOFTEN_FACTOR: f64 = 1.50;
 
-/// Default breakpoint crater radius `r_b` (m) in the Minton et al. (2019) / Riedel et al. (2020) degradation law.
-pub const DEFAULT_DEG_RB: f64 = 0.5e3;
+/// Default breakpoint crater radius `r_b` (m) in the smoothly broken power-law degradation function.
+pub const DEFAULT_DEG_RB: f64 = 0.6e3;
 /// Default small-crater degradation exponent `psi_1` below `r_b`.
 pub const DEFAULT_DEG_PSI_1: f64 = 2.0;
-/// Default large-crater degradation exponent `psi_2` above `r_b`.
-pub const DEFAULT_DEG_PSI_2: f64 = 1.2;
+/// Default large-crater degradation exponent `psi_2` above `r_b`, calibrated to preserve highlands complex craters.
+pub const DEFAULT_DEG_PSI_2: f64 = 1.0;
 /// Default smoothness parameter `delta` of the broken power-law transition at `r_b`.
 pub const DEFAULT_DEG_DELTA: f64 = 0.5;
-/// Default normalized visibility degradation state `K_v(r_b) / r_b^2` at `r_b = 500 m` (Minton et al. 2019).
+/// Default empirical calibration multiplier on `K_{d,1}` accounting for diffusive rim expansion and clustered ray overkill.
+pub const DEFAULT_DEG_FACTOR: f64 = 1.70;
+/// Default normalized visibility degradation state `K_v(r_b) / r_b^2` from single-crater diffusion calibration.
 pub const DEFAULT_DEG_KV1: f64 = 0.211194928478787;
 /// Default unit-radius equilibrium cumulative coefficient `N_{eq,1}` (Minton et al. 2019).
 pub const DEFAULT_DEG_NEQ1: f64 = 0.0084;
@@ -57,6 +73,8 @@ pub struct DegradationParams {
     pub psi_2: f64,
     /// Transition smoothness width across `rb`.
     pub delta: f64,
+    /// Empirical calibration multiplier on `K_{d,1}` accounting for rim expansion and ray clustering.
+    pub factor: f64,
     /// Unit-radius visibility degradation state `K_{v,1}`.
     pub kv1: f64,
     /// Unit-radius equilibrium coefficient `N_{eq,1}`.
@@ -80,6 +98,7 @@ impl Default for DegradationParams {
             psi_1: DEFAULT_DEG_PSI_1,
             psi_2: DEFAULT_DEG_PSI_2,
             delta: DEFAULT_DEG_DELTA,
+            factor: DEFAULT_DEG_FACTOR,
             kv1: DEFAULT_DEG_KV1,
             neq1: DEFAULT_DEG_NEQ1,
             eta: DEFAULT_DEG_ETA,
@@ -113,6 +132,7 @@ impl DegradationParams {
                     "psi_1" | "deg_psi_1" => out.psi_1 = val,
                     "psi_2" | "deg_psi_2" => out.psi_2 = val,
                     "delta" | "deg_delta" => out.delta = val,
+                    "factor" | "deg_factor" => out.factor = val,
                     "kv1" | "deg_kv1" => out.kv1 = val,
                     "neq1" | "deg_neq1" => out.neq1 = val,
                     "eta" | "deg_eta" => out.eta = val,
@@ -164,6 +184,11 @@ impl DegradationParams {
             }
             return Ok(());
         }
+        if !(self.factor.is_finite() && self.factor > 0.0) {
+            return Err(CratermakerError::InvalidInput(
+                "deg_factor must be finite and positive".into(),
+            ));
+        }
         if !(self.kv1.is_finite() && self.kv1 > 0.0) {
             return Err(CratermakerError::InvalidInput(
                 "deg_kv1 must be finite and positive".into(),
@@ -204,7 +229,8 @@ impl DegradationParams {
         if let Some(kd1_val) = self.kd1 {
             kd1_val
         } else {
-            self.kv1
+            self.factor
+                * self.kv1
                 * (PI
                     * self.fe.powi(2)
                     * self.neq1
@@ -236,12 +262,61 @@ impl DegradationParams {
     }
 }
 
-/// Configurable parameters for the CTEM / Blevins et al. (2025) layered ray pattern model.
-#[derive(Clone, Copy, Debug)]
+/// Ray-system spatial modulation model used in CTEM and Cratermaker publications.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum RayModel {
+    /// Layered narrow Gaussian ray model from Blevins et al. (2025) (default).
+    #[default]
+    Blevins25,
+    /// Single-layer narrow Gaussian ray model ("Ray Model 2") from Minton et al. (2019).
+    Minton19,
+    /// Gielis (2003) Superformula spike and flowery ray model from Huang et al. (2017).
+    Huang17,
+}
+
+impl RayModel {
+    /// All supported [`RayModel`] variants in display order.
+    pub const ALL: [Self; 3] = [Self::Blevins25, Self::Minton19, Self::Huang17];
+
+    /// Canonical string identifier (`"Blevins25"`, `"Minton19"`, or `"Huang17"`).
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Blevins25 => "Blevins25",
+            Self::Minton19 => "Minton19",
+            Self::Huang17 => "Huang17",
+        }
+    }
+
+    /// Parse a case-insensitive ray model identifier.
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "blevins25" | "blevins2025" => Ok(Self::Blevins25),
+            "minton19" | "minton2019" => Ok(Self::Minton19),
+            "huang17" | "huang2017" => Ok(Self::Huang17),
+            _ => Err(CratermakerError::InvalidInput(format!(
+                "Unknown ray_model '{}'. Valid options are 'Blevins25', 'Minton19', or 'Huang17'",
+                s.trim()
+            ))),
+        }
+    }
+}
+
+impl std::fmt::Display for RayModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Configurable parameters for crater ray-system spatial modulation models.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RayParams {
-    /// Base ray count offset (`nraymax = nmax + p + 1` on layer `p`).
+    /// Selected ray-system formulation (`Blevins25`, `Minton19`, or `Huang17`).
+    pub model: RayModel,
+    /// Ray count parameter: base offset in `Blevins25` (`nraymax = nmax + p + 1` on layer `p`),
+    /// or total ray count `N_rays` in `Minton19` (`16` by default).
     pub nmax: usize,
-    /// Number of overlaid randomized ray pattern layers.
+    /// Number of overlaid randomized ray pattern layers (`8` for `Blevins25`, `1` for `Minton19`).
     pub npatt: usize,
     /// Geometric weight reduction factor in `(0, 1]` between successive layers.
     pub reduction: f64,
@@ -253,20 +328,49 @@ pub struct RayParams {
 
 impl Default for RayParams {
     fn default() -> Self {
-        Self {
-            nmax: DEFAULT_RAY_NMAX,
-            npatt: DEFAULT_RAY_NPATT,
-            reduction: DEFAULT_RAY_REDUCTION,
-            p: DEFAULT_RAY_P,
-            q: DEFAULT_RAY_Q,
-        }
+        Self::for_model(RayModel::Blevins25)
     }
 }
 
 impl RayParams {
-    /// Parse optional ray parameter overrides and validate the resulting configuration.
+    /// Construct [`RayParams`] initialized with the published defaults for `model`.
+    #[inline]
+    pub const fn for_model(model: RayModel) -> Self {
+        match model {
+            RayModel::Blevins25 | RayModel::Huang17 => Self {
+                model,
+                nmax: DEFAULT_RAY_NMAX,
+                npatt: DEFAULT_RAY_NPATT,
+                reduction: DEFAULT_RAY_REDUCTION,
+                p: DEFAULT_RAY_P,
+                q: DEFAULT_RAY_Q,
+            },
+            RayModel::Minton19 => Self {
+                model,
+                nmax: DEFAULT_MINTON19_RAY_NMAX,
+                npatt: DEFAULT_MINTON19_RAY_NPATT,
+                reduction: 1.0,
+                p: DEFAULT_RAY_P,
+                q: DEFAULT_RAY_Q,
+            },
+        }
+    }
+
+    /// Parse optional ray parameter overrides with the default (`Blevins25`) model and validate.
     pub fn from_map(params: Option<&std::collections::HashMap<String, f64>>) -> Result<Self> {
-        let mut out = Self::default();
+        Self::from_model_and_map(None, params)
+    }
+
+    /// Parse an optional `ray_model` name plus numeric parameter overrides and validate.
+    pub fn from_model_and_map(
+        model: Option<&str>,
+        params: Option<&std::collections::HashMap<String, f64>>,
+    ) -> Result<Self> {
+        let ray_model = match model {
+            Some(s) => RayModel::parse(s)?,
+            None => RayModel::default(),
+        };
+        let mut out = Self::for_model(ray_model);
         if let Some(map) = params {
             for (key, &val) in map {
                 match key.as_str() {

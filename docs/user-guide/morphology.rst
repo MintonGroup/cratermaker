@@ -106,6 +106,26 @@ The ejecta zone of a realmoon crater is the pre-existing terrain, buried under t
 
 The H-field model is distributed with Cratermaker (``hfield_model.nc``). Another model file can be given with the ``hfield_model_file`` argument of the realmoon model, and the resolution the field is drawn to can be set with ``hfield_pix``.
 
+Slope-Dependent Ballistic Ejecta Warping
+----------------------------------------
+
+When an impact occurs on sloped terrain—such as the inner wall of an older crater—the conical ejecta curtain is tilted along with the local pre-impact surface normal (Ross, 1968; Soderblom, 1970; Richardson, 2009; Minton et al., 2019, Fig. 6). Both ``"basicmoon"`` and ``"realmoon"`` account for this ballistic asymmetry automatically during crater emplacement:
+
+- Using the gravity-scaled Maxwell Z-model launch velocity and angle distribution inside the transient crater (parameterized by the target material's velocity-scaling exponent ``mu`` from the active |Scaling| component), each surrounding mesh face and node is mapped to its flat-plane equivalent ballistic landing distance :math:`r_{\mathrm{eq}}` relative to the fitted impact-site reference plane and actual pre-impact landing elevation.
+- Material launched downslope lands farther from the rim (:math:`r_{\mathrm{eq}} < r`), thickening and extending the downslope ejecta blanket, whereas material launched upslope lands closer to the rim (:math:`r_{\mathrm{eq}} > r`), thinning the upslope blanket and terminating cleanly where steep walls or cliffs shadow ballistic trajectories.
+- Because the 1-to-1 coupling between ejecta deposition and diffusive degradation is evaluated at :math:`r_{\mathrm{eq}}` outside the crater rim, proximal burial softening, distal secondary-crater degradation, and crater ray patterns warp preferentially downslope alongside the ejecta blanket, while total excavated and deposited volume continues to be conserved on the mesh.
+
+Ejecta Rays and Distal Degradation
+----------------------------------
+
+When ``do_rays=True`` (the default for ``"realmoon"``), distal ejecta thickness and distal secondary-crater diffusive degradation are modulated into discrete crater rays while conserving both the azimuthal mean of the ejecta blanket and the calibrated 2D area-integrated degradation power over the ``fe * R`` disk. Three CTEM ray-system models can be selected via ``ray_model`` (on either |Simulation| or ``Morphology.maker``):
+
+- ``"Blevins25"`` (default): Layered narrow Gaussian ray model from Blevins et al. (2025), superposing ``ray_npatt=8`` geometrically weighted ray layers (with ``6`` through ``13`` rays for ``ray_nmax=5``) with continuous active-ray normalization and smooth radial tip and outer-disk tapering so ray passages leave no artificial concentric step rings in hillshades.
+- ``"Minton19"``: Unmodified historical single-layer narrow Gaussian ray model ("Ray Model 2") from Minton et al. (2019), using ``ray_nmax=16`` narrow rays with power-law length rank decay and 1-to-1 ray-length cutoff on both ejecta and distal degradation.
+- ``"Huang17"``: Superposed Gielis (2003) Superformula model from Huang et al. (2017), combining 6–14 slender spoke rays with 20 proximal flowery lobes and scaling both distal ejecta thickness and degradation intensity inversely with the azimuthal ray coverage fraction :math:`f(r)`.
+
+Each crater's distal diffusive degradation contribution :math:`K_d(r)` follows a smoothly broken power law bridging the small-crater mare regime of Minton et al. (2019) and the large-crater complex regime of Riedel et al. (2020). All parameters of the degradation function—including the breakpoint radius ``deg_rb`` (default ``600.0`` m), small- and large-crater slopes ``deg_psi_1`` (``2.0``) and ``deg_psi_2`` (``1.0``; set ``deg_psi_2=deg_psi_1`` for an unbroken power law), transition smoothness ``deg_delta`` (``0.5``), empirical calibration multiplier ``deg_factor`` (``1.70``, accounting for diffusive rim expansion and clustered ray overkill relative to homogeneous Eq. 32), analytical parameters ``deg_kv1``, ``deg_neq1``, ``deg_eta``, ``deg_gamma``, ``deg_beta``, and direct amplitude override ``deg_kd1``—can be freely configured on |Simulation| or ``Morphology``.
+
 More Morphology Examples
 ------------------------
 

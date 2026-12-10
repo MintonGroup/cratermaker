@@ -687,6 +687,7 @@ pub fn sample_interval_population_binned(
     quasimc_craters: &[QueuedCraterSpec],
     has_quasimc: bool,
     max_craters: Option<usize>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<Vec<QueuedCraterSpec>> {
     let from_projectile = prod_model.generator_kind() == GeneratorType::Projectile;
     let size_kind = if from_projectile {
@@ -731,6 +732,7 @@ pub fn sample_interval_population_binned(
     let mut impact_lats: Vec<f64> = Vec::new();
 
     for (b_idx, bin_faces) in bins.bin_indices_usize.iter().enumerate() {
+        check_cancelled(cancel)?;
         let total_bin_area = bins.bin_areas[b_idx];
         if total_bin_area <= 0.0 || bin_faces.is_empty() {
             continue;
@@ -827,22 +829,28 @@ pub fn sample_interval_population_binned(
         }
 
         if !impact_diameters.is_empty() {
-            let sampled = sample_new_craters(
-                rng,
-                impact_model,
-                size_kind,
-                &impact_diameters,
-                morph_settings,
-                realmoon,
-            )?;
-            rng_craters.reserve(sampled.len());
-            for (i, nc) in sampled.iter().enumerate() {
-                rng_craters.push(QueuedCraterSpec::from_sampled(
-                    impact_lons[i],
-                    impact_lats[i],
-                    Some(impact_times[i]),
-                    nc,
-                )?);
+            rng_craters.reserve(impact_diameters.len());
+            const SAMPLE_CHUNK: usize = 4096;
+            for (chunk_idx, d_chunk) in impact_diameters.chunks(SAMPLE_CHUNK).enumerate() {
+                check_cancelled(cancel)?;
+                let base = chunk_idx * SAMPLE_CHUNK;
+                let sampled = sample_new_craters(
+                    rng,
+                    impact_model,
+                    size_kind,
+                    d_chunk,
+                    morph_settings,
+                    realmoon,
+                )?;
+                for (i, nc) in sampled.iter().enumerate() {
+                    let k = base + i;
+                    rng_craters.push(QueuedCraterSpec::from_sampled(
+                        impact_lons[k],
+                        impact_lats[k],
+                        Some(impact_times[k]),
+                        nc,
+                    )?);
+                }
             }
 
             if !protected_zones.is_empty() && from_projectile && !rng_craters.is_empty() {
@@ -871,6 +879,7 @@ pub fn sample_interval_population_binned(
         }
     }
 
+    check_cancelled(cancel)?;
     rng_craters.sort_by(|a, b| {
         b.time_ma
             .unwrap_or(0.0)
@@ -1912,6 +1921,7 @@ fn execute_prepared_form_batch(
             Some(cfg.degradation_params),
             Some(cfg.ray_params),
             Some(cfg.ejecta_soften_factor),
+            Some(cfg.impact_model.mu),
             cancel,
         )?
     } else {
@@ -1937,6 +1947,7 @@ fn execute_prepared_form_batch(
             Some(cfg.degradation_params),
             Some(cfg.ray_params),
             Some(cfg.ejecta_soften_factor),
+            Some(cfg.impact_model.mu),
             cancel,
         )?
     };
@@ -2176,6 +2187,10 @@ pub fn execute_crater_queue_batch(
         let mut batch_q_indices: Vec<usize> = Vec::new();
         let mut consumed = 0usize;
         for i in q_head..total {
+            if (i - q_head) & 0x1F == 0 && cancel.is_some_and(|f| f.load(Ordering::Relaxed)) {
+                cancelled = true;
+                break;
+            }
             if matches!(region_cache[i], CachedRegion::NotExtracted) {
                 let (cr, er) = match rmax_cache[i] {
                     Some(pair) => pair,
@@ -2252,6 +2267,9 @@ pub fn execute_crater_queue_batch(
             }
         }
 
+        if cancelled {
+            break;
+        }
         if batch_q_indices.is_empty() {
             q_head += consumed.max(1);
             continue;

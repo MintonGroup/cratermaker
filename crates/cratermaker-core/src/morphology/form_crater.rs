@@ -15,9 +15,10 @@
 
 use crate::math::smoothstep;
 use crate::morphology::basicmoon::{
-    BasicMoonCrater, DEFAULT_EJECTA_SOFTEN_FACTOR, DegradationParams, RayParams, basicmoon_parts,
-    basicmoon_profile, degradation_function_with_params, ray_intensity_with_params,
-    ray_patterns_with_params,
+    BALLISTIC_SLOPE_EPSILON, BasicMoonCrater, DEFAULT_BALLISTIC_MU, DEFAULT_EJECTA_SOFTEN_FACTOR,
+    DEFAULT_SIMPLE_ENLARGEMENT, DegradationParams, RayParams, ballistic_ejecta_distances,
+    basicmoon_parts, basicmoon_profile, degradation_function_with_params,
+    ray_intensity_with_params, ray_patterns_with_params,
 };
 use crate::morphology::central_peak::{CentralPeak, PeakModel, central_peak};
 use crate::morphology::realmoon::{
@@ -215,6 +216,66 @@ pub trait CraterProfile: Sync {
     fn conserves_volume(&self) -> bool {
         true
     }
+
+    /// Transient crater cavity radius (m) used for slope-dependent ballistic ejecta warping.
+    fn transient_radius(&self) -> f64 {
+        let r = self.radius().max(1e-8);
+        (r / DEFAULT_SIMPLE_ENLARGEMENT).min(0.99 * r)
+    }
+
+    /// Radius (m) just outside the rim crest where the smooth rim-ejecta blend reaches the exterior ejecta profile.
+    fn ejecta_join_radius(&self) -> f64 {
+        1.05 * self.radius().max(1e-8)
+    }
+
+    /// Scale `ejecta` thicknesses in place from rim-normalized `base_distances` to ballistically
+    /// warped `warped_distances` on a sloped impact site (Minton et al., 2019, Fig. 6).
+    fn apply_ballistic_ejecta_warp(
+        &self,
+        region: &CraterRegionView<'_>,
+        ejecta: &mut Array1<f64>,
+        bearings_rad: ArrayView1<'_, f64>,
+        base_distances: ArrayView1<'_, f64>,
+        warped_distances: ArrayView1<'_, f64>,
+    ) -> crate::Result<()> {
+        let n = ejecta.len();
+        let r_join = self.ejecta_join_radius();
+        let r_num = warped_distances.mapv(|w| if w.is_finite() { w.max(r_join) } else { r_join });
+        let r_den = base_distances.mapv(|b| b.max(r_join));
+        let zeros = Array1::<f64>::zeros(n);
+        let num = self.profile_on_region(
+            region,
+            r_num.view(),
+            bearings_rad,
+            zeros.view(),
+            false,
+            true,
+        )?;
+        let den = self.profile_on_region(
+            region,
+            r_den.view(),
+            bearings_rad,
+            zeros.view(),
+            false,
+            true,
+        )?;
+        for (((ej, &w), &nv), &dv) in ejecta
+            .iter_mut()
+            .zip(warped_distances.iter())
+            .zip(num.iter())
+            .zip(den.iter())
+        {
+            if *ej <= 0.0 {
+                continue;
+            }
+            if !w.is_finite() {
+                *ej = 0.0;
+            } else if dv > 0.0 {
+                *ej *= (nv / dv).max(0.0);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The basic lunar crater model (Minton et al. 2026).
@@ -302,6 +363,27 @@ impl CraterProfile for BasicMoonModel<'_> {
         _bearings: ArrayView1<'_, f64>,
     ) -> Array1<f64> {
         radial_distances.mapv(|r| self.crater.breccia_lens_one(r, 1.0))
+    }
+
+    fn transient_radius(&self) -> f64 {
+        self.crater.effective_transient_radius()
+    }
+
+    fn ejecta_join_radius(&self) -> f64 {
+        self.crater.ejecta_join_radius()
+    }
+
+    fn apply_ballistic_ejecta_warp(
+        &self,
+        _region: &CraterRegionView<'_>,
+        ejecta: &mut Array1<f64>,
+        _bearings_rad: ArrayView1<'_, f64>,
+        base_distances: ArrayView1<'_, f64>,
+        warped_distances: ArrayView1<'_, f64>,
+    ) -> crate::Result<()> {
+        self.crater
+            .scale_warped_ejecta(ejecta, base_distances, warped_distances);
+        Ok(())
     }
 }
 
@@ -453,6 +535,27 @@ impl CraterProfile for RealMoonModel<'_> {
             let rim_scale = self.field.rim_at(bearings[i]);
             self.crater.breccia_lens_one(radial_distances[i], rim_scale)
         })
+    }
+
+    fn transient_radius(&self) -> f64 {
+        self.crater.effective_transient_radius()
+    }
+
+    fn ejecta_join_radius(&self) -> f64 {
+        self.crater.ejecta_join_radius()
+    }
+
+    fn apply_ballistic_ejecta_warp(
+        &self,
+        _region: &CraterRegionView<'_>,
+        ejecta: &mut Array1<f64>,
+        _bearings_rad: ArrayView1<'_, f64>,
+        base_distances: ArrayView1<'_, f64>,
+        warped_distances: ArrayView1<'_, f64>,
+    ) -> crate::Result<()> {
+        self.crater
+            .scale_warped_ejecta(ejecta, base_distances, warped_distances);
+        Ok(())
     }
 }
 
@@ -641,6 +744,8 @@ pub struct FormCraterOptions {
     pub composition_config: Option<CraterTransportConfig>,
     /// Optional per-crater event metadata (formation age, melt fraction) for impact glass/melt production.
     pub crater_event: Option<CraterEventInfo>,
+    /// Material velocity-scaling exponent `mu` used for slope-dependent ballistic ejecta warping.
+    pub scaling_mu: f64,
 }
 
 /// What happened when a crater was formed.
@@ -879,6 +984,69 @@ fn compute_conservation_factor<P: CraterProfile + ?Sized>(
     }
 }
 
+/// Applies slope-dependent ballistic warping (Minton et al., 2019, Section 3 & Fig. 6) to `ejecta`
+/// in place when the impact-site reference `plane` has non-negligible slope, and returns the
+/// effective radial distance array for ray and distal-degradation evaluation (`None` when `distance`
+/// is unwarped and can be borrowed directly).
+#[allow(clippy::too_many_arguments)]
+fn warp_ejecta_and_ray_distances<P: CraterProfile + ?Sized>(
+    model: &P,
+    region: &CraterRegionView<'_>,
+    plane: Option<(f64, f64, f64)>,
+    distance: ArrayView1<'_, f64>,
+    bearing_rad: ArrayView1<'_, f64>,
+    proj_x: ArrayView1<'_, f64>,
+    proj_y: ArrayView1<'_, f64>,
+    surface_elevation: ArrayView1<'_, f64>,
+    scaling_mu: f64,
+    ejecta: &mut Array1<f64>,
+) -> crate::Result<Option<Array1<f64>>> {
+    let rim_warped_opt = model.warped_ray_distances(distance, bearing_rad);
+    let Some((a, b, c)) = plane else {
+        return Ok(rim_warped_opt);
+    };
+    if !(a.is_finite() && b.is_finite() && c.is_finite())
+        || (a * a + b * b) <= BALLISTIC_SLOPE_EPSILON * BALLISTIC_SLOPE_EPSILON
+    {
+        return Ok(rim_warped_opt);
+    }
+
+    let base_dist = rim_warped_opt.as_ref().map_or(distance, |w| w.view());
+    let mut warped_ej = ballistic_ejecta_distances(
+        distance,
+        proj_x,
+        proj_y,
+        surface_elevation,
+        (a, b, c),
+        model.transient_radius(),
+        scaling_mu,
+    )?;
+    if rim_warped_opt.is_some() {
+        for ((w, &d), &bd) in warped_ej
+            .iter_mut()
+            .zip(distance.iter())
+            .zip(base_dist.iter())
+        {
+            if w.is_finite() {
+                *w = if d > 0.0 { *w * (bd / d) } else { bd };
+            }
+        }
+    }
+
+    model.apply_ballistic_ejecta_warp(region, ejecta, bearing_rad, base_dist, warped_ej.view())?;
+
+    let radius = model.radius();
+    let r_rim_min = radius * (1.0 + 1.0e-9);
+    for (w, &bd) in warped_ej.iter_mut().zip(base_dist.iter()) {
+        if bd <= radius {
+            *w = bd;
+        } else if w.is_finite() && *w < r_rim_min {
+            *w = r_rim_min;
+        }
+    }
+    Ok(Some(warped_ej))
+}
+
 /// Cancellable variant of [`form_crater`].
 pub fn form_crater_cancellable<P: CraterProfile + ?Sized>(
     model: &P,
@@ -971,7 +1139,18 @@ pub fn form_crater_cancellable<P: CraterProfile + ?Sized>(
         }
     };
     check_cancelled(cancel)?;
-    let warped_dist = model.warped_ray_distances(region.face_distance, face_bearing_rad.view());
+    let warped_dist = warp_ejecta_and_ray_distances(
+        model,
+        region,
+        initial_plane,
+        region.face_distance,
+        face_bearing_rad.view(),
+        region.face_proj_x,
+        region.face_proj_y,
+        state.face_elevation.view(),
+        options.scaling_mu,
+        &mut raw_thickness,
+    )?;
     let ray_dist = warped_dist
         .as_ref()
         .map_or_else(|| region.face_distance, |w| w.view());
@@ -1288,15 +1467,6 @@ pub fn form_crater_cancellable<P: CraterProfile + ?Sized>(
     // evaluate the analytical node elevation change once here (interpolating post-diffusion nodes first
     // if pre-crater diffusion altered `state.face_elevation`).
     if !has_peak && !has_collapse && nn > 0 {
-        if elevation_diffused {
-            state.node_elevation = match diffused_node_cache {
-                Some(nd) => nd,
-                None => {
-                    let view = region.kernel_view(state.face_elevation.view());
-                    interpolate_node_elevation_from_faces(&view)?
-                }
-            };
-        }
         let node_bearing_rad = region.node_bearing.mapv(f64::to_radians);
         let (node_crater_delta, mut node_raw_ej) = if model.is_additive_profile() {
             let (ncd, ned) = model.crater_and_ejecta_deltas_on_region(
@@ -1317,6 +1487,47 @@ pub fn form_crater_cancellable<P: CraterProfile + ?Sized>(
             )?;
             (None, ned)
         };
+        // Evaluate ballistic ejecta and ray warping on the pre-impact node surface, matching faces.
+        let node_warped = warp_ejecta_and_ray_distances(
+            model,
+            region,
+            initial_plane,
+            region.node_distance,
+            node_bearing_rad.view(),
+            region.node_proj_x,
+            region.node_proj_y,
+            state.node_elevation.view(),
+            options.scaling_mu,
+            &mut node_raw_ej,
+        )?;
+        if let Some(seed) = options.ray_seed {
+            let node_ray_dist = node_warped
+                .as_ref()
+                .map_or_else(|| region.node_distance, |w| w.view());
+            let node_ray_bearing = if options.ray_rotation != 0.0 {
+                node_bearing_rad
+                    .mapv(|b| (b - options.ray_rotation).rem_euclid(std::f64::consts::TAU))
+            } else {
+                node_bearing_rad.clone()
+            };
+            let (node_ej_int, _) = model.ray_patterns(
+                node_ray_dist,
+                node_ray_bearing.view(),
+                seed,
+                options.degradation.fe,
+                &options.ray,
+            )?;
+            node_raw_ej *= &node_ej_int;
+        }
+        if elevation_diffused {
+            state.node_elevation = match diffused_node_cache {
+                Some(nd) => nd,
+                None => {
+                    let view = region.kernel_view(state.face_elevation.view());
+                    interpolate_node_elevation_from_faces(&view)?
+                }
+            };
+        }
         let node_crater_change = compute_crater_elevation_change(
             model,
             region,
@@ -1329,27 +1540,6 @@ pub fn form_crater_cancellable<P: CraterProfile + ?Sized>(
             node_crater_delta.as_ref().map(|a| a.view()),
             cancel,
         )?;
-        if let Some(seed) = options.ray_seed {
-            let node_warped =
-                model.warped_ray_distances(region.node_distance, node_bearing_rad.view());
-            let node_ray_dist = node_warped
-                .as_ref()
-                .map_or_else(|| region.node_distance, |w| w.view());
-            let node_ray_bearing = if options.ray_rotation != 0.0 {
-                node_bearing_rad
-                    .mapv(|b| (b - options.ray_rotation).rem_euclid(std::f64::consts::TAU))
-            } else {
-                node_bearing_rad
-            };
-            let (node_ej_int, _) = model.ray_patterns(
-                node_ray_dist,
-                node_ray_bearing.view(),
-                seed,
-                options.degradation.fe,
-                &options.ray,
-            )?;
-            node_raw_ej *= &node_ej_int;
-        }
         for j in 0..nn {
             state.node_elevation[j] += node_crater_change[j] + node_raw_ej[j].max(0.0) * factor;
         }
@@ -1595,6 +1785,7 @@ pub fn form_craters_batch<P: CraterProfile>(
         ray,
         ejecta_soften_factor,
         None,
+        None,
     )
 }
 
@@ -1619,6 +1810,7 @@ pub fn form_craters_batch_cancellable<P: CraterProfile>(
     degradation: Option<DegradationParams>,
     ray: Option<RayParams>,
     ejecta_soften_factor: Option<f64>,
+    scaling_mu: Option<f64>,
     cancel: Option<&AtomicBool>,
 ) -> crate::Result<Vec<(f64, Option<f64>)>> {
     use rayon::prelude::*;
@@ -1675,6 +1867,9 @@ pub fn form_craters_batch_cancellable<P: CraterProfile>(
             "ejecta_soften_factor must be finite and non-negative".into(),
         ));
     }
+    let mu_val = scaling_mu
+        .filter(|&m| m.is_finite() && m > 0.0)
+        .unwrap_or(DEFAULT_BALLISTIC_MU);
     let options: Vec<FormCraterOptions> = ray_seeds
         .iter()
         .enumerate()
@@ -1689,6 +1884,7 @@ pub fn form_craters_batch_cancellable<P: CraterProfile>(
             regolith_sources,
             composition_config: comp_cfg.clone(),
             crater_event: crater_events.and_then(|evs| evs.get(k).copied()),
+            scaling_mu: mu_val,
         })
         .collect();
 
@@ -1961,6 +2157,7 @@ mod tests {
             regolith_sources: RegolithSources::default(),
             composition_config: None,
             crater_event: None,
+            scaling_mu: DEFAULT_BALLISTIC_MU,
         };
 
         let outcome = form_crater(
@@ -2127,6 +2324,7 @@ mod tests {
                 regolith_sources: RegolithSources::default(),
                 composition_config: None,
                 crater_event: None,
+                scaling_mu: DEFAULT_BALLISTIC_MU,
             };
             let outcome = form_crater(
                 &BasicMoonModel { crater: &crater },
@@ -2298,6 +2496,7 @@ mod tests {
             regolith_sources: RegolithSources::default(),
             composition_config: None,
             crater_event: None,
+            scaling_mu: DEFAULT_BALLISTIC_MU,
         };
         form_crater(
             &BasicMoonModel { crater: &crater },
@@ -2347,6 +2546,12 @@ mod tests {
             }
             fn floor_gradient(&self) -> (f64, f64) {
                 self.0.floor_gradient()
+            }
+            fn transient_radius(&self) -> f64 {
+                self.0.effective_transient_radius()
+            }
+            fn ejecta_join_radius(&self) -> f64 {
+                self.0.ejecta_join_radius()
             }
             fn is_additive_profile(&self) -> bool {
                 false
@@ -2487,6 +2692,7 @@ mod tests {
                     },
                     composition_config: None,
                     crater_event: None,
+                    scaling_mu: DEFAULT_BALLISTIC_MU,
                 };
                 let mut state_add = CraterSurfaceState {
                     face_elevation: init_face.clone(),
@@ -2531,5 +2737,262 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn form_crater_warps_ejecta_and_degradation_downslope_and_conserves_volume() {
+        let body_r = 120.0e3;
+        let ico = build_icosphere_voronoi(5, INT_FILL_VALUE);
+        let fnc = Array2::from_shape_vec((ico.n_face, 6), ico.face_node_connectivity).unwrap();
+        let grid = SurfaceGrid::from_topology(
+            Array1::from_vec(ico.node_lon),
+            Array1::from_vec(ico.node_lat),
+            fnc,
+        )
+        .unwrap();
+        let face_area = grid.face_area.mapv(|a| a * body_r * body_r);
+        let edge_length = compute_edge_distances(
+            grid.edge_node_connectivity.view(),
+            grid.node_lon.mapv(f64::to_radians).view(),
+            grid.node_lat.mapv(f64::to_radians).view(),
+            body_r,
+        )
+        .unwrap();
+        let edge_face_distance = compute_edge_distances(
+            grid.edge_face_connectivity.view(),
+            grid.face_lon.mapv(f64::to_radians).view(),
+            grid.face_lat.mapv(f64::to_radians).view(),
+            body_r,
+        )
+        .unwrap();
+        let (fd, fb, fpx, fpy) = compute_distances_and_bearings(
+            grid.face_lon.view(),
+            grid.face_lat.view(),
+            None,
+            Some((0.0, 0.0)),
+            Some((0.0, 0.0)),
+            body_r,
+            true,
+        )
+        .unwrap();
+        let (nd, nb, npx, npy) = compute_distances_and_bearings(
+            grid.node_lon.view(),
+            grid.node_lat.view(),
+            None,
+            Some((0.0, 0.0)),
+            Some((0.0, 0.0)),
+            body_r,
+            true,
+        )
+        .unwrap();
+        let (fd, fb, fpx, fpy) = (fd.unwrap(), fb.unwrap(), fpx.unwrap(), fpy.unwrap());
+        let (nd, nb, npx, npy) = (nd.unwrap(), nb.unwrap(), npx.unwrap(), npy.unwrap());
+
+        let region = CraterRegionView {
+            face_area: face_area.view(),
+            face_lon: grid.face_lon.view(),
+            face_lat: grid.face_lat.view(),
+            face_distance: fd.view(),
+            face_bearing: fb.view(),
+            face_proj_x: fpx.view(),
+            face_proj_y: fpy.view(),
+            node_distance: nd.view(),
+            node_bearing: nb.view(),
+            node_proj_x: npx.view(),
+            node_proj_y: npy.view(),
+            edge_length: edge_length.view(),
+            edge_face_distance: edge_face_distance.view(),
+            face_edge_connectivity: grid.face_edge_connectivity.view(),
+            face_node_connectivity: grid.face_node_connectivity.view(),
+            face_face_connectivity: grid.face_face_connectivity.view(),
+            node_face_connectivity: grid.node_face_connectivity.view(),
+            edge_face_connectivity: grid.edge_face_connectivity.view(),
+        };
+
+        // 20° east-facing slope (+proj_x is downslope, -proj_x is upslope).
+        let slope = -20.0_f64.to_radians().tan();
+        let init_face = Array1::from_shape_fn(grid.n_face, |i| slope * fpx[i]);
+        let init_node = Array1::from_shape_fn(grid.n_node, |j| slope * npx[j]);
+
+        let diameter = 28.0e3;
+        let radius = 0.5 * diameter;
+        let crater = BasicMoonCrater {
+            diameter,
+            radius,
+            transient_radius: Some(radius / 1.18),
+            floor_elevation: -0.18 * diameter,
+            floor_radius: 0.08 * diameter,
+            wall_curvature: 0.25,
+            floor_blend: 0.4,
+            rim_width: 0.15 * diameter,
+            rim_height: 0.038 * diameter,
+            frac_ejrim: 0.58,
+            ejprofile: -3.0,
+            peak_height: 0.0,
+            peak_width: 0.0,
+            peak_ring_radius: 0.0,
+            peak_center_distance: 0.0,
+            peak_center_bearing: 0.0,
+            peak_elongation: 1.0,
+            peak_elongation_bearing: 0.0,
+            peak_seed: 0,
+            floor_tilt: 0.0,
+            floor_tilt_bearing: 0.0,
+            level_floor: false,
+            scarp_radius: 0.0,
+            scarp_height: 0.0,
+            scarp_width: 0.0,
+        };
+
+        let init_vol: f64 = init_face
+            .iter()
+            .zip(face_area.iter())
+            .map(|(&z, &a)| z * a)
+            .sum();
+
+        for ray_seed in [None, Some(29)] {
+            let options = FormCraterOptions {
+                conserve_volume: true,
+                ray_seed,
+                ray_rotation: 0.0,
+                degradation: DegradationParams {
+                    fe: 3.5,
+                    ..DegradationParams::default()
+                },
+                ray: RayParams::default(),
+                ejecta_soften_factor: DEFAULT_EJECTA_SOFTEN_FACTOR,
+                critical_slope: None,
+                regolith_sources: RegolithSources {
+                    ejecta: true,
+                    breccia_lens: false,
+                    diffusion: false,
+                    slope_collapse: false,
+                },
+                composition_config: None,
+                crater_event: None,
+                scaling_mu: DEFAULT_BALLISTIC_MU,
+            };
+            let mut state = CraterSurfaceState {
+                face_elevation: init_face.clone(),
+                node_elevation: init_node.clone(),
+                regolith_thickness: Array1::zeros(grid.n_face),
+                composition: None,
+            };
+            let out = form_crater(
+                &BasicMoonModel { crater: &crater },
+                &region,
+                &mut state,
+                &options,
+            )
+            .unwrap();
+
+            // Volume conservation holds across the sloped mesh.
+            let final_vol: f64 = state
+                .face_elevation
+                .iter()
+                .zip(face_area.iter())
+                .map(|(&z, &a)| z * a)
+                .sum();
+            assert!(
+                (final_vol - init_vol).abs() < 1.0e-6 * out.excavated_volume.abs(),
+                "volume drift {} exceeded tolerance for ray_seed={ray_seed:?}",
+                (final_vol - init_vol).abs()
+            );
+
+            // Downslope (+x) ejecta regolith in [1.3 R, 2.5 R] must substantially exceed upslope (-x).
+            let mut down_area = 0.0;
+            let mut down_reg = 0.0;
+            let mut up_area = 0.0;
+            let mut up_reg = 0.0;
+            for i in 0..grid.n_face {
+                let r = fd[i];
+                if (1.3 * radius..=2.5 * radius).contains(&r) {
+                    if fpx[i] > 0.7 * r {
+                        down_area += face_area[i];
+                        down_reg += state.regolith_thickness[i] * face_area[i];
+                    } else if fpx[i] < -0.7 * r {
+                        up_area += face_area[i];
+                        up_reg += state.regolith_thickness[i] * face_area[i];
+                    }
+                }
+            }
+            let down_mean = down_reg / down_area;
+            let up_mean = up_reg / up_area;
+            assert!(
+                down_mean > 1.8 * up_mean,
+                "expected downslope ejecta ({down_mean}) > 1.8x upslope ({up_mean}) for ray_seed={ray_seed:?}"
+            );
+        }
+
+        // Also verify distal degradation warps downslope with fe = 3.0 on rough sloped terrain:
+        // comparing kd1 = 0.08 against kd1 = 0.0 isolates pure distal diffusion.
+        // On a 20° slope, the upslope fe*R cutoff (r_eq = 3.0 R) sits near r ~ 2.1 R, so at
+        // r in [2.55 R, 2.85 R] upslope faces and all of their neighbors have k_diff == 0, whereas
+        // downslope faces map to r_eq ~ 1.95..2.15 R < 3.0 R and are actively smoothed.
+        let rough_only = Array1::from_shape_fn(grid.n_face, |i| {
+            30.0 * (fpx[i] / 2500.0).sin() * (fpy[i] / 2500.0).cos()
+        });
+        let rough_face = &init_face + &rough_only;
+        let rough_node = Array1::from_shape_fn(grid.n_node, |j| {
+            slope * npx[j] + 30.0 * (npx[j] / 2500.0).sin() * (npy[j] / 2500.0).cos()
+        });
+        let mut crater_no_ej = crater;
+        crater_no_ej.frac_ejrim = 0.0;
+        crater_no_ej.rim_width = 0.08 * diameter;
+        let run_deg = |kd1_val: f64| -> Array1<f64> {
+            let opts = FormCraterOptions {
+                conserve_volume: false,
+                ray_seed: None,
+                ray_rotation: 0.0,
+                degradation: DegradationParams {
+                    fe: 3.0,
+                    kd1: Some(kd1_val),
+                    ..DegradationParams::default()
+                },
+                ray: RayParams::default(),
+                ejecta_soften_factor: 0.0,
+                critical_slope: None,
+                regolith_sources: RegolithSources::default(),
+                composition_config: None,
+                crater_event: None,
+                scaling_mu: DEFAULT_BALLISTIC_MU,
+            };
+            let mut st = CraterSurfaceState {
+                face_elevation: rough_face.clone(),
+                node_elevation: rough_node.clone(),
+                regolith_thickness: Array1::zeros(grid.n_face),
+                composition: None,
+            };
+            form_crater(
+                &BasicMoonModel {
+                    crater: &crater_no_ej,
+                },
+                &region,
+                &mut st,
+                &opts,
+            )
+            .unwrap();
+            st.face_elevation
+        };
+        let elev_deg = run_deg(0.08);
+        let elev_no_deg = run_deg(0.0);
+
+        let mut down_diff_change = 0.0_f64;
+        let mut up_diff_change = 0.0_f64;
+        for i in 0..grid.n_face {
+            let r = fd[i];
+            if (2.55 * radius..=2.85 * radius).contains(&r) {
+                let dz = (elev_deg[i] - elev_no_deg[i]).abs();
+                if fpx[i] > 0.93 * r {
+                    down_diff_change = down_diff_change.max(dz);
+                } else if fpx[i] < -0.93 * r {
+                    up_diff_change = up_diff_change.max(dz);
+                }
+            }
+        }
+        assert!(
+            down_diff_change > 0.5 && up_diff_change < 1.0e-5,
+            "distal degradation should reach downslope ({down_diff_change}) and vanish upslope ({up_diff_change}) beyond warped fe*R"
+        );
     }
 }

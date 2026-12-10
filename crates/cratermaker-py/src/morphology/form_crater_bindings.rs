@@ -4,11 +4,11 @@
 //! overlap validation, gather/scatter, and Rayon-parallel crater formation batch to
 //! [`cratermaker_core::morphology::form_crater::form_craters_batch`] with the GIL released.
 
-use crate::convert::to_py_err;
+use crate::convert::{detach_cancellable, to_py_err};
 use crate::subsurface::PyCompositionStack;
 use cratermaker_core::morphology::basicmoon::{DegradationParams, RayParams};
 use cratermaker_core::morphology::form_crater::{
-    CraterProfile, CraterRegionView, form_craters_batch, parse_regolith_sources,
+    CraterProfile, CraterRegionView, form_craters_batch_cancellable, parse_regolith_sources,
 };
 use cratermaker_core::subsurface::composition::CraterEventInfo;
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
@@ -102,9 +102,12 @@ pub fn parse_degradation_params(
     DegradationParams::from_map(fe, params).map_err(to_py_err)
 }
 
-/// Parse optional Python ray-pattern parameter overrides into [`RayParams`].
-pub fn parse_ray_params(params: Option<&HashMap<String, f64>>) -> PyResult<RayParams> {
-    RayParams::from_map(params).map_err(to_py_err)
+/// Parse optional Python `ray_model` and ray-pattern parameter overrides into [`RayParams`].
+pub fn parse_ray_params(
+    ray_model: Option<&str>,
+    params: Option<&HashMap<String, f64>>,
+) -> PyResult<RayParams> {
+    RayParams::from_model_and_map(ray_model, params).map_err(to_py_err)
 }
 
 /// Forms a batch of craters with non-overlapping regions, updating the global surface arrays in place.
@@ -132,9 +135,11 @@ pub fn run_form_craters<'py, P: CraterProfile>(
     degradation_params: Option<HashMap<String, f64>>,
     ray_params: Option<HashMap<String, f64>>,
     ejecta_soften_factor: Option<f64>,
+    ray_model: Option<&str>,
+    scaling_mu: Option<f64>,
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
     let deg = parse_degradation_params(fe, degradation_params.as_ref())?;
-    let ray = parse_ray_params(ray_params.as_ref())?;
+    let ray = parse_ray_params(ray_model, ray_params.as_ref())?;
     let regolith_sources = parse_regolith_sources(regolith_sources.as_ref()).map_err(to_py_err)?;
     let regions_py: Vec<PyCraterRegion> = regions
         .iter()
@@ -152,8 +157,8 @@ pub fn run_form_craters<'py, P: CraterProfile>(
     let regolith_global = regolith_thickness.as_slice_mut()?;
     let comp_ref = composition.as_deref_mut().map(|c| &mut c.inner);
 
-    py.detach(|| {
-        form_craters_batch(
+    detach_cancellable(py, |cancel| {
+        form_craters_batch_cancellable(
             models,
             &views,
             &fi_views,
@@ -171,7 +176,8 @@ pub fn run_form_craters<'py, P: CraterProfile>(
             Some(deg),
             Some(ray),
             ejecta_soften_factor,
+            scaling_mu,
+            Some(cancel),
         )
     })
-    .map_err(to_py_err)
 }

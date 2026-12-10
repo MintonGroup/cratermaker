@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from numpy.typing import NDArray
-from tqdm import tqdm
 
 if TYPE_CHECKING:
     from rasterio import DatasetReader
@@ -17,6 +16,7 @@ if TYPE_CHECKING:
 
 from cratermaker.bindings import surface_bindings
 from cratermaker.constants import FloatLike, PairOfFloats
+from cratermaker.utils.progress import progress_bar
 
 
 class DataComposer(AbstractContextManager):
@@ -169,7 +169,9 @@ class DataComposer(AbstractContextManager):
             res = np.empty((res_window.height, res_window.width), dtype=dataset.dtypes[0])
 
             chunk_size = 1000
-            for chunk_row_start in tqdm(range(0, res_window.height, chunk_size), desc="Reading data...", unit="chunks"):
+            for chunk_row_start in progress_bar(
+                range(0, res_window.height, chunk_size), desc="Reading data...", unit="chunks"
+            ):
                 chunk_height = min(chunk_size, res_window.height - chunk_row_start)
 
                 # Define the sub-window on the remote dataset

@@ -39,41 +39,8 @@ The "realmoon" model starts from the "basicmoon" crater (compare with the previo
    :class: sphx-glr-single-img
 
 
-.. rst-class:: sphx-glr-script-out
-
- .. code-block:: none
-
-    Creating a new grid
-    Center of local region: (0.0, 0.0)
-    Radius of local region: 4.000 km
-    Local region pixel size: 8.000 m
-    Generated 785349 points in the local region.
-    Generated 66747 points in the superdomain region.
-    Creating a new grid
-    Center of local region: (0.0, 0.0)
-    Radius of local region: 14.38 km
-    Local region pixel size: 28.77 m
-    Generated 785349 points in the local region.
-    Generated 72429 points in the superdomain region.
-    Creating a new grid
-    Center of local region: (0.0, 0.0)
-    Radius of local region: 100.0 km
-    Local region pixel size: 200.0 m
-    Generated 785349 points in the local region.
-    Generated 82055 points in the superdomain region.
-    Creating a new grid
-    Center of local region: (0.0, 0.0)
-    Radius of local region: 700.0 km
-    Local region pixel size: 1.400 km
-    Generated 785349 points in the local region.
-    Generated 86872 points in the superdomain region.
 
 
-
-
-
-
-|
 
 .. code-block:: Python
 
@@ -116,7 +83,7 @@ The "realmoon" model starts from the "basicmoon" crater (compare with the previo
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (1 minutes 17.759 seconds)
+   **Total running time of the script:** (1 minutes 7.717 seconds)
 
 
 .. _sphx_glr_download_auto_examples_04-morphology_4.7-realistic_morphology_examples.py:

@@ -207,6 +207,11 @@ pub struct FormTextBuffers {
 
     pub morph_fe: String,
     pub morph_soften: String,
+    pub morph_deg_factor: String,
+    pub morph_deg_rb: String,
+    pub morph_deg_psi_1: String,
+    pub morph_deg_psi_2: String,
+    pub morph_deg_delta: String,
 
     // Emplace mode inputs
     pub manual_diam_km: String,
@@ -304,6 +309,11 @@ impl FormTextBuffers {
 
         self.morph_fe = format!("{:.1}", c.morphology.fe);
         self.morph_soften = format!("{:.2}", c.morphology.ejecta_soften_factor);
+        self.morph_deg_factor = format!("{:.2}", c.morphology.deg_factor);
+        self.morph_deg_rb = format!("{:.1}", c.morphology.deg_rb);
+        self.morph_deg_psi_1 = format!("{:.2}", c.morphology.deg_psi_1);
+        self.morph_deg_psi_2 = format!("{:.2}", c.morphology.deg_psi_2);
+        self.morph_deg_delta = format!("{:.2}", c.morphology.deg_delta);
 
         let size_m = match v.emplace_size_mode {
             EmplaceSizeMode::Crater => v.manual_crater.diameter_m.unwrap_or(25_000.0),
@@ -1784,6 +1794,17 @@ impl CratermakerApp {
             LeftMsg::MorphologyModelSelected(m) => {
                 self.set_config_and_sim(|c| c.morphology.model = m);
             }
+            LeftMsg::RayModelSelected(m) => {
+                self.set_config_and_sim(|c| {
+                    let defaults = cratermaker_core::morphology::basicmoon::RayParams::for_model(m);
+                    c.morphology.ray_model = m;
+                    c.morphology.ray_nmax = defaults.nmax;
+                    c.morphology.ray_npatt = defaults.npatt;
+                    c.morphology.ray_reduction = defaults.reduction;
+                    c.morphology.ray_p = defaults.p;
+                    c.morphology.ray_q = defaults.q;
+                });
+            }
             LeftMsg::ToggleRays(b) => {
                 self.set_config_and_sim(|c| c.morphology.do_rays = b);
             }
@@ -1810,6 +1831,49 @@ impl CratermakerApp {
                     && v >= 0.0
                 {
                     self.set_config_and_sim(|c| c.morphology.ejecta_soften_factor = v);
+                }
+            }
+            LeftMsg::MorphDegFactorInput(s) => {
+                self.inputs.morph_deg_factor = s.clone();
+                if let Ok(v) = s.trim().parse::<f64>()
+                    && v.is_finite()
+                    && v > 0.0
+                {
+                    self.set_config_and_sim(|c| c.morphology.deg_factor = v);
+                }
+            }
+            LeftMsg::MorphDegRbInput(s) => {
+                self.inputs.morph_deg_rb = s.clone();
+                if let Ok(v) = s.trim().parse::<f64>()
+                    && v.is_finite()
+                    && v > 0.0
+                {
+                    self.set_config_and_sim(|c| c.morphology.deg_rb = v);
+                }
+            }
+            LeftMsg::MorphDegPsi1Input(s) => {
+                self.inputs.morph_deg_psi_1 = s.clone();
+                if let Ok(v) = s.trim().parse::<f64>()
+                    && v.is_finite()
+                {
+                    self.set_config_and_sim(|c| c.morphology.deg_psi_1 = v);
+                }
+            }
+            LeftMsg::MorphDegPsi2Input(s) => {
+                self.inputs.morph_deg_psi_2 = s.clone();
+                if let Ok(v) = s.trim().parse::<f64>()
+                    && v.is_finite()
+                {
+                    self.set_config_and_sim(|c| c.morphology.deg_psi_2 = v);
+                }
+            }
+            LeftMsg::MorphDegDeltaInput(s) => {
+                self.inputs.morph_deg_delta = s.clone();
+                if let Ok(v) = s.trim().parse::<f64>()
+                    && v.is_finite()
+                    && v > 0.0
+                {
+                    self.set_config_and_sim(|c| c.morphology.deg_delta = v);
                 }
             }
             LeftMsg::ToggleRegEjecta(b) => {

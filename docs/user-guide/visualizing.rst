@@ -123,8 +123,7 @@ Here I've included a script for generating a movie of the surface evolution of t
 
     import numpy as np
     import pyvista as pv
-    from cratermaker import Simulation
-    from tqdm import tqdm
+    from cratermaker import Simulation, progress_bar
 
     # Fraction of the frame height filled by the Moon's disk in the animation
     MOON_FILL = 0.9
@@ -154,11 +153,11 @@ Here I've included a script for generating a movie of the surface evolution of t
     sim = Simulation(sim_dir=simname, reset=False)
 
     firstflag = True
-    for interval in tqdm(
+    for interval in progress_bar(
         range(sim.interval + 1),
         desc="Creating animation...",
         unit="interval",
-        total=sim.interval,
+        total=sim.interval + 1,
     ):
         # Time is poorly constrained in this early epoch, so the 4310 My bp simulation start time could in reality be representative of anything from the high 4400s to the mid 4200s.  
         # The amount of cratering wouldn't change, just the relationship between the number of craters and the time. once you get close to Imbrium at 3922, the simulation time is probably pretty close to accurate.

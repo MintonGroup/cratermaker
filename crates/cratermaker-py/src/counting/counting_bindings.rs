@@ -1,16 +1,16 @@
 //! PyO3 bindings for crater rim/floor measurement, recognition thresholds, and SFD statistics.
 
 use crate::convert::{
-    PyBasicMoonCrater, extract_opt_usize_indices, extract_usize_indices, getattr_optional,
-    to_py_err,
+    PyBasicMoonCrater, detach_cancellable, extract_opt_usize_indices, extract_usize_indices,
+    getattr_optional, to_py_err,
 };
 use crate::surface::ragged_bindings::PyRaggedFaceData;
 use cratermaker_core::counting::depthcount::{CountedCrater, CountedType};
 use cratermaker_core::counting::morphometry::{
     MeasuredMorphometry, MorphometryCraterInput, MorphometryMeasureOptions, infer_morphology_type,
     measure_crater_morphometry_region as measure_crater_morphometry_region_rs,
-    measure_craters_morphometry_global as measure_craters_morphometry_global_rs,
-    measure_craters_morphometry_ragged as measure_craters_morphometry_ragged_rs,
+    measure_craters_morphometry_global_cancellable as measure_craters_morphometry_global_rs,
+    measure_craters_morphometry_ragged_cancellable as measure_craters_morphometry_ragged_rs,
     measure_single_crater_morphometry_bfs_filtered as measure_single_crater_morphometry_bfs_rs,
 };
 use cratermaker_core::counting::rim::RimMeasurement;
@@ -576,60 +576,59 @@ pub fn run_tally<'py>(
     let tags_inner = &mut tags_borrow.inner;
 
     // Defer tag pruning slightly when `tagged_faces_dict` is available so <= 32 removals use localized face lists!
-    let res = py
-        .detach(|| {
-            let mut r = execute_tally_ragged(
-                &inputs,
-                elev,
-                area,
-                lon,
-                lat,
-                ff,
-                tags_inner,
-                surface_radius,
-                active_view,
-                tags_complete_in_active,
-                is_full_tally,
-                None,
-                None,
-            )?;
-            if let Some(model) = model_opt {
-                if r.measured_indices.is_empty() {
-                    r.degradation_state = Some(Vec::new());
-                } else {
-                    let counted: Vec<CountedCrater> = r
-                        .measured_indices
-                        .iter()
-                        .enumerate()
-                        .map(|(j, &k)| {
-                            let c = &inputs[k];
-                            let meas_diam = 2.0 * r.measured_radius[j] * c.measured_d_scale;
-                            let md = if meas_diam.is_finite() && meas_diam > 0.0 {
-                                let v = r.measured_relief[j] / meas_diam;
-                                (!v.is_nan()).then_some(v)
-                            } else {
-                                None
-                            };
-                            CountedCrater {
-                                diameter: c.diameter,
-                                measured_d_over_d: md,
-                                initial_d_over_d: c.initial_d_over_d.filter(|v| !v.is_nan()),
-                                morphology: c.morphology,
-                            }
-                        })
-                        .collect();
-                    let (kd, kv) = model.degradation_and_visibility_batch(&counted);
-                    for (j, &k) in r.measured_indices.iter().enumerate() {
-                        if kd[j] >= kv[j] {
-                            r.removed_ids.push(inputs[k].id);
+    let res = detach_cancellable(py, |cancel| {
+        let mut r = execute_tally_ragged(
+            &inputs,
+            elev,
+            area,
+            lon,
+            lat,
+            ff,
+            tags_inner,
+            surface_radius,
+            active_view,
+            tags_complete_in_active,
+            is_full_tally,
+            None,
+            None,
+        )?;
+        cratermaker_core::check_cancelled(Some(cancel))?;
+        if let Some(model) = model_opt {
+            if r.measured_indices.is_empty() {
+                r.degradation_state = Some(Vec::new());
+            } else {
+                let counted: Vec<CountedCrater> = r
+                    .measured_indices
+                    .iter()
+                    .enumerate()
+                    .map(|(j, &k)| {
+                        let c = &inputs[k];
+                        let meas_diam = 2.0 * r.measured_radius[j] * c.measured_d_scale;
+                        let md = if meas_diam.is_finite() && meas_diam > 0.0 {
+                            let v = r.measured_relief[j] / meas_diam;
+                            (!v.is_nan()).then_some(v)
+                        } else {
+                            None
+                        };
+                        CountedCrater {
+                            diameter: c.diameter,
+                            measured_d_over_d: md,
+                            initial_d_over_d: c.initial_d_over_d.filter(|v| !v.is_nan()),
+                            morphology: c.morphology,
                         }
+                    })
+                    .collect();
+                let (kd, kv) = model.degradation_and_visibility_batch(&counted);
+                for (j, &k) in r.measured_indices.iter().enumerate() {
+                    if kd[j] >= kv[j] {
+                        r.removed_ids.push(inputs[k].id);
                     }
-                    r.degradation_state = Some(kd);
                 }
+                r.degradation_state = Some(kd);
             }
-            Ok::<_, cratermaker_core::CratermakerError>(r)
-        })
-        .map_err(to_py_err)?;
+        }
+        Ok(r)
+    })?;
 
     for (j, &k) in res.measured_indices.iter().enumerate() {
         let c_obj = &crater_objs[k];
@@ -2261,7 +2260,7 @@ pub fn measure_morphometry_batch<'py>(
 
     let batch = if let Some(tags) = crater_tags {
         let tags_ref = &tags.inner;
-        py.detach(|| {
+        detach_cancellable(py, |cancel| {
             measure_craters_morphometry_ragged_rs(
                 &inputs,
                 &opts,
@@ -2273,9 +2272,9 @@ pub fn measure_morphometry_batch<'py>(
                 Some(tags_ref),
                 allowed,
                 surface_radius,
+                Some(cancel),
             )
-        })
-        .map_err(to_py_err)?
+        })?
     } else {
         let csr_slices: Option<(&[u64], &[u64])> = match (&crater_id_offsets, &crater_id_values) {
             (Some(off), Some(val)) => Some((off.as_slice()?, val.as_slice()?)),
@@ -2286,7 +2285,7 @@ pub fn measure_morphometry_batch<'py>(
                 ));
             }
         };
-        py.detach(|| {
+        detach_cancellable(py, |cancel| {
             measure_craters_morphometry_global_rs(
                 &inputs,
                 &opts,
@@ -2298,9 +2297,9 @@ pub fn measure_morphometry_batch<'py>(
                 csr_slices,
                 allowed,
                 surface_radius,
+                Some(cancel),
             )
-        })
-        .map_err(to_py_err)?
+        })?
     };
 
     let mut out = Vec::with_capacity(n);
