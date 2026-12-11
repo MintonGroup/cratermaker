@@ -116,7 +116,11 @@ for deg in all_angles:
     z_dif = z - z_ref
     win = (np.abs(x) <= 0.5 * window_length) & (np.abs(y) <= 0.5 * window_width)
     x_mig = np.sum((x * z_dif)[win]) / abs(np.sum(z_ref[win]))
-    results[deg] = {"x": x, "y": y, "z": z, "z_ref": z_ref, "z_dif": z_dif, "x_mig": x_mig}
+    # The migration inside the rim, measured on the crater alone (the reference cavity is symmetric about the impact point, so
+    # its moment vanishes), as it is measured on lunar craters below
+    rim = np.hypot(x, y) <= 0.5 * crater_diameter
+    x_rim = np.sum((x * z)[rim]) / abs(np.sum(np.minimum(z, 0.0)[rim]))
+    results[deg] = {"x": x, "y": y, "z": z, "z_ref": z_ref, "z_dif": z_dif, "x_mig": x_mig, "x_rim": x_rim}
     print(
         f"theta = {deg:2d} deg: x_mig/D = {x_mig / crater_diameter:6.3f}   "
         f"(Omura et al. 2021, Eq. 4: {omura_fit(np.tan(np.radians(deg))):5.3f})"
@@ -184,9 +188,7 @@ for col, deg in enumerate(fig4_angles):
 
 fig.colorbar(im_z, ax=axes[0, :], location="right", shrink=0.9, pad=0.01, label=r"$z$ (m), upper half")
 fig.colorbar(im_dif, ax=axes[0, :], location="right", shrink=0.9, pad=0.01, label=r"$z - z_{\mathrm{ref}}$ (m), lower half")
-fig.suptitle(
-    "Craters of D = 35 m formed on slopes (Fig. 4 of Omura et al. 2021, scaled up by $10^3$)", fontsize=11, color=text_ink
-)
+fig.suptitle("Craters of D = 35 m formed on slopes (Fig. 4 of Omura et al. 2021, scaled up by $10^3$)", fontsize=11, color=text_ink)
 plt.show()
 
 # %%
@@ -212,4 +214,69 @@ ax.set_xlabel(r"$\tan\theta$")
 ax.set_ylabel(r"$x_{\mathrm{mig}}/D$")
 ax.set_title("Downslope centroid migration of a crater formed on a slope", fontsize=11, color=text_ink)
 ax.legend(frameon=False, loc="upper left")
+plt.show()
+
+# %%
+# Lunar craters on slopes
+# -----------------------
+#
+# On gentle slopes Cratermaker's craters migrate about ten times less than the experiments (:math:`x_{\mathrm{mig}}/D
+# \approx 0.06\tan\theta` against :math:`0.6\tan\theta`), and the migration only grows quickly above about 20°, where the
+# upslope wall begins to exceed the 40° critical angle of slope collapse. In the experiments the walls of the craters
+# stand at the 34° angle of repose of the sand even on a level target, so any tilt brings part of the upslope wall to
+# failure, and the wall slides into the cavity. The walls of fresh lunar craters are gentler, and the lunar craters
+# themselves show which behavior applies on the Moon.
+#
+# The migration inside the rim needs no reference crater, because the reference cavity is symmetric about the impact
+# point (assumed to be the center of the rim), so it can be measured on lunar craters. Below it is measured on two sets of
+# fresh craters from lunar DEMs (LROC NAC DTMs, SLDEM2015 and LOLA), against the slope of a plane fitted to the terrain
+# around each crater: the freshest craters (classes A and B) of the curated set of fresh craters used to build the
+# ``"realmoon"`` model, and smaller craters with sharp rims superposed on them, which are fresh by construction. The
+# points are the median in each bin of slope, with the standard error of the median. The craters in neither set show any
+# downslope migration inside the rim up to 15° (the steepest slopes they sample), while craters behaving like the sand
+# would have migrated by roughly half of :math:`0.6\tan\theta` inside the rim (the grey band shows 40–70% of it). So the
+# lunar craters follow Cratermaker's craters, not the experiments. The difference reflects the material and its wall
+# angle: craters in sand at its angle of repose relax downslope by landsliding as soon as they are tilted, while lunar
+# craters on gentle slopes do not.
+
+# Binned medians and their 1-sigma errors, from the Lunar Morphometry Revisited dataset: (median tan(theta), x_mig/D, error)
+lunar_primaries = np.array([[0.013, 0.001, 0.002], [0.073, -0.003, 0.021], [0.136, -0.019, 0.020], [0.222, 0.037, 0.050]])
+lunar_superposed = np.array([[0.024, -0.011, 0.007], [0.075, -0.015, 0.017], [0.135, -0.018, 0.018], [0.194, -0.059, 0.032]])
+xrim_cm = np.array([results[deg]["x_rim"] / crater_diameter for deg in all_angles])
+t_curve = np.linspace(0.0, 0.5, 100)
+
+fig, ax = plt.subplots(figsize=(6.0, 4.0), constrained_layout=True)
+ax.fill_between(
+    t_curve, 0.4 * 0.6 * t_curve, 0.7 * 0.6 * t_curve, color="#d9d9d9", linewidth=0, label="like the sand (inside the rim)"
+)
+ax.axhline(0.0, color=text_secondary, linewidth=0.8)
+ax.plot(tan_theta, xrim_cm, color=crater_color, marker="o", markersize=8, linewidth=2, label="Cratermaker (D = 35 m)")
+ax.errorbar(
+    lunar_primaries[:, 0],
+    lunar_primaries[:, 1],
+    yerr=lunar_primaries[:, 2],
+    color=text_ink,
+    marker="s",
+    markersize=7,
+    linestyle="none",
+    capsize=3,
+    label="lunar craters, classes A-B",
+)
+ax.errorbar(
+    lunar_superposed[:, 0],
+    lunar_superposed[:, 1],
+    yerr=lunar_superposed[:, 2],
+    color="#c2531a",
+    marker="D",
+    markersize=7,
+    linestyle="none",
+    capsize=3,
+    label="sharp superposed lunar craters",
+)
+ax.set_xlim(0.0, 0.5)
+ax.set_ylim(-0.12, 0.25)
+ax.set_xlabel(r"$\tan\theta$")
+ax.set_ylabel(r"$x_{\mathrm{mig}}/D$ inside the rim")
+ax.set_title("Downslope centroid migration inside the rim", fontsize=11, color=text_ink)
+ax.legend(frameon=False, loc="upper left", fontsize=8)
 plt.show()
