@@ -971,9 +971,9 @@ class Crater(_CraterGISMixin, _CraterIOMixin, ComponentBase, metaclass=_CraterMe
                 raise TypeError("crater must be a Crater object.")
             old_parameters = {}
             given = locals()  # one snapshot of the arguments (each call of locals() builds a new one)
-            for field, value in crater.as_dict(skip_complex_data=True).items():
-                if field in given and given[field] is None and value is not None:
-                    old_parameters[field] = value
+            for key, value in crater.as_dict(skip_complex_data=True).items():
+                if key in given and given[key] is None and value is not None:
+                    old_parameters[key] = value
             if (
                 n_size_inputs == 0
             ):  # The user has not passed any size parameters, so we will use the size parameters from the crater object
@@ -981,8 +981,8 @@ class Crater(_CraterGISMixin, _CraterIOMixin, ComponentBase, metaclass=_CraterMe
                 make_copy = True
             else:  # The user is passing a size parameter, so we cannot use any of the values from the crater object
                 make_copy = False
-                for field in size_inputs:
-                    old_parameters.pop(field, None)
+                for key in size_inputs:
+                    old_parameters.pop(key, None)
                 # The morphology type depends on the size, so it is recomputed unless it was given
                 old_parameters.pop("morphology_type", None)
             if projectile_mean_velocity is None:
@@ -998,15 +998,15 @@ class Crater(_CraterGISMixin, _CraterIOMixin, ComponentBase, metaclass=_CraterMe
                             elif k == "projectile_vertical_velocity":
                                 old_parameters.pop("projectile_velocity", None)
                 elif n_velocity_inputs == 2:
-                    for field in velocity_inputs:
-                        old_parameters.pop(field, None)
+                    for key in velocity_inputs:
+                        old_parameters.pop(key, None)
                 # Make sure we don't override the projectile_velocity and projectile_angle
                 n_velocity_inputs = 2
 
             # Now set the local arguments to be what's left from the old_parameters
-            for field in old_parameters:
-                if field in args and args[field] is None or field not in args:
-                    args[field] = old_parameters[field]
+            for key in old_parameters:
+                if key in args and args[key] is None or key not in args:
+                    args[key] = old_parameters[key]
 
         if n_size_inputs != 1:
             if check_redundant_inputs:
