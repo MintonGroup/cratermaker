@@ -92,7 +92,7 @@ mod cratermaker {
     mod basicmoon_bindings {
         #[pymodule_export]
         use crate::morphology::basicmoon_bindings::{
-            PyOverlapReservationTracker, ballistic_ejecta_distances, basicmoon_profile,
+            PyOverlapReservationTracker, ballistic_ejecta_landing, basicmoon_profile,
             crater_profile_function, deg_kd1, degradation_function, degradation_function_array,
             ejecta_profile_function, estimate_volume, expand_bin_kdiff, form_craters,
             morphometry_parameter_names, nominal_relief, ray_intensity, ray_patterns,
@@ -109,6 +109,9 @@ mod cratermaker {
         #[pymodule_export]
         const DEFAULT_CRITICAL_SLOPE_ANGLE: f64 =
             cratermaker_core::morphology::basicmoon::DEFAULT_CRITICAL_SLOPE_ANGLE;
+        #[pymodule_export]
+        const DEFAULT_DIFFUSION_CRITICAL_SLOPE_ANGLE: f64 =
+            cratermaker_core::surface::DEFAULT_DIFFUSION_CRITICAL_SLOPE_ANGLE;
         #[pymodule_export]
         const VALID_DIAMETER_MIN: f64 = cratermaker_core::morphology::basicmoon::VALID_DIAMETER_MIN;
         #[pymodule_export]

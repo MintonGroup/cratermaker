@@ -67,6 +67,18 @@ References
 
  .. code-block:: none
 
+    Creating a new grid
+    Center of local region: (90.7652, -5.3949)
+    Radius of local region: 20.00 km
+    Local region pixel size: 59.23 m
+    Reading DEM files:
+      https://pds-geosciences.wustl.edu/lro/lro-l-lola-3-rdr-v1/lrolol_1xxx/data/sldem2015/tiles/float_img/sldem2015_512_30s_00s_090_135_float.xml
+    /Users/daminton/git/cratermaker/cratermaker/components/surface/datasurface.py:272: RuntimeWarning: overflow encountered in multiply
+      elevation = src.read(1, window=window) * scale_factor
+    Generated 358736 points in the local region.
+    Generated 60117 points in the superdomain region.
+    Reading global DEM file:
+      https://pds-geosciences.wustl.edu/lro/lro-l-lola-3-rdr-v1/lrolol_1xxx/data/lola_gdr/cylindrical/float_img/ldem_4_float.xml
     Applying 1 dataset to the mesh
         Reading https://pds-geosciences.wustl.edu/lro/urn-nasa-pds-lro_diviner_derived1/data_derived_ghrm/geotiff/dghrm_tbol_anom_70s70n_tif.xml (172x171px of 46080x17920px)
 
@@ -115,7 +127,7 @@ References
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 15.920 seconds)
+   **Total running time of the script:** (2 minutes 53.890 seconds)
 
 
 .. _sphx_glr_download_auto_examples_01-simulation_and_visualization_1.9-Paint_with_PDS.py:

@@ -1604,6 +1604,7 @@ impl Simulation {
                 &deg_params,
                 poisson_plan_opt.as_ref(),
                 Some(state.kdiff_bins.clone()),
+                self.config.morphology.diffusion_model,
             )?)
         } else {
             None
@@ -1699,6 +1700,7 @@ impl Simulation {
             degradation_params: deg_params,
             ray_params: self.config.morphology.ray_params(),
             ejecta_soften_factor: self.config.morphology.ejecta_soften_factor,
+            diffusion_model: self.config.morphology.diffusion_model,
             hfield_model: realmoon.then_some(self.hfield_model.as_deref()).flatten(),
             hfield_pix: None,
             impact_model: &impact_model,
@@ -2269,6 +2271,7 @@ impl Simulation {
             ray: self.config.morphology.ray_params(),
             ejecta_soften_factor: self.config.morphology.ejecta_soften_factor,
             critical_slope,
+            diffusion_model: self.config.morphology.diffusion_model,
             regolith_sources: self.config.morphology.regolith_sources(),
             composition_config: comp_cfg,
             crater_event: ev_infos.first().copied(),

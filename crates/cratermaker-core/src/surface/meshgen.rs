@@ -1251,6 +1251,17 @@ pub fn build_hireslocal_face_distribution_cancellable(
     pts.dedup();
     check_cancelled(cancel)?;
 
+    // The rotation from the pole to the region turns directions at the pole by `local_lon_deg` relative to local north, so
+    // the lattice is first turned about the pole by that angle, to run north-south and east-west in the region, as the
+    // pixels of its rasters do
+    let (sin_lon, cos_lon) = local_lon_deg.to_radians().sin_cos();
+    pts.par_iter_mut().with_min_len(512).for_each(|p| {
+        *p = [
+            p[0] * cos_lon - p[1] * sin_lon,
+            p[0] * sin_lon + p[1] * cos_lon,
+            p[2],
+        ]
+    });
     let rotated = rotate_point_cloud_from_north_pole(&pts, local_lon_deg, local_lat_deg);
     Ok((n_interior, n_exterior, rotated))
 }
@@ -1258,6 +1269,46 @@ pub fn build_hireslocal_face_distribution_cancellable(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hireslocal_lattice_runs_north_south_and_east_west() {
+        let body_r = 1_737_400.0;
+        for (lon, lat) in [
+            (40.0f64, -88.096f64),
+            (123.0, 30.0),
+            (0.0, 0.0),
+            (-75.0, 60.0),
+        ] {
+            let (n_interior, _, pts) =
+                build_hireslocal_face_distribution(1000.0, 10_000.0, body_r, lon, lat, 0.18, 0.87)
+                    .unwrap();
+            assert!(n_interior > 300);
+            let (sin_lat, cos_lat) = lat.to_radians().sin_cos();
+            let (sin_lon, cos_lon) = lon.to_radians().sin_cos();
+            let center = [cos_lat * cos_lon, cos_lat * sin_lon, sin_lat];
+            let east = [-sin_lon, cos_lon, 0.0];
+            let north = [-sin_lat * cos_lon, -sin_lat * sin_lon, cos_lat];
+            let dot = |a: &[f64; 3], b: &[f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            let mut by_distance: Vec<&[f64; 3]> = pts.iter().collect();
+            by_distance.sort_by(|a, b| dot(b, &center).total_cmp(&dot(a, &center)));
+            assert!(
+                dot(by_distance[0], &center) > 1.0 - 1e-15,
+                "a face is centered on the region"
+            );
+            for p in &by_distance[1..5] {
+                let d = [p[0] - center[0], p[1] - center[1], p[2] - center[2]];
+                let angle = dot(&d, &north)
+                    .atan2(dot(&d, &east))
+                    .to_degrees()
+                    .rem_euclid(90.0);
+                let off_axis = angle.min(90.0 - angle);
+                assert!(
+                    off_axis < 1e-6,
+                    "({lon}, {lat}): a neighbor of the center is {off_axis} degrees off the axes"
+                );
+            }
+        }
+    }
 
     #[test]
     fn test_icosphere_voronoi_counts_and_ccw() {

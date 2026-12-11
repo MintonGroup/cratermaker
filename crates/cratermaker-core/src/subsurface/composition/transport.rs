@@ -10,7 +10,7 @@ use super::physics::{
     maxwell_z_streamtube_melt_fraction,
 };
 use super::types::{
-    AgeBinConfig, CraterEventInfo, GlassProductionConfig, TransportMode, non_positive_or_nan,
+    AgeBinConfig, CraterEventInfo, GlassProductionConfig, TransportMode, not_positive_normal,
 };
 use ndarray::ArrayView1;
 use std::cell::RefCell;
@@ -143,7 +143,7 @@ fn azimuth_sectors(
     let mut c0 = 0.0_f64;
     for &i in &exc_order {
         let w = exc[i].1 / exc_total;
-        if non_positive_or_nan(w) {
+        if not_positive_normal(w) {
             continue;
         }
         let c1 = c0 + w;
@@ -270,7 +270,7 @@ pub fn apply_crater_transport(
     let mut v_dep = 0.0_f64;
     for f in 0..nf {
         let area = face_area[f];
-        if non_positive_or_nan(area) {
+        if not_positive_normal(area) {
             continue;
         }
         let dz = crater_elevation_change[f];
@@ -285,11 +285,11 @@ pub fn apply_crater_transport(
         }
     }
 
-    if non_positive_or_nan(v_cut) {
+    if not_positive_normal(v_cut) {
         return;
     }
 
-    let f_ej = if non_positive_or_nan(v_dep) {
+    let f_ej = if not_positive_normal(v_dep) {
         0.0
     } else if v_dep < v_cut {
         (v_dep / v_cut).clamp(0.0, 1.0)
@@ -324,7 +324,7 @@ pub fn apply_crater_transport(
         if dz < 0.0 {
             let depth = -dz;
             let area = face_area[f];
-            if non_positive_or_nan(area) {
+            if not_positive_normal(area) {
                 continue;
             }
             let d_ej = depth * f_ej;
@@ -510,7 +510,7 @@ pub fn apply_crater_transport(
         }
     }
 
-    if non_positive_or_nan(total_exc_vol) || non_positive_or_nan(v_dep) {
+    if not_positive_normal(total_exc_vol) || not_positive_normal(v_dep) {
         return;
     }
 
@@ -611,7 +611,7 @@ pub fn apply_crater_transport(
         if has_source_specific_rules {
             let orig_fracs = fracs.clone();
             for sid in 0..nm {
-                if glass_id_set[sid] || non_positive_or_nan(orig_fracs[sid]) {
+                if glass_id_set[sid] || not_positive_normal(orig_fracs[sid]) {
                     continue;
                 }
                 let mut sum_conv = 0.0_f64;
@@ -620,7 +620,7 @@ pub fn apply_crater_transport(
                         sum_conv += rate_for(inj);
                     }
                 }
-                if non_positive_or_nan(sum_conv) {
+                if not_positive_normal(sum_conv) {
                     continue;
                 }
                 let scale = if sum_conv > 1.0 { 1.0 / sum_conv } else { 1.0 };
@@ -764,7 +764,7 @@ pub fn apply_crater_transport(
                     }
                 }
             }
-            if dep_faces.is_empty() || non_positive_or_nan(total_dep_vol) {
+            if dep_faces.is_empty() || not_positive_normal(total_dep_vol) {
                 return;
             }
 
@@ -1020,7 +1020,7 @@ pub fn apply_interior_melt_sheet(
         } else {
             1.0
         };
-        if non_positive_or_nan(source_weight) {
+        if not_positive_normal(source_weight) {
             continue;
         }
         let fm = ev.melt_fraction_for(gp.melt_energy);
@@ -1032,7 +1032,7 @@ pub fn apply_interior_melt_sheet(
             v_tot += v_ret;
         }
     }
-    if non_positive_or_nan(v_tot) {
+    if not_positive_normal(v_tot) {
         return Vec::new();
     }
 
@@ -1041,7 +1041,7 @@ pub fn apply_interior_melt_sheet(
     let z_min = interior[0].1;
     let z_max = interior[interior.len() - 1].1;
     let total_area: f64 = interior.iter().map(|x| x.2).sum();
-    if non_positive_or_nan(total_area) {
+    if not_positive_normal(total_area) {
         return Vec::new();
     }
     let z_pool = if z_max <= z_min + 1e-12 {
@@ -1095,7 +1095,7 @@ pub fn apply_interior_melt_sheet(
     let mut modified_faces = Vec::new();
     for &(f, z_f, _) in &interior {
         let h_melt = z_pool - z_f;
-        if non_positive_or_nan(h_melt) {
+        if not_positive_normal(h_melt) {
             break;
         }
         // Replace the top `h_melt` meters of the floor column in-place with coherent
@@ -1136,7 +1136,7 @@ pub fn apply_structural_deformation(
 
     for f in 0..nf {
         let area = face_area[f];
-        if non_positive_or_nan(area) {
+        if not_positive_normal(area) {
             continue;
         }
         let dz = elevation_delta[f];
@@ -1156,7 +1156,7 @@ pub fn apply_structural_deformation(
         }
     }
 
-    if non_positive_or_nan(up_vol) {
+    if not_positive_normal(up_vol) {
         return;
     }
 
@@ -1363,7 +1363,7 @@ fn apply_lateral_transport_with_scratch(
         if t.volume > 0.0 && t.src < nf && t.dst < nf {
             let d_idx = sc.donor_slot[t.src] as usize;
             let vo = sc.donor_out_vol[d_idx];
-            if non_positive_or_nan(vo) || !sc.donor_has_popped[d_idx] {
+            if not_positive_normal(vo) || !sc.donor_has_popped[d_idx] {
                 continue;
             }
             let r_idx = sc.recv_slot[t.dst] as usize;
@@ -1394,7 +1394,7 @@ fn apply_lateral_transport_with_scratch(
         }
         let f = sc.active_recvs[r_idx];
         let area = face_area[f];
-        if non_positive_or_nan(area) {
+        if not_positive_normal(area) {
             continue;
         }
 
@@ -1423,7 +1423,7 @@ fn apply_lateral_transport_with_scratch(
                 }
             }
             let tot_vol: f64 = sc.frac_buf[..nm].iter().sum();
-            if non_positive_or_nan(tot_vol) {
+            if not_positive_normal(tot_vol) {
                 for &key in &sc.dirty_keys {
                     let slot = ((key >> 16) as usize) * n_age_bins + ((key & 0xFFFF) as usize);
                     sc.dense_age_vol[slot] = 0.0;
@@ -1479,7 +1479,7 @@ fn apply_lateral_transport_with_scratch(
                 }
             }
             let tot_vol: f64 = sc.frac_buf[..nm].iter().sum();
-            if non_positive_or_nan(tot_vol) {
+            if not_positive_normal(tot_vol) {
                 continue;
             }
             let inv_tot = 1.0 / tot_vol;

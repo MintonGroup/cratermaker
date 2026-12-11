@@ -1,6 +1,6 @@
 //! Sparse `(material_id, age_bin)` volume-fraction tracking and merging helpers.
 
-use super::types::non_positive_or_nan;
+use super::types::not_positive_normal;
 
 /// Minimum fractional abundance kept in a layer's sparse age histogram (0.1 ppm).
 ///
@@ -283,7 +283,7 @@ pub(super) fn add_age_entries_to_vol_with_scratch(
     scale: f64,
     scratch: &mut Vec<(u32, f64)>,
 ) {
-    if src.is_empty() || non_positive_or_nan(scale) {
+    if src.is_empty() || not_positive_normal(scale) {
         return;
     }
     if acc.is_empty() {
@@ -349,7 +349,7 @@ pub(super) fn add_vol_pairs_with_scratch(
     scale: f64,
     scratch: &mut Vec<(u32, f64)>,
 ) {
-    if src.is_empty() || non_positive_or_nan(scale) {
+    if src.is_empty() || not_positive_normal(scale) {
         return;
     }
     if acc.is_empty() {
@@ -432,7 +432,7 @@ pub(super) fn add_age_entry_in_place(acc: &mut Vec<AgeEntry>, mat: usize, bin: u
 #[inline]
 pub(super) fn normalize_age_vols_into(vols: &[(u32, f64)], total: f64, out: &mut Vec<AgeEntry>) {
     out.clear();
-    if vols.is_empty() || non_positive_or_nan(total) {
+    if vols.is_empty() || not_positive_normal(total) {
         return;
     }
     let inv = 1.0 / total;

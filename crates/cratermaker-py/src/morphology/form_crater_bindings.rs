@@ -11,6 +11,7 @@ use cratermaker_core::morphology::form_crater::{
     CraterProfile, CraterRegionView, form_craters_batch_cancellable, parse_regolith_sources,
 };
 use cratermaker_core::subsurface::composition::CraterEventInfo;
+use cratermaker_core::surface::DiffusionModel;
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
 use std::collections::HashMap;
@@ -110,6 +111,19 @@ pub fn parse_ray_params(
     RayParams::from_model_and_map(ray_model, params).map_err(to_py_err)
 }
 
+/// Parse an optional Python `diffusion_model` name (`"transport_length"` or `"linear"`, the default model if None) and
+/// critical slope angle (degrees) into a [`DiffusionModel`].
+pub fn parse_diffusion_model(
+    name: Option<&str>,
+    critical_slope_angle: Option<f64>,
+) -> PyResult<DiffusionModel> {
+    DiffusionModel::from_name(
+        name.unwrap_or(DiffusionModel::default().as_str()),
+        critical_slope_angle,
+    )
+    .map_err(to_py_err)
+}
+
 /// Forms a batch of craters with non-overlapping regions, updating the global surface arrays in place.
 ///
 /// The craters are formed in parallel with the GIL released via
@@ -137,6 +151,7 @@ pub fn run_form_craters<'py, P: CraterProfile>(
     ejecta_soften_factor: Option<f64>,
     ray_model: Option<&str>,
     scaling_mu: Option<f64>,
+    diffusion_model: DiffusionModel,
 ) -> PyResult<Vec<(f64, Option<f64>)>> {
     let deg = parse_degradation_params(fe, degradation_params.as_ref())?;
     let ray = parse_ray_params(ray_model, ray_params.as_ref())?;
@@ -176,6 +191,7 @@ pub fn run_form_craters<'py, P: CraterProfile>(
             Some(deg),
             Some(ray),
             ejecta_soften_factor,
+            Some(diffusion_model),
             scaling_mu,
             Some(cancel),
         )

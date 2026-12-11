@@ -55,13 +55,13 @@ References
 
  .. code-block:: none
 
-    onset=10R, depth=0.10 m -> fraction < 500 Ma:   8.9% (uniform = 16.7%)
-    onset=10R, depth=1.00 m -> fraction < 500 Ma:   6.5% (uniform = 16.7%)
-    onset=10R, depth=3.00 m -> fraction < 500 Ma:   4.3% (uniform = 16.7%)
-    depth=0.10 m, onset= 0.0 R -> fraction < 500 Ma:  22.4% (uniform = 16.7%)
-    depth=0.10 m, onset= 3.0 R -> fraction < 500 Ma:  26.1% (uniform = 16.7%)
-    depth=0.10 m, onset=10.0 R -> fraction < 500 Ma:   8.9% (uniform = 16.7%)
-    depth=0.10 m, onset=20.0 R -> fraction < 500 Ma:   8.5% (uniform = 16.7%)
+    onset=10R, depth=0.10 m -> fraction < 500 Ma:  20.5% (uniform = 16.7%)
+    onset=10R, depth=1.00 m -> fraction < 500 Ma:  16.5% (uniform = 16.7%)
+    onset=10R, depth=3.00 m -> fraction < 500 Ma:  12.5% (uniform = 16.7%)
+    depth=0.10 m, onset= 0.0 R -> fraction < 500 Ma:  20.1% (uniform = 16.7%)
+    depth=0.10 m, onset= 3.0 R -> fraction < 500 Ma:  20.2% (uniform = 16.7%)
+    depth=0.10 m, onset=10.0 R -> fraction < 500 Ma:  20.5% (uniform = 16.7%)
+    depth=0.10 m, onset=20.0 R -> fraction < 500 Ma:  27.2% (uniform = 16.7%)
 
 
 
@@ -198,7 +198,7 @@ References
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (5 minutes 26.389 seconds)
+   **Total running time of the script:** (7 minutes 15.488 seconds)
 
 
 .. _sphx_glr_download_auto_examples_06-subsurface_6.2-huang2018_impact_glass_ages.py:

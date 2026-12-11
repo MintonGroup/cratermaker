@@ -24,6 +24,7 @@ use crate::storage_common::DEFAULT_SHARD_SIZE;
 use crate::subsurface::composition::{
     AgeBinConfig, GlassProductionConfig, MaterialSpec, SecondaryMixingParams, TransportMode,
 };
+use crate::surface::DiffusionModel;
 pub use crate::surface::meshgen::MAX_SAFE_GRID_FACES;
 use crate::surface::meshgen::{HIRESLOCAL_PIX_THRESHOLD_FACTOR, superdomain_pix};
 use crate::target::{
@@ -939,6 +940,7 @@ pub struct MorphologyConfig {
     pub conserve_volume: bool,
     pub ejecta_soften_factor: f64,
     pub critical_slope_angle_deg: f64,
+    pub diffusion_model: DiffusionModel,
     pub fe: f64,
     pub deg_factor: f64,
     pub deg_rb: f64,
@@ -975,6 +977,7 @@ impl Default for MorphologyConfig {
             conserve_volume: true,
             ejecta_soften_factor: DEFAULT_EJECTA_SOFTEN_FACTOR,
             critical_slope_angle_deg: DEFAULT_CRITICAL_SLOPE_ANGLE,
+            diffusion_model: DiffusionModel::default(),
             fe: deg.fe,
             deg_factor: deg.factor,
             deg_rb: deg.rb,
@@ -2033,6 +2036,13 @@ impl SimulationConfig {
             {
                 cfg.morphology.critical_slope_angle_deg = v;
             }
+            let diffusion_angle = yaml_f64(mc, "diffusion_critical_slope_angle");
+            if let Some(name) = yaml_str(mc, "diffusion_model") {
+                cfg.morphology.diffusion_model = DiffusionModel::from_name(&name, diffusion_angle)?;
+            } else if diffusion_angle.is_some() {
+                cfg.morphology.diffusion_model =
+                    DiffusionModel::from_name("transport_length", diffusion_angle)?;
+            }
             if let Some(v) = yaml_f64(mc, "fe") {
                 cfg.morphology.fe = v;
             }
@@ -2186,6 +2196,14 @@ impl SimulationConfig {
             "critical_slope_angle",
             self.morphology.critical_slope_angle_deg,
         );
+        yaml_put_str(
+            &mut morph_cfg,
+            "diffusion_model",
+            self.morphology.diffusion_model.as_str(),
+        );
+        if let Some(angle) = self.morphology.diffusion_model.critical_slope_angle() {
+            yaml_put_f64(&mut morph_cfg, "diffusion_critical_slope_angle", angle);
+        }
         yaml_put_f64(&mut morph_cfg, "deg_beta", self.morphology.deg_beta);
         yaml_put_f64(&mut morph_cfg, "deg_delta", self.morphology.deg_delta);
         yaml_put_f64(&mut morph_cfg, "deg_eta", self.morphology.deg_eta);
@@ -3131,6 +3149,9 @@ mod tests {
                 conserve_volume: false,
                 ejecta_soften_factor: 0.65,
                 critical_slope_angle_deg: 29.5,
+                diffusion_model: DiffusionModel::TransportLength {
+                    critical_slope_angle: 35.5,
+                },
                 fe: 75.0,
                 deg_factor: 1.45,
                 deg_rb: 1200.0,

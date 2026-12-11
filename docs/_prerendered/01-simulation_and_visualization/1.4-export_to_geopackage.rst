@@ -55,6 +55,8 @@ We will also show how to extract a local region of interest and plot it. The def
 
  .. code-block:: none
 
+    Creating a new grid
+    Generating a mesh with icosphere level 8.
     Exporting to simdata-1_4/exports/surface000001.gpkg using driver GPKG
     Saving observed layer to vector file: 'simdata-1_4/exports/craters000001.gpkg'...
     Saving emplaced layer to vector file: 'simdata-1_4/exports/craters000001.gpkg'...
@@ -99,7 +101,7 @@ We will also show how to extract a local region of interest and plot it. The def
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 22.643 seconds)
+   **Total running time of the script:** (0 minutes 23.581 seconds)
 
 
 .. _sphx_glr_download_auto_examples_01-simulation_and_visualization_1.4-export_to_geopackage.py:

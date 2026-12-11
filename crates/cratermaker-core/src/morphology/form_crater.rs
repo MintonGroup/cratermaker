@@ -15,9 +15,9 @@
 
 use crate::math::smoothstep;
 use crate::morphology::basicmoon::{
-    BALLISTIC_SLOPE_EPSILON, BasicMoonCrater, DEFAULT_BALLISTIC_MU, DEFAULT_EJECTA_SOFTEN_FACTOR,
-    DEFAULT_SIMPLE_ENLARGEMENT, DegradationParams, RayParams, ballistic_ejecta_distances,
-    basicmoon_parts, basicmoon_profile, degradation_function_with_params,
+    BALLISTIC_SLOPE_EPSILON, BallisticLanding, BasicMoonCrater, DEFAULT_BALLISTIC_MU,
+    DEFAULT_EJECTA_SOFTEN_FACTOR, DEFAULT_SIMPLE_ENLARGEMENT, DegradationParams, RayParams,
+    ballistic_ejecta_landing, basicmoon_parts, basicmoon_profile, degradation_function_with_params,
     ray_intensity_with_params, ray_patterns_with_params,
 };
 use crate::morphology::central_peak::{CentralPeak, PeakModel, central_peak};
@@ -32,7 +32,7 @@ use crate::subsurface::composition::{
 };
 use crate::surface::reference::fit_reference_plane_slices;
 use crate::surface::{
-    DiffusionTopology, LocalSurfaceView, apply_diffusion_with_topology_cancellable,
+    DiffusionModel, DiffusionTopology, LocalSurfaceView, apply_diffusion_with_topology_cancellable,
     fit_reference_plane, interpolate_node_elevation_from_faces,
     slope_collapse_with_topology_cancellable,
 };
@@ -228,13 +228,14 @@ pub trait CraterProfile: Sync {
         1.05 * self.radius().max(1e-8)
     }
 
-    /// Scale `ejecta` thicknesses in place from rim-normalized `base_distances` to ballistically
-    /// warped `warped_distances` on a sloped impact site (Minton et al., 2019, Fig. 6).
+    /// Scale `ejecta` thicknesses in place from rim-normalized `base_distances` and `bearings_rad` to the ballistically
+    /// warped `warped_distances` and `warped_bearings_rad` on a sloped impact site (Minton et al., 2019, Fig. 6).
     fn apply_ballistic_ejecta_warp(
         &self,
         region: &CraterRegionView<'_>,
         ejecta: &mut Array1<f64>,
         bearings_rad: ArrayView1<'_, f64>,
+        warped_bearings_rad: ArrayView1<'_, f64>,
         base_distances: ArrayView1<'_, f64>,
         warped_distances: ArrayView1<'_, f64>,
     ) -> crate::Result<()> {
@@ -246,7 +247,7 @@ pub trait CraterProfile: Sync {
         let num = self.profile_on_region(
             region,
             r_num.view(),
-            bearings_rad,
+            warped_bearings_rad,
             zeros.view(),
             false,
             true,
@@ -378,6 +379,7 @@ impl CraterProfile for BasicMoonModel<'_> {
         _region: &CraterRegionView<'_>,
         ejecta: &mut Array1<f64>,
         _bearings_rad: ArrayView1<'_, f64>,
+        _warped_bearings_rad: ArrayView1<'_, f64>,
         base_distances: ArrayView1<'_, f64>,
         warped_distances: ArrayView1<'_, f64>,
     ) -> crate::Result<()> {
@@ -550,6 +552,7 @@ impl CraterProfile for RealMoonModel<'_> {
         _region: &CraterRegionView<'_>,
         ejecta: &mut Array1<f64>,
         _bearings_rad: ArrayView1<'_, f64>,
+        _warped_bearings_rad: ArrayView1<'_, f64>,
         base_distances: ArrayView1<'_, f64>,
         warped_distances: ArrayView1<'_, f64>,
     ) -> crate::Result<()> {
@@ -738,6 +741,8 @@ pub struct FormCraterOptions {
     pub ejecta_soften_factor: f64,
     /// Critical slope (rise over run) for slope collapse. If `None`, slopes are not collapsed.
     pub critical_slope: Option<f64>,
+    /// The model of the ejecta burial and distal degradation diffusion.
+    pub diffusion_model: DiffusionModel,
     /// Which processes contribute to `regolith_thickness`.
     pub regolith_sources: RegolithSources,
     /// Optional subsurface composition transport configuration.
@@ -984,10 +989,24 @@ fn compute_conservation_factor<P: CraterProfile + ?Sized>(
     }
 }
 
-/// Applies slope-dependent ballistic warping (Minton et al., 2019, Section 3 & Fig. 6) to `ejecta`
-/// in place when the impact-site reference `plane` has non-negligible slope, and returns the
-/// effective radial distance array for ray and distal-degradation evaluation (`None` when `distance`
-/// is unwarped and can be borrowed directly).
+/// The distances and bearings of the points of a crater's region on flat ground, used for its ejecta, rays, and distal
+/// degradation.
+struct WarpedDistances {
+    /// The rim-warped (and, on a slope, ballistically warped) distances, or `None` when they are the distances themselves.
+    distance: Option<Array1<f64>>,
+    /// The bearings (radians) on flat ground of the ejecta that lands at each point on a slope, or `None` when they are the
+    /// bearings themselves.
+    bearing: Option<Array1<f64>>,
+}
+
+/// Warps the rim-normalized ejecta thickness `ejecta` of a crater formed on a sloped impact site by ballistic transport
+/// (Soderblom, 1970), and returns the distances and bearings on flat ground at which the ray and distal degradation patterns are
+/// evaluated.
+///
+/// The ejecta that lands at each point is the ejecta that lands at a point at distance `r_eq` and bearing `b_eq` on flat ground,
+/// found by [`ballistic_ejecta_landing`]. Its thickness is the flat-ground thickness at that point times the ratio of the two
+/// areas, so that the volume of the ejecta is the same as on flat ground and the deposit as a whole moves downslope. On level
+/// ground only the rim outline warps the distances.
 #[allow(clippy::too_many_arguments)]
 fn warp_ejecta_and_ray_distances<P: CraterProfile + ?Sized>(
     model: &P,
@@ -1000,19 +1019,27 @@ fn warp_ejecta_and_ray_distances<P: CraterProfile + ?Sized>(
     surface_elevation: ArrayView1<'_, f64>,
     scaling_mu: f64,
     ejecta: &mut Array1<f64>,
-) -> crate::Result<Option<Array1<f64>>> {
+) -> crate::Result<WarpedDistances> {
     let rim_warped_opt = model.warped_ray_distances(distance, bearing_rad);
-    let Some((a, b, c)) = plane else {
-        return Ok(rim_warped_opt);
+    let unwarped = |rim_warped_opt| {
+        Ok(WarpedDistances {
+            distance: rim_warped_opt,
+            bearing: None,
+        })
     };
-    if !(a.is_finite() && b.is_finite() && c.is_finite())
-        || (a * a + b * b) <= BALLISTIC_SLOPE_EPSILON * BALLISTIC_SLOPE_EPSILON
-    {
-        return Ok(rim_warped_opt);
+    let Some((a, b, c)) = plane else {
+        return unwarped(rim_warped_opt);
+    };
+    if !(a.is_finite() && b.is_finite() && c.is_finite()) || a.hypot(b) <= BALLISTIC_SLOPE_EPSILON {
+        return unwarped(rim_warped_opt);
     }
 
     let base_dist = rim_warped_opt.as_ref().map_or(distance, |w| w.view());
-    let mut warped_ej = ballistic_ejecta_distances(
+    let BallisticLanding {
+        distance: mut warped_ej,
+        bearing: mut warped_bearing,
+        jacobian,
+    } = ballistic_ejecta_landing(
         distance,
         proj_x,
         proj_y,
@@ -1021,30 +1048,52 @@ fn warp_ejecta_and_ray_distances<P: CraterProfile + ?Sized>(
         model.transient_radius(),
         scaling_mu,
     )?;
+    // The flat-ground distances are scaled to the rim outline of the flat-ground bearing
     if rim_warped_opt.is_some() {
-        for ((w, &d), &bd) in warped_ej
-            .iter_mut()
-            .zip(distance.iter())
-            .zip(base_dist.iter())
-        {
+        let rim_at_flat_bearing = model
+            .warped_ray_distances(warped_ej.view(), warped_bearing.view())
+            .unwrap_or_else(|| warped_ej.clone());
+        for (w, &wr) in warped_ej.iter_mut().zip(rim_at_flat_bearing.iter()) {
             if w.is_finite() {
-                *w = if d > 0.0 { *w * (bd / d) } else { bd };
+                *w = wr;
             }
         }
     }
 
-    model.apply_ballistic_ejecta_warp(region, ejecta, bearing_rad, base_dist, warped_ej.view())?;
+    model.apply_ballistic_ejecta_warp(
+        region,
+        ejecta,
+        bearing_rad,
+        warped_bearing.view(),
+        base_dist,
+        warped_ej.view(),
+    )?;
+    let r_join = model.ejecta_join_radius();
+    for ((ej, &bd), &j) in ejecta.iter_mut().zip(base_dist.iter()).zip(jacobian.iter()) {
+        if bd > r_join {
+            *ej *= j;
+        }
+    }
 
     let radius = model.radius();
     let r_rim_min = radius * (1.0 + 1.0e-9);
-    for (w, &bd) in warped_ej.iter_mut().zip(base_dist.iter()) {
+    for (((w, wb), &bd), &br) in warped_ej
+        .iter_mut()
+        .zip(warped_bearing.iter_mut())
+        .zip(base_dist.iter())
+        .zip(bearing_rad.iter())
+    {
         if bd <= radius {
             *w = bd;
+            *wb = br;
         } else if w.is_finite() && *w < r_rim_min {
             *w = r_rim_min;
         }
     }
-    Ok(Some(warped_ej))
+    Ok(WarpedDistances {
+        distance: Some(warped_ej),
+        bearing: Some(warped_bearing),
+    })
 }
 
 /// Cancellable variant of [`form_crater`].
@@ -1152,15 +1201,16 @@ pub fn form_crater_cancellable<P: CraterProfile + ?Sized>(
         &mut raw_thickness,
     )?;
     let ray_dist = warped_dist
+        .distance
         .as_ref()
         .map_or_else(|| region.face_distance, |w| w.view());
     let degradation_intensity = match options.ray_seed {
         Some(seed) => {
+            let flat_bearing = warped_dist.bearing.as_ref().unwrap_or(&face_bearing_rad);
             let ray_bearing = if options.ray_rotation != 0.0 {
-                face_bearing_rad
-                    .mapv(|b| (b - options.ray_rotation).rem_euclid(std::f64::consts::TAU))
+                flat_bearing.mapv(|b| (b - options.ray_rotation).rem_euclid(std::f64::consts::TAU))
             } else {
-                face_bearing_rad.clone()
+                flat_bearing.clone()
             };
             let (ej_intensity, diff_intensity) = model.ray_patterns(
                 ray_dist,
@@ -1235,6 +1285,7 @@ pub fn form_crater_cancellable<P: CraterProfile + ?Sized>(
                 burial.view(),
                 diffused_face.view(),
                 &view,
+                options.diffusion_model,
                 &mut topology,
                 need_transfers,
                 cancel,
@@ -1256,6 +1307,7 @@ pub fn form_crater_cancellable<P: CraterProfile + ?Sized>(
                 degradation.view(),
                 diffused_face.view(),
                 &view,
+                options.diffusion_model,
                 &mut topology,
                 need_transfers,
                 cancel,
@@ -1502,13 +1554,15 @@ pub fn form_crater_cancellable<P: CraterProfile + ?Sized>(
         )?;
         if let Some(seed) = options.ray_seed {
             let node_ray_dist = node_warped
+                .distance
                 .as_ref()
                 .map_or_else(|| region.node_distance, |w| w.view());
+            let node_flat_bearing = node_warped.bearing.as_ref().unwrap_or(&node_bearing_rad);
             let node_ray_bearing = if options.ray_rotation != 0.0 {
-                node_bearing_rad
+                node_flat_bearing
                     .mapv(|b| (b - options.ray_rotation).rem_euclid(std::f64::consts::TAU))
             } else {
-                node_bearing_rad.clone()
+                node_flat_bearing.clone()
             };
             let (node_ej_int, _) = model.ray_patterns(
                 node_ray_dist,
@@ -1765,6 +1819,7 @@ pub fn form_craters_batch<P: CraterProfile>(
     degradation: Option<DegradationParams>,
     ray: Option<RayParams>,
     ejecta_soften_factor: Option<f64>,
+    diffusion_model: Option<DiffusionModel>,
 ) -> crate::Result<Vec<(f64, Option<f64>)>> {
     form_craters_batch_cancellable(
         models,
@@ -1784,6 +1839,7 @@ pub fn form_craters_batch<P: CraterProfile>(
         degradation,
         ray,
         ejecta_soften_factor,
+        diffusion_model,
         None,
         None,
     )
@@ -1810,6 +1866,7 @@ pub fn form_craters_batch_cancellable<P: CraterProfile>(
     degradation: Option<DegradationParams>,
     ray: Option<RayParams>,
     ejecta_soften_factor: Option<f64>,
+    diffusion_model: Option<DiffusionModel>,
     scaling_mu: Option<f64>,
     cancel: Option<&AtomicBool>,
 ) -> crate::Result<Vec<(f64, Option<f64>)>> {
@@ -1881,6 +1938,7 @@ pub fn form_craters_batch_cancellable<P: CraterProfile>(
             ray: ray_params,
             ejecta_soften_factor: soften,
             critical_slope,
+            diffusion_model: diffusion_model.unwrap_or_default(),
             regolith_sources,
             composition_config: comp_cfg.clone(),
             crater_event: crater_events.and_then(|evs| evs.get(k).copied()),
@@ -2154,6 +2212,7 @@ mod tests {
             ray: RayParams::default(),
             ejecta_soften_factor: DEFAULT_EJECTA_SOFTEN_FACTOR,
             critical_slope: Some(40.0_f64.to_radians().tan()),
+            diffusion_model: DiffusionModel::default(),
             regolith_sources: RegolithSources::default(),
             composition_config: None,
             crater_event: None,
@@ -2321,6 +2380,7 @@ mod tests {
                 ray: RayParams::default(),
                 ejecta_soften_factor: DEFAULT_EJECTA_SOFTEN_FACTOR,
                 critical_slope: None,
+                diffusion_model: DiffusionModel::default(),
                 regolith_sources: RegolithSources::default(),
                 composition_config: None,
                 crater_event: None,
@@ -2493,6 +2553,7 @@ mod tests {
             ray: RayParams::default(),
             ejecta_soften_factor: 0.0,
             critical_slope: None,
+            diffusion_model: DiffusionModel::default(),
             regolith_sources: RegolithSources::default(),
             composition_config: None,
             crater_event: None,
@@ -2686,6 +2747,7 @@ mod tests {
                     ray: RayParams::default(),
                     ejecta_soften_factor: DEFAULT_EJECTA_SOFTEN_FACTOR,
                     critical_slope: crit,
+                    diffusion_model: DiffusionModel::default(),
                     regolith_sources: RegolithSources {
                         breccia_lens: false,
                         ..RegolithSources::default()
@@ -2862,6 +2924,7 @@ mod tests {
                 ray: RayParams::default(),
                 ejecta_soften_factor: DEFAULT_EJECTA_SOFTEN_FACTOR,
                 critical_slope: None,
+                diffusion_model: DiffusionModel::default(),
                 regolith_sources: RegolithSources {
                     ejecta: true,
                     breccia_lens: false,
@@ -2899,28 +2962,33 @@ mod tests {
                 (final_vol - init_vol).abs()
             );
 
-            // Downslope (+x) ejecta regolith in [1.3 R, 2.5 R] must substantially exceed upslope (-x).
-            let mut down_area = 0.0;
-            let mut down_reg = 0.0;
-            let mut up_area = 0.0;
-            let mut up_reg = 0.0;
+            // Gravity carries every parcel down the slope as it flies, whatever its direction (Soderblom, 1970): the ejecta lands
+            // farther out downslope and closer in upslope, and the ejecta launched across the slope drifts downslope, so the
+            // downslope sector holds more of it than the upslope sector, and its centroid moves downslope (and, without rays,
+            // stays on the slope's axis).
+            let (mut v_down, mut v_up, mut v_all, mut mx, mut my) = (0.0, 0.0, 0.0, 0.0, 0.0);
             for i in 0..grid.n_face {
-                let r = fd[i];
-                if (1.3 * radius..=2.5 * radius).contains(&r) {
-                    if fpx[i] > 0.7 * r {
-                        down_area += face_area[i];
-                        down_reg += state.regolith_thickness[i] * face_area[i];
-                    } else if fpx[i] < -0.7 * r {
-                        up_area += face_area[i];
-                        up_reg += state.regolith_thickness[i] * face_area[i];
+                if fd[i] > radius {
+                    let v = state.regolith_thickness[i] * face_area[i];
+                    v_all += v;
+                    mx += v * fpx[i];
+                    my += v * fpy[i];
+                    if fpx[i] > 0.7 * fd[i] {
+                        v_down += v;
+                    } else if fpx[i] < -0.7 * fd[i] {
+                        v_up += v;
                     }
                 }
             }
-            let down_mean = down_reg / down_area;
-            let up_mean = up_reg / up_area;
+            let ratio = v_down / v_up;
             assert!(
-                down_mean > 1.8 * up_mean,
-                "expected downslope ejecta ({down_mean}) > 1.8x upslope ({up_mean}) for ray_seed={ray_seed:?}"
+                ratio > 1.2,
+                "downslope/upslope ejecta volume {ratio} should exceed 1 for ray_seed={ray_seed:?}"
+            );
+            let (x_bar, y_bar) = (mx / v_all, my / v_all);
+            assert!(
+                x_bar > 0.1 * radius && (ray_seed.is_some() || y_bar.abs() < 1.0e-6 * radius),
+                "ejecta centroid ({x_bar}, {y_bar}) should be downslope on the slope axis for ray_seed={ray_seed:?}"
             );
         }
 
@@ -2952,6 +3020,7 @@ mod tests {
                 ray: RayParams::default(),
                 ejecta_soften_factor: 0.0,
                 critical_slope: None,
+                diffusion_model: DiffusionModel::default(),
                 regolith_sources: RegolithSources::default(),
                 composition_config: None,
                 crater_event: None,

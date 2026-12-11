@@ -8,8 +8,8 @@ mod profile;
 mod rays;
 
 pub use ballistic::{
-    BALLISTIC_SLOPE_EPSILON, CTEM_KT, DEFAULT_BALLISTIC_MU, ballistic_ejecta_distance_one,
-    ballistic_ejecta_distances,
+    BALLISTIC_SLOPE_EPSILON, BallisticLanding, CTEM_KT, DEFAULT_BALLISTIC_MU,
+    ballistic_ejecta_landing,
 };
 pub use crater::{BasicMoonCrater, DEFAULT_SIMPLE_ENLARGEMENT, REBOUND_ONSET};
 pub use degradation::{
@@ -671,117 +671,107 @@ mod tests {
     }
 
     #[test]
-    fn test_ballistic_ejecta_distances_minton19_fig6() {
-        // Reproduce Minton et al. (2019) Fig. 6 setup: D = 500 m (R = 250 m), R_t = R / 1.18, mu = 0.55.
+    fn test_ballistic_ejecta_landing() {
+        // Minton et al. (2019) Fig. 6 setup: D = 500 m (R = 250 m), mu = 0.55.
         let r_final = 250.0_f64;
         let r_trans = r_final / DEFAULT_SIMPLE_ENLARGEMENT;
         let mu = DEFAULT_BALLISTIC_MU;
+        let land = |r: &[f64], x: &[f64], y: &[f64], z: &[f64], plane: (f64, f64, f64), rt: f64| {
+            ballistic_ejecta_landing(
+                Array1::from_vec(r.to_vec()).view(),
+                Array1::from_vec(x.to_vec()).view(),
+                Array1::from_vec(y.to_vec()).view(),
+                Array1::from_vec(z.to_vec()).view(),
+                plane,
+                rt,
+                mu,
+            )
+            .unwrap()
+        };
 
-        // 1. Flat terrain returns radial_distances identically.
-        let r_flat = Array1::from_vec(vec![0.0, 0.5 * r_final, 1.5 * r_final, 10.0 * r_final]);
-        let x_flat = r_flat.clone();
-        let y_flat = Array1::zeros(r_flat.len());
-        let z_flat = Array1::from_elem(r_flat.len(), 125.0);
-        let eq_flat = ballistic_ejecta_distances(
-            r_flat.view(),
-            x_flat.view(),
-            y_flat.view(),
-            z_flat.view(),
+        // 1. On level ground every point is its own landing point.
+        let r_flat = [0.5 * r_final, 1.5 * r_final, 10.0 * r_final];
+        let flat = land(
+            &r_flat,
+            &[0.0, 1.5 * r_final, -7.0 * r_final],
+            &[0.5 * r_final, 0.0, 7.0 * r_final],
+            &[125.0; 3],
             (0.0, 0.0, 125.0),
             r_trans,
-            mu,
-        )
-        .unwrap();
-        for (&got, &exp) in eq_flat.iter().zip(r_flat.iter()) {
-            assert!((got - exp).abs() < 1.0e-12, "flat mismatch: {got} vs {exp}");
+        );
+        for ((&d, &j), &r) in flat.distance.iter().zip(&flat.jacobian).zip(&r_flat) {
+            assert!((d - r).abs() < 1.0e-12 && (j - 1.0).abs() < 1.0e-12);
+        }
+        let expected_bearings = [0.0, 0.5 * PI, 1.75 * PI];
+        for (&got, &exp) in flat.bearing.iter().zip(expected_bearings.iter()) {
+            assert!((got - exp).abs() < 1.0e-12, "flat bearing {got} vs {exp}");
         }
 
-        // 2. Cross-slope contour ray (proj_x = 0 on an east-west tilted plane) is unwarped.
-        let slope_20 = -20.0_f64.to_radians().tan();
-        let r_cross = Array1::from_vec(vec![1.2 * r_final, 2.0 * r_final, 5.0 * r_final]);
-        let zero_arr = Array1::zeros(r_cross.len());
-        let eq_cross = ballistic_ejecta_distances(
-            r_cross.view(),
-            zero_arr.view(),
-            r_cross.view(),
-            zero_arr.view(),
-            (slope_20, 0.0, 0.0),
-            r_trans,
-            mu,
-        )
-        .unwrap();
-        for (&got, &exp) in eq_cross.iter().zip(r_cross.iter()) {
+        // 2. Along the fall line, the ejecta that lands downslope comes from closer on flat ground, and the ejecta that lands upslope
+        // from farther. The ratio of the thicknesses of an r^-3 deposit at r = 1.5 R is close to that of CTEM's Minton et al. (2019)
+        // Fig. 6 (`z = x sin(ang)`, `R_t = R / 1.25`), 1.5447 at 10 degrees and 2.5439 at 20 degrees, which launches the ejecta from
+        // a horizontal ring rather than a ring in the plane.
+        let r_probe = 1.5 * r_final;
+        for (deg, ctem) in [(10.0_f64, 1.5447), (20.0, 2.5439)] {
+            let s = -deg.to_radians().sin();
+            let x = [r_probe, -r_probe];
+            let out = land(
+                &[r_probe; 2],
+                &x,
+                &[0.0; 2],
+                &[s * x[0], s * x[1]],
+                (s, 0.0, 0.0),
+                r_final / 1.25,
+            );
+            assert!(out.distance[0] < r_probe && r_probe < out.distance[1]);
+            assert!(out.jacobian[0] < 1.0 && 1.0 < out.jacobian[1]);
+            let ratio = (out.distance[0] / out.distance[1]).powi(-3);
             assert!(
-                (got - exp).abs() < 1.0e-10,
-                "cross-slope mismatch: {got} vs {exp}"
+                (ratio / ctem - 1.0).abs() < 0.05,
+                "{deg} deg downslope/upslope ratio {ratio} vs CTEM {ctem}"
             );
         }
 
-        // 3. CTEM Minton et al. (2019) Fig. 6 setup (`z = x * sin(ang)`, `R_t = R / 1.25`, `mu = 0.55`):
-        // empirical ratios from `profile-10deg.dat` and `profile-20deg.dat` at `r = 1.5 R` are
-        // `T_down / T_up = 1.5447` (10°) and `2.5439` (20°).
-        let r_probe = 1.5 * r_final;
-        let r_trans_ctem = r_final / 1.25;
-        let eval_ctem_pair = |deg: f64| -> (f64, f64) {
-            let s = -deg.to_radians().sin();
-            let rd = Array1::from_vec(vec![r_probe, r_probe]);
-            let px = Array1::from_vec(vec![r_probe, -r_probe]);
-            let py = Array1::zeros(2);
-            let pz = px.mapv(|x| s * x);
-            let out = ballistic_ejecta_distances(
-                rd.view(),
-                px.view(),
-                py.view(),
-                pz.view(),
-                (s, 0.0, 0.0),
-                r_trans_ctem,
-                mu,
-            )
-            .unwrap();
-            (out[0], out[1])
-        };
-
-        let (d10_down, d10_up) = eval_ctem_pair(10.0);
-        let (d20_down, d20_up) = eval_ctem_pair(20.0);
-        let (d30_down, d30_up) = eval_ctem_pair(30.0);
-
-        assert!(d30_down < d20_down && d20_down < d10_down && d10_down < r_probe);
-        assert!(r_probe < d10_up && d10_up < d20_up && d20_up < d30_up);
-
-        let ratio_10 = (d10_down / d10_up).powi(-3);
-        let ratio_20 = (d20_down / d20_up).powi(-3);
-        assert!(
-            (ratio_10 - 1.5447).abs() < 0.005,
-            "10 deg downslope/upslope ratio {ratio_10} deviated from CTEM Fig. 6 (1.5447)"
+        // 3. Across the slope, the ejecta drifts downslope as it flies (Soderblom, 1970): the ejecta that lands due north of the
+        // crater on a slope descending to the east was launched toward the west of north, and from closer on flat ground.
+        let slope_20 = -20.0_f64.to_radians().tan();
+        let r_cross = [1.2 * r_final, 2.0 * r_final, 5.0 * r_final];
+        let cross = land(
+            &r_cross,
+            &[0.0; 3],
+            &r_cross,
+            &[0.0; 3],
+            (slope_20, 0.0, 0.0),
+            r_trans,
         );
-        assert!(
-            (ratio_20 - 2.5439).abs() < 0.005,
-            "20 deg downslope/upslope ratio {ratio_20} deviated from CTEM Fig. 6 (2.5439)"
-        );
+        for (((&d, &br), &j), &r) in cross
+            .distance
+            .iter()
+            .zip(&cross.bearing)
+            .zip(&cross.jacobian)
+            .zip(&r_cross)
+        {
+            assert!(d < r, "cross-slope r_eq {d} >= r {r}");
+            assert!(
+                br > 1.5 * PI,
+                "cross-slope bearing {br} is not west of north"
+            );
+            assert!(j > 0.0);
+        }
 
-        // Monotonicity with radial distance along both downslope and upslope rays on a 20° slope.
-        let radii = Array1::from_vec(vec![
-            1.1 * r_final,
-            1.5 * r_final,
-            2.5 * r_final,
-            5.0 * r_final,
-            15.0 * r_final,
-        ]);
-        for sign in [1.0_f64, -1.0_f64] {
-            let px = radii.mapv(|r| sign * r);
-            let py = Array1::zeros(radii.len());
-            let pz = px.mapv(|x| slope_20 * x);
-            let eq = ballistic_ejecta_distances(
-                radii.view(),
-                px.view(),
-                py.view(),
-                pz.view(),
+        // 4. The landing distances increase outward along the fall line in both directions.
+        let radii = [1.1, 1.5, 2.5, 5.0, 15.0].map(|f| f * r_final);
+        for sign in [1.0_f64, -1.0] {
+            let x = radii.map(|r| sign * r);
+            let out = land(
+                &radii,
+                &x,
+                &[0.0; 5],
+                &x.map(|x| slope_20 * x),
                 (slope_20, 0.0, 0.0),
                 r_trans,
-                mu,
-            )
-            .unwrap();
-            for pair in eq.as_slice().unwrap().windows(2) {
+            );
+            for pair in out.distance.as_slice().unwrap().windows(2) {
                 assert!(
                     pair[1] > pair[0],
                     "expected monotonic r_eq: {} <= {}",
@@ -791,42 +781,90 @@ mod tests {
             }
         }
 
-        // 4. Steep upslope (> 55° turnaround) and tall cliff shadowing return f64::INFINITY.
+        // 5. No ejecta lands far up a 60 degree slope, nor above the line of its launch on a tall cliff.
         let slope_60 = -60.0_f64.to_radians().tan();
-        let rd_shadow = Array1::from_vec(vec![2.0 * r_final, 2.0 * r_final]);
-        let px_shadow = Array1::from_vec(vec![-2.0 * r_final, 2.0 * r_final]);
-        let py_shadow = Array1::zeros(2);
-        let z_steep = px_shadow.mapv(|x| slope_60 * x);
-        let eq_steep = ballistic_ejecta_distances(
-            rd_shadow.view(),
-            px_shadow.view(),
-            py_shadow.view(),
-            z_steep.view(),
+        let x = [-2.0 * r_final, 2.0 * r_final];
+        let steep = land(
+            &[2.0 * r_final; 2],
+            &x,
+            &[0.0; 2],
+            &x.map(|x| slope_60 * x),
             (slope_60, 0.0, 0.0),
             r_trans,
-            mu,
-        )
-        .unwrap();
-        assert!(
-            eq_steep[0].is_infinite(),
-            "60° upslope should be unreachable"
         );
-        assert!(eq_steep[1].is_finite(), "60° downslope should be reachable");
-
-        let z_cliff = Array1::from_vec(vec![10.0 * r_final, 0.0]);
-        let eq_cliff = ballistic_ejecta_distances(
-            rd_shadow.view(),
-            px_shadow.view(),
-            py_shadow.view(),
-            z_cliff.view(),
+        assert!(
+            steep.distance[0].is_infinite() && steep.jacobian[0] == 0.0,
+            "60 deg upslope should be unreachable"
+        );
+        assert!(
+            steep.distance[1].is_finite(),
+            "60 deg downslope should be reachable"
+        );
+        let cliff = land(
+            &[2.0 * r_final; 2],
+            &x,
+            &[0.0; 2],
+            &[10.0 * r_final, 0.0],
             (1.0e-4, 0.0, 0.0),
             r_trans,
-            mu,
+        );
+        assert!(
+            cliff.distance[0].is_infinite(),
+            "a tall cliff above the launch angle should be unreachable"
+        );
+        assert!(cliff.distance[1].is_finite());
+    }
+
+    #[test]
+    fn test_ballistic_ejecta_landing_conserves_volume_and_moves_it_downslope() {
+        // A deposit of thickness (r / R)^-3 beyond the rim, carried onto a 20 degree slope descending to the east, keeps its volume
+        // within the grid, and its centroid moves downslope (east) and not across the slope.
+        let r_final = 250.0_f64;
+        let r_trans = r_final / DEFAULT_SIMPLE_ENLARGEMENT;
+        let slope = -20.0_f64.to_radians().tan();
+        let half = 12.0 * r_final;
+        let n = 481;
+        let step = 2.0 * half / (n - 1) as f64;
+        let coords: Vec<(f64, f64)> = (0..n * n)
+            .map(|k| (-half + (k % n) as f64 * step, -half + (k / n) as f64 * step))
+            .collect();
+        let x = Array1::from_iter(coords.iter().map(|c| c.0));
+        let y = Array1::from_iter(coords.iter().map(|c| c.1));
+        let r = Array1::from_iter(coords.iter().map(|c| c.0.hypot(c.1)));
+        let thickness = |d: f64| {
+            if d > r_final && d.is_finite() {
+                (d / r_final).powi(-3)
+            } else {
+                0.0
+            }
+        };
+        let flat_volume: f64 = r.iter().map(|&d| thickness(d)).sum();
+        let out = ballistic_ejecta_landing(
+            r.view(),
+            x.view(),
+            y.view(),
+            x.mapv(|x| slope * x).view(),
+            (slope, 0.0, 0.0),
+            r_trans,
+            DEFAULT_BALLISTIC_MU,
         )
         .unwrap();
+        let t: Vec<f64> = (0..n * n)
+            .map(|k| thickness(out.distance[k]) * out.jacobian[k])
+            .collect();
+        let volume: f64 = t.iter().sum();
+        // The deposit beyond the edge of the grid, `2 pi R^2 (R / L)` on flat ground, is about 1/3 of the difference
+        let ratio = volume / flat_volume;
+        assert!((ratio - 1.0).abs() < 0.03, "volume ratio {ratio}");
+        let x_bar: f64 = t.iter().zip(x.iter()).map(|(t, x)| t * x).sum::<f64>() / volume;
+        let y_bar: f64 = t.iter().zip(y.iter()).map(|(t, y)| t * y).sum::<f64>() / volume;
         assert!(
-            eq_cliff[0].is_infinite(),
-            "tall vertical cliff sightline > 55° should shadow ballistic landing"
+            x_bar > 0.2 * r_final,
+            "centroid {x_bar} did not move downslope"
+        );
+        assert!(
+            y_bar.abs() < 1.0e-6 * r_final,
+            "centroid moved across the slope by {y_bar}"
         );
     }
 }

@@ -45,8 +45,9 @@ use crate::surface::region::{
     validate_and_normalize_location_deg,
 };
 use crate::surface::{
-    DiffusionTopology, LocalSurfaceView, compute_diffusion_step_with_topology_cancellable,
-    compute_one_distance, interpolate_node_elevation_from_faces,
+    DiffusionModel, DiffusionTopology, LocalSurfaceView,
+    compute_diffusion_step_with_topology_cancellable, compute_one_distance,
+    interpolate_node_elevation_from_faces,
 };
 use crate::{CratermakerError, Result, VSMALL, check_cancelled};
 use ndarray::{Array1, ArrayView1};
@@ -943,6 +944,8 @@ pub struct SubpixelDegradationRunner<'a> {
     pub kdiff_bins: Vec<f64>,
     pub lazy_poisson: Option<LazyPoissonTracker<'a>>,
     pub applied_any: bool,
+    /// The model of the subpixel degradation diffusion.
+    pub diffusion_model: DiffusionModel,
 }
 
 impl<'a> SubpixelDegradationRunner<'a> {
@@ -955,6 +958,7 @@ impl<'a> SubpixelDegradationRunner<'a> {
         deg_params: &DegradationParams,
         poisson_plan: Option<&'a PoissonMixingPlan>,
         initial_kdiff_bins: Option<Vec<f64>>,
+        diffusion_model: DiffusionModel,
     ) -> Result<Self> {
         let n_bins = bins.bin_indices.len();
         let from_projectile = prod_model.generator_kind() == GeneratorType::Projectile;
@@ -1023,6 +1027,7 @@ impl<'a> SubpixelDegradationRunner<'a> {
             kdiff_bins,
             lazy_poisson,
             applied_any: false,
+            diffusion_model,
         })
     }
 
@@ -1174,6 +1179,7 @@ impl<'a> SubpixelDegradationRunner<'a> {
                 kdiff.view(),
                 ArrayView1::from(&*face_elevation),
                 &view,
+                self.diffusion_model,
                 global_topology,
                 track_transfers,
                 cancel,
@@ -1415,6 +1421,7 @@ pub struct BatchQueueConfig<'a> {
     pub degradation_params: DegradationParams,
     pub ray_params: RayParams,
     pub ejecta_soften_factor: f64,
+    pub diffusion_model: DiffusionModel,
     pub hfield_model: Option<&'a HfieldModel>,
     pub hfield_pix: Option<f64>,
     pub impact_model: &'a ImpactModel,
@@ -1921,6 +1928,7 @@ fn execute_prepared_form_batch(
             Some(cfg.degradation_params),
             Some(cfg.ray_params),
             Some(cfg.ejecta_soften_factor),
+            Some(cfg.diffusion_model),
             Some(cfg.impact_model.mu),
             cancel,
         )?
@@ -1947,6 +1955,7 @@ fn execute_prepared_form_batch(
             Some(cfg.degradation_params),
             Some(cfg.ray_params),
             Some(cfg.ejecta_soften_factor),
+            Some(cfg.diffusion_model),
             Some(cfg.impact_model.mu),
             cancel,
         )?

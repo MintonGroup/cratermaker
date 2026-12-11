@@ -446,11 +446,47 @@ class TestSurface(unittest.TestCase):
             h_analytical = analytical_elevation(rvals, h0, sigma, kdiff)
             hnorm = h_analytical.max()
             h_analytical /= hnorm  # Normalize the elevations so that the maximum expected value is 1.0
-            region_view.apply_diffusion(kdiff)
+            region_view.apply_diffusion(kdiff, model="linear")
             h_numerical = region_view.face_elevation / hnorm
             np.testing.assert_array_almost_equal(
                 h_analytical, h_numerical, decimal=2, err_msg="Diffusion did not match analytical solution"
             )
+
+    def test_transport_length_diffusion(self):
+        """
+        Transport-length diffusion conserves volume and degrades steep topography faster than linear diffusion.
+
+        It is linear diffusion when the critical slope is very steep.
+        """
+        h0 = 300.0
+        sigma = 250.0  # flanks up to about 0.73, close to the default critical slope of 0.8
+        kdiff = 5000.0
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                sim_dir=simdir, surface="hireslocal", local_location=(0, 0), resolution=20.0, local_radius=2000.0
+            )
+            region = sim.surface.local
+            area = region.face_area
+            h_initial = h0 * np.exp(-(region.face_distance**2) / (2 * sigma**2))
+
+            def diffuse(**kwargs):
+                region.update_elevation(h_initial - region.face_elevation)
+                region.apply_diffusion(kdiff, track_regolith=False, **kwargs)
+                return np.array(region.face_elevation)
+
+            h_linear = diffuse(model="linear")
+            h_tl = diffuse()
+            h_nearly_linear = diffuse(model="transport_length", critical_slope_angle=89.999)
+
+            for h in (h_linear, h_tl, h_nearly_linear):
+                assert abs(np.sum((h - h_initial) * area)) < 1e-10 * np.sum(np.abs(h - h_initial) * area)
+            # The nonlinear flux degrades the steep hill faster than linear diffusion
+            assert h_tl.max() < h_linear.max() - 1.0
+            np.testing.assert_allclose(h_nearly_linear, h_linear, atol=1e-6 * h0)
+
+            with pytest.raises(ValueError):
+                region.apply_diffusion(kdiff, model="nonlinear")
 
     def test_extract_region_matches_numpy_reference(self):
         """The Rust region builders must reproduce the original NumPy construction of a region and its local connectivity."""

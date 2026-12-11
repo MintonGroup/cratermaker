@@ -1,12 +1,80 @@
 //! Explicit finite-volume topographic diffusion and active-edge solver.
 
 use super::geodesy::{compute_one_bearing, extract_edge_faces};
+use super::transport_length::transport_length_diffusion;
 use super::{EdgeTransfer, LocalSurfaceView, extract_usize_face_indices};
 use crate::{ArrayResult, Result, check_cancelled};
 use ndarray::prelude::*;
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
+
+/// The default critical slope angle of transport-length diffusion, in degrees: the `Sc = tan(38.66°)` that Xie (2026) adopted
+/// for the nonlinear degradation of lunar craters, from the granular-slope experiments of Omura et al. (2021).
+pub const DEFAULT_DIFFUSION_CRITICAL_SLOPE_ANGLE: f64 = 38.66;
+
+/// The topographic diffusion model.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "model")]
+pub enum DiffusionModel {
+    /// Linear diffusion: the flux is proportional to the slope (Culling 1960).
+    Linear,
+    /// Transport-length hillslope diffusion (Davy and Lague 2009; Carretier et al. 2016), which approaches the nonlinear flux
+    /// law of Roering et al. (1999) with the critical slope `tan(critical_slope_angle)` (`critical_slope_angle` in degrees).
+    /// See [`super::transport_length`].
+    TransportLength { critical_slope_angle: f64 },
+}
+
+impl Default for DiffusionModel {
+    fn default() -> Self {
+        Self::TransportLength {
+            critical_slope_angle: DEFAULT_DIFFUSION_CRITICAL_SLOPE_ANGLE,
+        }
+    }
+}
+
+impl DiffusionModel {
+    /// The name of the model: `"transport_length"` or `"linear"`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Linear => "linear",
+            Self::TransportLength { .. } => "transport_length",
+        }
+    }
+
+    /// Builds the model named `name` (`"transport_length"` or `"linear"`), with the critical slope angle (degrees) of the
+    /// transport-length model, or its default if `None`.
+    pub fn from_name(name: &str, critical_slope_angle: Option<f64>) -> crate::Result<Self> {
+        match name {
+            "linear" => Ok(Self::Linear),
+            "transport_length" => {
+                let angle = critical_slope_angle.unwrap_or(DEFAULT_DIFFUSION_CRITICAL_SLOPE_ANGLE);
+                if !(angle > 0.0 && angle < 90.0) {
+                    return Err(crate::CratermakerError::InvalidInput(format!(
+                        "the diffusion critical slope angle must be between 0 and 90 degrees, got {angle}"
+                    )));
+                }
+                Ok(Self::TransportLength {
+                    critical_slope_angle: angle,
+                })
+            }
+            _ => Err(crate::CratermakerError::InvalidInput(format!(
+                "unknown diffusion model '{name}': expected 'transport_length' or 'linear'"
+            ))),
+        }
+    }
+
+    /// The critical slope angle (degrees) of the transport-length model, or `None` for linear diffusion.
+    pub fn critical_slope_angle(&self) -> Option<f64> {
+        match self {
+            Self::Linear => None,
+            Self::TransportLength {
+                critical_slope_angle,
+            } => Some(*critical_slope_angle),
+        }
+    }
+}
 
 pub(super) fn edge_volumes_to_transfers(
     edge_faces: &[[usize; 2]],
@@ -35,9 +103,10 @@ pub fn apply_diffusion(
     face_kappa: ArrayView1<'_, f64>,
     face_variable: ArrayView1<'_, f64>,
     region: &LocalSurfaceView<'_>,
+    model: DiffusionModel,
 ) -> ArrayResult {
     let (delta, _) =
-        apply_diffusion_with_topology(face_kappa, face_variable, region, &mut None, false)?;
+        apply_diffusion_with_topology(face_kappa, face_variable, region, model, &mut None, false)?;
     Ok(delta)
 }
 
@@ -47,8 +116,9 @@ pub fn apply_diffusion_with_transfers(
     face_kappa: ArrayView1<'_, f64>,
     face_variable: ArrayView1<'_, f64>,
     region: &LocalSurfaceView<'_>,
+    model: DiffusionModel,
 ) -> Result<(Array1<f64>, Vec<EdgeTransfer>)> {
-    apply_diffusion_with_topology(face_kappa, face_variable, region, &mut None, true)
+    apply_diffusion_with_topology(face_kappa, face_variable, region, model, &mut None, true)
 }
 
 /// Apply one explicit diffusion step over `region`, optionally transporting subsurface materials
@@ -57,9 +127,10 @@ pub fn apply_diffusion_step(
     face_kappa: ArrayView1<'_, f64>,
     face_variable: ArrayView1<'_, f64>,
     region: &LocalSurfaceView<'_>,
+    model: DiffusionModel,
     composition: Option<&mut crate::subsurface::CompositionStack>,
 ) -> ArrayResult {
-    apply_diffusion_step_cancellable(face_kappa, face_variable, region, composition, None)
+    apply_diffusion_step_cancellable(face_kappa, face_variable, region, model, composition, None)
 }
 
 /// Cancellable variant of [`apply_diffusion_step`].
@@ -67,6 +138,7 @@ pub fn apply_diffusion_step_cancellable(
     face_kappa: ArrayView1<'_, f64>,
     face_variable: ArrayView1<'_, f64>,
     region: &LocalSurfaceView<'_>,
+    model: DiffusionModel,
     composition: Option<&mut crate::subsurface::CompositionStack>,
     cancel: Option<&AtomicBool>,
 ) -> ArrayResult {
@@ -76,6 +148,7 @@ pub fn apply_diffusion_step_cancellable(
             face_kappa,
             face_variable,
             region,
+            model,
             &mut topology,
             true,
             cancel,
@@ -93,6 +166,7 @@ pub fn apply_diffusion_step_cancellable(
             face_kappa,
             face_variable,
             region,
+            model,
             &mut topology,
             false,
             cancel,
@@ -106,6 +180,7 @@ pub fn apply_diffusion_step_with_topology(
     face_kappa: ArrayView1<'_, f64>,
     face_variable: ArrayView1<'_, f64>,
     region: &LocalSurfaceView<'_>,
+    model: DiffusionModel,
     topology: &DiffusionTopology,
     composition: Option<&mut crate::subsurface::CompositionStack>,
 ) -> ArrayResult {
@@ -113,6 +188,7 @@ pub fn apply_diffusion_step_with_topology(
         face_kappa,
         face_variable,
         region,
+        model,
         topology,
         composition,
         None,
@@ -125,6 +201,7 @@ pub fn compute_diffusion_step_with_topology_cancellable(
     face_kappa: ArrayView1<'_, f64>,
     face_variable: ArrayView1<'_, f64>,
     region: &LocalSurfaceView<'_>,
+    model: DiffusionModel,
     topology: &DiffusionTopology,
     track_transfers: bool,
     cancel: Option<&AtomicBool>,
@@ -133,6 +210,7 @@ pub fn compute_diffusion_step_with_topology_cancellable(
         face_kappa,
         face_variable,
         region,
+        model,
         || topology,
         track_transfers,
         cancel,
@@ -144,6 +222,7 @@ pub fn apply_diffusion_step_with_topology_cancellable(
     face_kappa: ArrayView1<'_, f64>,
     face_variable: ArrayView1<'_, f64>,
     region: &LocalSurfaceView<'_>,
+    model: DiffusionModel,
     topology: &DiffusionTopology,
     composition: Option<&mut crate::subsurface::CompositionStack>,
     cancel: Option<&AtomicBool>,
@@ -153,6 +232,7 @@ pub fn apply_diffusion_step_with_topology_cancellable(
             face_kappa,
             face_variable,
             region,
+            model,
             topology,
             true,
             cancel,
@@ -170,6 +250,7 @@ pub fn apply_diffusion_step_with_topology_cancellable(
             face_kappa,
             face_variable,
             region,
+            model,
             topology,
             false,
             cancel,
@@ -204,7 +285,7 @@ pub struct DiffusionTopology {
     /// incidence[offsets[f]..offsets[f + 1]] are the incidences of face f
     pub(super) offsets: Vec<usize>,
     /// (edge index, true if the face is the second face of the edge)
-    incidence: Vec<(usize, bool)>,
+    pub(super) incidence: Vec<(usize, bool)>,
     /// Lazily precomputed linear least-squares gradient weights `(w_zonal, w_meridional)` per half-edge.
     grad_stencils: OnceLock<Vec<GradHalfEdge>>,
     /// Lazily cached maximum stable explicit step (`dt_max`) for unit diffusivity `kappa = 1`.
@@ -454,6 +535,19 @@ impl DiffusionTopology {
     }
 }
 
+/// True if some edge with a positive diffusivity has a nonzero difference in `face_variable` across it.
+fn has_active_gradient(
+    face_kappa: ArrayView1<'_, f64>,
+    face_variable: ArrayView1<'_, f64>,
+    edge_faces: &[[usize; 2]],
+) -> bool {
+    edge_faces.iter().any(|&[f1, f2]| {
+        f1 != usize::MAX
+            && (face_kappa[f1] + face_kappa[f2]) > 0.0
+            && face_variable[f1] != face_variable[f2]
+    })
+}
+
 /// Compute the maximum stable explicit time step directly from a prebuilt [`DiffusionTopology`].
 fn compute_dt_max_from_topology(
     face_kappa: ArrayView1<'_, f64>,
@@ -484,12 +578,15 @@ fn compute_dt_max_from_topology(
 /// region (e.g. from `slope_collapse` or `form_crater`) do not rebuild it.
 ///
 /// Automatically short-circuits in `O(n)` time when diffusivity is zero everywhere or `face_variable` has zero gradient across
-/// active edges, and dispatches to [`diffuse_active_edges`] when diffusivity is localized (`<= 50%` of faces active, such as
-/// proximal ejecta burial softening inside a wide distal ray region), preserving exact summation order and mass conservation.
+/// active edges. With linear diffusion, dispatches to [`diffuse_active_edges`] when diffusivity is localized (`<= 50%` of faces
+/// active, such as proximal ejecta burial softening inside a wide distal ray region), preserving exact summation order and mass
+/// conservation. Transport-length diffusion always runs over the whole region, since material passing through faces can travel
+/// beyond the faces with a positive diffusivity.
 pub(crate) fn apply_diffusion_with_topology(
     face_kappa: ArrayView1<'_, f64>,
     face_variable: ArrayView1<'_, f64>,
     region: &LocalSurfaceView<'_>,
+    model: DiffusionModel,
     topology: &mut Option<DiffusionTopology>,
     record_transfers: bool,
 ) -> Result<(Array1<f64>, Vec<EdgeTransfer>)> {
@@ -497,6 +594,7 @@ pub(crate) fn apply_diffusion_with_topology(
         face_kappa,
         face_variable,
         region,
+        model,
         topology,
         record_transfers,
         None,
@@ -507,6 +605,7 @@ pub(crate) fn apply_diffusion_with_topology_cancellable(
     face_kappa: ArrayView1<'_, f64>,
     face_variable: ArrayView1<'_, f64>,
     region: &LocalSurfaceView<'_>,
+    model: DiffusionModel,
     topology: &mut Option<DiffusionTopology>,
     record_transfers: bool,
     cancel: Option<&AtomicBool>,
@@ -515,6 +614,7 @@ pub(crate) fn apply_diffusion_with_topology_cancellable(
         face_kappa,
         face_variable,
         region,
+        model,
         || topology.get_or_insert_with(|| DiffusionTopology::new(region)),
         record_transfers,
         cancel,
@@ -525,6 +625,7 @@ fn apply_diffusion_core<'t, F>(
     face_kappa: ArrayView1<'_, f64>,
     face_variable: ArrayView1<'_, f64>,
     region: &LocalSurfaceView<'_>,
+    model: DiffusionModel,
     get_topology: F,
     record_transfers: bool,
     cancel: Option<&AtomicBool>,
@@ -558,6 +659,35 @@ where
 
     let topology = get_topology();
     let edge_faces = &topology.edge_faces;
+
+    if let DiffusionModel::TransportLength {
+        critical_slope_angle,
+    } = model
+    {
+        if !has_active_gradient(face_kappa, face_variable, edge_faces) {
+            return Ok((face_delta, Vec::new()));
+        }
+        let dt_max = compute_dt_max_from_topology(face_kappa, region, topology);
+        if !dt_max.is_finite() || dt_max <= 0.0 {
+            return Ok((face_delta, Vec::new()));
+        }
+        let (delta, net_edge_vol) = transport_length_diffusion(
+            face_kappa,
+            face_variable,
+            region,
+            topology,
+            critical_slope_angle.to_radians().tan(),
+            dt_max,
+            record_transfers,
+            cancel,
+        )?;
+        let transfers = if record_transfers {
+            edge_volumes_to_transfers(edge_faces, &net_edge_vol)
+        } else {
+            Vec::new()
+        };
+        return Ok((delta, transfers));
+    }
 
     // Sparse fast path: when diffusivity is localized to at most half the region's faces, restrict all CFL substeps to the
     // active edges and their incident faces (producing identical results in edge summation order).
@@ -609,12 +739,7 @@ where
     }
 
     // Dense path: verify at least one active edge has a nonzero elevation difference before running substeps.
-    let has_gradient = edge_faces.iter().any(|&[f1, f2]| {
-        f1 != usize::MAX
-            && (face_kappa[f1] + face_kappa[f2]) > 0.0
-            && face_variable[f1] != face_variable[f2]
-    });
-    if !has_gradient {
+    if !has_active_gradient(face_kappa, face_variable, edge_faces) {
         return Ok((face_delta, Vec::new()));
     }
 
@@ -940,8 +1065,13 @@ mod tests {
 
         // 1. Flat field returns exact zero delta and no transfers even under huge kappa.
         let huge_kappa = Array1::from_elem(grid.n_face, 1.0e12);
-        let (flat_delta, flat_transfers) =
-            apply_diffusion_with_transfers(huge_kappa.view(), flat.view(), &region).unwrap();
+        let (flat_delta, flat_transfers) = apply_diffusion_with_transfers(
+            huge_kappa.view(),
+            flat.view(),
+            &region,
+            DiffusionModel::Linear,
+        )
+        .unwrap();
         assert!(flat_delta.iter().all(|&d| d == 0.0));
         assert!(flat_transfers.is_empty());
 
@@ -955,10 +1085,20 @@ mod tests {
         for f in 0..(grid.n_face / 5) {
             dense_kappa[f] = 5.0e6;
         }
-        let (sparse_delta, sparse_tr) =
-            apply_diffusion_with_transfers(sparse_kappa.view(), hill.view(), &region).unwrap();
-        let (dense_delta, _) =
-            apply_diffusion_with_transfers(dense_kappa.view(), hill.view(), &region).unwrap();
+        let (sparse_delta, sparse_tr) = apply_diffusion_with_transfers(
+            sparse_kappa.view(),
+            hill.view(),
+            &region,
+            DiffusionModel::Linear,
+        )
+        .unwrap();
+        let (dense_delta, _) = apply_diffusion_with_transfers(
+            dense_kappa.view(),
+            hill.view(),
+            &region,
+            DiffusionModel::Linear,
+        )
+        .unwrap();
 
         assert!(!sparse_tr.is_empty());
         let net_vol: f64 = (&sparse_delta * &face_area).sum();

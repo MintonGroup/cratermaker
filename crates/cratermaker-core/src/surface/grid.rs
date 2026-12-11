@@ -41,7 +41,7 @@ pub const GRID_FORMAT: &str = "grid-v1";
 /// **Standard practice**: bump this tag whenever spherical point distribution, Voronoi node merging,
 /// connectivity ordering, or local-region extraction logic changes so cached `grid.zarr` stores are
 /// automatically regenerated on `reset=True` / `overwrite=True`.
-pub const GRID_BUILDER_VERSION: &str = "v2026.12.2";
+pub const GRID_BUILDER_VERSION: &str = "v2026.12.2.1";
 
 /// |z| above which a unit vector is treated as a pole when converting to longitude/latitude (UXarray's `ERROR_TOLERANCE`).
 const POLE_TOLERANCE: f64 = 1.0e-8;

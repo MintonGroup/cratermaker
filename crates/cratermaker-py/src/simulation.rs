@@ -10,7 +10,9 @@ use crate::convert::{
     getattr_optional, to_py_err,
 };
 use crate::counting::counting_bindings::{PyDepthCountModel, extract_tally_execution_crater};
-use crate::morphology::form_crater_bindings::{parse_degradation_params, parse_ray_params};
+use crate::morphology::form_crater_bindings::{
+    parse_degradation_params, parse_diffusion_model, parse_ray_params,
+};
 use crate::morphology::realmoon_bindings::PyHfieldModel;
 use crate::production::{PyProductionModel, PyProtectedZone};
 use crate::progress::PyTerminalProgress;
@@ -445,6 +447,8 @@ type NativePopulateReturn<'py> = (Option<PyEmplacedBatch>, Option<Bound<'py, PyL
     return_craters=false,
     progress=None,
     ray_model=None,
+    diffusion_model=None,
+    diffusion_critical_slope_angle=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub fn populate_and_emplace_native<'py>(
@@ -502,7 +506,10 @@ pub fn populate_and_emplace_native<'py>(
     return_craters: bool,
     progress: Option<&PyTerminalProgress>,
     ray_model: Option<&str>,
+    diffusion_model: Option<&str>,
+    diffusion_critical_slope_angle: Option<f64>,
 ) -> PyResult<NativePopulateReturn<'py>> {
+    let diffusion_model = parse_diffusion_model(diffusion_model, diffusion_critical_slope_angle)?;
     let grid_arc = Arc::clone(&grid_handle.grid);
     let n_face = grid_arc.n_face;
     let n_node = grid_arc.n_node;
@@ -660,6 +667,7 @@ pub fn populate_and_emplace_native<'py>(
                     &deg_params,
                     pp_ref,
                     None,
+                    diffusion_model,
                 )?)
             } else {
                 None
@@ -694,6 +702,7 @@ pub fn populate_and_emplace_native<'py>(
                 degradation_params: deg_params,
                 ray_params: r_params,
                 ejecta_soften_factor,
+                diffusion_model,
                 hfield_model: hm_ref,
                 hfield_pix,
                 impact_model: im_ref,

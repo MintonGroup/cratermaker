@@ -85,7 +85,7 @@ We emplace a :math:`D = 40` km complex lunar crater with a central peak and a ti
  .. code-block:: none
 
 
-    [<cratermaker.components.morphology.basicmoon.BasicMoonCrater object at 0x7043274210>]
+    [<cratermaker.components.morphology.basicmoon.BasicMoonCrater object at 0x702a707710>]
 
 
 
@@ -130,29 +130,29 @@ Calling ``sim.measure_morphometry()`` evaluates every saved crater in parallel i
 
  .. code-block:: none
 
-    morphology_type     diameter  rim_height  rim_height_std  floor_elevation      depth  peak_height  floor_tilt
-            complex 40033.776828  926.231395        1.086999     -2148.057045 3074.28844   777.195465    1.581647
-             simple  8528.085308 1499.705247      154.976313      -611.561993 2111.26724     0.000000    0.000000
+    morphology_type     diameter  rim_height  rim_height_std  floor_elevation       depth  peak_height  floor_tilt
+            complex 40052.604870  923.230006        1.133361     -2147.887268 3071.117274   775.766587    1.570327
+             simple  8427.805263 1477.995189      213.937976      -574.369508 2052.364697     0.000000    0.000000
 
     Detailed complex crater fit (Mode 1, tagged):
     <MeasuredMorphometry>
       Crater ID:        12494084687896864550
       Location:         (0.0000°, 0.0000°)
       Morphology type:  complex
-      Diameter:         40,033.777 ± 15.292 m
-      Radius:           20,016.888 ± 7.646 m
-      Rim height:       926.231 ± 1.087 m
-      Rim width:        2,584.731 ± 39.075 m
-      Floor elevation:  -2,148.057 ± 0.516 m
-      Floor radius:     13,940.673 ± 30.118 m
-      Depth:            3,074.288 ± 1.175 m (d/D = 0.0768 ± 0.0000)
-      Wall curvature:   0.1061 ± 0.0138
-      Floor blend:      0.8424 ± 0.0163
-      Ejecta rim frac:  0.3621 ± 0.0097
-      Ejecta exponent:  -3.3633 ± 0.0496
-      Peak / ring:      h = 777.195 ± 1.652 m, w = 1,701.183 m, r_ring = 0.000 m
-      Floor tilt:       1.5816° ± 0.0070° towards 59.62°
-      Fit diagnostics:  RMS = 1.3129 m (0.043% depth), plane_rms = 0.1970 m, n_faces = 92369 (tagged: 23781)
+      Diameter:         40,052.605 ± 15.076 m
+      Radius:           20,026.302 ± 7.538 m
+      Rim height:       923.230 ± 1.133 m
+      Rim width:        2,563.135 ± 39.856 m
+      Floor elevation:  -2,147.887 ± 0.526 m
+      Floor radius:     14,006.927 ± 82.136 m
+      Depth:            3,071.117 ± 1.201 m (d/D = 0.0767 ± 0.0000)
+      Wall curvature:   0.1330 ± 0.0234
+      Floor blend:      0.8793 ± 0.0334
+      Ejecta rim frac:  0.3713 ± 0.0102
+      Ejecta exponent:  -3.4047 ± 0.0511
+      Peak / ring:      h = 775.767 ± 1.680 m, w = 1,700.374 m, r_ring = 0.000 m
+      Floor tilt:       1.5703° ± 0.0108° towards 59.38°
+      Fit diagnostics:  RMS = 1.4806 m (0.048% depth), plane_rms = 0.2154 m, n_faces = 92369 (tagged: 23781)
 
 
 
@@ -187,7 +187,7 @@ approximate center ``location`` and ``diameter`` (nominal lunar scaling relation
  .. code-block:: none
 
 
-    Untagged probe recovery: rim_height = 926.1 ± 1.1 m (prescribed 920.0 m), floor_tilt = 1.58° towards 59.6° (prescribed 1.60° towards 60.0°)
+    Untagged probe recovery: rim_height = 923.1 ± 1.1 m (prescribed 920.0 m), floor_tilt = 1.57° towards 59.4° (prescribed 1.60° towards 60.0°)
 
 
 
@@ -225,7 +225,7 @@ Plot the hillshaded topography alongside the measured radial profile fit
 
 
 .. image-sg:: /auto_examples/05-counting/images/sphx_glr_5.2-measure-morphometry_001.png
-   :alt: Measured Morphometry ($D$ = 40.03 km, complex)
+   :alt: Measured Morphometry ($D$ = 40.05 km, complex)
    :srcset: /auto_examples/05-counting/images/sphx_glr_5.2-measure-morphometry_001.png
    :class: sphx-glr-single-img
 
@@ -236,7 +236,7 @@ Plot the hillshaded topography alongside the measured radial profile fit
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 1.283 seconds)
+   **Total running time of the script:** (0 minutes 1.330 seconds)
 
 
 .. _sphx_glr_download_auto_examples_05-counting_5.2-measure-morphometry.py:

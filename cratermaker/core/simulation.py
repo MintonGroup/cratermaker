@@ -82,6 +82,8 @@ def _collect_valid_kwargs(*objects: Any) -> set[str]:
         "deg_beta",
         "deg_kd1",
         "ejecta_soften_factor",
+        "diffusion_model",
+        "diffusion_critical_slope_angle",
         "ray_model",
         "ray_nmax",
         "ray_npatt",
@@ -565,9 +567,10 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
             self.protected_zones = protected_zones
         if self.production._Crater is None:
             self.production._Crater = self.Crater
-            if self.production.quasimc_craters is not None:
-                # Trigger a reprocessing to get the craters into the updated Crater class
-                self.quasimc_craters = self.quasimc_craters
+        if self.production.quasimc_craters:
+            # Convert the quasi-MC craters to the morphology's crater class: they are read from their file when the production
+            # is made, before the class is attached to it (here or by the morphology)
+            self.quasimc_craters = self.quasimc_craters
 
         if self.is_new:
             object.__setattr__(self, "_config_readonly", False)
@@ -1618,6 +1621,8 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
                 local_face_indices=local_fi,
                 prune_faces=prune_fi,
                 local_location=local_loc,
+                diffusion_model=morph.diffusion_model,
+                diffusion_critical_slope_angle=morph.diffusion_critical_slope_angle,
                 protected_zones=zones,
                 quasimc_craters=qmc_seq,
                 has_quasimc=has_quasimc,

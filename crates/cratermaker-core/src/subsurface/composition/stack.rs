@@ -11,7 +11,7 @@ use super::types::{
     DEFAULT_MAX_LAYERS_PER_FACE, DEFAULT_MERGE_TOLERANCE_M, DEFAULT_MIN_LAYER_THICKNESS_M,
     DEFAULT_REGOLITH_THRESHOLD, DEFAULT_SECONDARY_MIXING_FACTOR, GlassProductionConfig,
     MaterialSpec, SampledCoreArrays, TransportMode, default_albedo, hash_unit_f64,
-    non_positive_or_nan,
+    not_positive_normal,
 };
 use crate::math::linspace;
 use crate::surface::ragged::{RaggedCol, RaggedCsr, RaggedDtype, RaggedSchema};
@@ -1018,7 +1018,7 @@ impl CompositionStack {
             return Ok(0);
         }
         let p_max = probs[0];
-        if non_positive_or_nan(p_max) {
+        if not_positive_normal(p_max) {
             return Ok(0);
         }
         let merge_tol = self.merge_tolerance;
@@ -1056,7 +1056,7 @@ impl CompositionStack {
             } else {
                 depths[lo]
             };
-            if non_positive_or_nan(z_mix) {
+            if not_positive_normal(z_mix) {
                 return None;
             }
             if let Some(top) = col.layers.last()
@@ -1139,7 +1139,7 @@ impl CompositionStack {
                     "depths and probs must have the same length".into(),
                 ));
             }
-            if depths.is_empty() || fi.is_empty() || non_positive_or_nan(probs[0]) {
+            if depths.is_empty() || fi.is_empty() || not_positive_normal(probs[0]) {
                 continue;
             }
             total_faces += fi.len();
@@ -1193,7 +1193,7 @@ impl CompositionStack {
             } else {
                 ab.depths[lo]
             };
-            if non_positive_or_nan(z) {
+            if not_positive_normal(z) {
                 return None;
             }
             if let Some(top) = col.layers.last()
@@ -1599,12 +1599,12 @@ impl CompositionStack {
             return vols;
         }
         let mut accum_face = |col: &FaceColumn, area: f64, elev: f64| {
-            if non_positive_or_nan(area) {
+            if not_positive_normal(area) {
                 return;
             }
             let mut rem = (elev - datum).max(0.0);
             for l in col.layers.iter().rev() {
-                if non_positive_or_nan(rem) {
+                if not_positive_normal(rem) {
                     break;
                 }
                 let take = l.thickness.min(rem);

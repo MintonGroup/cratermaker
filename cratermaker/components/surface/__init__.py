@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from rasterio.windows import Window
     from vtk import vtkUnstructuredGrid
 
-from cratermaker.bindings import montecarlo_bindings, surface_bindings
+from cratermaker.bindings import basicmoon_bindings, montecarlo_bindings, surface_bindings
 from cratermaker.components.surface._grid import (
     convert_legacy_grid_file,
     load_uxgrid,
@@ -926,7 +926,13 @@ class Surface(ComponentBase):
         iv = saved[interval] if interval < 0 else interval
         return store.load_ragged_interval(int(iv), names=names)
 
-    def apply_diffusion(self, kdiff: FloatLike | NDArray, track_regolith: bool = True) -> None:
+    def apply_diffusion(
+        self,
+        kdiff: FloatLike | NDArray,
+        track_regolith: bool = True,
+        model: str = "transport_length",
+        critical_slope_angle: FloatLike = basicmoon_bindings.DEFAULT_DIFFUSION_CRITICAL_SLOPE_ANGLE,
+    ) -> None:
         """
         Apply diffusion to the surface.
 
@@ -938,9 +944,23 @@ class Surface(ComponentBase):
             The value of kdiff must be greater than 0.0.
         track_regolith : bool, optional
             If True, add the diffusive elevation change to ``regolith_thickness``. Default is True.
+        model : {"transport_length", "linear"}, optional
+            The diffusion model. ``"transport_length"`` (the default) is transport-length hillslope diffusion (Davy and Lague,
+            2009 [#davy_fluvial_2009]_; Carretier et al., 2016 [#carretier_modelling_2016]_), in which part of the material
+            entering each face passes through it downslope, approaching the nonlinear flux law of Roering et al. (1999)
+            [#roering_evidence_1999]_ on steep slopes. ``"linear"`` is linear diffusion.
+        critical_slope_angle : float, optional
+            The critical slope angle (degrees) of the transport-length model. Default is 38.66.
 
+        References
+        ----------
+        .. [#davy_fluvial_2009] Davy, P., Lague, D., 2009. Fluvial erosion/transport equation of landscape evolution models revisited. Journal of Geophysical Research: Earth Surface 114. `doi:10.1029/2008JF001146 <https://doi.org/10.1029/2008JF001146>`_
+        .. [#carretier_modelling_2016] Carretier, S., Martinod, P., Reich, M., Godderis, Y., 2016. Modelling sediment clasts transport during landscape evolution. Earth Surface Dynamics 4, 237-251. `doi:10.5194/esurf-4-237-2016 <https://doi.org/10.5194/esurf-4-237-2016>`_
+        .. [#roering_evidence_1999] Roering, J.J., Kirchner, J.W., Dietrich, W.E., 1999. Evidence for nonlinear, diffusive sediment transport on hillslopes and implications for landscape morphology. Water Resources Research 35, 853-870. `doi:10.1029/1998WR900090 <https://doi.org/10.1029/1998WR900090>`_
         """
-        return self._full().apply_diffusion(kdiff, track_regolith=track_regolith)
+        return self._full().apply_diffusion(
+            kdiff, track_regolith=track_regolith, model=model, critical_slope_angle=critical_slope_angle
+        )
 
     def slope_collapse(self, critical_slope_angle: FloatLike = 40.0, track_regolith: bool = True) -> None:
         """

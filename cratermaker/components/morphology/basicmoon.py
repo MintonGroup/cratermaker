@@ -605,6 +605,8 @@ class BasicMoonMorphology(Morphology):
         deg_beta: FloatLike | None = None,
         deg_kd1: FloatLike | None = None,
         ejecta_soften_factor: FloatLike | None = None,
+        diffusion_model: str | None = None,
+        diffusion_critical_slope_angle: FloatLike | None = None,
         ray_model: str | None = None,
         ray_nmax: int | None = None,
         ray_npatt: int | None = None,
@@ -652,6 +654,12 @@ class BasicMoonMorphology(Morphology):
             Analytical equilibrium scaling exponents $(\eta, \gamma, \beta)$ in Minton et al. (2019) Eq. 32.
         deg_kd1 : float or None, optional
             Optional direct override for the small-crater degradation coefficient $K_{d,1}$.
+        ejecta_soften_factor : float, optional
+            Scaling factor for ejecta burial degradation ($k = \text{ejecta\_soften\_factor} \cdot t^2$).
+        diffusion_model : {"transport_length", "linear"}, optional
+            The model of the topographic diffusion that degrades the surface. Default is ``"transport_length"``.
+        diffusion_critical_slope_angle : float, optional
+            The critical slope angle (degrees) of the transport-length diffusion model. Default is ``38.66``.
         rng : cratermaker.Rng | None
             |rng|
         rng_seed : int, optional
@@ -682,6 +690,10 @@ class BasicMoonMorphology(Morphology):
         object.__setattr__(self, "_deg_beta", float(basicmoon_bindings.DEFAULT_DEG_BETA))
         object.__setattr__(self, "_deg_kd1", None)
         object.__setattr__(self, "_ejecta_soften_factor", float(basicmoon_bindings.DEFAULT_EJECTA_SOFTEN_FACTOR))
+        object.__setattr__(self, "_diffusion_model", "transport_length")
+        object.__setattr__(
+            self, "_diffusion_critical_slope_angle", float(basicmoon_bindings.DEFAULT_DIFFUSION_CRITICAL_SLOPE_ANGLE)
+        )
         object.__setattr__(self, "_ray_model", str(getattr(basicmoon_bindings, "DEFAULT_RAY_MODEL", "Blevins25")))
         object.__setattr__(self, "_ray_nmax", int(basicmoon_bindings.DEFAULT_RAY_NMAX))
         object.__setattr__(self, "_ray_npatt", int(basicmoon_bindings.DEFAULT_RAY_NPATT))
@@ -711,6 +723,8 @@ class BasicMoonMorphology(Morphology):
             ("deg_beta", deg_beta),
             ("deg_kd1", deg_kd1),
             ("ejecta_soften_factor", ejecta_soften_factor),
+            ("diffusion_model", diffusion_model),
+            ("diffusion_critical_slope_angle", diffusion_critical_slope_angle),
             ("ray_nmax", ray_nmax),
             ("ray_npatt", ray_npatt),
             ("ray_reduction", ray_reduction),
@@ -955,6 +969,8 @@ class BasicMoonMorphology(Morphology):
             ejecta_soften_factor=self.ejecta_soften_factor,
             ray_model=self.ray_model,
             scaling_mu=float(self.scaling.mu) if getattr(self.scaling, "mu", None) is not None else None,
+            diffusion_model=self.diffusion_model,
+            diffusion_critical_slope_angle=self.diffusion_critical_slope_angle,
         )
 
         _retry_depth = int(kwargs.pop("_volume_retry_depth", 0))
@@ -1536,7 +1552,12 @@ class BasicMoonMorphology(Morphology):
 
         *_, bin_indices = self._get_subpixel_degradation_cache()
         kdiff = basicmoon_bindings.expand_bin_kdiff(self.surface.n_face, bin_indices, self._Kdiff_bins)
-        self.surface.apply_diffusion(kdiff, track_regolith=self.regolith_sources["diffusion"])
+        self.surface.apply_diffusion(
+            kdiff,
+            track_regolith=self.regolith_sources["diffusion"],
+            model=self.diffusion_model,
+            critical_slope_angle=self.diffusion_critical_slope_angle,
+        )
         self._Kdiff_bins.fill(0.0)
         return
 
@@ -2171,6 +2192,62 @@ class BasicMoonMorphology(Morphology):
         if not (np.isfinite(val) and val >= 0.0):
             raise ValueError("ejecta_soften_factor must be finite and non-negative")
         self._ejecta_soften_factor = val
+
+    @parameter
+    def diffusion_model(self) -> str:
+        r"""
+        The model of the topographic diffusion that degrades the surface (ejecta burial and distal and subpixel degradation).
+
+        Supported options:
+
+        - ``"transport_length"`` (default): Transport-length hillslope diffusion (Davy and Lague, 2009 [#davy_fluvial_2009]_;
+          Carretier et al., 2016 [#carretier_modelling_2016]_), as in Landlab's ``TransportLengthHillslopeDiffuser``. Of the
+          material entering a face, a fraction $(S/S_c)^2$ passes through it downslope, where $S$ is the slope and $S_c$ the
+          critical slope (see ``diffusion_critical_slope_angle``). On gentle slopes this is linear diffusion, and on steady
+          slopes its flux approaches the nonlinear law $q = -K\nabla z / (1 - (|\nabla z|/S_c)^2)$ of Roering et al. (1999)
+          [#roering_evidence_1999]_.
+        - ``"linear"``: Linear diffusion, $q = -K\nabla z$.
+
+        References
+        ----------
+        .. [#davy_fluvial_2009] Davy, P., Lague, D., 2009. Fluvial erosion/transport equation of landscape evolution models revisited. Journal of Geophysical Research: Earth Surface 114. `doi:10.1029/2008JF001146 <https://doi.org/10.1029/2008JF001146>`_
+        .. [#carretier_modelling_2016] Carretier, S., Martinod, P., Reich, M., Godderis, Y., 2016. Modelling sediment clasts transport during landscape evolution. Earth Surface Dynamics 4, 237-251. `doi:10.5194/esurf-4-237-2016 <https://doi.org/10.5194/esurf-4-237-2016>`_
+        .. [#roering_evidence_1999] Roering, J.J., Kirchner, J.W., Dietrich, W.E., 1999. Evidence for nonlinear, diffusive sediment transport on hillslopes and implications for landscape morphology. Water Resources Research 35, 853-870. `doi:10.1029/1998WR900090 <https://doi.org/10.1029/1998WR900090>`_
+        """
+        return self._diffusion_model
+
+    @diffusion_model.setter
+    def diffusion_model(self, value: str) -> None:
+        if not isinstance(value, str):
+            raise TypeError("diffusion_model must be a string")
+        val = value.strip().lower()
+        if val not in ("transport_length", "linear"):
+            raise ValueError("diffusion_model must be 'transport_length' or 'linear'")
+        self._diffusion_model = val
+
+    @parameter
+    def diffusion_critical_slope_angle(self) -> float:
+        r"""
+        The critical slope angle $\arctan S_c$ (degrees) of the transport-length diffusion model.
+
+        The default, 38.66 degrees, is the value Xie (2026) [#xie_flux_2026]_ adopted for the nonlinear degradation of lunar
+        craters, from the impact experiments on granular slopes of Omura et al. (2021) [#omura_centroid_2021]_.
+
+        References
+        ----------
+        .. [#xie_flux_2026] Xie, M., 2026. The Flux of Large Impacts on the Moon Enhanced near the Beginning of the Copernican Period. The Planetary Science Journal 7, 49. `doi:10.3847/PSJ/ae40a9 <https://doi.org/10.3847/PSJ/ae40a9>`_
+        .. [#omura_centroid_2021] Omura, T., Takizawa, S., Katsuragi, H., 2021. Centroid migration on an impacted granular slope due to asymmetric ejecta deposition and landsliding. Monthly Notices of the Royal Astronomical Society 502, 293-299. `doi:10.1093/mnras/staa3982 <https://doi.org/10.1093/mnras/staa3982>`_
+        """
+        return self._diffusion_critical_slope_angle
+
+    @diffusion_critical_slope_angle.setter
+    def diffusion_critical_slope_angle(self, value: FloatLike) -> None:
+        if not isinstance(value, FloatLike) or isinstance(value, bool):
+            raise TypeError("diffusion_critical_slope_angle must be a numeric value")
+        val = float(value)
+        if not (0.0 < val < 90.0):
+            raise ValueError("diffusion_critical_slope_angle must be between 0 and 90 degrees")
+        self._diffusion_critical_slope_angle = val
 
     @parameter
     def ray_model(self) -> str:
