@@ -271,10 +271,12 @@ pub(super) fn transport_length_diffusion(
 
         let budget = &budget;
         let route = &route;
-        // The rate at which `face` passes material to the neighbor of its slot `k`
+        // The rate at which `face` passes material to the neighbor of its slot `k`. The fraction `route / routing_weight` is
+        // taken first: it is at most 1, while the material passing through divided by the routing weight overflows when the
+        // drops are subnormal.
         let share = |face: usize, k: usize| {
-            f64::from_bits(passed_out[face].load(Ordering::Relaxed)) / budget[face].routing_weight
-                * route[k]
+            f64::from_bits(passed_out[face].load(Ordering::Relaxed))
+                * (route[k] / budget[face].routing_weight)
         };
         // The rate at which material passing through its higher neighbors arrives at `face`
         let passed_in = |face: usize| -> f64 {
@@ -552,6 +554,42 @@ mod tests {
         assert!(
             gross_tl > gross_lin,
             "transport length {gross_tl} vs linear {gross_lin}"
+        );
+    }
+
+    #[test]
+    fn transport_length_is_finite_with_subnormal_relief() {
+        // A face of subnormal height above its neighbors, below a face that sends it material: its routing weight is
+        // subnormal, while the material it passes through is not.
+        let body_r = 1737.4e3;
+        let mesh = Mesh::new(4, body_r);
+        let high = 0usize;
+        let low = mesh
+            .grid
+            .edge_face_connectivity
+            .rows()
+            .into_iter()
+            .find_map(|e| match (e[0] as usize, e[1] as usize) {
+                (a, b) if a == high => Some(b),
+                (a, b) if b == high => Some(a),
+                _ => None,
+            })
+            .unwrap();
+        let mut elevation = Array1::<f64>::zeros(mesh.grid.n_face);
+        elevation[high] = 0.3;
+        elevation[low] = 5.0e-321;
+        let view = mesh.view(&elevation);
+        let kappa = Array1::from_elem(mesh.grid.n_face, 340.0);
+        let model = DiffusionModel::TransportLength {
+            critical_slope_angle: 38.66,
+        };
+        let (delta, _) =
+            apply_diffusion_with_transfers(kappa.view(), elevation.view(), &view, model).unwrap();
+        assert!(delta.iter().all(|d| d.is_finite()));
+        let (net, gross) = volume(&delta, &mesh.face_area);
+        assert!(
+            net.abs() < 1e-12 * gross,
+            "net volume {net} of gross {gross}"
         );
     }
 }
