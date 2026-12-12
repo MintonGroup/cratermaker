@@ -1248,6 +1248,8 @@ class surface_bindings:
     @staticmethod
     def load_grid_region(path: str | Path, name: str) -> dict[str, Any] | None: ...
     @staticmethod
+    def read_grid_region_sizes(path: str | Path, name: str) -> dict[str, int] | None: ...
+    @staticmethod
     def build_icosphere_voronoi(
         gridlevel: int,
         fill_value: int,

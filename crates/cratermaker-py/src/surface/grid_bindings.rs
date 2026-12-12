@@ -6,8 +6,8 @@ use cratermaker_core::surface::LocalSurfaceView;
 use cratermaker_core::surface::diffusion::DiffusionTopology;
 use cratermaker_core::surface::grid::{
     GridRegion, SurfaceGrid, read_grid_attrs as read_attrs_rs, read_grid_region as read_region_rs,
-    read_grid_store as read_store_rs, write_grid_region as write_region_rs,
-    write_grid_store as write_store_rs,
+    read_grid_region_sizes as read_region_sizes_rs, read_grid_store as read_store_rs,
+    write_grid_region as write_region_rs, write_grid_store as write_store_rs,
 };
 use cratermaker_core::surface::kdtree::SphericalKDTree;
 use numpy::ndarray::{Array1, Array2};
@@ -577,6 +577,27 @@ pub fn save_grid_region<'py>(
     };
     py.detach(|| write_region_rs(&path, name, &region))
         .map_err(to_py_err)
+}
+
+/// Read the sizes of a named region of `grid.zarr` as a dict (`n_face`, `n_node`, `n_edge`) from its array metadata,
+/// without reading its index arrays, or None if the store has no such region.
+#[pyfunction]
+pub fn read_grid_region_sizes<'py>(
+    py: Python<'py>,
+    path: PathBuf,
+    name: &str,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
+    let Some([n_face, n_node, n_edge]) = py
+        .detach(|| read_region_sizes_rs(&path, name))
+        .map_err(to_py_err)?
+    else {
+        return Ok(None);
+    };
+    let d = PyDict::new(py);
+    d.set_item("n_face", n_face)?;
+    d.set_item("n_node", n_node)?;
+    d.set_item("n_edge", n_edge)?;
+    Ok(Some(d))
 }
 
 /// Read a named region of `grid.zarr` as a dict (`face_indices`, `node_indices`, `edge_indices`, `attrs`), or None.

@@ -170,14 +170,14 @@ def _dir_size_mb(path: Path) -> float:
 def _print_mesh_info(grid_store: Path) -> None:
     """Print the face and node counts of a ``grid.zarr`` store, split into local region and superdomain if it has one.
 
-    Only the store's metadata and the local region's index arrays are read, so the surface itself is never built.
+    Only array metadata is read, so this is fast even for very large meshes.
     """
     from cratermaker.bindings import surface_bindings
     from cratermaker.components.surface.hireslocal import _LOCAL_REGION_NAME
 
     try:
         attrs = surface_bindings.read_grid_attrs(grid_store)
-        region = surface_bindings.load_grid_region(grid_store, _LOCAL_REGION_NAME)
+        region = surface_bindings.read_grid_region_sizes(grid_store, _LOCAL_REGION_NAME)
     except Exception as e:  # noqa: BLE001 - a damaged store should not stop the rest of the report
         print(f"  Mesh       : unreadable ({e})")
         return
@@ -185,8 +185,8 @@ def _print_mesh_info(grid_store: Path) -> None:
     n_node = int(attrs["n_node"])
     print(f"  Mesh       : {n_face:,} faces, {n_node:,} nodes")
     if region is not None:
-        n_local_face = len(region["face_indices"])
-        n_local_node = len(region["node_indices"])
+        n_local_face = region["n_face"]
+        n_local_node = region["n_node"]
         print(f"    Local      : {n_local_face:,} faces, {n_local_node:,} nodes")
         print(f"    Superdomain: {n_face - n_local_face:,} faces, {n_node - n_local_node:,} nodes")
 
