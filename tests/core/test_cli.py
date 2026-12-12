@@ -30,6 +30,8 @@ def test_cli_info_and_plot(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "Zarr v3" in out
     assert "Parquet" in out
+    assert f"Mesh       : {sim.surface.n_face:,} faces, {sim.surface.n_node:,} nodes" in out
+    assert "Superdomain" not in out
 
     out_png = tmp_path / "cli_plot.png"
     rc_plot = cli_main(["plot", str(simdir), "--no-show", "-o", str(out_png)])
@@ -44,6 +46,61 @@ def test_cli_info_and_plot(tmp_path, capsys):
     with pytest.raises(SystemExit) as exc:
         cli_main(["--version"])
     assert exc.value.code == 0
+
+
+def test_cli_info_hireslocal_mesh_counts(tmp_path, capsys):
+    simdir = tmp_path / "hireslocal_sim"
+    sim = Simulation(
+        surface="hireslocal",
+        sim_dir=simdir,
+        resolution=10e3,
+        local_radius=250e3,
+        overwrite=True,
+        save_actions=[],
+        quiet=True,
+        seed=7,
+    )
+    surface = sim.surface
+    n_local_face = surface.local.n_face
+    n_local_node = surface.local.n_node
+
+    rc = cli_main(["info", str(simdir)])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert f"Mesh       : {surface.n_face:,} faces, {surface.n_node:,} nodes" in out
+    assert f"Local      : {n_local_face:,} faces, {n_local_node:,} nodes" in out
+    assert f"Superdomain: {surface.n_face - n_local_face:,} faces, {surface.n_node - n_local_node:,} nodes" in out
+
+
+def test_cli_info_datasurface_dem_files(tmp_path, capsys):
+    # The DEM file lists come from the configuration file alone, so no DEM needs to be read to report them
+    import yaml
+
+    simdir = tmp_path / "datasurface_sim"
+    simdir.mkdir()
+    local_dems = ["https://example.com/local_a.xml", "https://example.com/local_b.xml"]
+    superdomain_dem = "https://example.com/superdomain.xml"
+    cfg = {
+        "target": "Moon",
+        "surface": "datasurface",
+        "surface_config": {
+            "local_radius": 20000.0,
+            "dem_file_list": local_dems,
+            "superdomain_dem_file": superdomain_dem,
+        },
+    }
+    (simdir / "cratermaker.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+    rc = cli_main(["info", str(simdir)])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "Local DEM  : 2 file(s)" in out
+    for dem in [*local_dems, superdomain_dem]:
+        assert f"    {dem}\n" in out
+    assert "Superdomain DEM:" in out
+    # The file lists are reported on their own lines, not repeated in the surface configuration
+    surface_line = next(line for line in out.splitlines() if line.startswith("  Surface    :"))
+    assert "dem_file" not in surface_line
 
 
 def test_cli_migrate_on_temporary_directory(tmp_path, capsys):
