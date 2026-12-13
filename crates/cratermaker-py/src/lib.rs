@@ -322,7 +322,7 @@ mod cratermaker {
         use crate::surface::grid_bindings::{
             PySurfaceGridHandle, build_surface_grid, build_surface_grid_with_handle,
             load_grid_region, load_surface_grid, load_surface_grid_with_handle, read_grid_attrs,
-            save_grid_region, save_grid_store,
+            read_grid_region_sizes, save_grid_region, save_grid_store,
         };
         #[pymodule_export]
         use crate::surface::meshgen_bindings::{

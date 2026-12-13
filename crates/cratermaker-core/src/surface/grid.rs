@@ -844,6 +844,26 @@ pub fn read_grid_region(path: &Path, name: &str) -> Result<Option<GridRegion>> {
     }))
 }
 
+/// Read the face, node, and edge counts of the region `name` of `grid.zarr` from its array metadata, without reading the
+/// index arrays, or `None` if the store has no such region.
+pub fn read_grid_region_sizes(path: &Path, name: &str) -> Result<Option<[usize; 3]>> {
+    if !path.join("regions").join(name).join("zarr.json").exists() {
+        return Ok(None);
+    }
+    let store = open_store(path)?;
+    let mut sizes = [0usize; 3];
+    for (size, var) in sizes
+        .iter_mut()
+        .zip(["face_indices", "node_indices", "edge_indices"])
+    {
+        *size = array_shape(&store, &format!("/regions/{name}/{var}"))?
+            .first()
+            .copied()
+            .unwrap_or(0);
+    }
+    Ok(Some(sizes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1008,6 +1028,7 @@ mod tests {
         assert_eq!(t.face_node_connectivity, fnc);
 
         assert!(read_grid_region(&path, "local").unwrap().is_none());
+        assert!(read_grid_region_sizes(&path, "local").unwrap().is_none());
         let mut rattrs = serde_json::Map::new();
         rattrs.insert("region_radius".into(), 1.5.into());
         let region = GridRegion {
@@ -1018,6 +1039,10 @@ mod tests {
         };
         write_grid_region(&path, "local", &region).unwrap();
         assert_eq!(read_grid_region(&path, "local").unwrap().unwrap(), region);
+        assert_eq!(
+            read_grid_region_sizes(&path, "local").unwrap(),
+            Some([2, 3, 1])
+        );
 
         // Rewriting the store replaces it (regions included)
         write_grid_store(&path, lon.view(), lat.view(), fnc.view(), &attrs).unwrap();

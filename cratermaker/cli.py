@@ -167,6 +167,30 @@ def _dir_size_mb(path: Path) -> float:
     return sum(p.stat().st_size for p in path.rglob("*") if p.is_file()) / 1e6
 
 
+def _print_mesh_info(grid_store: Path) -> None:
+    """Print the face and node counts of a ``grid.zarr`` store, split into local region and superdomain if it has one.
+
+    Only array metadata is read, so this is fast even for very large meshes.
+    """
+    from cratermaker.bindings import surface_bindings
+    from cratermaker.components.surface.hireslocal import _LOCAL_REGION_NAME
+
+    try:
+        attrs = surface_bindings.read_grid_attrs(grid_store)
+        region = surface_bindings.read_grid_region_sizes(grid_store, _LOCAL_REGION_NAME)
+    except Exception as e:  # noqa: BLE001 - a damaged store should not stop the rest of the report
+        print(f"  Mesh       : unreadable ({e})")
+        return
+    n_face = int(attrs["n_face"])
+    n_node = int(attrs["n_node"])
+    print(f"  Mesh       : {n_face:,} faces, {n_node:,} nodes")
+    if region is not None:
+        n_local_face = region["n_face"]
+        n_local_node = region["n_node"]
+        print(f"    Local      : {n_local_face:,} faces, {n_local_node:,} nodes")
+        print(f"    Superdomain: {n_face - n_local_face:,} faces, {n_node - n_local_node:,} nodes")
+
+
 def _cmd_info(args: argparse.Namespace) -> int:
     import json
 
@@ -179,16 +203,32 @@ def _cmd_info(args: argparse.Namespace) -> int:
 
     print(f"Simulation: {simdir}")
     cfg_file = simdir / "cratermaker.yaml"
+    cfg: dict = {}
     if cfg_file.exists():
         with cfg_file.open(encoding="utf-8") as f:
             cfg = yaml.safe_load(f) or {}
+        # The DEM file lists can be long, so they are reported on their own lines below instead of in the config dict
+        surface_config = dict(cfg.get("surface_config") or {})
+        dem_file_list = surface_config.pop("dem_file_list", None)
+        superdomain_dem_file = surface_config.pop("superdomain_dem_file", None)
         print(f"  Target     : {cfg.get('target', 'unknown')}")
-        print(f"  Surface    : {cfg.get('surface', 'unknown')} ({cfg.get('surface_config', {})})")
+        print(f"  Surface    : {cfg.get('surface', 'unknown')} ({surface_config})")
+        if dem_file_list is not None:
+            if isinstance(dem_file_list, (str, Path)):
+                dem_file_list = [dem_file_list]
+            print(f"  Local DEM  : {len(dem_file_list)} file(s)")
+            for dem_file in dem_file_list:
+                print(f"    {dem_file}")
+        if superdomain_dem_file is not None:
+            print("  Superdomain DEM:")
+            print(f"    {superdomain_dem_file}")
         print(f"  Morphology : {cfg.get('morphology', 'unknown')}")
         print(f"  Interval   : {cfg.get('interval', 'unknown')} (elapsed={cfg.get('elapsed_time')} My, time={cfg.get('time')} My BP)")
 
     data_dir = simdir / "data"
     sdir = data_dir if (data_dir / "surface.zarr").exists() or (data_dir / "grid.zarr").exists() else (simdir / "surface")
+    if (sdir / "grid.zarr").exists():
+        _print_mesh_info(sdir / "grid.zarr")
     if sdir.is_dir():
         zarr_idx = sdir / "surface.zarr" / "cratermaker_index.json"
         if zarr_idx.exists():
