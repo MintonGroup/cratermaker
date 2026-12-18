@@ -11,6 +11,7 @@ import yaml
 from numpy.typing import ArrayLike
 
 from cratermaker.components.counting import Counting
+from cratermaker.components.counting._storage import _CraterTable
 from cratermaker.components.crater import Crater
 from cratermaker.components.morphology import Morphology
 from cratermaker.components.production import Production, _protected_zone_mask
@@ -1635,6 +1636,9 @@ class Simulation(_SimPlottingMixin, _SimViewer3DMixin, CratermakerBase):
         if emplace and cnt is not None:
             cnt._has_superdomain_tags = bool(new_has_super)
             if emplaced_batch is not None and len(emplaced_batch) > 0:
+                if isinstance(cnt._pending_emplaced_batch, _CraterTable):
+                    # Saved craters that were loaded and not made into Crater objects come first in the list
+                    cnt._materialize_pending_emplaced()
                 if cnt._emplaced:
                     cnt._emplaced.extend(emplaced_batch.materialize(morph, cnt._observed))
                 elif cnt._pending_emplaced_batch is not None:

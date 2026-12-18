@@ -21,6 +21,45 @@ _OBS_DIAMETER_COLS = [
     "measured_semimajor_axis",
 ]
 _EMP_DIAMETER_COLS = ["radius", "diameter", "semimajor_axis", "longitude", "latitude"]
+_TIME_VARIABLE_PREFIX = "interval_"
+"""Prefix of the time variables of an interval (``interval_time``, ``interval_elapsed_time``, ...) in crater datasets and data
+frames, which keeps them apart from the crater columns of the same name (such as the ``time`` of each crater)."""
+
+
+class _CraterTable:
+    """
+    Saved craters held as the columns they were read in, made into Crater objects only when they are needed.
+
+    It stands in for the native emplaced batch in ``Counting._pending_emplaced_batch`` after a load, with the same methods.
+    """
+
+    def __init__(self, ids: np.ndarray, columns: dict[str, Any]) -> None:
+        self._ids = np.ascontiguousarray(ids, dtype=np.uint64)
+        self._columns = columns
+
+    def __len__(self) -> int:
+        return len(self._ids)
+
+    def __bool__(self) -> bool:
+        return len(self._ids) > 0
+
+    def ids(self) -> np.ndarray:
+        return self._ids
+
+    def table(self) -> tuple[np.ndarray, dict[str, Any]]:
+        return self._ids, self._columns
+
+    def diameters_lons_lats(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        cols = self._columns
+        d = _CountingStorageMixin._extract_diameters_from_columns(cols, use_measured_properties=False)
+        return d, np.asarray(cols["longitude"], dtype=np.float64), np.asarray(cols["latitude"], dtype=np.float64)
+
+    def materialize(self, morphology: Any, reuse_observed: dict | None = None) -> list[Crater]:
+        crater_cls = morphology.Crater if morphology is not None else Crater
+        craters = crater_cls.from_columns(self._ids, self._columns)
+        if reuse_observed:
+            craters = [reuse_observed.get(c.id, c) for c in craters]
+        return craters
 
 
 class _CountingStorageMixin:
@@ -116,7 +155,7 @@ class _CountingStorageMixin:
             data_vars[name] = (("interval", "id"), arr[np.newaxis, :])
         if time_vars:
             for tk, tv in time_vars.items():
-                data_vars[tk] = (("interval",), np.array([tv], dtype=np.float64))
+                data_vars[_TIME_VARIABLE_PREFIX + tk] = (("interval",), np.array([tv], dtype=np.float64))
         return xr.Dataset(
             data_vars=data_vars,
             coords={
@@ -176,16 +215,71 @@ class _CountingStorageMixin:
         self._observed.clear()
         self._emplaced = []
         object.__setattr__(self, "_pending_emplaced_batch", None)
-        observed, emplaced = self.read_saved_output(interval=interval)
-        if observed:
-            obs_iv = observed.interval.values[-1]
-            obs_list = self.Crater.from_xarray(observed, interval=obs_iv)
-            for crater in obs_list:
+        if not self._has_parquet_store():
+            observed, emplaced = self.read_saved_output(interval=interval)
+            if observed:
+                obs_iv = observed.interval.values[-1]
+                for crater in self.Crater.from_xarray(observed, interval=obs_iv):
+                    self._observed[crater.id] = crater
+            if emplaced:
+                emp_iv = emplaced.interval.values[-1]
+                self._emplaced = self.Crater.from_xarray(emplaced, interval=emp_iv)
+            return
+
+        store = self._get_counting_store(create=False)
+        obs_ivs, emp_ivs = store.get_saved_interval_numbers()
+        obs_iv = self._resolve_saved_interval(obs_ivs, interval)
+        if obs_iv is not None:
+            ids, cols = store.load_observed(obs_iv)
+            for crater in self.Crater.from_columns(ids, cols):
                 self._observed[crater.id] = crater
-        if emplaced:
-            emp_iv = emplaced.interval.values[-1]
-            self._emplaced = self.Crater.from_xarray(emplaced, interval=emp_iv)
+        # The emplaced craters are only made into Crater objects when Counting.emplaced is first used
+        emp_iv = self._resolve_saved_interval(emp_ivs, interval)
+        if emp_iv is not None:
+            ids, cols = store.load_emplaced(emp_iv)
+            if len(ids) > 0:
+                object.__setattr__(self, "_pending_emplaced_batch", _CraterTable(ids, cols))
         return
+
+    @staticmethod
+    def _resolve_saved_interval(saved: list[int], interval: int | None) -> int | None:
+        """The saved interval that `interval` names (an index when negative, the last when None), or None if not saved."""
+        if not saved:
+            return None
+        if interval is None:
+            return int(saved[-1])
+        if interval < 0:
+            return int(saved[interval]) if -len(saved) <= interval else None
+        return int(interval) if interval in saved else None
+
+    def _read_saved_craters(self, crater_type: Literal["observed", "emplaced"], interval: int | None) -> list[Crater]:
+        """
+        Read the saved craters of one type and interval as Crater objects.
+
+        Parameters
+        ----------
+        crater_type : {"observed", "emplaced"}
+            Which craters to read.
+        interval : int or None
+            The interval (an index when negative, the last saved when None).
+
+        Returns
+        -------
+        list[Crater]
+            The craters, empty if none were saved for the interval.
+        """
+        if not self._has_parquet_store():
+            observed, emplaced = self.read_saved_output(interval=-1 if interval is None else interval)
+            ds = observed if crater_type == "observed" else emplaced
+            return self.Crater.from_xarray(ds) if ds else []
+        store = self._get_counting_store(create=False)
+        obs_ivs, emp_ivs = store.get_saved_interval_numbers()
+        iv = self._resolve_saved_interval(obs_ivs if crater_type == "observed" else emp_ivs, interval)
+        if iv is None:
+            return []
+        loader = store.load_observed if crater_type == "observed" else store.load_emplaced
+        ids, cols = loader(iv)
+        return self.Crater.from_columns(ids, cols)
 
     @staticmethod
     def to_xarray(craters: dict[int, Crater] | list[Crater]) -> xr.Dataset:
@@ -258,6 +352,95 @@ class _CountingStorageMixin:
             coords={"id": (("id",), ids, {"long_name": _TALLY_LONG_NAME})},
         )
 
+    def to_dataframe(
+        self,
+        crater_type: Literal["observed", "emplaced"] = "observed",
+        interval: int | None = None,
+        columns: list[str] | None = None,
+        backend: Literal["pandas", "polars", "pyarrow"] = "pandas",
+    ) -> Any:
+        """
+        Read the saved craters into a data frame, one row per crater and interval.
+
+        The rows are read straight from the Parquet store, without making Crater objects. Each row has the ``id`` of the
+        crater, the ``interval`` it was saved in, the crater columns, and the time variables of the interval prefixed with
+        ``interval_`` (``interval_time``, ``interval_elapsed_time``, ...) so that they are not confused with the ``time`` of
+        each crater. Observed craters are the craters on the surface at the end of each interval; emplaced craters are those
+        made during it, so the emplaced craters of all intervals together are the whole catalog of the simulation. Missing
+        values are null.
+
+        Parameters
+        ----------
+        crater_type : {"observed", "emplaced"}, default="observed"
+            Which craters to read.
+        interval : int, optional
+            The interval to read: its number, or an index into the saved intervals when negative. If None, all saved
+            intervals are read, one after another.
+        columns : list[str], optional
+            The crater columns to read. If None, all are read. The ``id``, ``interval`` and time variable columns are always
+            included.
+        backend : {"pandas", "polars", "pyarrow"}, default="pandas"
+            The type of data frame to return: a `pandas.DataFrame`, a `polars.DataFrame` (polars must be installed) or a
+            `pyarrow.Table`.
+
+        Returns
+        -------
+        pandas.DataFrame, polars.DataFrame or pyarrow.Table
+            The craters. It has no rows if none were saved for the interval.
+
+        Examples
+        --------
+        .. code-block:: python
+
+            sim = cratermaker.Simulation.load("my_simulation")
+            catalog = sim.counting.to_dataframe("emplaced")
+            surface_now = sim.counting.to_dataframe("observed", interval=-1, backend="polars")
+        """
+        import pyarrow as pa
+
+        if crater_type not in ("observed", "emplaced"):
+            raise ValueError("crater_type must be 'observed' or 'emplaced'.")
+        if backend not in ("pandas", "polars", "pyarrow"):
+            raise ValueError("backend must be 'pandas', 'polars' or 'pyarrow'.")
+        if not self._has_parquet_store():
+            raise FileNotFoundError(f"No saved craters were found in {self.parquet_store_path}.")
+
+        store = self._get_counting_store(create=False)
+        obs_ivs, emp_ivs = store.get_saved_interval_numbers()
+        saved = obs_ivs if crater_type == "observed" else emp_ivs
+        if interval is None:
+            intervals = [int(iv) for iv in saved]
+        else:
+            iv = self._resolve_saved_interval(saved, interval)
+            intervals = [] if iv is None else [iv]
+        loader = store.load_observed if crater_type == "observed" else store.load_emplaced
+        time_vars = store.get_time_variables(interval=None)
+
+        tables = []
+        for iv in intervals:
+            ids, cols = loader(iv, columns=columns)
+            n = len(ids)
+            data = {"id": pa.array(ids, type=pa.uint64()), "interval": pa.array(np.full(n, iv, dtype=np.int64))}
+            for name, val in sorted(time_vars.get(iv, {}).items()):
+                data[_TIME_VARIABLE_PREFIX + name] = pa.array(np.full(n, val, dtype=np.float64))
+            for name, vals in cols.items():
+                data[name] = pa.array(vals, from_pandas=True)
+            tables.append(pa.table(data))
+        if tables:
+            table = pa.concat_tables(tables, promote_options="default")
+        else:
+            table = pa.table({"id": pa.array([], type=pa.uint64()), "interval": pa.array([], type=pa.int64())})
+
+        if backend == "pyarrow":
+            return table
+        if backend == "polars":
+            try:
+                import polars as pl
+            except ImportError as e:
+                raise ImportError("backend='polars' needs polars, which can be installed with 'pip install polars'.") from e
+            return pl.from_arrow(table)
+        return table.to_pandas()
+
     def save(
         self,
         crater_type: Literal["observed", "emplaced", "both"] = "both",
@@ -287,6 +470,8 @@ class _CountingStorageMixin:
         self.remove_complex_data()
 
         obs_src = self.observed if (crater_type in ("observed", "both") and self.observed) else None
+        if isinstance(self._pending_emplaced_batch, _CraterTable):
+            self._materialize_pending_emplaced()
         pending_emp = self._pending_emplaced_batch
         if crater_type in ("emplaced", "both"):
             if pending_emp is not None and not self._emplaced:

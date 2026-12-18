@@ -221,14 +221,15 @@ class _CountingPlotMixin:
                 trigger_read = True
 
             if trigger_read:
-                observed_ds, emplaced_ds = self.read_saved_output(interval=interval)
-                if observed is None and observed_ds:
-                    interval = observed_ds.interval.values[-1]
-                    observed = self.Crater.from_xarray(observed_ds, interval=interval)
-                if emplaced is None and emplaced_ds:
-                    emplaced_interval = emplaced_ds.interval.values[-1]
-                    if emplaced_interval == interval:
-                        emplaced = self.Crater.from_xarray(emplaced_ds, interval=interval)
+                if observed is None:
+                    obs_iv = self._resolve_saved_interval(observed_intervals or [], interval)
+                    if obs_iv is not None:
+                        interval = obs_iv
+                        observed = self._read_saved_craters("observed", obs_iv) or None
+                if emplaced is None:
+                    emp_iv = self._resolve_saved_interval(emplaced_intervals or [], interval)
+                    if emp_iv is not None and emp_iv == interval:
+                        emplaced = self._read_saved_craters("emplaced", emp_iv) or None
             if filename is None:
                 filename = self.plot_dir / f"{file_prefix}{interval:06d}.{self.surface.output_image_file_extension}"
         else:
@@ -836,15 +837,8 @@ class _CountingPlotMixin:
                 observed = list(self.observed.values()) or None
                 emplaced = self.emplaced or None
             else:
-                observed, emplaced = self.read_saved_output(interval=interval)
-                if observed is not None and len(observed) > 0:
-                    observed = self.Crater.from_xarray(observed)
-                else:
-                    observed = None
-                if emplaced is not None and len(emplaced) > 0:
-                    emplaced = self.Crater.from_xarray(emplaced)
-                else:
-                    emplaced = None
+                observed = self._read_saved_craters("observed", interval) or None
+                emplaced = self._read_saved_craters("emplaced", interval) or None
             if crater_type == "both":
                 craterlistlist = [observed, emplaced]
                 namelist = ["observed", "emplaced"]

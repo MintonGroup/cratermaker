@@ -15,6 +15,7 @@ import xarray as xr
 
 from cratermaker.bindings import counting_bindings, surface_bindings
 from cratermaker.components.counting import Counting
+from cratermaker.components.counting._storage import _TIME_VARIABLE_PREFIX
 from cratermaker.components.surface import _STATIC_VAR_NAMES
 from cratermaker.components.surface._grid import convert_legacy_grid_file
 from cratermaker.utils.general_utils import default_netcdf_engine
@@ -299,7 +300,7 @@ def _read_legacy_counting_nc(path: Path) -> tuple[tuple[np.ndarray, dict[str, An
         tvars: dict[str, float] = {}
         for name in ds.data_vars:
             if ds[name].dims == ("interval",):
-                tvars[name] = float(np.asarray(ds[name].values).ravel()[0])
+                tvars[name.removeprefix(_TIME_VARIABLE_PREFIX)] = float(np.asarray(ds[name].values).ravel()[0])
         tbl = Counting._xarray_to_table(ds)
     return tbl, tvars
 
