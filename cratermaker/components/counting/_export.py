@@ -106,7 +106,7 @@ class _CountingExportMixin:
                         **kwargs,
                     )
                     continue
-                craters = self.Crater.from_xarray(ds_iv, interval=iv) if ds_iv is not None else []
+                craters = self._read_saved_craters(c_type, int(iv)) if ds_iv is not None else []
                 if driver.upper() in ["VTK", "VTP"] and ds_iv is not None:
                     self.to_vtk_file(
                         craters=craters,
@@ -510,17 +510,9 @@ class _CountingExportMixin:
                 else:
                     craters = self.emplaced
             else:
-                observed, emplaced = self.read_saved_output(interval=interval)
-                if crater_type == "observed":
-                    if observed is None or len(observed) == 0:
-                        return None
-                    interval = observed.interval.values[-1]
-                    craters = self.Crater.from_xarray(observed, interval=interval)
-                else:
-                    if emplaced is None or len(emplaced) == 0:
-                        return None
-                    interval = emplaced.interval.values[-1]
-                    craters = self.Crater.from_xarray(emplaced, interval=interval)
+                craters = self._read_saved_craters(crater_type, interval)
+                if not craters:
+                    return None
             if craters is None:
                 return None
 

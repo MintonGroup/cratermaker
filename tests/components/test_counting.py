@@ -333,6 +333,59 @@ class TestCounting(unittest.TestCase):
 
 
 class TestCountingParquetStore(unittest.TestCase):
+    def test_load_from_columns_and_to_dataframe(self):
+        """A reloaded simulation has the saved craters exactly, emplaced ones made lazily, and to_dataframe reads the store."""
+        import numpy as np
+
+        from cratermaker import Simulation
+        from cratermaker.components.counting._storage import _CraterTable
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as simdir:
+            sim = Simulation(
+                sim_dir=simdir,
+                grid_level=4,
+                morphology="basicmoon",
+                seed=123,
+                save_actions=None,
+                save_observed=True,
+                save_emplaced=True,
+                overwrite=True,
+            )
+            sim.run(age=4100.0, n_intervals=3)
+            observed_before = {cid: c.as_dict(skip_complex_data=True) for cid, c in sim.counting.observed.items()}
+            emplaced_before = {c.id: c.as_dict(skip_complex_data=True) for c in sim.counting.emplaced}
+            self.assertGreater(len(observed_before), 0)
+            self.assertGreater(len(emplaced_before), 0)
+
+            loaded = Simulation.load(simdir)
+            cnt = loaded.counting
+            self.assertIsInstance(cnt._pending_emplaced_batch, _CraterTable)
+            self.assertEqual(cnt.n_emplaced, len(emplaced_before))
+            self.assertEqual(cnt.get_diameters("emplaced", cumulative_emplaced=False).size, len(emplaced_before))
+            self.assertIsInstance(cnt._pending_emplaced_batch, _CraterTable)
+            self.assertEqual({cid: c.as_dict(skip_complex_data=True) for cid, c in cnt.observed.items()}, observed_before)
+            self.assertEqual({c.id: c.as_dict(skip_complex_data=True) for c in cnt.emplaced}, emplaced_before)
+            self.assertIsNone(cnt._pending_emplaced_batch)
+            self.assertTrue(all(c.morphology is loaded.morphology for c in cnt.emplaced))
+            # Each crater keeps its own time, which is not the time of the interval it was saved in
+            interval_time = float(cnt.get_time_variables()[0]["time"].values[-1])
+            self.assertTrue(any(c.time != interval_time for c in cnt.emplaced))
+
+            _, emp_ivs = cnt.get_saved_interval_numbers()
+            catalog = cnt.to_dataframe("emplaced")
+            self.assertEqual(sorted(catalog["interval"].unique().tolist()), emp_ivs)
+            last = catalog[catalog["interval"] == emp_ivs[-1]]
+            self.assertEqual(len(last), len(emplaced_before))
+            np.testing.assert_array_equal(last["time"].to_numpy(), [emplaced_before[cid]["time"] for cid in last["id"]])
+            self.assertTrue((last["interval_time"] == interval_time).all())
+
+            surface_now = cnt.to_dataframe("observed", interval=-1, columns=["diameter"], backend="pyarrow")
+            self.assertEqual(surface_now.num_rows, len(observed_before))
+            self.assertEqual(set(surface_now.column("id").to_pylist()), set(observed_before))
+            self.assertIn("diameter", surface_now.column_names)
+            self.assertNotIn("rim_height", surface_now.column_names)
+            self.assertEqual(len(cnt.to_dataframe("observed", interval=10_000)), 0)
+
     def test_parquet_save_load_and_migrate(self):
         """Counting saves to sharded Parquet, reloads exact Crater objects, and migrates legacy NetCDF counting files."""
         import shutil
