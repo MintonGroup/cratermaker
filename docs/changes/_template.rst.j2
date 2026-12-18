@@ -1,0 +1,17 @@
+{% if versiondata.version == "unreleased" %}{% set title = "Unreleased" %}{% else %}{% set title = ":release:`v" ~ versiondata.version ~ "`" %}{% endif %}
+.. _whats-new.{{ versiondata.version }}:
+
+{{ title }}
+{{ "-" * (title | length) }}
+{% for section, _ in sections.items() %}
+{% for category, val in definitions.items() if category in sections[section] %}
+
+{{ definitions[category]['name'] }}
+{{ "~" * (definitions[category]['name'] | length) }}
+{% for text, values in sections[section][category].items() %}
+- {{ text | indent(2) }}
+{% endfor %}
+{% endfor %}
+{% endfor %}
+{# A blank line after the last entry keeps it apart from the heading of the previous release in whats-new.rst #}
+{{ "\n" }}

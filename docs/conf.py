@@ -27,6 +27,31 @@ pyvista.OFF_SCREEN = True
 os.environ["PYVISTA_BUILDING_GALLERY"] = "true"
 
 sys.path.insert(0, str(Path("_exts").resolve()))
+
+
+# The changes since the last release are fragments in docs/changes (see docs/changes/README.rst). Render them with
+# towncrier into _generated/unreleased.rst, which whats-new.rst includes, so the docs show them before the release.
+def _write_unreleased_changes():
+    import subprocess
+
+    out = Path(__file__).parent / "_generated" / "unreleased.rst"
+    out.parent.mkdir(exist_ok=True)
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "towncrier", "build", "--draft", "--version", "unreleased"],
+            cwd=Path(__file__).parent.parent,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        text = result.stdout
+    except (OSError, subprocess.CalledProcessError):
+        text = ""
+    out.write_text(text)
+
+
+_write_unreleased_changes()
+
 extensions = [
     "sphinx.ext.autodoc",
     "sphinx.ext.autosummary",
@@ -62,7 +87,16 @@ templates_path = ["_templates"]
 
 # List of patterns, relative to source directory, that match files and
 # directories to ignore when looking for source files.
-exclude_patterns = ["_build", "_prerendered", "Thumbs.db", ".DS_Store", "**.ipynb_checkpoints", "download.rst"]  # download.rst disabled until installer code signing is set up
+exclude_patterns = [
+    "_build",
+    "_generated",  # unreleased.rst is included by whats-new.rst, not a page of its own
+    "changes",  # changelog fragments, rendered through _generated/unreleased.rst
+    "_prerendered",
+    "Thumbs.db",
+    ".DS_Store",
+    "**.ipynb_checkpoints",
+    "download.rst",  # disabled until installer code signing is set up
+]
 
 
 # The name of the Pygments (syntax highlighting) style to use.

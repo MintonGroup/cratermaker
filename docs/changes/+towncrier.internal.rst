@@ -1,0 +1,1 @@
+Changes are now recorded as fragments in ``docs/changes/`` (one file per change) instead of edits to ``docs/whats-new.rst``, so that pull requests no longer conflict over the changelog. ``towncrier build`` collects them at a release, and the documentation shows them under "Unreleased" until then. See :ref:`contributing-changelog`. :issue:`210` `David Minton`_

@@ -67,6 +67,7 @@
 !/docs/Makefile
 !/docs/**/*.py
 !/docs/**/*.rst
+!/docs/changes/_template.rst.j2
 !/docs/**/*.css
 !/docs/**/*.js
 !/docs/**/*.csv
@@ -104,6 +105,7 @@
 
 # Documentation build output
 /docs/_build/
+/docs/_generated/
 /docs/auto_examples/
 /docs/api/generated/
 /docs/savefig/

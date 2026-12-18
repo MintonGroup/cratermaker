@@ -62,6 +62,7 @@ docs = [
     'sphinx-inline-tabs',
     'sphinx-gallery',
     'sphinxcontrib-video',
+    'towncrier',
     'ipython',
     'ipykernel',
     'ipywidgets',
@@ -238,3 +239,47 @@ filterwarnings = [
     "ignore:This cannot be guaranteed.*concave polygons:UserWarning",
     "ignore:.*utcfromtimestamp.*:DeprecationWarning",
 ]
+
+# Changelog fragments: each pull request adds a file docs/changes/+<short-name>.<type>.rst instead of editing
+# docs/whats-new.rst, so that pull requests never conflict over the changelog. `towncrier build --version X.Y.Z-alpha`
+# collects them into docs/whats-new.rst at release time (see docs/contributing/index.rst).
+[tool.towncrier]
+directory = "docs/changes"
+filename = "docs/whats-new.rst"
+start_string = ".. towncrier release notes start\n"
+template = "docs/changes/_template.rst.j2"
+title_format = ""
+underlines = ["-", "~"]
+wrap = false
+all_bullets = true
+ignore = ["README.rst", "_template.rst.j2"]
+
+[[tool.towncrier.type]]
+directory = "feature"
+name = "New Features"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "breaking"
+name = "Breaking Changes"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "bugfix"
+name = "Bug Fixes"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "performance"
+name = "Performance"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "doc"
+name = "Documentation"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "internal"
+name = "Internal Changes"
+showcontent = true
