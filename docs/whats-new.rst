@@ -3,6 +3,10 @@
 What's New
 ==========
 
+.. include:: _generated/unreleased.rst
+
+.. towncrier release notes start
+
 :release:`v2026.12.2-alpha`
 ---------------------------
 

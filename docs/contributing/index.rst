@@ -96,7 +96,31 @@ Before opening a pull request against ``main``:
 
 3. **Type stubs match compiled bindings**: If you added, renamed, or removed any PyO3 functions, classes, or constants in ``crates/cratermaker-py/``, update ``cratermaker/bindings.pyi`` to match.
 4. **Gallery pre-render cache is up to date**: If you modified any script under ``examples/``, run ``make -C docs prerender`` and verify ``python docs/_exts/gallery_prerender.py --check`` exits cleanly.
-5. **Release notes**: Summarize user-visible bug fixes, API additions, or performance improvements under the active development section of ``docs/whats-new.rst``.
+5. **Release notes**: Describe each user-visible change in a fragment in ``docs/changes/`` (see :ref:`contributing-changelog`), not in ``docs/whats-new.rst``.
+
+.. _contributing-changelog:
+
+Recording changes for the changelog
+===================================
+
+Don't edit ``docs/whats-new.rst`` in a pull request. Describe each user-visible change in its own small file in
+``docs/changes/`` instead, so that pull requests never conflict over the changelog. Name the file
+``+<short-name>.<type>.rst``, where ``<short-name>`` is anything unique (``+crater-loading``, say) and ``<type>`` is
+the section it belongs in:
+
+- ``feature``: New Features
+- ``breaking``: Breaking Changes
+- ``bugfix``: Bug Fixes
+- ``performance``: Performance
+- ``doc``: Documentation
+- ``internal``: Internal Changes
+
+Write one entry per file, as reStructuredText, without the leading ``-``, and end it with its issue and author as the
+released entries do (``:issue:`208` `David Minton`_``). A pull request with several changes adds several fragments. The
+documentation shows the entries under "Unreleased" at the top of :doc:`../whats-new`. At a release,
+``uvx towncrier build --version X.Y.Z-alpha`` (the version without the leading ``v``) moves them into
+``docs/whats-new.rst`` and deletes the fragments; ``uvx towncrier build --draft --version X.Y.Z-alpha`` shows what it
+will write without changing anything.
 
 .. toctree::
    :maxdepth: 2
