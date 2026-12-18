@@ -48,6 +48,10 @@ use std::sync::atomic::AtomicBool;
 const BIWEIGHT_C: f64 = 4.685;
 /// Maximum IRLS iterations for plane fitting.
 const PLANE_MAX_ITER: usize = 20;
+/// Smallest outer `fit_range` (in crater radii) at which the vertical datum is fitted with the profile rather than
+/// taken from the exterior-annulus plane: the profile must extend well past the rim (here, past the `TAG_EXTENT`
+/// ring used for the initial datum estimate) for the crater's own exterior to pin the datum apart from the rim height.
+const DATUM_FIT_MIN_RANGE: f64 = 2.0;
 /// Number of parameter slots in the profile optimizer.
 const N_PARAMS: usize = 15;
 
@@ -170,16 +174,19 @@ pub fn infer_morphology_type(diameter: f64, transition_diameter: f64) -> &'stati
 /// Configuration options controlling morphometric measurement.
 #[derive(Clone, Debug)]
 pub struct MorphometryMeasureOptions {
-    /// Radial fitting interval `(r_min, r_max)` in multiples of `initial.radius` (default `(0.0, 2.5)`).
+    /// Radial fitting interval `(r_min, r_max)` in multiples of `initial.radius` (default `(0.0, 2.5)`). When
+    /// `r_max >= 2`, the vertical datum is fitted together with the profile instead of taken from `plane_annulus`.
     pub fit_range: (f64, f64),
     /// Exterior annulus `(r_inner, r_outer)` in multiples of `initial.radius` for fitting the
-    /// background reference plane (default `(2.4, 3.0)`).
+    /// background reference plane (default `(2.4, 3.0)`). It sets the plane's tilt; it sets the plane's
+    /// elevation only when `fit_range.1 < 2`.
     pub plane_annulus: (f64, f64),
     /// Number of uniform radial bins across `fit_range` (default `200`).
     pub n_radial_bins: usize,
     /// Trace the Fourier rim outline and warp radial distances by `R_geom / R_crest(theta)` (default `true`).
     pub warp_to_rim: bool,
     /// Subtract the fitted model's distal ejecta thickness when refining the exterior reference plane (default `true`).
+    /// Used only when `fit_range.1 < 2`; a fitted datum already accounts for it.
     pub tare_ejecta_in_plane: bool,
     /// Restrict interior/rim faces (`r <= 1.5 R`) to faces carrying the crater's `crater_id` tag when present (default `true`).
     pub use_tags: bool,
@@ -1111,6 +1118,26 @@ fn compute_desloped_elevations(
     }
 }
 
+/// Move the vertical datum up by `datum`: raise the reference plane and lower the desloped elevations and
+/// binned profile by the same amount. Binning commutes with a constant shift, so this matches re-binning.
+fn shift_datum(
+    datum: f64,
+    plane: &mut (f64, f64, f64),
+    z_desloped: &mut [f64],
+    binned: &mut BinnedProfile,
+) {
+    if datum == 0.0 {
+        return;
+    }
+    plane.2 += datum;
+    for z in z_desloped.iter_mut() {
+        *z -= datum;
+    }
+    for h in &mut binned.h {
+        *h -= datum;
+    }
+}
+
 /// Area-weighted radial binning with distal catastrophic-pit protection.
 struct BinnedProfile {
     r: Vec<f64>,
@@ -1262,17 +1289,24 @@ fn bin_radial_profile(
 
 struct LmResult {
     crater: BasicMoonCrater,
+    /// Vertical datum offset that best aligns `h_bins` with the fitted profile (zero unless `fit_datum`).
+    datum: f64,
     cost: f64,
     converged: bool,
 }
 
 /// Column-pivoted Householder QR Levenberg-Marquardt optimizer over active unconstrained coordinates.
+///
+/// When `fit_datum` is `true`, a vertical datum offset is solved alongside the crater parameters by variable
+/// projection: for each trial crater the offset is the mean residual over the used bins, so the predicted profile
+/// is `basicmoon_profile_one(r) + datum` and the returned `LmResult::datum` is the offset at the solution.
 #[allow(clippy::too_many_arguments)]
 fn solve_lm(
     r_bins: &[f64],
     h_bins: &[f64],
     bin_mask: &[bool],
     annulus_tare_nodes: &[(f64, f64)],
+    fit_datum: bool,
     transform: &ParamTransform,
     start_crater: &BasicMoonCrater,
     prior_center_crater: &BasicMoonCrater,
@@ -1291,6 +1325,7 @@ fn solve_lm(
     if p == 0 || used_bins.is_empty() {
         return LmResult {
             crater: *start_crater,
+            datum: 0.0,
             cost: 0.0,
             converged: true,
         };
@@ -1314,7 +1349,8 @@ fn solve_lm(
         }
     };
 
-    let eval_residuals = |u_vec: &[f64; N_PARAMS], out: &mut Vec<f64>| {
+    // Fills `out` with the residuals at `u_vec` and returns the datum offset used.
+    let eval_residuals = |u_vec: &[f64; N_PARAMS], out: &mut Vec<f64>| -> f64 {
         out.clear();
         let c = transform.u_to_crater(
             u_vec,
@@ -1330,7 +1366,15 @@ fn solve_lm(
             .sum();
         for &b in &used_bins {
             let pred = basicmoon_profile_one(r_bins[b], 0.0, &c, true, true) - ann_shift;
-            out.push(soft_l1_residual(pred - h_bins[b], loss_scale));
+            out.push(pred - h_bins[b]);
+        }
+        let datum = if fit_datum {
+            -out.iter().sum::<f64>() / out.len() as f64
+        } else {
+            0.0
+        };
+        for v in out.iter_mut() {
+            *v = soft_l1_residual(*v + datum, loss_scale);
         }
         for &idx in &active_indices {
             let pw = prior_weight(idx);
@@ -1338,6 +1382,7 @@ fn solve_lm(
                 out.push(pw * (u_vec[idx] - u_prior[idx]));
             }
         }
+        datum
     };
 
     let mut res = Vec::with_capacity(used_bins.len() + p);
@@ -1345,7 +1390,7 @@ fn solve_lm(
     let mut res_minus = Vec::with_capacity(used_bins.len() + p);
     let mut res_trial = Vec::with_capacity(used_bins.len() + p);
 
-    eval_residuals(&u, &mut res);
+    let mut datum = eval_residuals(&u, &mut res);
     let mut cost: f64 = 0.5 * res.iter().map(|&v| v * v).sum::<f64>();
     let m_res = res.len();
 
@@ -1423,7 +1468,7 @@ fn solve_lm(
             for (col, &idx) in active_indices.iter().enumerate() {
                 u_trial[idx] = (u[idx] + step[col]).clamp(-9.0, 9.0);
             }
-            eval_residuals(&u_trial, &mut res_trial);
+            let trial_datum = eval_residuals(&u_trial, &mut res_trial);
             let trial_cost: f64 = 0.5 * res_trial.iter().map(|&v| v * v).sum::<f64>();
 
             // Predicted linear model reduction `0.5 * (||r||^2 - ||r + J step||^2)`.
@@ -1443,6 +1488,7 @@ fn solve_lm(
             if trial_cost.is_finite() && actual_decrease > 0.0 {
                 let rel_impr = actual_decrease / cost.max(1e-30);
                 u = u_trial;
+                datum = trial_datum;
                 std::mem::swap(&mut res, &mut res_trial);
                 cost = trial_cost;
                 let factor = (1.0_f64 - (2.0 * rho - 1.0).powi(3)).max(1.0 / 3.0);
@@ -1474,6 +1520,7 @@ fn solve_lm(
     );
     LmResult {
         crater: final_crater,
+        datum,
         cost,
         converged,
     }
@@ -1759,6 +1806,30 @@ fn measure_crater_from_slices(
 
     let mut z_desloped = compute_desloped_elevations(px, py, z_raw, dist, plane, None);
 
+    // The exterior annulus only fixes the regional tilt: when the fit reaches far enough past the rim to see the
+    // crater's own exterior, the vertical datum is solved jointly with the profile, so terrain in the annulus that
+    // sits above or below the crater's surroundings cannot push the whole exterior off the model's zero level.
+    // Start the datum at the median offset of the exterior ring `[TAG_EXTENT, fit_range.1] R` from the initial
+    // crater's profile, so the rim trace and the data-driven seed below are measured from it.
+    let fit_datum = options.fit_range.1 >= DATUM_FIT_MIN_RANGE;
+    if fit_datum {
+        let (ring_lo, ring_hi) = (TAG_EXTENT * r_init, options.fit_range.1 * r_init);
+        let mut offsets: Vec<f64> = (0..n_faces)
+            .filter(|&i| interior_valid[i] && dist[i] >= ring_lo && dist[i] <= ring_hi)
+            .map(|i| {
+                z_desloped[i] - basicmoon_profile_one(dist[i], 0.0, &input.initial, true, true)
+            })
+            .filter(|v| v.is_finite())
+            .collect();
+        if offsets.len() >= 16 {
+            let datum0 = median(&mut offsets);
+            plane.2 += datum0;
+            for z in &mut z_desloped {
+                *z -= datum0;
+            }
+        }
+    }
+
     // 2. Determine active parameter sets from `options.fit_vars` / morphology regime.
     let explicit_vars = options.fit_vars.as_ref();
     let var_requested =
@@ -2043,7 +2114,7 @@ fn measure_crater_from_slices(
     let (mut loss_scale, mut gamma, mut gamma_ej) =
         compute_loss_and_gamma(binned.noise_scale, relief_est);
 
-    let tare_nodes: &[(f64, f64)] = if options.tare_ejecta_in_plane {
+    let tare_nodes: &[(f64, f64)] = if options.tare_ejecta_in_plane && !fit_datum {
         &ann_quad
     } else {
         &[]
@@ -2056,6 +2127,7 @@ fn measure_crater_from_slices(
         &binned.h,
         &mask1,
         tare_nodes,
+        fit_datum,
         &transform,
         &seed_data,
         &input.initial,
@@ -2073,6 +2145,7 @@ fn measure_crater_from_slices(
         &binned.h,
         &mask1,
         tare_nodes,
+        fit_datum,
         &transform,
         &seed_init,
         &input.initial,
@@ -2090,9 +2163,10 @@ fn measure_crater_from_slices(
     } else {
         res_a
     };
+    shift_datum(best.datum, &mut plane, &mut z_desloped, &mut binned);
 
     // 6. Apply exact per-face distal-ejecta tare to the exterior reference plane and polish LM.
-    if options.tare_ejecta_in_plane && !ann_quad.is_empty() {
+    if options.tare_ejecta_in_plane && !fit_datum && !ann_quad.is_empty() {
         let c_tare = best.crater;
         let tared = fit_exterior_reference_plane(
             px,
@@ -2137,6 +2211,7 @@ fn measure_crater_from_slices(
             &binned.h,
             &mask_tare,
             &[],
+            false,
             &transform,
             &best.crater,
             &input.initial,
@@ -2204,6 +2279,7 @@ fn measure_crater_from_slices(
                 &binned.h,
                 &mask_ft,
                 &[],
+                fit_datum,
                 &transform,
                 &best.crater,
                 &input.initial,
@@ -2216,6 +2292,7 @@ fn measure_crater_from_slices(
                 gamma_ej,
                 20,
             );
+            shift_datum(best.datum, &mut plane, &mut z_desloped, &mut binned);
         }
     }
 
@@ -2252,17 +2329,22 @@ fn measure_crater_from_slices(
                 }
             }
         }
-        let p98_face_excess = if face_excesses.len() >= 8 {
+        // `p98_face_excess` is the summit prominence of a patchy peak. `face_tail_asymmetry` is how far the upper
+        // tail of the face excesses reaches beyond the lower one, measured from the median: a rough floor (small
+        // superposed craters, blocks) spreads both tails about equally, while a peak raises only the upper tail.
+        let (p98_face_excess, face_tail_asymmetry) = if face_excesses.len() >= 8 {
             let mut vals: Vec<f64> = face_excesses.iter().map(|t| t.0).collect();
             vals.sort_by(f64::total_cmp);
-            let idx98 = ((0.98 * (vals.len() - 1) as f64).round() as usize).min(vals.len() - 1);
-            vals[idx98].max(0.0)
+            let quantile =
+                |q: f64| vals[((q * (vals.len() - 1) as f64).round() as usize).min(vals.len() - 1)];
+            let (p02, p50, p98) = (quantile(0.02), quantile(0.50), quantile(0.98));
+            (p98.max(0.0), (p98 - p50) - (p50 - p02))
         } else {
-            max_bin_excess
+            (max_bin_excess, max_bin_excess)
         };
 
         let min_peak = (3.5 * binned.noise_scale).max(0.010 * rel_base);
-        if max_bin_excess > min_peak || p98_face_excess > 2.0 * min_peak {
+        if max_bin_excess > min_peak || face_tail_asymmetry > 2.0 * min_peak {
             let is_axisymmetric_peak = max_bin_excess >= 0.65 * p98_face_excess.max(1e-12);
             let allow_ring = input.morphology_type == "peakring"
                 || input.morphology_type == "multiring"
@@ -2312,6 +2394,7 @@ fn measure_crater_from_slices(
                     &binned.h,
                     &inner_bins,
                     &[],
+                    false,
                     &transform,
                     &pk_seed,
                     &pk_seed,
@@ -2341,6 +2424,7 @@ fn measure_crater_from_slices(
                     &binned.h,
                     &all_bins,
                     &[],
+                    fit_datum,
                     &transform,
                     &pk_fit.crater,
                     &prior_full,
@@ -2353,6 +2437,7 @@ fn measure_crater_from_slices(
                     gamma_ej,
                     30,
                 );
+                shift_datum(best.datum, &mut plane, &mut z_desloped, &mut binned);
             } else {
                 // 3-D patchy massif peak / peak ring (e.g. RealMoon central_peak): preserve the clean
                 // ringless cavity fit and measure summit prominence + positive-excess radial moments.
@@ -2468,7 +2553,10 @@ fn measure_crater_from_slices(
         })
         .collect();
     let p_cov = active_cov_indices.len();
-    let dof = n_cov.saturating_sub(p_cov).max(1) as f64;
+    // A fitted datum adds one column of ones to the Jacobian (the last column), so its trade-off with
+    // `rim_height` and `floor_elevation` enters their marginal variances.
+    let n_datum = usize::from(fit_datum);
+    let dof = n_cov.saturating_sub(p_cov + n_datum).max(1) as f64;
     let s2 = rss / dof;
     let tau = residual_correlation_factor(&residuals_cov);
 
@@ -2477,7 +2565,10 @@ fn measure_crater_from_slices(
 
     if p_cov > 0 && n_cov > 0 {
         let relief_opt = (opt.rim_height - opt.floor_elevation).max(1e-3 * opt.radius);
-        let mut j_phys = Array2::<f64>::zeros((n_cov, p_cov));
+        let mut j_phys = Array2::<f64>::zeros((n_cov, p_cov + n_datum));
+        if fit_datum {
+            j_phys.column_mut(p_cov).fill(1.0);
+        }
         for (col, &idx) in active_cov_indices.iter().enumerate() {
             let val0 = get_physical_param(&eval_crater_for_cov, idx);
             let scale_j = physical_scale(&eval_crater_for_cov, idx, relief_opt);
@@ -2507,6 +2598,9 @@ fn measure_crater_from_slices(
             let floor_prec = 1e-16 / (scale_j * scale_j);
             h_mat[[col, col]] += prior_prec + floor_prec;
         }
+        if fit_datum {
+            h_mat[[p_cov, p_cov]] += 1e-16 / (relief_opt * relief_opt);
+        }
 
         if let Some(h_inv) = invert_small_spd(&h_mat) {
             let factor = s2 * tau;
@@ -2533,8 +2627,13 @@ fn measure_crater_from_slices(
     .max(0.0);
     let depth_std = depth_var.sqrt();
 
-    // Exterior reference-plane vertical datum uncertainty.
-    let plane_vert_std = plane_rms / (n_plane_sectors.max(1) as f64).sqrt();
+    // Exterior reference-plane vertical datum uncertainty, when the datum comes from the annulus plane rather than
+    // the profile fit (whose datum uncertainty is already in the covariance).
+    let plane_vert_std = if fit_datum {
+        0.0
+    } else {
+        plane_rms / (n_plane_sectors.max(1) as f64).sqrt()
+    };
     let rim_height_std = param_stds[IDX_RIM_HEIGHT].hypot(plane_vert_std);
     let floor_elevation_std = param_stds[IDX_FLOOR_ELEV].hypot(plane_vert_std);
 
@@ -3882,6 +3981,150 @@ mod tests {
             fit.floor_tilt_bearing,
             truth.floor_tilt_bearing
         );
+    }
+
+    #[test]
+    fn raised_terrain_in_plane_annulus_does_not_shift_datum() {
+        // Issue #212: the crater sits in a regional low, and the terrain under the default `(2.4, 3.0) R` plane
+        // annulus stands well above the crater's own surroundings. The datum must follow the crater's exterior,
+        // not the annulus.
+        let mut truth = MorphometryCraterInput::from_nominal(
+            Some(212),
+            0.0,
+            0.0,
+            50_000.0,
+            Some("complex"),
+            LUNAR_TRANSITION_DIAMETER,
+        )
+        .initial;
+        truth.rim_height = 400.0;
+        truth.floor_elevation = -3000.0;
+        truth.peak_height = 0.0;
+        truth.level_floor = false;
+
+        let datum = -700.0;
+        let mut region = SyntheticRegion::build(&truth, 3.1, 400.0, (0.0, 0.0, datum), |_| 1.0);
+        let r = truth.radius;
+        for (z, &d) in region.elev.iter_mut().zip(region.dist.iter()) {
+            *z += 800.0 * smoothstep((d - 2.5 * r) / (0.1 * r));
+        }
+
+        let nominal_input = MorphometryCraterInput::from_nominal(
+            Some(212),
+            0.0,
+            0.0,
+            50_000.0,
+            Some("complex"),
+            LUNAR_TRANSITION_DIAMETER,
+        );
+        let fit = measure_crater_morphometry_region(
+            &region.view(),
+            &nominal_input,
+            &MorphometryMeasureOptions::default(),
+        )
+        .unwrap();
+
+        assert!(
+            (fit.reference_plane.2 - datum).abs() < 25.0,
+            "datum {} vs {}",
+            fit.reference_plane.2,
+            datum
+        );
+        assert!(
+            (fit.rim_height - truth.rim_height).abs() < 40.0,
+            "rim_height {} vs {}",
+            fit.rim_height,
+            truth.rim_height
+        );
+        assert!(
+            (fit.floor_elevation - truth.floor_elevation).abs() < 40.0,
+            "floor_elevation {} vs {}",
+            fit.floor_elevation,
+            truth.floor_elevation
+        );
+        assert!(
+            (fit.radius - r).abs() < 0.02 * r,
+            "radius {} vs {}",
+            fit.radius,
+            r
+        );
+    }
+
+    /// Deterministic, spatially uncorrelated Laplace-distributed roughness of scale `b` for face `i`.
+    fn laplace_roughness(i: usize, b: f64) -> f64 {
+        let mut z = (i as u64).wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        let u = ((z >> 11) as f64 + 0.5) / (1u64 << 53) as f64 - 0.5;
+        -b * u.signum() * (1.0 - 2.0 * u.abs()).ln()
+    }
+
+    fn rough_complex_crater_region(massif_height: f64) -> (BasicMoonCrater, SyntheticRegion) {
+        let mut truth = MorphometryCraterInput::from_nominal(
+            Some(5),
+            0.0,
+            0.0,
+            50_000.0,
+            Some("complex"),
+            LUNAR_TRANSITION_DIAMETER,
+        )
+        .initial;
+        truth.rim_height = 400.0;
+        truth.floor_elevation = -3000.0;
+        truth.floor_radius = 11_000.0;
+        truth.peak_height = 0.0;
+        truth.level_floor = false;
+        let mut region = SyntheticRegion::build(&truth, 3.1, 400.0, (0.0, 0.0, 0.0), |_| 1.0);
+        // An off-center massif on one side of the floor: its azimuthal average is much lower than its summit.
+        let (mx, my, mw) = (0.12 * truth.radius, 0.0, 0.05 * truth.radius);
+        for (i, z) in region.elev.iter_mut().enumerate() {
+            let (x, y) = (region.px[i], region.py[i]);
+            let massif = massif_height * (-((x - mx).powi(2) + (y - my).powi(2)) / (mw * mw)).exp();
+            *z += laplace_roughness(i, 50.0) + massif;
+        }
+        (truth, region)
+    }
+
+    fn measure_nominal_complex(region: &SyntheticRegion) -> MeasuredMorphometry {
+        let nominal_input = MorphometryCraterInput::from_nominal(
+            Some(5),
+            0.0,
+            0.0,
+            50_000.0,
+            Some("complex"),
+            LUNAR_TRANSITION_DIAMETER,
+        );
+        measure_crater_morphometry_region(
+            &region.view(),
+            &nominal_input,
+            &MorphometryMeasureOptions::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn rough_peakless_floor_reports_no_peak() {
+        // Symmetric floor roughness raises the upper tail of the face excesses as much as it lowers the lower tail;
+        // it must not be mistaken for a patchy central peak.
+        let (truth, region) = rough_complex_crater_region(0.0);
+        let fit = measure_nominal_complex(&region);
+        assert_eq!(fit.peak_height, 0.0, "peak_height {}", fit.peak_height);
+        assert!(
+            (fit.floor_elevation - truth.floor_elevation).abs() < 40.0,
+            "floor_elevation {} vs {}",
+            fit.floor_elevation,
+            truth.floor_elevation
+        );
+    }
+
+    #[test]
+    fn patchy_massif_on_rough_floor_is_detected() {
+        // Detection only: the patchy estimator reports the 98th percentile of the peak-zone faces, which sits
+        // below the summit of a massif covering only a few percent of them.
+        let (_, region) = rough_complex_crater_region(600.0);
+        let fit = measure_nominal_complex(&region);
+        assert!(fit.peak_height > 100.0, "peak_height {}", fit.peak_height);
     }
 
     #[test]

@@ -873,16 +873,20 @@ class _CountingMorphometryMixin:
         source : {"emplaced", "observed"}, optional
             Catalog to measure when ``crater is None``. Default is ``"emplaced"``.
         fit_range : tuple[float, float], optional
-            Radial fitting interval ``(r_min, r_max)`` in multiples of the initial crater radius. Default ``(0.0, 2.5)``.
+            Radial fitting interval ``(r_min, r_max)`` in multiples of the initial crater radius. When ``r_max >= 2``,
+            the vertical datum (the reference plane's elevation) is fitted together with the profile, so it follows
+            the crater's own exterior rather than the terrain in ``plane_annulus``. Default ``(0.0, 2.5)``.
         plane_annulus : tuple[float, float], optional
             Exterior annulus ``(r_inner, r_outer)`` in multiples of the initial crater radius used to fit
-            the background reference plane. Default ``(2.4, 3.0)``.
+            the background reference plane. The plane's tilt always comes from this annulus; its elevation does
+            only when ``fit_range[1] < 2``. Default ``(2.4, 3.0)``.
         n_radial_bins : int, optional
             Number of radial profile bins across ``fit_range``. Default ``200``.
         warp_to_rim : bool, optional
             Trace the Fourier rim outline and warp radial distances by ``R_geom / R_crest(theta)``. Default ``True``.
         tare_ejecta_in_plane : bool, optional
-            Iteratively subtract predicted distal ejecta thickness from the exterior reference plane. Default ``True``.
+            Iteratively subtract predicted distal ejecta thickness from the exterior reference plane. Used only
+            when ``fit_range[1] < 2``; otherwise the fitted datum already accounts for it. Default ``True``.
         use_tags : bool, optional
             Use surviving ``crater_id`` tags inside ``1.5 R`` when present to exclude younger overlapping craters.
             Default ``True``.
