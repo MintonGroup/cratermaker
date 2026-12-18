@@ -1155,6 +1155,11 @@ class Morphology(ComponentBase):
                     kwargs = {**kwargs, **vars(self.common_args)}
                     return self._CraterType.maker(*args, **kwargs)
 
+                @classmethod
+                def from_columns(cls: type[_WrappedMorphologyCrater], ids, columns, **kwargs):
+                    kwargs["morphology"] = self
+                    return self._CraterType.from_columns(ids, columns, **kwargs)
+
             self._Crater = _WrappedMorphologyCrater
 
         return self._Crater

@@ -275,6 +275,99 @@ class _CraterIOMixin:
         return craters
 
     @classmethod
+    def from_columns(
+        cls,
+        ids: np.ndarray,
+        columns: dict[str, Any],
+        morphology: Any = None,
+    ) -> list[Crater]:
+        """
+        Make craters from the columns of a saved crater catalog, such as those read from a Counting store.
+
+        The rows must be complete, as Counting saves them: every parameter of the crater is taken as it is and nothing is
+        derived or drawn again, unlike `Crater.maker` (which `from_xarray` calls for each row). Columns that are not
+        parameters of the crater, such as the derived diameter, are ignored. A missing value is NaN in a float column and
+        None in any other.
+
+        Parameters
+        ----------
+        ids : array of uint64
+            The crater ids, one per row.
+        columns : dict[str, array_like]
+            The values of each column, keyed by name, each as long as `ids`.
+        morphology : Morphology, optional
+            The morphology of the craters, for a crater class that keeps one.
+
+        Returns
+        -------
+        list[Crater]
+            The craters, in the order of the rows.
+        """
+        import inspect
+
+        from cratermaker.components.crater import _dataclass_fields
+
+        n = len(ids)
+        if n == 0:
+            return []
+        init_params = inspect.signature(cls.__init__).parameters
+        fixed_cls = init_params["fixed_cls"].default
+        variable_cls = init_params["variable_cls"].default
+        int_fields = {f.name for f in _dataclass_fields(fixed_cls) if "int" in str(f.type)}
+
+        def _values(name: str) -> list[Any]:
+            vals = columns[name]
+            if not isinstance(vals, np.ndarray):
+                return list(vals)
+            out = vals.tolist()
+            if vals.dtype.kind == "f":
+                missing = np.isnan(vals)
+                if name in int_fields:
+                    out = [None if m else int(v) for v, m in zip(out, missing.tolist(), strict=True)]
+                elif missing.any():
+                    out = [None if m else v for v, m in zip(out, missing.tolist(), strict=True)]
+            return out
+
+        def _tuples(*names: str) -> list[tuple | None] | None:
+            if names[0] not in columns:
+                return None
+            parts = [np.asarray(columns[k], dtype=np.float64) if k in columns else np.zeros(n) for k in names]
+            missing = np.isnan(parts[0]).tolist()
+            return [None if m else row for m, row in zip(missing, zip(*(p.tolist() for p in parts), strict=True), strict=True)]
+
+        fixed_names = {f.name for f in _dataclass_fields(fixed_cls) if f.init}
+        tuple_cols = {
+            "location": ("longitude", "latitude"),
+            "measured_location": ("measured_longitude", "measured_latitude"),
+            "production_time": ("production_time", "production_time_stdev"),
+            "production_ND": ("production_D", "production_N", "production_N_stdev"),
+        }
+        tuple_parts = {k for names in tuple_cols.values() for k in names}
+        fixed_vals: dict[str, list[Any]] = {"id": [np.uint64(v) for v in np.asarray(ids, dtype=np.uint64).tolist()]}
+        var_vals: dict[str, list[Any]] = {}
+        for name in columns:
+            if name in tuple_parts or name == "id":
+                continue
+            (fixed_vals if name in fixed_names else var_vals)[name] = _values(name)
+        for name, parts in tuple_cols.items():
+            vals = _tuples(*parts)
+            if vals is not None:
+                (fixed_vals if name in fixed_names else var_vals)[name] = vals
+
+        fixed_items = list(fixed_vals.items())
+        var_items = list(var_vals.items())
+        var_extra = {} if morphology is None else {"morphology": morphology}
+        new = object.__new__
+        setattr_ = object.__setattr__
+        craters = []
+        for i in range(n):
+            crater = new(cls)
+            setattr_(crater, "_fixed", fixed_cls(**{k: v[i] for k, v in fixed_items}))
+            setattr_(crater, "_var", variable_cls(**{k: v[i] for k, v in var_items if v[i] is not None}, **var_extra))
+            craters.append(crater)
+        return craters
+
+    @classmethod
     def from_xarray(
         cls,
         dataset: xr.Dataset | dict,

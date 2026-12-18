@@ -37,6 +37,20 @@ Tracking emplaced and observed craters
 
 When a crater is emplaced and its buffered rim region (:math:`1.5\,R`) spans at least 100 mesh faces (:math:`D \gtrsim 7.5\,\text{pix}`), its ``id`` is recorded in the variable-length ``crater_id`` ragged face dataset on the surface. Smaller older craters whose tagged footprints are completely overwritten inside a newly emplaced crater's rim (:math:`r \le R`) are removed immediately ("cookie-cutting"). Periodically during emplacement—and whenever subpixel diffusive degradation is applied—:py:meth:`~cratermaker.components.counting.Counting.tally` evaluates all observed craters in parallel in Rust and removes any crater whose estimated degradation state :math:`K` reaches or exceeds its visibility threshold :math:`K_v`.
 
+Reading saved craters
+---------------------
+
+The observed and emplaced craters of each saved interval are kept in a sharded Apache Parquet store (``data/craters.parquet``), described by its ``cratermaker_counting_index.json`` manifest. The observed craters are stored as a keyframe followed by the changes of each interval, so the files cannot be read as crater lists on their own. :py:meth:`~cratermaker.components.counting.Counting.to_dataframe` reads them into a data frame (``pandas``, ``polars`` or ``pyarrow``) without making Crater objects, one row per crater and interval, with the interval's time variables as ``interval_time``, ``interval_elapsed_time`` and so on:
+
+.. code-block:: python
+
+    sim = cratermaker.Simulation.load("my_simulation")
+    catalog = sim.counting.to_dataframe("emplaced")  # every crater of the simulation
+    surface_now = sim.counting.to_dataframe("observed", interval=-1, columns=["diameter", "longitude", "latitude"])
+    history = sim.counting.to_dataframe("observed", backend="polars")  # the observed craters of all intervals
+
+When a simulation is loaded, its observed craters are made from the saved columns directly, and its emplaced craters only when :py:attr:`~cratermaker.components.counting.Counting.emplaced` is first used.
+
 Depth-based degradation and visibility (``depthcount``)
 -------------------------------------------------------
 
